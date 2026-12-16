@@ -183,17 +183,19 @@ async function fetchRemoteBigFile(
   },
   onProgress: (received: number, total: number, phase?: 'upload' | 'download') => void,
   signal?: AbortSignal,
+  previewBaseDir?: string,
 ): Promise<string> {
   if (!args.workdir || !args.relPath || !Number.isFinite(args.size)) {
     throw new Error('bad fetch-remote args');
   }
   if (args.deviceId) {
     const deviceId = args.deviceId;
+    const endpointId = previewBaseDir === undefined ? deviceId : JSON.stringify([deviceId, previewBaseDir]);
     return fetchRemoteFileToCache(
       {
         ...(args.ssh
           ? deviceSshCachePathIdentity(deviceId, args.ssh, path.posix.join(args.workdir, args.relPath), args.workdir)
-          : { transport: 'device', endpointId: deviceId, workdir: args.workdir, relPath: args.relPath }),
+          : { transport: 'device', endpointId, workdir: args.workdir, relPath: args.relPath }),
         size: args.size,
         mtimeMs: args.mtimeMs,
       },
@@ -220,6 +222,7 @@ async function fetchRemoteBigFile(
                 cacheFirst: false,
                 workdir: args.workdir,
                 relPath: args.relPath,
+                previewBaseDir,
                 maxBytes: Math.max(1, args.size),
                 fallback: async () => {
               progress(0, args.size);
@@ -556,7 +559,7 @@ export function registerFileBrowserIpc(): void {
       }
       return statSshPreviewMetadata(getRemoteFileBrowser(), args, root, relPath, signal);
     },
-    read: async (args, root, entry, signal) => {
+    read: async (args, root, entry, signal, previewBaseDir) => {
       if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
       if (args.origin.kind === 'device' && args.origin.ssh) {
         const map = prefetchedDeviceSsh.get(args);
@@ -603,6 +606,7 @@ export function registerFileBrowserIpc(): void {
         },
         () => {},
         signal,
+        previewBaseDir,
       );
       if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
       return result;

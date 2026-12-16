@@ -98,6 +98,11 @@ vi.mock('../../appSessionState.js', () => ({
 import { registerChatDisplayCacheIpc } from '../../maker-ipc/chatDisplayCacheIpc.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { installUnsupportedMakerFallbacks } from '../../host-delegation.js';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { readRemoteDeviceFile } from '../../device-link/fileAccess';
+import { registerHtmlPreviewIpc } from '../html-preview-ipc.js';
+import { sharedTaskPreviewSource } from '../htmlPreviewRemoteCore.js';
+import type { FetchExecutor } from '../remote-file-cache.js';
 import { FILE_BROWSER_INVOKE, registerFileBrowserIpc, registerFileBrowserTreeIpc } from '../index.js';
 
 const TREE_CHANNELS = [
@@ -312,6 +317,32 @@ describe('file browser in host client mode', () => {
       .resolves.toEqual([{ name: 'r.txt' }]);
     expect(request).toHaveBeenCalledWith('build-box', 'listDir', expect.objectContaining({ workdir: '/srv/project' }));
     expect(spies.assertTrusted).not.toHaveBeenCalled();
+  });
+});
+
+it('separates a shared preview transfer from a task-wide read of the same file', async () => {
+  registerFileBrowserIpc();
+  const deviceId = sharedTaskHostPeer('shared', 'host');
+  const args = { origin: { kind: 'device' as const, deviceId }, workdir: '/task', absPath: '/task/site/index.html' };
+  const remote = vi.mocked(registerHtmlPreviewIpc).mock.calls[0][0];
+  const preview = sharedTaskPreviewSource(remote, args.workdir, '/task/site');
+  const entry = { name: 'a.css', relPath: 'assets/a.css', type: 'file' as const, size: 5, mtimeMs: 1 };
+  const relPath = 'site/assets/a.css';
+  await invoke(FILE_BROWSER_INVOKE.FETCH_REMOTE, { deviceId, workdir: args.workdir, relPath, size: 5, mtimeMs: 1 });
+  const target = path.join(workdir, 'a.css');
+  spies.fetchRemoteFileToCache.mockImplementationOnce(async (_id, executor) => {
+    await (executor as FetchExecutor)(target, vi.fn(), new AbortController().signal);
+    return target;
+  });
+  vi.mocked(readRemoteDeviceFile).mockResolvedValueOnce({
+    size: 5, mimeType: 'text/css', ossKey: '', inlineBase64: Buffer.from('hello').toString('base64'),
+  });
+  await preview.read(args, '/task/site', entry);
+  const [ordinary, scoped] = spies.fetchRemoteFileToCache.mock.calls;
+  expect(ordinary[0]).toMatchObject({ endpointId: deviceId, workdir: '/task', relPath });
+  expect(scoped[0]).toMatchObject({ endpointId: JSON.stringify([deviceId, '/task/site']), workdir: '/task', relPath });
+  expect(vi.mocked(readRemoteDeviceFile).mock.calls[0][3]).toMatchObject({
+    workdir: '/task', relPath, previewBaseDir: '/task/site', maxBytes: 5,
   });
 });
 

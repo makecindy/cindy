@@ -11,14 +11,20 @@ export interface RemotePreviewSource {
     rel: string,
     signal?: AbortSignal,
   ): Promise<Omit<DirEntry, 'name'>>;
-  read(args: HtmlPreviewArgs, root: string, entry: DirEntry, signal?: AbortSignal): Promise<string>;
+  read(
+    args: HtmlPreviewArgs,
+    root: string,
+    entry: DirEntry,
+    signal?: AbortSignal,
+    previewBaseDir?: string,
+  ): Promise<string>;
 }
 
 export function sharedTaskPreviewSource(
   remote: RemotePreviewSource,
   workdir: string,
   previewRoot: string,
-): RemotePreviewSource {
+): RemotePreviewSource & { readonly cached: undefined } {
   const dir = isWorkdirRoot(workdir, previewRoot) ? '' : toWorkdirRel(workdir, previewRoot);
   if (dir === null || dir.includes('\\')) {
     throw createIpcError('PERMISSION_DENIED', 'Preview is outside the shared task');
@@ -30,6 +36,7 @@ export function sharedTaskPreviewSource(
     return dir ? `${dir}/${rel}` : rel;
   };
   return {
+    cached: undefined,
     async stat(args, _root, rel, signal) {
       const relPath = taskPath(rel);
       const stat = await remote.stat(args, workdir, relPath, signal);
@@ -37,7 +44,7 @@ export function sharedTaskPreviewSource(
       return { ...stat, relPath: rel };
     },
     read(args, _root, entry, signal) {
-      return remote.read(args, workdir, { ...entry, relPath: taskPath(entry.relPath) }, signal);
+      return remote.read(args, workdir, { ...entry, relPath: taskPath(entry.relPath) }, signal, previewRoot);
     },
   };
 }

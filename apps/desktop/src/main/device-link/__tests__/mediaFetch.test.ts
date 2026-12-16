@@ -169,6 +169,23 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
     expect(uploadLocalFile).not.toHaveBeenCalled();
   });
 
+  it('enforces the preview directory even when a linked resource stays inside the shared task', async () => {
+    const workdir = path.resolve('workspace');
+    const baseDir = path.join(workdir, 'site');
+    const resource = path.join(baseDir, 'assets', 'style.css');
+    const url = new URL('xdt-file://local/');
+    url.searchParams.set('path', resource);
+    url.searchParams.set('baseDir', baseDir);
+    assertSharedTaskMedia.mockResolvedValue(workdir);
+    const arg = { url: url.href };
+    await expect(shared(() => resolveAuthorizedMedia(arg))).resolves.toMatchObject({ absPath: resource });
+    realpathMock.mockImplementation(async (p: string) =>
+      p === resource ? path.join(workdir, 'site-other', 'style.css') : p);
+    await expect(shared(() => fetchLocalMediaToOss(arg))).rejects.toThrow('资源不在允许的基目录内');
+    expect(openMock).not.toHaveBeenCalled();
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
   it('materializes exactly the referenced outside file and rejects a changed target', async () => {
     const file = path.resolve('deliveries/report.pdf');
     const arg = { url: 'xdt-file://local?path=' + encodeURIComponent(file) };
