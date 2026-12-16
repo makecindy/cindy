@@ -373,17 +373,11 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   }
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   const mediaScope = sharedTask?.author.sharedTaskId ?? sharedTaskMediaId();
-  const transportScope = agentNetMediaCacheScope();
+  agentNetMediaDestination();
   const streamReusable = record.reusable === true && url.startsWith('xdt-file://');
   const ownerPrefix = streamReusable ? `${activeOwnerScopeKey()}\0` : '';
   const compatSuffix = compatVersion ? `:${compatVersion}` : videoCompat ? ':mp4' : '';
   const reusableSuffix = streamReusable ? ':reusable' : '';
-  const cacheKey =
-    ownerPrefix +
-    (transportScope ? transportScope + '\0' : '') +
-    (mediaScope ? `${mediaScope}:${url}` : url) +
-    compatSuffix +
-    reusableSuffix;
   const skipCache = record.skipCache === true;
   const prepareLocalFile = async (): Promise<MediaFetchResult> => {
     const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -421,6 +415,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
     }
   };
   if (request && peer && generation) {
+    const transportScope = agentNetMediaCacheScope();
     const owner = captureAgentNetMediaGuard(assertCurrent);
     const check = () => {
       owner();
@@ -487,6 +482,13 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   if (record.prepareOnly === true) {
     return prepareLocalFile();
   }
+  const transportScope = agentNetMediaCacheScope();
+  const cacheKey =
+    ownerPrefix +
+    (transportScope ? transportScope + '\0' : '') +
+    (mediaScope ? `${mediaScope}:${url}` : url) +
+    compatSuffix +
+    reusableSuffix;
 
   const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://') || streamReusable;
   const versioned = !cacheable && !/^(audio|video)\//.test(
