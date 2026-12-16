@@ -1715,7 +1715,7 @@ describe("queued message text while an ask card blocks the composer", () => {
   const longQueuedText = '排队长正文'.repeat(700);
   function mountQueuedBody(
     text: string,
-    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean } = {},
+    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean; onOpenSessionLink?: (url: string) => void } = {},
   ) {
     pendingBubbleHarness.longMessage = options.longMessage === true;
     pendingBubbleHarness.sentInlineText = options.atoms ? text : null;
@@ -1735,9 +1735,22 @@ describe("queued message text while an ask card blocks the composer", () => {
     const host = document.createElement('div');
     const root = createRoot(host);
     act(() => root.render(<MessageRenderer items={[pendingItem as any]}
-      pendingSend={pendingSend} companion={options.companion === true} />));
+      pendingSend={pendingSend} companion={options.companion === true} onOpenSessionLink={options.onOpenSessionLink} />));
     return { host, unmount: () => act(() => root.unmount()) };
   }
+
+  it('opens the original task link from expanded queued text', () => {
+    const onOpenSessionLink = vi.fn();
+    const url = 'cindy://session/example?device=remote';
+    const h = mountQueuedBody(`查看[排查任务](${url})后继续`, { onOpenSessionLink });
+    try {
+      const link = [...h.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
+        !span.childElementCount && span.textContent?.includes('排查任务'));
+      expect(link).toBeDefined();
+      act(() => link!.click());
+      expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(url);
+    } finally { h.unmount(); }
+  });
 
   it.each(['plain', 'atoms'])('keeps expanded long %s queued text readable without a giant native view', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, atoms: kind === 'atoms' });

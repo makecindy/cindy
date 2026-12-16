@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { i18n } from '@/i18n';
 import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
-import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
-import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import { createOrcaMemberCreationQueue, type OrcaActiveTeamCreationState, type OrcaMemberCreationQueueSnapshot } from '../orcaMemberCreationQueue';
+import { getTeamEnableDisplay, isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
 import type { WorkerInfo } from '../hooks/workerProjectionStore';
 import { getWorkerDisplayOrder, parseWorkerOrder, workerOrderKey, writeWorkerOrder } from '../lib/workerOrderStore';
@@ -70,6 +71,46 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('Team member display effort', () => {
+  const leadSessionId = 'display-effort-lead';
+  const receipt = firstCreated(leadSessionId);
+
+  function displayMember(memberForm: CreateWorkerForm, workers: readonly WorkerInfo[] = []) {
+    const member = { ...members[0], form: memberForm };
+    const request = async () => receipt;
+    const queue = createOrcaMemberCreationQueue({ leadSessionId, members: [member], enableFirst: request, append: request });
+    const snapshot: OrcaMemberCreationQueueSnapshot = {
+      status: 'finished', leadSessionId, reconciliation: null,
+      members: [{ id: member.id, label: receipt.label, progress: receipt }],
+    };
+    return getTeamEnableDisplay({
+      id: 'display-effort-run', sourceSessionId: leadSessionId, members: [member], queue, draft,
+    }, snapshot, i18n.t, workers).members[0];
+  }
+
+  it('shows the effort selected for a direct model', () => {
+    const worker = { ...orderWorker(receipt.workerId, 1), effort: 'low' };
+    expect(displayMember({ ...form, effort: 'high' }, [worker]).effort).toBe('high');
+  });
+
+  it('shows the loaded Worker effort for a route instead of the form effort', () => {
+    const worker = { ...orderWorker(receipt.workerId, 1), model: 'gpt-5.5', effort: 'low' };
+    expect(displayMember({ ...form, modelGroup: 'fixture-route', effort: 'high' }, [worker]).effort).toBe('low');
+  });
+
+  it('omits the effort for a route until the created Worker projection arrives', () => {
+    expect(displayMember({ ...form, modelGroup: 'fixture-route', effort: 'high' }).effort).toBeUndefined();
+  });
+
+  it('omits the effort when a companion follows its default model', () => {
+    expect(displayMember({ ...form, botId: 'fixture-companion', model: '', effort: 'high' }).effort).toBeUndefined();
+  });
+
+  it('shows the effort selected for a plugin engine model', () => {
+    expect(displayMember({ ...form, agent: 'acp', model: 'fixture-plugin-model', effort: 'high' }).effort).toBe('high');
+  });
 });
 
 describe('Orca team enable progress', () => {
