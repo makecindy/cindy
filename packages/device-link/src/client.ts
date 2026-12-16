@@ -41,7 +41,7 @@ import {
   encodeModelSpeedPayload,
 } from './sessionListTransport.js';
 import { CongestionSendBudget } from './congestionSendBudget.js';
-import { PUSH_FORWARD_ALLOWLIST, REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
+import { DL_SUBSCRIBE_CHANNEL, PUSH_FORWARD_ALLOWLIST, REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
 import {
   BACKLOG_WARN_BYTES,
   BACKLOG_WARN_MESSAGES,
@@ -120,7 +120,7 @@ import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
 import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, PROVIDER_SHARE_DIRECT_CAPABILITY, DirectLinkNegotiator, parseDirectSignal,
   type DirectRuntime, type DirectDiagnostic, type DirectDiagnosticReason } from './directNegotiation.js';
-import { MAKER_EVENT_BATCH_CHANNEL } from './topics.js';
+import { DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING, isSessionsSubscriptionAccepted, MAKER_EVENT_BATCH_CHANNEL } from './topics.js';
 import {
   DIRECT_PATH_HIGH_WATER_BYTES,
   DIRECT_PATH_SIGNALING_GRACE_MS,
@@ -551,6 +551,7 @@ interface PendingRequest {
   dst?: string;
   channel?: string;
   reliableDst?: string;
+  unlinkedSessionsProbe?: true;
   linkGeneration?: number;
   retryAfterPeerReset?: () => void;
   relayLinkRetry?: { envelope: Envelope; session: object };
@@ -676,7 +677,7 @@ interface PeerTransportState {
   pushDeflateDict?: number;
   acceptsAckV2?: boolean;
   acceptsReadDeadline?: boolean;
-  unlinkedLegacyResponseIds: Set<string>;
+  unlinkedLegacyResponses: Map<string, 'subscription' | 'other'>;
   pending: Map<number, PendingReliableMessage>;
   pendingBytes: number;
   retryTimer: ReturnType<typeof setInterval> | null;
@@ -1918,7 +1919,7 @@ export class DeviceLinkClient {
         this.supersededInboundPeers.delete(dst);
         this.markPeerLinkDown(peer);
         peer.explicitlyClosed = true;
-        peer.unlinkedLegacyResponseIds.clear();
+        peer.unlinkedLegacyResponses.clear();
         peer.linkAcceptedInbound = false;
         peer.linkOpenedOutbound = false;
         peer.outboundExplicitlyClosed = true;
@@ -2217,12 +2218,12 @@ export class DeviceLinkClient {
       this.log.debug(
         `dropping retired read invoke-result before enqueue dst=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`,
       );
-      this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
+      this.peerTransport.get(dst)?.unlinkedLegacyResponses.delete(requestId);
       return;
     }
     if (sendGuard && !sendGuard.isAuthorized()) {
       if (!sendGuard.revokedPayload) {
-        this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
+        this.peerTransport.get(dst)?.unlinkedLegacyResponses.delete(requestId);
         return;
       }
       payload = sendGuard.revokedPayload;
@@ -2235,6 +2236,11 @@ export class DeviceLinkClient {
     const encodeMs = Math.round(this.monotonicNow() - encodeStarted);
     if (encodeMs >= 250) this.stallDiagnostics.record('encode', { request: diagnosticRef(requestId), dst: diagnosticRef(dst), encodeMs });
     const env: Envelope = { v: PROTOCOL_VERSION, kind: 'invoke-result', id: requestId, dst, payload };
+    if (peer?.reliable && peer.unlinkedLegacyResponses.get(requestId) === 'subscription') {
+      this.sendBestEffortRoutedEnvelope(env, undefined, sendGuard);
+      peer.unlinkedLegacyResponses.delete(requestId);
+      return;
+    }
     if (peer?.reliable && !this.isPeerSendReady(peer) && this.status === 'online') {
       try {
         this.sendPeerEnvelope(env, false, undefined, sendGuard);
@@ -2246,12 +2252,12 @@ export class DeviceLinkClient {
           if (directError instanceof DeviceLinkError && directError.code === 'PAYLOAD_TOO_LARGE') throw err;
           throw directError;
         }
-        peer.unlinkedLegacyResponseIds.delete(requestId);
+        peer.unlinkedLegacyResponses.delete(requestId);
         return;
       }
       try {
         this.sendBestEffortRoutedEnvelope(env, undefined, sendGuard);
-        peer.unlinkedLegacyResponseIds.delete(requestId);
+        peer.unlinkedLegacyResponses.delete(requestId);
       } catch (err) {
         if (!(err instanceof DeviceLinkError && err.code === 'PAYLOAD_TOO_LARGE')) {
           this.log.debug('unlinked result direct send failed; reliable copy retained', err);
@@ -2260,9 +2266,9 @@ export class DeviceLinkClient {
       return;
     }
     const allowClosed = allowClosedLegacyResponse === true
-      || peer?.unlinkedLegacyResponseIds.has(requestId) === true;
+      || peer?.unlinkedLegacyResponses.has(requestId) === true;
     this.sendPeerEnvelope(env, allowClosed, undefined, sendGuard);
-    if (peer?.unlinkedLegacyResponseIds.has(requestId)) peer.unlinkedLegacyResponseIds.delete(requestId);
+    peer?.unlinkedLegacyResponses.delete(requestId);
   }
 
   retireInboundPendingFrames(dst: string): number {
@@ -2806,6 +2812,13 @@ export class DeviceLinkClient {
             if (pending) {
               pending.reliableDst = outbound.dst;
               if (!pending.hasWritten() && canRerouteBeforeWrite?.()) throw new DeviceLinkUnsentInvokeError();
+            }
+          } else if (invokePayload?.channel === DL_SUBSCRIBE_CHANNEL && !isScopedPeer(outbound.dst)
+            && this.peerTransport.get(outbound.dst)?.explicitlyClosed) {
+            const request = invokePayload.args[0];
+            if (isRecord(request) && Array.isArray(request.topics)
+              && request.topics.length === 1 && request.topics[0] === 'sessions') {
+              pendingRequest.unlinkedSessionsProbe = true;
             }
           }
         } else {
@@ -3725,7 +3738,7 @@ export class DeviceLinkClient {
     this.legacyInboundBytes = 0;
   }
 
-  private dispatchEnvelope(env: Envelope): boolean | Promise<boolean> {
+  private dispatchEnvelope(env: Envelope, reliable = false): boolean | Promise<boolean> {
     if (this.opts.transportAllowed?.() === false) return false;
     if ((env.kind === 'link-open' || env.kind === 'link-accept') && env.src && env.id && this.opts.verifyTransportAttestation) {
       const pending = env.kind === 'link-accept' ? this.pending.get(env.id) : undefined;
@@ -4100,7 +4113,7 @@ export class DeviceLinkClient {
           this.markPeerLinkDown(peer);
           this.clearStalledPeerRecovery(peer);
           peer.explicitlyClosed = true;
-          peer.unlinkedLegacyResponseIds.clear();
+          peer.unlinkedLegacyResponses.clear();
           this.cancelTimeoutCloseNotify(env.src);
           this.supersededInboundPeers.delete(env.src);
           peer.linkAcceptedInbound = false;
@@ -4118,8 +4131,10 @@ export class DeviceLinkClient {
           && isUnlinkedLegacyEnvelope(env)
         ) {
           const peer = this.getPeerTransport(env.src);
-          if (peer.explicitlyClosed && !this.isPeerLinkReady(peer)) {
-            this.rememberUnlinkedLegacyResponse(peer, env.id);
+          const unlinkedSubscription = !reliable && !peer.linkAcceptedInbound && !isScopedPeer(env.src)
+            && (env.payload as InvokePayload).channel === DL_SUBSCRIBE_CHANNEL;
+          if (unlinkedSubscription || (peer.explicitlyClosed && !this.isPeerLinkReady(peer))) {
+            this.rememberUnlinkedLegacyResponse(peer, env.id, unlinkedSubscription ? 'subscription' : 'other');
           }
         }
         return this.emitFrame(env);
@@ -4135,6 +4150,16 @@ export class DeviceLinkClient {
 
     const peer = this.getPeerTransport(env.src);
     if (!peer.reliable || !peer.receiveReady) {
+      if (!peer.reliable && peer.explicitlyClosed && path === 'relay' && !parsed.meta.segment
+        && env.kind === 'invoke-result' && env.id) {
+        const pending = this.pending.get(env.id);
+        if (pending?.unlinkedSessionsProbe && pending.dst === env.src && pending.hasWritten()
+          && pending.linkGeneration === peer.linkGeneration && !pending.expireIfOverdue()) {
+          const payload = decodeLegacySessionsReply(parsed.data);
+          if (payload) this.enqueueLegacyEnvelope({ ...env, payload });
+          return { handled: true };
+        }
+      }
       this.log.debug(`dropping reliable payload before link is ready from ${shortDeviceRef(env.src)}`);
       this.notifyReliableFrameBeforeLink(env.src);
       return { handled: true };
@@ -4413,7 +4438,7 @@ export class DeviceLinkClient {
           try {
             handled = isTransportSkipPayload(logical.payload)
               ? true
-              : await this.dispatchEnvelope(logical);
+              : await this.dispatchEnvelope(logical, true);
           } finally {
             stream.deliveringSeq = null;
           }
@@ -6581,7 +6606,7 @@ export class DeviceLinkClient {
         linkOpenedOutbound: false,
         outboundExplicitlyClosed: false,
         supportsTransportTimeoutClose: false,
-        unlinkedLegacyResponseIds: new Set(),
+        unlinkedLegacyResponses: new Map(),
         pending: new Map(),
         pendingBytes: 0,
         retryTimer: null,
@@ -6611,13 +6636,15 @@ export class DeviceLinkClient {
     return peer;
   }
 
-  private rememberUnlinkedLegacyResponse(peer: PeerTransportState, requestId: string): void {
-    peer.unlinkedLegacyResponseIds.delete(requestId);
-    peer.unlinkedLegacyResponseIds.add(requestId);
-    while (peer.unlinkedLegacyResponseIds.size > MAX_UNLINKED_LEGACY_RESPONSE_IDS) {
-      const oldest = peer.unlinkedLegacyResponseIds.values().next().value as string | undefined;
+  private rememberUnlinkedLegacyResponse(
+    peer: PeerTransportState, requestId: string, kind: 'subscription' | 'other',
+  ): void {
+    peer.unlinkedLegacyResponses.delete(requestId);
+    peer.unlinkedLegacyResponses.set(requestId, kind);
+    while (peer.unlinkedLegacyResponses.size > MAX_UNLINKED_LEGACY_RESPONSE_IDS) {
+      const oldest = peer.unlinkedLegacyResponses.keys().next().value as string | undefined;
       if (!oldest) break;
-      peer.unlinkedLegacyResponseIds.delete(oldest);
+      peer.unlinkedLegacyResponses.delete(oldest);
     }
   }
 
@@ -8208,7 +8235,7 @@ const SHARE_LIGHTWEIGHT_PUSH_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 const UNLINKED_LEGACY_INVOKE_CHANNELS = new Set([
-  'device-link:subscribe',
+  DL_SUBSCRIBE_CHANNEL,
   'device-link:unsubscribe',
   'device-link:voice:dictionary:get',
   'maker:provider:list',
@@ -8241,6 +8268,26 @@ const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
 
 export function isUnlinkedPushChannel(channel: string): boolean {
   return UNLINKED_LEGACY_PUSH_CHANNELS.has(channel);
+}
+
+function decodeLegacySessionsReply(data: string): InvokeResultPayload | undefined {
+  let payload: unknown;
+  try {
+    payload = decodeTransportJson(data);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(payload)) return undefined;
+  if (payload.ok === true && isSessionsSubscriptionAccepted(payload.result)) {
+    return { ok: true, result: payload.result };
+  }
+  if (payload.ok === false && isRecord(payload.error) && typeof payload.error.message === 'string') {
+    const { code, message } = payload.error;
+    if (code === 'ACCESS_REVOKED' || (code === 'NOT_CONNECTED' && message === DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING)) {
+      return { ok: false, error: { code, message } };
+    }
+  }
+  return undefined;
 }
 
 function isUnlinkedLegacyEnvelope(env: Envelope): boolean {

@@ -882,7 +882,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             const refusal = this.confirmRevocation();
             this.closeWithCode(refusal.then(code => {
               if (code === 'DEVICE_REVOKED') return this.identityRefusalCode('AGENT_NET_CLOSED_4410');
-              if (code !== null) return this.identityRefusalCode(message);
+              if (code !== null) {
+                this.options.onIdentityRefused?.(message);
+                return 1006;
+              }
               return 1006;
             }));
             const confirmedCode = await refusal;

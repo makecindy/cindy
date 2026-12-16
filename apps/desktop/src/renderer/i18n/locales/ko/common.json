@@ -1445,7 +1445,8 @@
     "privacyScreen": "연결 중 프라이버시 화면 사용",
     "privacyScreenHint": "원격 제어 중 이 컴퓨터의 화면을 가립니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
     "privacyActive": "프라이버시 화면이 켜져 있습니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
-    "privacyFailed": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다. 원격 컴퓨터가 Mac인 경우 해당 Mac에서 실행 중인 Cindy의 제어 권한을 확인하세요.",
+    "privacyFailed": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다.",
+    "privacyPermissionRequired": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다. 원격 컴퓨터가 Mac인 경우 해당 Mac에서 실행 중인 Cindy의 제어 권한을 확인하세요.",
     "hostMute": "원격 컴퓨터 음소거",
     "hostMuteHint": "연결 중 원격 컴퓨터의 소리를 음소거합니다",
     "hostMuteFailed": "원격 컴퓨터의 음소거 상태를 변경할 수 없습니다",
@@ -2491,6 +2492,22 @@
       "deviceUnavailable": "사용 불가"
     },
     "appearance": {
+      "userBubble": {
+        "title": "내 메시지 말풍선 색상",
+        "presets": "색상",
+        "default": "기본값",
+        "peach": "초안",
+        "yellow": "새벽빛",
+        "sage": "영감",
+        "blue": "꿈결",
+        "lavender": "밤고양이",
+        "red": "목걸이",
+        "custom": "사용자 지정 색상",
+        "preview": "메시지 미리보기",
+        "sampleUser": "오늘 떠오른 아이디어를 정리해 줘.",
+        "sampleAssistant": "좋아요, 함께 아이디어를 정리해 봐요.",
+        "hint": "라이트·다크 모드에 맞춰 밝기가 자동 조정됩니다. 이 기기에만 저장됩니다."
+      },
       "chatLayout": {
         "label": "채팅 레이아웃",
         "standard": "표준",
@@ -18883,6 +18900,13 @@
       "providerSafetyRefusal": "모델 프로바이더의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정하거나 다른 모델로 바꿔 다시 시도하세요.",
       "switchModelAndRetry": "모델 변경 후 재시도",
       "switchModelAndRetryTitle": "다른 모델을 선택해 이번 차례를 다시 시도",
+      "claudeSessionOwnerSwitchBack": "{{computer}}(으)로 돌아가 계속",
+      "claudeSessionOwnerSwitchBackLocal": "이 컴퓨터로 돌아가 계속",
+      "claudeSessionOwnerSwitchBackFailed": "원래 컴퓨터로 돌아가지 못했습니다. 온라인 상태인지 확인한 후 다시 시도하세요.",
+      "claudeSessionOwnerContinueInCopy": "현재 계정으로 사본에서 계속",
+      "claudeSessionOwnerCopyConfirmTitle": "현재 Claude 계정으로 사본에서 계속할까요?",
+      "claudeSessionOwnerCopyConfirmDescription": "사본은 여기까지의 대화를 현재 로그인한 Claude 계정으로 Claude에 보냅니다. 원래 작업은 그대로 남습니다. 전송되지 않은 메시지는 사본의 입력창에 들어가며, 확인한 후 직접 보낼 수 있습니다.",
+      "claudeSessionOwnerCopyConfirm": "사본 만들기",
       "silentStopContinue": "계속",
       "silentStopContinueTitle": "현재 작업 계속",
       "piTransportClosed": "원격 Pi 연결이 끊어졌습니다(SSH 채널 닫힘). 원격 작업은 계속 실행 중입니다. 다시 연결하면 계속할 수 있습니다.",
@@ -24344,6 +24368,7 @@
       "appendMembers_other": "{{count}}명 추가",
       "localComputerDescription": "로컬 · 이 컴퓨터",
       "leadAssignsWork": "모든 작업은 Lead가 배정합니다",
+      "unassignedByLead": "초기 작업이 없는 멤버에게는 Lead가 작업을 배정합니다",
       "anotherComputerHint": "컴퓨터를 선택해 구성원 추가",
       "onlyThisComputer": "사용할 수 있는 컴퓨터가 한 대뿐입니다. 모든 멤버가 같은 컴퓨터에서 실행됩니다.",
       "emptyTeam": "아직 멤버가 없습니다",
@@ -24467,15 +24492,18 @@
       "templateLabel": "Worker에게 맡길 일",
       "templates": {
         "developer": {
-          "name": "개발"
+          "name": "개발",
+          "example": "예: 로그인 기능 구현하기"
         },
         "reviewer": {
           "name": "리뷰",
-          "task": "Lead의 작업을 살펴보고 몇 가지 제안을 해 주세요."
+          "task": "Lead의 작업을 살펴보고 몇 가지 제안을 해 주세요.",
+          "example": "예: 이번 변경에서 빠진 부분이 없는지 확인하기"
         },
         "tester": {
           "name": "테스트",
-          "task": "Lead가 지금까지 만든 결과물을 테스트하고 실패한 항목과 재현 절차를 보고하세요."
+          "task": "Lead가 지금까지 만든 결과물을 테스트하고 실패한 항목과 재현 절차를 보고하세요.",
+          "example": "예: 새 기능에 대한 테스트 추가하기"
         }
       },
       "removePreset": "{{role}} 제거",
@@ -24539,6 +24567,8 @@
         "error": "오류"
       },
       "worker": "Worker",
+      "reorderWorker": "{{name}} 순서 변경",
+      "reorderListHint": "드래그하여 순서를 변경합니다.",
       "workersHeader": "Workers",
       "workerCountSummary_other": "전체 Worker {{totalCount}} · 실행 중 {{activeCount}}",
       "statusAria": "상태 {{status}}",
@@ -24551,6 +24581,7 @@
       "layoutMenuLabel": "Worker 목록 표시 방식",
       "layoutTabs": "탭",
       "layoutDropdown": "드롭다운",
+      "reorderHint": "드래그하여 순서를 변경합니다. 순서는 이 컴퓨터에 저장됩니다.",
       "scrollWorkersLeft": "이전 Worker 보기",
       "scrollWorkersRight": "다음 Worker 보기",
       "scrollWorkersLeftEdge": "이미 첫 Worker를 표시하고 있습니다",
@@ -27534,10 +27565,10 @@
       "activityDays_other": "{{count}}일",
       "entry_other": "새 설정에 맞춰 조정할 수 있는 작업 {{count}}개 · 보기",
       "title_other": "새 설정에 맞춰 작업 {{count}}개 조정",
-      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 그대로 둡니다.",
+      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 마지막에 배정되며 현재 턴이 끝난 뒤 변경됩니다. 비활성화된 소스의 작업은 선택한 기간과 관계없이 포함됩니다.",
       "plannedTarget": "적용 후 → {{target}}",
       "pendingEntry_other": "전환 대기 {{count}}개 · 보기",
-      "otherComputers_other": "다른 컴퓨터의 작업 {{count}}개 제외",
+      "otherComputers_other": "다른 컴퓨터에서 만든 작업 {{count}}개 제외.",
       "pendingTitle": "소스 전환 대기",
       "pendingDescription_other": "전환 대기 {{count}}개 · 각 작업의 다음 메시지에서 전환",
       "error": "분배를 업데이트하지 못했습니다. 최신 계획을 확인하고 다시 시도하세요.",
@@ -27549,6 +27580,7 @@
       "pendingList": "전환 대기 중인 작업",
       "waiting": "다음 메시지를 기다리는 중",
       "taskCount_other": "{{count}}개",
+      "unchangedSources_other": "나머지 소스 {{count}}개는 변경 없음",
       "unchanged": "유지 {{count}}개({{reasons}})",
       "older_other": "이전 작업 {{count}}개는 이번에 조정하지 않습니다.",
       "sourceUnknown": "사용할 수 없는 소스",

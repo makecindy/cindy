@@ -354,7 +354,6 @@ describe('Step 5 caches and account/relay isolation', () => {
       const keyUserBRelayA = fileBrowserTesting.exportUrlKey('dev-1', '/repo', 'a.txt', 100, '');
       expect(keyUserBRelayA).not.toBe(keyUserARelayA);
 
-      fileBrowserTesting.snippetInflight.set('pending', Promise.resolve(null));
       fileBrowserTesting.allFilesInflight.set('scan', {
         cap: 10,
         result: Promise.resolve({ files: [], truncated: false }),
@@ -366,7 +365,6 @@ describe('Step 5 caches and account/relay isolation', () => {
       await clearFileBrowserCache();
       expect(fileBrowserTesting.listingMemory.size).toBe(0);
       expect(fileBrowserTesting.snippetMemory.size).toBe(0);
-      expect(fileBrowserTesting.snippetInflight.size).toBe(0);
       expect(fileBrowserTesting.previewTextMemory.size).toBe(0);
       expect(fileBrowserTesting.exportUrlMemory.size).toBe(0);
       expect(fileBrowserTesting.exportUploadMemory.size).toBe(0);

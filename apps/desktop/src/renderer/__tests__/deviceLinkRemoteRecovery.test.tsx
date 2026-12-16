@@ -44,7 +44,7 @@ import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore'
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
-import { readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
+import { clearCachedDevice, readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { useSelectedMachinePlaceholder } from '@/features/device-link/useMachineSwitcher';
@@ -519,6 +519,64 @@ describe('multi-device recovery lifecycle', () => {
       await vi.advanceTimersByTimeAsync(20_000);
     });
     expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+  });
+
+  it.each(['cache', 'settings'])('excludes disabled shards with an incomplete directory when %s arrives first', async (first) => {
+    const cache = deferred<Awaited<ReturnType<typeof readCachedSessionList>>>();
+    const settings = deferred<object>();
+    vi.mocked(readCachedSessionList).mockReturnValueOnce(cache.promise);
+    getState.mockReturnValueOnce(settings.promise);
+    vi.mocked(window.electronAPI.deviceLink.listDevices).mockResolvedValue({
+      devices: [], stale: first === 'cache', partial: first === 'settings',
+    } as never);
+    vi.mocked(clearCachedDevice).mockClear();
+    const hydrate = vi.spyOn(remoteProjectsStore, 'hydrateFromCache');
+    onTestFinished(() => hydrate.mockRestore());
+    renderHook(() => useDeviceLinkRemoteProjects());
+    const resolveCache = () => cache.resolve(peers.map(({ deviceId }) => ({
+      deviceId, deviceName: deviceId, sessions: [{ id: deviceId }],
+    })) as never);
+    const resolveSettings = () => settings.resolve({ linkStatus: 'online', disabledControlDeviceIds: ['slow'] });
+    if (first === 'cache') resolveCache();
+    else resolveSettings();
+    await settle();
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(false);
+    if (first === 'cache') resolveSettings();
+    else resolveCache();
+    await settle();
+    expect(hydrate.mock.calls.flatMap(([rows]) => rows.map(row => row.deviceId))).toEqual(['healthy']);
+    expect(remoteProjectsStore.getAllDeviceIds()).toEqual(['healthy']);
+    expect(clearCachedDevice).toHaveBeenCalledWith('slow');
+    expect(clearCachedDevice).not.toHaveBeenCalledWith('healthy');
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it('does not let early presence start a disabled bootstrap before local settings arrive', async () => {
+    const settings = deferred<object>();
+    getState.mockReturnValueOnce(settings.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    act(() => listeners.onPresenceChanged({ ...peers[0], deviceName: 'slow' }));
+    await settle();
+    expect(subscribe).not.toHaveBeenCalled();
+    settings.resolve({ linkStatus: 'online', disabledControlDeviceIds: ['slow'] });
+    await settle();
+    expect(subscribe.mock.calls.map(([id]) => id)).toEqual(['healthy']);
+    expect(getState).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops a locally denied bootstrap before reads and resumes only on enable', async () => {
+    subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_CONTROL_DISABLED] disabled'));
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    act(() => listeners.onPresenceChanged({ ...peers[0], deviceName: 'slow' }));
+    await act(() => vi.advanceTimersByTimeAsync(90_000));
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(1);
+    expect(invoke.mock.calls.some(([peer]) => peer === 'slow')).toBe(false);
+    expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
+    act(() => control(true));
+    await settle();
+    expect(subscribe.mock.calls.filter(([peer]) => peer === 'slow')).toHaveLength(2);
+    expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
   });
 
   it('late initial settings cannot undo a disable notification', async () => {

@@ -11,6 +11,7 @@ import {
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -110,6 +111,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if (isProviderSafetyRefusalError(message, reason)) {
     return 'chat.errorBanner.providerSafetyRefusal';
+  }
+  if (isClaudeSessionOwnerRefusedError(message, reason)) {
+    return 'chat.errorBanner.claudeSessionLoginMismatch';
   }
   if (isAcpAccountVerificationRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.verificationRequired';
