@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Modal, Pressable, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Copy, Download, Grid2x2, Moon, Scan, Sun } from 'lucide-react-native';
@@ -8,6 +8,7 @@ import { formatSvgBytes, svgSourceInfo, svgToRichVector } from '@cindy/maker-sha
 import { Text } from '@/components/AppText';
 import { darkColors, lightColors, radius, spacing, textStyles, useTheme } from '@/theme';
 import { writeClipboardText } from './messageActions';
+import { useMessageHistoryActive } from './messageHistoryActivity';
 import { PreviewFooter, PreviewHeader, PreviewIconButton } from './PreviewChrome';
 import { AnswerVector, richPalette } from './RichAnswer';
 import { svgOriginalHtml, type SvgOriginalBackdrop, type SvgOriginalSize } from './svgOriginalHtml';
@@ -32,6 +33,11 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
   const info = useMemo(() => svgSourceInfo(text), [text]);
   const [showSource, setShowSource] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
+  const historyActive = useMessageHistoryActive();
+  const canInteract = interactive && historyActive;
+  useEffect(() => {
+    if (!canInteract) setViewerOpen(false);
+  }, [canInteract]);
   const [copied, setCopied] = useState(false);
   const node = useMemo<RichNode | null>(
     () =>
@@ -74,7 +80,7 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={result.ok ? result.alt ?? t('message.svg.viewOriginal') : undefined}
-          disabled={!interactive}
+          disabled={!canInteract}
           onPress={() => setViewerOpen(true)}
           style={[styles.frame, { borderColor: colors.border }]}
           testID="message.svgDrawing"
@@ -107,11 +113,11 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
           {t('message.svg.unsupported')}
         </Text>
       ) : drawn && result.lossy ? (
-        <Pressable accessibilityRole="button" disabled={!interactive} onPress={() => setViewerOpen(true)} testID="message.svgLossy">
+        <Pressable accessibilityRole="button" disabled={!canInteract} onPress={() => setViewerOpen(true)} testID="message.svgLossy">
           <Text style={[textStyles.caption, styles.note, { color: colors.textTertiary }]}>{t('message.svg.lossyHint')}</Text>
         </Pressable>
       ) : null}
-      {interactive ? (
+      {canInteract ? (
         <View style={styles.actions}>
           {node != null
             ? action(showSource ? t('message.svg.viewImage') : t('message.svg.viewSource'), () => setShowSource((v) => !v), 'message.svgToggle')
@@ -120,7 +126,7 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
           {action(t('message.svg.viewOriginal'), () => setViewerOpen(true), 'message.svgViewOriginal')}
         </View>
       ) : null}
-      {viewerOpen ? (
+      {canInteract && viewerOpen ? (
         <SvgOriginalViewer
           text={text}
           title={result.ok ? result.alt : undefined}

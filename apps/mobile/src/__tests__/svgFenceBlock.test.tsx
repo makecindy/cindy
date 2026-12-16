@@ -3,6 +3,7 @@ import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SvgFenceBlock } from '@/session/SvgFenceBlock';
+import { MessageHistoryActive } from '@/session/messageHistoryActivity';
 import { svgOriginalHtml } from '@/session/svgOriginalHtml';
 
 const clipboard = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
@@ -100,6 +101,40 @@ async function render(text: string, interactive = true) {
 const press = (id: string) => act(async () => byId(id)!.click());
 
 describe('SvgFenceBlock', () => {
+  it('closes an original SVG viewer when switching between retained histories', async () => {
+    const renderHistories = (active: 'a' | 'b') => act(async () => root.render(
+      <>
+        <MessageHistoryActive.Provider value={active === 'a'}>
+          <section data-testid="history-a"><SvgFenceBlock text={drawable} /></section>
+        </MessageHistoryActive.Provider>
+        <MessageHistoryActive.Provider value={active === 'b'}>
+          <section data-testid="history-b"><SvgFenceBlock text={drawable.replace('Boxes', 'Circles')} /></section>
+        </MessageHistoryActive.Provider>
+      </>,
+    ));
+    const inHistory = (history: 'a' | 'b', id: string) =>
+      byId(`history-${history}`)!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+    const original = (history: 'a' | 'b') => inHistory(history, 'message.svgOriginalViewer');
+    const originalControl = (history: 'a' | 'b') => inHistory(history, 'message.svgViewOriginal');
+
+    await renderHistories('a');
+    await act(async () => originalControl('a')!.click());
+    expect(original('a')).not.toBeNull();
+
+    await renderHistories('b');
+    expect(original('a')).toBeNull();
+    expect(originalControl('a')).toBeNull();
+    await act(async () => originalControl('b')!.click());
+    expect(original('b')).not.toBeNull();
+    expect(inHistory('b', 'viewer-title')?.textContent).toBe('Circles');
+
+    await renderHistories('a');
+    expect(original('b')).toBeNull();
+    expect(original('a')).toBeNull();
+    await act(async () => originalControl('a')!.click());
+    expect(inHistory('a', 'viewer-title')?.textContent).toBe('Boxes');
+  });
+
   it('draws a convertible fence natively and toggles to the source', async () => {
     await render(drawable);
     expect(byId('vector')?.getAttribute('data-shapes')).toBe('2');
