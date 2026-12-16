@@ -131,7 +131,7 @@ const native = vi.hoisted(() => ({
   ),
   update: vi.fn(async () => {}),
   setMuted: vi.fn(async (_scope: string, _muted: boolean) => {}),
-  setRecent: vi.fn(async (_scope: string, _rows: Array<{ id: string; title: string; status: string }>) => {}),
+  setRecent: vi.fn(async (_scope: string, _rows: import('@/carplay/recent').CarPlayRecent[]) => {}),
   stopReading: vi.fn(async (_scope: string) => {}),
   speak: vi.fn(async (_scope: string, _id: string, _text: string) => true),
   setTranscript: vi.fn(async (_scope: string, _payload: { liveDraft: string; items: Array<Record<string, unknown>> }) => {}),
@@ -1230,7 +1230,7 @@ describe('CarPlay mute toggle and state update throttling', () => {
 describe('CarPlay recents', () => {
   beforeEach(() => {
     h.recent = [{
-      id: 'trip', canonicalDeviceId: 'pc', title: '周末行程', workspaceKind: 'dialogue', updatedAt: '2026-10-10',
+      id: 'trip', canonicalDeviceId: 'pc', status: 'active', title: '周末行程', workspaceKind: 'dialogue', updatedAt: '2026-10-10',
     }];
     h.messages = [{ id: 'last', role: 'assistant', content: '## 行程\n第一站是西湖。\n请查看附件。' }];
   });
@@ -1305,6 +1305,57 @@ describe('CarPlay recents', () => {
     expect(h.invoke.mock.calls.some(([, channel]) => channel.includes('resolve'))).toBe(false);
   });
 
+  it.each([
+    { source: 'bot', companion: { role: 'routine' } },
+    { remoteHostId: 'ssh-host' },
+    { source: 'shared' },
+    { agentDeviceId: 'other-computer' },
+  ])('offers only playback for a task without a host voice binding %j', async fields => {
+    Object.assign(h.recent[0], fields);
+    await mountBoth();
+    expect(native.setRecent.mock.calls.at(-1)?.[1]).toEqual([
+      { id: '1', title: '周末行程', status: 'conversation', mode: 'listenOnly' },
+    ]);
+    await emitCommand('resume:1');
+    expect(native.microphoneGranted).not.toHaveBeenCalled();
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+  });
+
+  it('allows a shared provider but rechecks voice eligibility after the async lookup', async () => {
+    h.recent[0].agentDeviceId = 'share:provider';
+    await mountBoth();
+    expect(native.setRecent.mock.calls.at(-1)?.[1][0].mode).toBeUndefined();
+    h.invoke.mockImplementationOnce(async () => {
+      h.recent[0].remoteHostId = 'ssh-host';
+      return [];
+    });
+    await emitCommand('resume:1');
+    expect(h.invoke).toHaveBeenCalledOnce();
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'unavailableTask');
+  });
+
+  it('reads the latest task answer past a synthetic voice call record', async () => {
+    h.messages.unshift({ role: 'assistant', content: '', agentMeta: { voiceCall: { callId: 'ended' } } });
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+  });
+
+  it.each(['user', 'error'])('does not read past a newer %s after a call ends', async role => {
+    h.messages.unshift(
+      { role: 'assistant', content: '', agentMeta: { voiceCall: { callId: 'ended' } } },
+      { role, content: '下一站在哪里？' },
+    );
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.speak).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'noResult');
+  });
+
   it('speaks only the latest conclusion on request without opening the mic or adding another hold', async () => {
     h.micGranted = false;
     await mountBoth();
@@ -1352,7 +1403,7 @@ describe('CarPlay recents', () => {
 
   it('publishes eight entries at most, newest first, and caps the on-demand speech', async () => {
     h.recent = Array.from({ length: 11 }, (_, i) => ({
-      id: 'task-' + i, canonicalDeviceId: 'pc', title: 'Task ' + i, updatedAt: new Date(i * 1000).toISOString(),
+      id: 'task-' + i, canonicalDeviceId: 'pc', status: 'active', title: 'Task ' + i, updatedAt: new Date(i * 1000).toISOString(),
     }));
     h.messages = [{ id: 'last', role: 'assistant', content: '行程'.repeat(60) }];
     await mountBoth();
@@ -1405,7 +1456,7 @@ describe('CarPlay recents', () => {
 
   it('filters hidden, private and duplicate entries and never reads an earlier turn for a new request', async () => {
     const trip = h.recent[0];
-    h.recent.push(trip, { ...trip, id: 'archived', status: 'archived' },
+    h.recent.push(trip, { ...trip, id: 'archived', status: 'archived' }, { ...trip, id: 'hidden', hiddenAt: 1 },
       { ...trip, id: 'private', title: 'secret: redacted' }, { ...trip, id: 'worker', orcaRole: 'worker' });
     h.messages.unshift({ role: 'user', id: 'new', content: '在哪里集合？' });
     await mountBoth();

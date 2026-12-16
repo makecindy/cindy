@@ -1,3 +1,4 @@
+import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { condenseWatchConclusion } from '@/watch-voice/taskProjections';
 import { projectWatchSessionMessages } from '@/watch-voice/projections';
@@ -5,6 +6,7 @@ import { projectWatchSessionMessages } from '@/watch-voice/projections';
 export type CarPlayRecent = {
   id: string;
   title: string;
+  mode?: 'listenOnly';
   status: 'phoneOnly' | 'offlineShort' | 'running' | 'conversation' | 'task';
 };
 
@@ -18,12 +20,18 @@ const sensitive = /(?:https?:\/\/|www\.|[\\/][\w.-]+[\\/]|-----BEGIN|api[_ -]?ke
 
 export function carPlayConclusion(newestFirst: RemoteMessage[]): string {
   const last = newestFirst.find((message) =>
-    message?.role === 'assistant' || message?.role === 'user' || message?.role === 'error',
+    message?.role === 'user' || message?.role === 'error' ||
+    (message?.role === 'assistant' && !message.agentMeta?.voiceCall),
   );
   if (last?.role !== 'assistant') return '';
   const text = projectWatchSessionMessages([last])[0]?.text;
   if (!text || sensitive.test(text.normalize('NFKC'))) return '';
   return condenseWatchConclusion(text);
+}
+
+export function canUseCarPlayRow(row: CarPlayRecent, read: boolean): boolean {
+  if (row.status === 'phoneOnly' || row.status === 'offlineShort') return false;
+  return read ? row.status !== 'running' : row.mode !== 'listenOnly';
 }
 
 export function carPlayTargets(
@@ -37,7 +45,7 @@ export function carPlayTargets(
   const seen = new Set<string>();
   const sorted = sessions.filter((session) =>
     session?.id && (session.canonicalDeviceId || session.deviceLinkDeviceId) &&
-    session.status !== 'archived' && session.status !== 'deleted' &&
+    session.status === 'active' && !('hiddenAt' in session && session.hiddenAt != null) &&
     !session.archivedAt && !session.pendingLocalCreation && !session.creationPreviewOnly &&
     !session.taskMove && session.orcaRole !== 'worker' && !session.imChannel && !session.imAttached &&
     !session.imInboxBound && session.source !== 'plugin-page',
@@ -54,7 +62,12 @@ export function carPlayTargets(
         : running(deviceId, session.id) ? 'running'
           : session.workspaceKind === 'dialogue' ? 'conversation' : 'task';
     seen.add(id);
-    result.push({ deviceId, sessionId: session.id, row: { id, title, status } });
+    const row: CarPlayRecent = { id, title, status };
+    if (session.source === 'bot' || session.source === 'shared' || session.remoteHostId ||
+        (session.agentDeviceId && !isProviderShareAgentDeviceId(session.agentDeviceId))) {
+      row.mode = 'listenOnly';
+    }
+    result.push({ deviceId, sessionId: session.id, row });
     if (result.length === 8) break;
   }
   return result;

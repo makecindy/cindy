@@ -20,7 +20,7 @@ import {
 } from './native';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteMessage } from '@/session/types';
-import { carPlayConclusion, carPlayTargets, type CarPlayTarget } from './recent';
+import { canUseCarPlayRow, carPlayConclusion, carPlayTargets, type CarPlayTarget } from './recent';
 import { useCarPlayEnabled } from './useCarPlayEnabled';
 import { selectCarPlayCompanion } from './companion';
 import {
@@ -513,7 +513,7 @@ export function CarPlayCompanionBridge() {
         }
         if (target) {
           const fresh = recentTargets().find(({ row }) => row.id === target.row.id);
-          if (!fresh || fresh.row.status === 'offlineShort' || (read && fresh.row.status === 'running')) {
+          if (!fresh || !canUseCarPlayRow(fresh.row, read)) {
             abort();
             unavailable('unavailableTask');
             return;
@@ -707,8 +707,7 @@ export function CarPlayCompanionBridge() {
         const id = event.action.slice(event.action.indexOf(':') + 1);
         const target = recentTargets().find(({ row }) => row.id === id);
         const read = event.action.startsWith('read:');
-        if (!target || target.row.status === 'phoneOnly' || target.row.status === 'offlineShort' ||
-            (read && target.row.status === 'running')) {
+        if (!target || !canUseCarPlayRow(target.row, read)) {
           unavailable(target?.row.status === 'phoneOnly' ? 'phoneOnly' : 'unavailableTask');
           return;
         }

@@ -276,13 +276,20 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     [CPInformationItem(title: label(row?["status"] ?? "unavailableTask"), detail: nil)]
   }
 
+  private func canChoose(_ row: [String: String], read: Bool) -> Bool {
+    guard let status = row["status"], ["running", "conversation", "task"].contains(status) else { return false }
+    return read ? status != "running" : row["mode"] != "listenOnly"
+  }
+
   private func detailActions(_ row: [String: String]?) -> [CPTextButton] {
-    guard let id = row?["id"], let status = row?["status"],
-          ["running", "conversation", "task"].contains(status) else { return [] }
-    var actions = [CPTextButton(title: label("resume"), textStyle: .confirm) { [weak self] _ in
-      self?.choose(id, read: false)
-    }]
-    if status != "running" {
+    guard let row, let id = row["id"] else { return [] }
+    var actions: [CPTextButton] = []
+    if canChoose(row, read: false) {
+      actions.append(CPTextButton(title: label("resume"), textStyle: .confirm) { [weak self] _ in
+        self?.choose(id, read: false)
+      })
+    }
+    if canChoose(row, read: true) {
       actions.append(CPTextButton(title: label("listen"), textStyle: .normal) { [weak self] _ in
         self?.choose(id, read: true)
       })
@@ -314,8 +321,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
         self.finishPopToRoot()
         guard success, self.sceneActive, !Self.liveCallStates.contains(self.state),
               let row = self.recent.first(where: { $0["id"] == id }),
-              let status = row["status"], ["running", "conversation", "task"].contains(status),
-              !read || status != "running" else { return }
+              self.canChoose(row, read: read) else { return }
         if read {
           self.readingID = id
           self.update("processing")
