@@ -3,7 +3,7 @@ import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
   bypassInvokeScheduling,
-  resolveInvokePriority,
+  isLatestHistoryRead, resolveInvokePriority,
   isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
@@ -1992,6 +1992,7 @@ export class DeviceLinkClient {
     options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       onRequestWritten?: () => void;
       cancelBeforeWrite?: AbortSignal;
+      cancelWhileQueued?: AbortSignal;
       cancelWait?: AbortSignal;
       assertScheduledModelCurrent?: () => void;
       skipScheduledModelRetry?: true;
@@ -2218,8 +2219,8 @@ export class DeviceLinkClient {
     };
     return (bypassInvokeScheduling(payload) ? dispatch() : this.invokeScheduler.run(
       dst, priority,
-      slotBudgetMs, dispatch, { channel: payload.channel, request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
-      options?.cancelBeforeWrite ?? signal,
+      slotBudgetMs, dispatch, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      options?.cancelBeforeWrite ?? options?.cancelWhileQueued ?? signal,
     ))
       .catch(logAdmissionError)
       .finally(() => {

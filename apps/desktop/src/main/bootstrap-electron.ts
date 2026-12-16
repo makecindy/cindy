@@ -664,6 +664,9 @@ import {
   freezeSessionActiveTurnMarkers,
 } from './localDb/sessionActiveTurn';
 import { configureMigrationRuntime } from './localDb/migrationRuntime';
+import {
+  configureBetaRecovery, isBetaRecoveryAvailable, launchStartupBetaRecovery, registerBetaRecovery,
+} from './betaRecovery';
 import { configureLocalDbHostUi, localDbHostUi } from './localDb/hostUi';
 import { configureUiText } from './uiText';
 import { runPendingDbSlimmingAtStartup } from './localDb/dbSlimmingStartup';
@@ -3216,6 +3219,7 @@ configureUiText((key, fallback) => {
   return localized === key ? fallback : localized;
 });
 configureLocalDbHostUi({
+  ...configureBetaRecovery(hostClientMode),
   isPackaged: () => app.isPackaged,
   reportFatal: (title, detail, code) => {
     if (!shouldShowNativeFatalDialog(code)) {
@@ -3223,16 +3227,19 @@ configureLocalDbHostUi({
       return;
     }
     try {
-      dialog.showMessageBoxSync({
+      const offerRecovery = isBetaRecoveryAvailable();
+      const choice = dialog.showMessageBoxSync({
         type: 'error',
         title,
         message: title,
         detail: code === 'DB_CORRUPT_NO_BACKUP'
           ? detail
           : `${detail}\n\n请重启应用，或在系统资源管理器中打开数据目录手动处理。`,
-        buttons: ['好的'],
+        buttons: offerRecovery ? ['好的', t('settings.betaChannel.recovery.preview')] : ['好的'],
+        cancelId: 0,
         defaultId: 0,
       });
+      if (offerRecovery && choice === 1) void launchStartupBetaRecovery();
     } catch (error) {
       console.error('showFatalDialog failed', error);
     }
@@ -10508,7 +10515,7 @@ async function initializeReadyDesktop(): Promise<void> {
     isPackaged: app.isPackaged,
   });
 
-  if (!(await initClientEndpoints())) {
+  if (!(await initClientEndpoints({ isBetaRecoveryAvailable, launchStartupBetaRecovery }))) {
     return;
   }
   markStartupMilestone('client-endpoints-ready');
@@ -10594,6 +10601,14 @@ async function initializeReadyDesktop(): Promise<void> {
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
   bindVideoSettlementObserver(gatewayVideoSettlementObserver);
+  registerBetaRecovery(() => {
+    const state = authManager.getAuthState();
+    return state.isAuthenticated && state.dataOwnerId && !state.ownerBoundaryPending
+      ? JSON.stringify([state.dataOwnerId, state.ownerGeneration]) : null;
+  }, () => {
+    const owner = localDbGetCurrentUserId();
+    return owner && owner === authManager.getAuthState().dataOwnerId ? localDbGetCurrentDbPath() : null;
+  });
   registerLocalDbIpc({
     reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,

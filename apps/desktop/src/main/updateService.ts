@@ -2,7 +2,7 @@ import { holdSleepDecision, isSleepWorkHeld } from './sleepAware.js';
 import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { isCindyPersonalRuntime } from './cindy-make/versionRuntimeIdentity.js';
 import os from 'node:os';
 
@@ -27,6 +27,8 @@ import {
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import type { Manifest } from './manifestService';
 import { download, DownloadError } from './downloader/index';
+import { stageBetaRelease, verifyBetaRelease, type PreparedBetaRelease } from './betaRelease';
+import { sameBetaBuild } from './betaBuildState';
 import { ProgressNormalizer } from './updateProgressNormalizer';
 import { createDownloadProgressReporter } from './downloader/progressReporter';
 import type { DownloadProgress } from '../shared/downloadProgress';
@@ -182,10 +184,13 @@ let readyChannelEpoch: number | undefined;
 let readyTargetArch: string | undefined;
 let updateChannelEpoch = 0;
 let observedEnableBeta = false;
+let startedWithBeta = false;
 let firstCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoRelaunchPollTimer: ReturnType<typeof setInterval> | null = null;
 let isRelaunching = false;
+let betaReleaseInProgress = false;
+let preparedBetaRelease: PreparedBetaRelease | undefined;
 let lastErrorCode: string | undefined;
 let autoRelaunchInProgress = false;
 let autoRelaunchDecisionDepth = 0;
@@ -285,15 +290,10 @@ function blockWindowsUpdaterForMissingRuntime(missingFiles: readonly string[]): 
   return false;
 }
 
-function ensureWindowsUpdaterPrerequisites(options?: {
-  allowBundledRuntime?: boolean;
-}): boolean {
+function ensureWindowsUpdaterPrerequisites(): boolean {
   if (process.platform !== 'win32') return true;
 
-  const resourcesPath = options?.allowBundledRuntime === false
-    ? ''
-    : process.resourcesPath;
-  const result = checkWindowsUpdaterPrerequisites(undefined, resourcesPath);
+  const result = checkWindowsUpdaterPrerequisites(undefined, process.resourcesPath);
   if (!result.satisfied) {
     return blockWindowsUpdaterForMissingRuntime(result.missingFiles);
   }
@@ -502,6 +502,7 @@ async function requestAutoRelaunch(
   theme: 'light' | 'dark',
   policy: AutoRelaunchPolicy = 'idle',
 ): Promise<AutoRelaunchRequestResult> {
+  if (betaReleaseInProgress) return { accepted: false, blockReason: 'busy' };
   autoRelaunchDecisionDepth += 1;
   try {
     const blockReason = await readAutoRelaunchBlockReason(policy);
@@ -1101,6 +1102,7 @@ let inFlightCheck: Promise<CheckForUpdateResult> | null = null;
 export async function checkForUpdate(
   manifestOverride?: Manifest | null,
 ): Promise<CheckForUpdateResult> {
+  if (betaReleaseInProgress) return 'idle';
   if (inFlightCheck) {
     log.info('checkForUpdate() in-flight — reusing existing promise');
     return inFlightCheck;
@@ -1410,7 +1412,10 @@ function handleApplyFailure(reason: string): void {
   setStatus('error', { errorCode: 'updater_spawn_failed' });
 }
 
-function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
+type StartUpdater = () => ChildProcess;
+
+function prepareWindowsUpdate(zipPath: string, theme: 'light' | 'dark'):
+  StartUpdater | 'updater_missing' | 'runtime_missing' | 'workdir_setup_failed' {
   const appExePath = app.getPath('exe');
   const appDir = path.dirname(appExePath);
   const exeName = path.basename(appExePath);
@@ -1438,8 +1443,7 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   const updaterRun = path.join(workDir, `${BRAND_IDENTITY.updaterName}-${ts}.exe`);
   if (!fs.existsSync(updaterSrc) || fs.statSync(updaterSrc).size === 0) {
     log.error('updater binary missing at %s — cannot apply update', maskPath(updaterSrc));
-    handleApplyFailure('updater_missing');
-    return;
+    return 'updater_missing';
   }
   try {
     fs.mkdirSync(workDir, { recursive: true });
@@ -1452,17 +1456,16 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
       log.error(
         'Windows updater app-local Runtime could not be staged or safely removed; keeping patch staged',
       );
-      blockWindowsUpdaterForMissingRuntime(WINDOWS_UPDATER_RUNTIME_FILES);
-      return;
+      return 'runtime_missing';
     }
     if (
       runtimeStageResult === 'fallback-safe'
-      && !ensureWindowsUpdaterPrerequisites({ allowBundledRuntime: false })
+      && !checkWindowsUpdaterPrerequisites(undefined, '').satisfied
     ) {
       log.error(
         'Windows updater Runtime became unavailable while preparing the updater; keeping patch staged',
       );
-      return;
+      return 'runtime_missing';
     }
     log.info(
       'Windows updater runtime source: %s',
@@ -1470,11 +1473,8 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
     );
   } catch (err) {
     log.error('failed to set up updater workdir at %s:', maskPath(workDir), err);
-    handleApplyFailure('workdir_setup_failed');
-    return;
+    return 'workdir_setup_failed';
   }
-
-  incrementApplyAttempts();
 
   const args = [
     '--zip', zipPath,
@@ -1489,13 +1489,23 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   log.info('Spawning updater: %s', maskPath(updaterRun));
   log.info('  args: %s', JSON.stringify(args));
 
-  const child = spawn(updaterRun, args, {
+  return () => spawn(updaterRun, args, {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
     env: { ...process.env, CINDY_VERSION_SYNC_KEY: windowsInstallKey(CURRENT_APP_ID) },
   });
+}
 
+function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
+  const start = prepareWindowsUpdate(zipPath, theme);
+  if (start === 'runtime_missing') {
+    blockWindowsUpdaterForMissingRuntime(WINDOWS_UPDATER_RUNTIME_FILES);
+    return;
+  }
+  if (typeof start !== 'function') return handleApplyFailure(start);
+  incrementApplyAttempts();
+  const child = start();
   const spawnTimeout = setTimeout(() => {
     log.error('updater spawn timed out after 5 s');
     handleApplyFailure('spawn_timeout');
@@ -1529,7 +1539,7 @@ function forceQuit(): void {
   process.exit(0);
 }
 
-function executeUpdateMacOS(zipPath: string): void {
+function prepareMacOSUpdate(zipPath: string): StartUpdater {
   const appPath = path.dirname(path.dirname(path.dirname(app.getAppPath())));
   const appName = path.basename(appPath, '.app');
   const tmpDir = os.tmpdir();
@@ -1560,10 +1570,15 @@ function executeUpdateMacOS(zipPath: string): void {
 
   fs.writeFileSync(scriptPath, script, { mode: 0o755 });
 
-  spawn('/bin/bash', [scriptPath], {
+  return () => spawn('/bin/bash', [scriptPath], {
     detached: true,
     stdio: 'ignore',
-  }).unref();
+  });
+}
+
+function executeUpdateMacOS(zipPath: string): void {
+  const start = prepareMacOSUpdate(zipPath);
+  start().unref();
   forceQuit();
 }
 
@@ -1654,7 +1669,13 @@ function readStagedLinuxDebSha256(debPath: string): string | null {
   return linuxStagedDebSha256;
 }
 
-function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation | null): void {
+function prepareLinuxUpdate(
+  debPath: string,
+  installation: LinuxUserInstallation | null,
+  version: string | undefined,
+  sha256: string | null,
+  sizeBytes: number | null,
+): StartUpdater | 'linux_deb_missing' | 'linux_deb_unverified' | 'linux_script_build_failed' | 'linux_ownership_unknown' {
   const exePath = app.getPath('exe');
   const lockFilePath = getUpdateLockPath();
   const logDir = path.join(app.getPath('userData'), 'logs');
@@ -1664,15 +1685,12 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
 
   if (!debPath.toLowerCase().endsWith('.deb') || !fs.existsSync(debPath)) {
     log.error('Linux update file is missing or not a .deb: %s', maskPath(debPath));
-    handleApplyFailure('linux_deb_missing');
-    return;
+    return 'linux_deb_missing';
   }
 
-  const sha256 = readStagedLinuxDebSha256(debPath);
   if (!sha256) {
     log.error('Linux staged .deb is missing a trusted sha256: %s', maskPath(debPath));
-    handleApplyFailure('linux_deb_unverified');
-    return;
+    return 'linux_deb_unverified';
   }
 
   log.info('Linux relaunch: exe=%s, deb=%s, pid=%d', maskPath(exePath), maskPath(debPath), pid);
@@ -1687,11 +1705,9 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
     log.error('pre-update stat failed:', err);
   }
 
-  const sizeBytes = linuxStagedDebSize;
   if (sizeBytes === null) {
     log.error('Linux staged .deb is missing a trusted size: %s', maskPath(debPath));
-    handleApplyFailure('linux_deb_unverified');
-    return;
+    return 'linux_deb_unverified';
   }
 
   let script: string;
@@ -1700,21 +1716,17 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
     const debianCheck = installation ? null : checkDebianManagedInstallation(exePath);
     if (debianCheck?.status === 'error') {
       log.error('Linux Debian ownership recheck failed: %s', formatLinuxProbeError(debianCheck.error, exePath));
-      isRelaunching = false;
-      autoRelaunchInProgress = false;
-      setStatus('ready', { version: readyVersion ?? undefined });
-      return;
+      return 'linux_ownership_unknown';
     }
     if (installation
       ? !now || now.prefix !== installation.prefix || now.current !== installation.current
-        || now.region !== installation.region || !readyVersion
+        || now.region !== installation.region || !version
       : now !== null || debianCheck?.status !== 'managed') {
       throw new Error('Linux installation changed after preflight');
     }
-    incrementApplyAttempts();
     script = buildLinuxUpdateScript({
       pid, debPath, sha256, sizeBytes, exePath, lockFilePath, logPath,
-      userInstallation: installation ? { ...installation, version: readyVersion! } : undefined,
+      userInstallation: installation ? { ...installation, version: version! } : undefined,
       relaunchArgs: [
         ...linuxRelaunchDisplayArgs(process.argv),
         ...linuxPasswordStoreRelaunchArgs(app.commandLine?.getSwitchValue('password-store') ?? ''),
@@ -1722,22 +1734,45 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
     });
   } catch (err) {
     log.error('failed to build Linux update script:', err);
-    handleApplyFailure('linux_script_build_failed');
-    return;
+    return 'linux_script_build_failed';
   }
 
+  return () => {
+    fs.writeFileSync(lockFilePath, `updating ${process.pid}\n`, { flag: 'wx' });
+    try {
+      return spawn('/bin/bash', ['-c', script, 'cindy-linux-update'], {
+        detached: true,
+        stdio: 'ignore',
+      });
+    } catch (err) {
+      try { fs.unlinkSync(lockFilePath); } catch { }
+      throw err;
+    }
+  };
+}
+
+function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation | null): void {
+  const start = prepareLinuxUpdate(
+    debPath, installation, readyVersion, readStagedLinuxDebSha256(debPath), linuxStagedDebSize,
+  );
+  if (start === 'linux_ownership_unknown') {
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    setStatus('ready', { version: readyVersion ?? undefined });
+    return;
+  }
+  if (typeof start !== 'function') return handleApplyFailure(start);
+  incrementApplyAttempts();
+  const lockFilePath = getUpdateLockPath();
+
+  let child: ChildProcess;
   try {
-    fs.writeFileSync(lockFilePath, `updating ${process.pid}\n`);
+    child = start();
   } catch (err) {
-    log.error('failed to pre-create Linux update lock:', err);
+    log.error('failed to start Linux updater:', err);
     handleApplyFailure('linux_lock_create_failed');
     return;
   }
-
-  const child = spawn('/bin/bash', ['-c', script, 'cindy-linux-update'], {
-    detached: true,
-    stdio: 'ignore',
-  });
 
   let settled = false;
   const clearPrecreatedLock = (): void => {
@@ -1778,7 +1813,7 @@ interface RelaunchOptions {
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
-  if (isCindyPersonalRuntime()) return;
+  if (isCindyPersonalRuntime() || betaReleaseInProgress) return;
   try {
     await executeRelaunchUnguarded(theme, options);
   } catch (err) {
@@ -1991,6 +2026,132 @@ function agentUpdateUnsupportedReason(): string | null {
   return agentUpdateApplyBlockReason();
 }
 
+function beginBetaRelease(): void {
+  if (betaReleaseInProgress || isUpdateApplyCommitted() || inFlightCheck || startupUpdateCheckInProgress
+    || autoRelaunchDecisionDepth > 0 || pendingChannelChangeHolds > 0 || isSleepWorkHeld()
+    || fs.existsSync(getUpdateLockPath())) throw new Error('update_busy');
+  if (agentUpdateUnsupportedReason()
+    || (!startedWithBeta && !readObservedEnableBetaFromDisk() && !/-beta(?:\.|$)/i.test(app.getVersion())
+      && !sameBetaBuild(app.getPath('userData'), app.getVersion()))) {
+    throw new Error('release_unsupported');
+  }
+  betaReleaseInProgress = true;
+}
+
+export async function prepareBetaRelease(): Promise<{ version: string; schema: number }> {
+  beginBetaRelease();
+  preparedBetaRelease = undefined;
+  try {
+    const release = await stageBetaRelease(getUpdatesDir());
+    preparedBetaRelease = release;
+    return { version: release.version, schema: release.schema };
+  } finally {
+    betaReleaseInProgress = false;
+  }
+}
+
+function prepareReleaseUpdater(release: PreparedBetaRelease): StartUpdater {
+  if (process.platform === 'darwin') return prepareMacOSUpdate(release.file);
+  if (process.platform === 'win32') {
+    const start = prepareWindowsUpdate(release.file, resolvedRelaunchTheme);
+    if (typeof start !== 'function') throw new Error(start);
+    return start;
+  }
+  if (process.platform === 'linux') {
+    const installation = findLinuxUserInstallation(app.getPath('exe'), os.homedir(), process.getuid?.() ?? -1);
+    if (installation ? installation.region !== CURRENT_CINDY_REGION || missingLinuxUserInstallTools().length > 0
+      : !hasLinuxPkexec()) throw new Error('release_unsupported');
+    const start = prepareLinuxUpdate(release.file, installation, release.version, release.sha256, release.size);
+    if (typeof start !== 'function') throw new Error(start);
+    return start;
+  }
+  throw new Error('release_unsupported');
+}
+
+function startReleaseUpdater(start: StartUpdater): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = start();
+    let settled = false;
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (process.platform === 'linux') {
+        try { fs.unlinkSync(getUpdateLockPath()); } catch { }
+      }
+      reject(new Error('updater_spawn_failed'));
+    };
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      try { child.kill('SIGKILL'); } catch { }
+      fail();
+    }, 5_000);
+    child.on('error', fail);
+    child.on('spawn', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+async function assertReleaseIdle(): Promise<void> {
+  if (await hasBusyTasks() || isSleepWorkHeld() || fs.existsSync(getUpdateLockPath())) {
+    throw new Error('update_busy');
+  }
+}
+
+function discardBetaPatchAfterHandoff(): void {
+  try {
+    const dir = getUpdatesDir();
+    const info = JSON.parse(fs.readFileSync(path.join(dir, PATCH_INFO_FILE), 'utf8')) as PatchInfo;
+    if (info.enableBeta === false) return;
+    if (typeof info.fileName === 'string' && /^[a-z0-9][a-z0-9._+-]*\.(zip|deb)$/i.test(info.fileName)) {
+      discardExistingPatch(info, path.join(dir, info.fileName), true);
+    } else {
+      removePatchInfo();
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') log.warn('beta_patch_cleanup_failed');
+  }
+}
+
+export async function installBetaRelease(
+  version: string,
+  schema: number,
+  beforeInstall: () => Promise<void>,
+): Promise<void> {
+  beginBetaRelease();
+  const release = preparedBetaRelease;
+  try {
+    if (!release || release.version !== version || release.schema !== schema) throw new Error('release_target_changed');
+    await assertReleaseIdle();
+    const assertUnchanged = await verifyBetaRelease(release);
+    const gate = await reclaimSubagentRunnersForRelaunch({ deferIfActive: true });
+    if (gate !== 'reclaimed') throw new Error('update_busy');
+    await assertReleaseIdle();
+    if (agentUpdateUnsupportedReason()) throw new Error('release_unsupported');
+    const start = prepareReleaseUpdater(release);
+    assertUnchanged();
+    await beforeInstall();
+    await assertReleaseIdle();
+    assertUnchanged();
+    isRelaunching = true;
+    prepareRemoteDaemonForDesktopUpgrade(version);
+    await startReleaseUpdater(start);
+  } catch (err) {
+    isRelaunching = false;
+    await clearSubagentLaunchFence();
+    betaReleaseInProgress = false;
+    throw err;
+  }
+  preparedBetaRelease = undefined;
+  discardBetaPatchAfterHandoff();
+  forceQuit();
+}
+
 type AgentChannelEvaluation =
   | { kind: 'manifest_failed'; reason: string }
   | { kind: 'manual_download'; targetVersion: string }
@@ -2149,7 +2310,7 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   };
   const unsupported = agentUpdateUnsupportedReason();
   if (unsupported) return { status: 'failed', reason: unsupported, errorCode: 'unsupported' };
-  if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
+  if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
   const channelEpochAtStart = updateChannelEpoch;
   const enableBetaAtStart = readObservedEnableBetaFromDisk();
   const evaluation = evaluateManifestForAgent(await fetchAppUpdateManifest(), currentVersion);
@@ -2215,7 +2376,7 @@ export async function applyConfirmedAppUpdateForAgent(options: {
     return targetNotReady;
   }
   if (!await options.beforeRelaunch()) return relaunchCancelled;
-  if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
+  if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
   const changedBeforeRelaunch = versionChanged();
   if (changedBeforeRelaunch) return changedBeforeRelaunch;
   if (!stagedTargetMatches() || !readyVersion) {
@@ -2391,6 +2552,7 @@ export function initUpdateService({
 
   ipcMain.handle('update-channel-settings-set', async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     if (!supportsBetaUpdateChannel(process.platform, process.arch)) {
       throwIpcError('INVALID_PARAMS', 'This build does not support the beta update channel');
     }
@@ -2424,6 +2586,7 @@ export function initUpdateService({
 
   ipcMain.handle('update-channel-settings-reset', async (event) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     const wasBeta = readUpdateChannelSettings().enableBeta;
     if (wasBeta) {
       holdStagedPatchForPendingChannelChange();
@@ -2453,6 +2616,7 @@ export function initUpdateService({
 
   ipcMain.handle('update-channel-relaunch', (event) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     log.info('relaunch requested for update channel change');
     discardUnappliedStagedPatchForChannelRelaunch();
     app.relaunch({ args: process.argv.slice(1) });
@@ -2487,6 +2651,7 @@ export function initUpdateService({
 
   ipcMain.handle('update-harness-relaunch', (event, kind: unknown, preparedVersion?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (betaReleaseInProgress) throwIpcError('PRECONDITION_FAILED', 'Release recovery in progress');
     if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if (kind !== 'claude-code' && kind !== 'codex') {
       throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
@@ -2534,6 +2699,7 @@ export function initUpdateService({
   });
 
   ipcMain.handle('update-check-startup', async () => {
+    if (betaReleaseInProgress) return { hasUpdate: false, action: 'none' as const };
     log.info('update-check-startup called');
     startupUpdateCheckInProgress = true;
     try {
@@ -2686,12 +2852,14 @@ export function initUpdateService({
   }, FIRST_CHECK_DELAY_MS);
 
   observedEnableBeta = readObservedEnableBetaFromDisk();
+  startedWithBeta ||= observedEnableBeta;
   log.info('Initialized — first check in 10s, polling every 30min');
 }
 
 export async function enableUncustomizedBetaChannel(
   shouldWrite: () => boolean = () => true,
 ): Promise<boolean> {
+  if (betaReleaseInProgress) return false;
   if (!supportsBetaUpdateChannel(process.platform, process.arch)) return false;
   const wasBeta = readUpdateChannelSettings().enableBeta;
   if (!wasBeta) {
