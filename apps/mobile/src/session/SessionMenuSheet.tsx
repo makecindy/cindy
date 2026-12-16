@@ -1,3 +1,4 @@
+import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
 import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
@@ -533,11 +534,12 @@ export function SessionMenuSheet({
   }, [visible, quotaBucketTables, quotaStaleTick]);
 
   const [countdownTick, setCountdownTick] = useState(0);
+  const showLimitCountdown = visible && !messageOnly && view === 'info' && !menuUsage.account
+    && !!(accountUsage || quotaBucketTables.byLimitId || quotaBucketTables.appServerBuckets);
   useEffect(() => {
-    if (!visible) return undefined;
-    const timer = setInterval(() => setCountdownTick((tick) => tick + 1), 30_000);
-    return () => clearInterval(timer);
-  }, [visible]);
+    if (!showLimitCountdown) return;
+    return startForegroundInterval(() => setCountdownTick(tick => tick + 1), 30_000);
+  }, [showLimitCountdown]);
 
   const accountLimits = useMemo(() => {
     const now = Date.now();

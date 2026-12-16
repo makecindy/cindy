@@ -272,7 +272,18 @@ test('personal controls share the Host transports and return only the desktop vi
   assert.equal(linked.status.appId, f.discord.appId);
   assert.equal(linked.ownerUserId, f.discord.ownerUserId);
   assert.ok(!('connectionId' in linked));
-  assert.equal((await b.run('discordBot:reconnect')).status.kind, 'connected');
+  const releaseGuild = f.discord.holdNextGuildCreate();
+  try {
+    const reconnecting = await b.run('discordBot:reconnect');
+    assert.equal(reconnecting.status.kind, 'connecting');
+    assert.equal(reconnecting.ownerUserId, f.discord.ownerUserId);
+    assert.ok(!('connectionId' in reconnecting));
+  } finally {
+    releaseGuild(undefined);
+  }
+  const discord = f.telegram.discordRemote()!;
+  await until(() => discord.readStatus().status.kind === 'connected');
+  assert.equal(discord.readStatus().appId, f.discord.appId);
   assert.equal((await b.run('discordBot:disconnect')).status.kind, 'idle');
 });
 

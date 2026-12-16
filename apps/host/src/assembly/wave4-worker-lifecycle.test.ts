@@ -31,6 +31,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import http from 'node:http';
 import { type Logger } from '@cindy/maker-core';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -57,6 +58,7 @@ const dispatch = 'maker:worker:dispatch-ui-assignment';
 const acknowledge = 'maker:worker:acknowledge-done';
 const archive = 'maker:worker:archive';
 const generate = 'maker:schedule:generate-pre-run-hook';
+const generateV2 = 'maker:schedule:generate-pre-run-hook:v2';
 const terminate = 'process-monitor:terminate-agent';
 const lifetime = 'internal:document-lifetime';
 const readOwner = getActiveDataOwnerPushStamp;
@@ -265,7 +267,7 @@ async function fixture(t: TestContext) {
   }
   cleanups.unshift(() => assert.deepEqual(mismatches, []));
   const read = () => db.prepare("SELECT extra_dirs FROM sessions WHERE id='lead'").pluck().get();
-  return { root, db, orca, workDir, sends, state, hold, openWindow, read, release: occupancy.release,
+  return { root, db, orca, workDir, sends, state, hold, openWindow, read, url, token, owner, release: occupancy.release,
     writes: () => persisted, requests: () => requests, second, queue };
 }
 
@@ -323,6 +325,30 @@ test('hook generation uses the captured local model endpoint and writes and test
   assert.equal(f.requests(), 1);
   assert.equal(path.dirname(result.filePath), path.join(f.workDir, 'scripts', 'schedule-checks'));
   assert.match(fs.readFileSync(result.filePath, 'utf8'), /generated/);
+  assert.equal(result.test.status, 'passed');
+});
+
+test('Pi pre-run hook generation reaches the local model and rejects unknown engines before dispatch', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow();
+  const payload = { description: 'check the build', workingDir: f.workDir };
+  const rejected = await a.send(generateV2, [{ ...payload, agentKind: 'unknown-engine' }]);
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.error?.code, 'INVALID_PARAMS');
+  assert.equal(f.requests(), 0);
+  const signal = new AbortController().signal;
+  const stream = { id: a.connection, instance: 'host', owner: f.owner, signal };
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+  });
+  const result = await proxy.invoke(findHostIpcEntry(generate)!, [{ ...payload, agentKind: 'pi' }], {
+    id: randomUUID(), signal,
+  }) as
+    { ok: boolean; filePath: string; test: { status: string } };
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(f.requests(), 1);
+  assert.equal(path.dirname(result.filePath), path.join(f.workDir, 'scripts', 'schedule-checks'));
   assert.equal(result.test.status, 'passed');
 });
 
@@ -384,7 +410,8 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
   const commands: [string, unknown[]][] = [
     ['git-review:discard-all', [files]], ['git-review:discard-file', [files]],
     ['git-review:discard-hunk', [{ sessionId, diff: {}, hunkIndex: 1 }]], ['git-review:push', [{ sessionId }]],
-    [generate, [{ description: 'forbidden', workingDir: f.workDir }]], [disable, [sessionId]],
+    [generate, [{ description: 'forbidden', workingDir: f.workDir }]],
+    [generateV2, [{ description: 'forbidden', workingDir: f.workDir, agentKind: 'pi' }]], [disable, [sessionId]],
     [dirs, [sessionId, [f.root]]], [acknowledge, [worker]], [archive, [worker]],
     [dispatch, [sessionId, 'w', 'task', 1, false]], [terminate, [{ pid: process.pid, processInstanceId: 'invalid' }]],
   ];

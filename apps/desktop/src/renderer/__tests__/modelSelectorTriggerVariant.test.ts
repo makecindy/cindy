@@ -601,6 +601,44 @@ describe('resolveRemoteModelListStatus', () => {
       }),
     ).toBe('ready');
   });
+
+  it('keeps multi-agent remote pickers ready when optional pi is unregistered', () => {
+    const piUnregistered = {
+      capabilities: null,
+      loading: false,
+      error: "[MAKER_NOT_FOUND] Agent 'pi' is not registered (available: claude-code, codex)",
+    };
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('ready');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: 'pi',
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: failed,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+  });
 });
 
 function measurePanesAt(width: number): () => void {

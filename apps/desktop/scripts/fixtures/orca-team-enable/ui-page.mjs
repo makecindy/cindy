@@ -333,33 +333,26 @@ export default {
       assert.equal(await device.getAttribute('data-creating'), 'true');
       await device.getByRole('heading', { name: 'MacBook Pro', exact: true }).waitFor();
       await assertCreatingDevice(device);
-      const particle = canvas.locator('.worker-team-creation-particle');
-      await particle.waitFor({ state: 'attached' });
-      assert.equal(await particle.count(), 1);
-      assert.equal(await particle.evaluate(node => {
-        const animation = node.getAnimations()[0];
-        const core = node.querySelector('circle');
-        const wire = node.closest('svg').querySelector('path');
-        const line = wire.getBoundingClientRect();
+      const wire = canvas.locator('.worker-team-lead-line');
+      assert.equal(await wire.count(), 1);
+      assert.equal(await wire.evaluate(node => {
+        const path = node.querySelector('path');
+        const line = path.getBoundingClientRect();
         const target = node.closest('.worker-team-canvas').querySelector('.worker-team-members').getBoundingClientRect();
-        const position = time => {
-          animation.currentTime = time;
-          const dot = core.getBoundingClientRect();
-          return { x: dot.x + dot.width / 2, y: dot.y + dot.height / 2, width: dot.width };
-        };
+        const [animation] = node.getAnimations();
         animation.pause();
-        const first = position(288);
-        const middle = position(480);
-        const arrival = position(960);
-        const fade = position(1080);
+        const offset = time => {
+          animation.currentTime = time;
+          return parseFloat(getComputedStyle(path).strokeDashoffset);
+        };
+        const first = offset(0);
+        const middle = offset(200);
+        const next = offset(400);
         animation.play();
-        return getComputedStyle(node).animationDuration === '1.2s'
-          && getComputedStyle(core).fill === getComputedStyle(wire).stroke
-          && getComputedStyle(wire).strokeOpacity === '0.35'
-          && Math.abs(first.x - line.x) < 1 && Math.abs(first.y - line.y - 12) < 1
-          && Math.abs(middle.y - line.y - 20) < 1
-          && Math.abs(arrival.y - target.top) < 1 && Math.abs(fade.y - target.top) < 1
-          && fade.width < arrival.width;
+        return getComputedStyle(path).strokeDasharray === '5px, 5px'
+          && first === 0 && middle === -5 && next === first
+          && Math.abs(line.x - target.x - target.width / 2) < 1
+          && Math.abs(line.bottom - target.top) < 1;
       }), true);
       assert.equal(await grid.getByRole('button').count(), 3);
 
@@ -408,10 +401,7 @@ export default {
             glow: devices.filter(device => getStyle(device, 'boxShadow') !== 'none').length,
             breath: creating.map(device => getStyle(device, 'animationDuration')),
             blueOutline: creating.every(device => getStyle(device, 'borderTopColor') === getStyle(wire, 'stroke')),
-            particles: Array.from(wire.querySelectorAll('.worker-team-creation-particle'), particle => ({
-              duration: getStyle(particle, 'animationDuration'),
-              animation: getStyle(particle, 'animationName'),
-            })),
+            animation: getStyle(wire, 'animationName'),
             wire: getStyle(wire, 'animationDuration'),
             dashed: getStyle(wire, 'strokeDasharray') !== 'none',
             spinners: [...document.querySelectorAll('.worker-team-creation-spinner')].map(spinner => getStyle(spinner, 'animationDuration')),
@@ -428,10 +418,10 @@ export default {
       assert.deepEqual(steps.map(step => step?.count), [0, 1, 2, 3, 4]);
       for (const step of steps) {
         assert.equal(step.devices, 2);
-        assert.deepEqual(step.particles, Array(reduced || step.creating === 0 ? 0 : 1)
-          .fill({ duration: '1.2s', animation: 'worker-team-particle-travel' }));
-        assert.equal(step.dashed, false);
-        assert.equal(step.wire, '0s');
+        const moving = !reduced && step.count < 4;
+        assert.equal(step.dashed, step.count < 4);
+        assert.equal(step.animation, moving ? 'worker-team-connector-flow' : 'none');
+        assert.equal(step.wire, moving ? '0.4s' : '0s');
         assert.equal(step.glow, reduced ? 0 : step.creating);
         assert.ok(step.blueOutline);
         assert.ok(step.breath.every(duration => duration === (reduced ? '0s' : '1.8s')));
@@ -519,6 +509,7 @@ export default {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       assert.equal(await device.evaluate(element => getComputedStyle(element).boxShadow), 'none');
       assert.equal(await wire.evaluate(element => getComputedStyle(element).animationName), 'none');
+      assert.notEqual(await wire.evaluate(element => getComputedStyle(element).strokeDasharray), 'none');
       assert.equal(await device.locator('.worker-team-creation-spinner').first()
         .evaluate(element => getComputedStyle(element).animationName), 'none');
       assert.equal(await page.locator('.worker-team-progress-fill').evaluate(element => getComputedStyle(element).transitionDuration), '0s');

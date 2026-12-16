@@ -90,13 +90,16 @@ export async function convertMobileImageToJpegNative(
 ): Promise<string> {
   const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
   const context = ImageManipulator.manipulate(uri);
-  if (options?.resize) context.resize(options.resize);
-  const image = await context.renderAsync();
   try {
-    const saved = await image.saveAsync({ compress: MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY, format: SaveFormat.JPEG });
-    return saved.uri;
+    if (options?.resize) context.resize(options.resize);
+    const image = await context.renderAsync();
+    try {
+      const saved = await image.saveAsync({ compress: MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY, format: SaveFormat.JPEG });
+      return saved.uri;
+    } finally {
+      image.release();
+    }
   } finally {
-    image.release();
     context.release();
   }
 }

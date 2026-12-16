@@ -108,7 +108,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
         {snapshot.members.map(({ id, progress }, index) => {
           const member = run.members[index];
           const { form, pluginEngineName } = member;
-          const { name, model } = display.members[index];
+          const { name, model, effort } = display.members[index];
           const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
           const device = form.executionDeviceId
@@ -131,7 +131,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                     {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
                       <>
                         <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? member.modelLabel : pluginEngineName} />
-                        {model && <span>{model}</span>}
+                        {model && <span>{model}{effort && ` · ${t(`effortLevels.${effort}`, { defaultValue: effort })}`}</span>}
                       </>
                     )}
                   </span>

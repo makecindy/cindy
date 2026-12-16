@@ -24,6 +24,7 @@ import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../../media-store.js';
 import { resolveHostAppDataDir } from '../../profile-path.mjs';
 import { getHostNewMakerDefaultsByVendor, getHostNewTaskDraftSelection } from '../remote-draft-preferences.js';
+import { bindSessionImportAttachment } from './sessionImportAttachmentCore.js';
 
 type Lease = { profile: string; assertCurrent(): void; assertDeliveryCurrent?(): void };
 
@@ -139,6 +140,13 @@ export function createHostSessionImportRuntime(ports: Ports) {
   const operations = createImportProjectOperations({
     profileDir: profile,
     lockRoot: ports.lockRoot,
+    bindAttachment(file) {
+      const { origin, cancelling } = active();
+      return bindSessionImportAttachment(file, () => {
+        origin.write();
+        if (cancelling) ownerOf(cancelling, origin);
+      });
+    },
     pin(directory) {
       const { origin, ownsJobs } = active();
       const resource = ports.pinImport(directory);

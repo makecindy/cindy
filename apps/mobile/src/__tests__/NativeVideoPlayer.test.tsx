@@ -107,6 +107,21 @@ afterEach(() => {
 });
 
 describe('NativeVideoPlayer', () => {
+  it('stops sampling a hidden buffering video and samples immediately on return', () => {
+    const player = render({ visible: true });
+    player.duration = 100;
+    player.bufferedPosition = 25;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(3000));
+    expect(hint()?.textContent).toContain('25');
+    render({ visible: false });
+    player.bufferedPosition = 75;
+    act(() => vi.advanceTimersByTime(3000));
+    expect(vi.getTimerCount()).toBe(0);
+    render({ visible: true });
+    expect(hint()?.textContent).toContain('75');
+  });
+
   it('starts inline playback only after an explicit play action on a visible message', () => {
     const player = render({ visible: true, autoPlay: false });
     expect(player.play).not.toHaveBeenCalled();

@@ -303,6 +303,7 @@ export type {
   ListWorkdirsArgs,
   ListSessionsArgs,
   GetMessagesArgs,
+  CompanionCloudHistoryFailure,
   SearchChatHistoryArgs,
   SearchChatHistoryHit,
   SearchChatHistoryContextMessage,

@@ -1475,7 +1475,8 @@
     "privacyScreen": "Écran de confidentialité pendant la connexion",
     "privacyScreenHint": "Masque l'écran de cet ordinateur pendant la prise en main à distance. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
-    "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible. Si l’ordinateur distant est un Mac, vérifiez sur celui-ci l’autorisation de contrôle de la copie de Cindy en cours d’exécution.",
+    "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
+    "privacyPermissionRequired": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible. Si l’ordinateur distant est un Mac, vérifiez sur celui-ci l’autorisation de contrôle de la copie de Cindy en cours d’exécution.",
     "hostMute": "Couper le son de l'ordinateur contrôlé",
     "hostMuteHint": "Couper le son de l'ordinateur contrôlé pendant la connexion",
     "hostMuteFailed": "Impossible de modifier le son de l'ordinateur contrôlé",
@@ -2577,6 +2578,22 @@
       "deviceUnavailable": "Indisponible"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Couleur de mes bulles",
+        "presets": "Couleur",
+        "default": "Par défaut",
+        "peach": "Premier jet",
+        "yellow": "Point du jour",
+        "sage": "Étincelle",
+        "blue": "Rêverie",
+        "lavender": "Chat de nuit",
+        "red": "Collier rouge",
+        "custom": "Couleur personnalisée",
+        "preview": "Aperçu du message",
+        "sampleUser": "Aide-moi à organiser mes idées du jour.",
+        "sampleAssistant": "Bien sûr, examinons vos idées ensemble.",
+        "hint": "S’adapte aux modes clair et sombre pour que le texte reste lisible. Enregistré uniquement sur cet appareil."
+      },
       "chatLayout": {
         "label": "Disposition du chat",
         "standard": "Standard",
@@ -15614,7 +15631,7 @@
       },
       "remove": "Retirer",
       "removeAria": "Retirer {{platform}}",
-      "empty": "Ajoutez un bot que vous possédez déjà, ou connectez votre WeChat personnel ci-dessous, et {{name}} y répondra.",
+      "empty": "Connectez des plateformes dans Réglages → Bots de messagerie et confiez-les à {{name}}.",
       "feishuReply": {
         "reactions": "Réactions par émoji",
         "reactionsHint": "Réagir automatiquement aux messages reçus avec un émoji.",
@@ -15822,7 +15839,13 @@
       "handedOver": "{{apps}} : dans les Réglages, {{name}} répond ici.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gérer dans les Réglages",
-      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres."
+      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres.",
+      "emptyTitle": "Aucune plateforme de messagerie",
+      "manageMoreInSettings": "Gérer ou ajouter des plateformes dans Réglages → Bots de messagerie",
+      "remoteEmpty": "Connectez des plateformes dans Réglages → Bots de messagerie sur {{device}} et confiez-les à {{name}}.",
+      "remoteShared": {
+        "title": "Autres plateformes sur {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -19033,6 +19056,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
@@ -19128,6 +19152,13 @@
       "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "switchModelAndRetry": "Changer de modèle et réessayer",
       "switchModelAndRetryTitle": "Choisir un autre modèle et réessayer ce tour",
+      "claudeSessionOwnerSwitchBack": "Revenir à {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Revenir à cet ordinateur",
+      "claudeSessionOwnerSwitchBackFailed": "Impossible de revenir à l'ordinateur d'origine. Vérifiez qu'il est en ligne, puis réessayez.",
+      "claudeSessionOwnerContinueInCopy": "Continuer dans une copie avec ce compte",
+      "claudeSessionOwnerCopyConfirmTitle": "Continuer dans une copie avec le compte Claude actuel ?",
+      "claudeSessionOwnerCopyConfirmDescription": "La copie envoie à Claude la conversation jusqu'à ce point avec le compte actuellement connecté. La tâche d'origine est conservée. Les messages non envoyés sont placés dans la zone de saisie de la copie pour que vous puissiez les vérifier et les envoyer.",
+      "claudeSessionOwnerCopyConfirm": "Créer la copie",
       "silentStopContinue": "Continuer",
       "silentStopContinueTitle": "Continuer la tâche en cours",
       "piTransportClosed": "Connexion Pi distante interrompue (canal SSH fermé). La tâche distante est toujours en cours d'exécution : reconnectez-vous pour continuer.",
@@ -20938,7 +20969,8 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
-        "im": "Tâches IM"
+        "im": "Tâches IM",
+        "emptyProjects": "Projets vides"
       },
       "filterCreatorsNone": "Tout masquer",
       "filterSelectedCreators": "{{count}} sélectionnés",
@@ -24552,8 +24584,8 @@
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
       "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "unexecutedToolMarkup": "Le modèle a écrit un appel d’outil sous forme de texte. L’exécution n’a pas pu être confirmée ; ce tour n’est donc pas terminé.",
-      "outputLimit": "Le modèle a atteint sa limite de sortie ; cette réponse peut être incomplète. Envoyez un nouveau message pour continuer. Si cela se répète, réduisez l’effort de raisonnement ou compactez d’abord l’historique de la conversation.",
-      "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie de cette requête ; la réponse peut être incomplète. Réduisez l’effort de raisonnement ou compactez l’historique de la conversation avant de continuer.",
+      "outputLimit": "Le modèle a atteint sa limite de sortie. La réponse est peut-être incomplète. Envoyez « Continue » ou demandez une réponse en plusieurs parties.",
+      "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie. La réponse est peut-être incomplète. Décomposez la tâche en étapes et demandez uniquement la première.",
       "outputLimitUsage": "Cette requête au modèle a utilisé {{outputTokens}} jetons de sortie, dont {{reasoningTokens}} jetons de raisonnement.",
       "outputLimitOutputUsage": "Cette requête au modèle a utilisé {{outputTokens}} jetons de sortie.",
       "permissionTightenInterruptFailed": "Impossible d'arrêter la tâche en cours lors du durcissement des autorisations ; elle risque de continuer sans demande d'approbation jusqu'à la fin. Arrêtez-la manuellement si nécessaire.",
@@ -24757,6 +24789,7 @@
       "appendMembers_other": "Ajouter {{count}} membres",
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
+      "unassignedByLead": "Lead attribue du travail aux membres sans tâche",
       "anotherComputerHint": "Choisir où ajouter un membre",
       "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
@@ -24883,15 +24916,18 @@
       "templateLabel": "Ce que fait le Worker",
       "templates": {
         "developer": {
-          "name": "Développer"
+          "name": "Développer",
+          "example": "Par exemple, mettre en place la connexion"
         },
         "reviewer": {
           "name": "Revue",
-          "task": "Jetez un œil au travail du Lead et faites quelques suggestions."
+          "task": "Jetez un œil au travail du Lead et faites quelques suggestions.",
+          "example": "Par exemple, vérifier que rien n’a été oublié dans ces modifications"
         },
         "tester": {
           "name": "Tester",
-          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire."
+          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire.",
+          "example": "Par exemple, ajouter des tests pour la nouvelle fonctionnalité"
         }
       },
       "removePreset": "Retirer {{role}}",
@@ -24955,6 +24991,8 @@
         "error": "Erreur"
       },
       "worker": "Worker",
+      "reorderWorker": "Changer la position de {{name}}",
+      "reorderListHint": "Faites glisser pour réorganiser.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} en cours d'exécution",
@@ -24968,6 +25006,7 @@
       "layoutMenuLabel": "Disposition de la liste des Workers",
       "layoutTabs": "Onglets",
       "layoutDropdown": "Menu déroulant",
+      "reorderHint": "Faites glisser pour réorganiser. L’ordre est mémorisé sur cet ordinateur.",
       "scrollWorkersLeft": "Faire défiler vers les Workers précédents",
       "scrollWorkersRight": "Faire défiler vers d'autres Workers",
       "scrollWorkersLeftEdge": "Vous êtes déjà au premier Worker",
@@ -27066,6 +27105,14 @@
     "fullscreen": "Plein écran"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Ligne {{line}}",
+      "invalid": "{{field}} non valide",
+      "missing": "{{field}} manquant",
+      "limit": "Limite dépassée pour {{field}}",
+      "duplicate": "{{field}} en double",
+      "more": "Autres lignes rejetées : {{count}}"
+    },
     "invalidImageReference": "La référence de cette image est invalide.",
     "requestImageAgain": "Demander de réafficher l’image",
     "requestImageAgainMessage": "Réaffiche cette image existante ({{name}}, référence : {{source}}). Vérifie le résultat d’origine de l’outil ou le fichier et utilise son adresse réelle. Ne génère pas de nouvelle image ; demande-moi d’abord si tu ne peux pas identifier l’image.",
@@ -28007,14 +28054,14 @@
       "title_many": "Ajuster les tâches aux nouveaux réglages ({{count}})",
       "title_one": "Ajuster les tâches aux nouveaux réglages ({{count}})",
       "title_other": "Ajuster les tâches aux nouveaux réglages ({{count}})",
-      "applyDescription": "Une fois les changements appliqués, chaque tâche changera de source à son prochain message. Les caches expirés et les conversations courtes sont prioritaires. Les tâches en cours restent en place.",
+      "applyDescription": "Une fois les changements appliqués, chaque tâche changera de source à son prochain message. Les caches expirés et les conversations courtes sont prioritaires. Les tâches en cours passent en dernier et changent après le tour actuel. Les tâches sur les sources désactivées sont incluses quelle que soit la période.",
       "plannedTarget": "Après application → {{target}}",
       "pendingEntry_many": "Changements en attente : {{count}} · Voir",
       "pendingEntry_one": "Changements en attente : {{count}} · Voir",
       "pendingEntry_other": "Changements en attente : {{count}} · Voir",
-      "otherComputers_other": "Hors {{count}} tâches sur d’autres ordinateurs",
-      "otherComputers_many": "Hors {{count}} tâches sur d’autres ordinateurs",
-      "otherComputers_one": "Hors {{count}} tâche sur un autre ordinateur",
+      "otherComputers_other": "Hors {{count}} tâches créées sur d’autres ordinateurs.",
+      "otherComputers_many": "Hors {{count}} tâches créées sur d’autres ordinateurs.",
+      "otherComputers_one": "Hors {{count}} tâche créée sur un autre ordinateur.",
       "pendingTitle": "Changements de source en attente",
       "pendingDescription_many": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
       "pendingDescription_one": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
@@ -28030,6 +28077,9 @@
       "taskCount_many": "{{count}} tâches",
       "taskCount_one": "{{count}} tâche",
       "taskCount_other": "{{count}} tâches",
+      "unchangedSources_many": "{{count}} autres sources inchangées",
+      "unchangedSources_one": "{{count}} autre source inchangée",
+      "unchangedSources_other": "{{count}} autres sources inchangées",
       "unchanged": "Sans changement : {{count}} ({{reasons}})",
       "older_many": "Tâches plus anciennes laissées en place : {{count}}.",
       "older_one": "Tâches plus anciennes laissées en place : {{count}}.",

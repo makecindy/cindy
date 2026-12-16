@@ -28,7 +28,6 @@ import { TeamCreationSpinner, type WorkerTeamCreationProgress } from './OrcaTeam
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
 import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
 import { useWorkerTeamDeviceMotion } from './useWorkerTeamDeviceMotion';
-import { WorkerTeamCreationParticles } from './WorkerTeamCreationParticles';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
 import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
 import {
@@ -61,6 +60,8 @@ const TEAM_POPOVER_CLASS = 'z-modal-popover-nested max-h-[var(--radix-popover-co
 
 const TEAM_LEAD_CONNECTOR_HEIGHT = 40;
 const TEAM_LEAD_CONNECTOR_PATH = `M1 0v${TEAM_LEAD_CONNECTOR_HEIGHT}`;
+const deviceCountBySession = new Map<string, number>();
+const MAX_DEVICE_LAYOUTS = 32;
 
 function isComposing(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229;
@@ -146,6 +147,7 @@ interface TeamMemberCard {
   permission?: WorkerTeamMemberPermission;
   favoriteIssues: readonly FavoriteMemberField[];
   valid: boolean;
+  warning?: string;
   error?: string;
   notice?: string;
 }
@@ -183,9 +185,21 @@ export function WorkerTeamView({
   const openerRef = useRef<HTMLElement | null>(null);
   const progressRef = useRef<HTMLElement | null>(null);
   const showingProgress = Boolean(progress);
-  const creatingTeam = progress?.running === true;
+  const loadingDevices = !devicesReady && !showingProgress;
+  const deviceScope = JSON.stringify([
+    draftMemoryScope?.key ?? lead.name,
+    existingMemberHostId ?? lead.computer?.isCurrent ?? true,
+  ]);
+  const loadedDevices = useRef<{ scope: string; devices: readonly WorkerTeamDevice[] } | null>(null);
+  const previousDevices = loadedDevices.current?.scope === deviceScope ? loadedDevices.current.devices : undefined;
+  const initialDeviceLoading = loadingDevices && previousDevices === undefined;
+  const displayedDevices = loadingDevices ? previousDevices ?? devices : devices;
+  useEffect(() => {
+    if (!open || loadedDevices.current?.scope !== deviceScope) loadedDevices.current = null;
+    if (open && devicesReady && !showingProgress) loadedDevices.current = { scope: deviceScope, devices };
+  }, [open, deviceScope, devicesReady, showingProgress, devices]);
+  const creatingTeam = progress?.running ?? Boolean(activeCreationDeviceIds?.size);
   const creatingDevices = progress?.activeCreationDeviceIds ?? activeCreationDeviceIds;
-  const flowActive = open && (!progress || creatingTeam) && Boolean(creatingDevices?.size);
   const leadName = progress?.leadTitle ?? lead.name;
   useEffect(() => {
     if (showingProgress) progressRef.current?.focus({ preventScroll: true });
@@ -244,6 +258,10 @@ export function WorkerTeamView({
       return device?.online === true && device.supported;
     },
   });
+  const memberIssue = (issues: readonly FavoriteMemberField[]) => issues.length
+    ? issues.map((field) => t(`orca.teamView.favorites.fix.${field}`)).join(' ')
+    : t('orca.teamView.invalidMember');
+
   const cards: TeamMemberCard[] = draft.members.map((member, index) => {
     const { values } = member;
     const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) ?? null : null;
@@ -252,18 +270,27 @@ export function WorkerTeamView({
       return { member, companion, ...presentation, ...progress?.memberDisplay?.get(member.id), favoriteIssues: [], valid: true };
     }
     const device = values.executionDeviceId ? deviceById.get(values.executionDeviceId) : undefined;
-    const available = values.executionDeviceId === null || !!(device?.online && device.supported);
-    const companionAvailable = !values.selectedBotKey || (
-      companion?.supported === true && companion.deviceId === values.executionDeviceId
-      && (companion.kind === 'local' || device?.supportsCompanionWorker === true)
-    );
+    const displayedDevice = device ?? (loadingDevices && previousDevices
+      ? displayedDevices.find(({ deviceId }) => deviceId === values.executionDeviceId) : undefined);
+    const canUseDevice = (option: WorkerTeamDevice | undefined) => {
+      const available = values.executionDeviceId === null || !!(option?.online && option.supported);
+      const companionAvailable = !values.selectedBotKey || (
+        companion?.supported === true && companion.deviceId === values.executionDeviceId
+        && (companion.kind === 'local' || option?.supportsCompanionWorker === true)
+      );
+      return available && companionAvailable;
+    };
     const missingRole = !values.selectedBotKey && !memberIdentities[index].role.trim();
     const validDraft = !missingRole && validateMember(values, member.id);
-    const favoriteIssues = favorites.getIssues(member);
-    if (favorites.available) favoriteIssues.push(...unavailableFavoriteMemberFields(values, devices, companions));
-    if (favorites.changed || favorites.matched) {
-      if (!missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
-    }
+    const favoriteIssuesFor = (options: readonly WorkerTeamDevice[]) => {
+      const issues = favorites.getIssues(member);
+      if (favorites.available) issues.push(...unavailableFavoriteMemberFields(values, options, companions));
+      if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !issues.length) issues.push('model');
+      return issues;
+    };
+    const favoriteIssues = favoriteIssuesFor(devices);
+    const displayedIssues = device === displayedDevice ? favoriteIssues : favoriteIssuesFor(displayedDevices);
+    const showWarning = !validDraft || !canUseDevice(displayedDevice) || displayedIssues.length > 0;
     return {
       member,
       name: missingRole ? '' : progress?.memberDisplay?.get(member.id)?.name ?? names[index],
@@ -273,7 +300,8 @@ export function WorkerTeamView({
       worktreeBranch: worktreeBranch?.(member.id),
       companion,
       favoriteIssues,
-      valid: validDraft && available && companionAvailable && !favoriteIssues.length,
+      valid: validDraft && canUseDevice(device) && !favoriteIssues.length,
+      warning: showWarning ? memberIssue(displayedIssues) : undefined,
       error: missingRole ? t('orca.teamView.chooseRole') : memberError?.(member.id),
       notice: memberNotice?.(member.id),
     };
@@ -309,9 +337,11 @@ export function WorkerTeamView({
       : undefined;
   const footerWarning = activeMembersAtLimit || draftExceedsLimit ? capacityMessage
     : favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
-      : invalidMember ? t('orca.teamView.invalidMember')
+      : invalidMember && !loadingDevices ? t('orca.teamView.invalidMember')
         : !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
           : favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
+  const assignmentHint = draft.members.some(({ values }) => values.initialTask.trim())
+    ? t('orca.teamView.unassignedByLead') : t('orca.teamView.leadAssignsWork');
   const footerHint = reachesLimit ? capacityMessage : submitHint;
   const canSubmit = !archivingExistingMember && limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
   const blockedDeviceId = draft.members.find(({ values: { executionDeviceId } }) => {
@@ -322,7 +352,7 @@ export function WorkerTeamView({
   const blockedDevice = blockedDeviceId ? deviceById.get(blockedDeviceId) : undefined;
   const submitBlockedReason = canSubmit ? undefined
     : activeMembersAtLimit || draftExceedsLimit ? hardLimitWarning
-      : blockedDeviceId ? t(blockedDevice?.online ? 'orca.teamView.submitDeviceNeedsUpdate' : 'orca.teamView.submitDeviceOffline', {
+      : blockedDeviceId && !loadingDevices ? t(blockedDevice?.online ? 'orca.teamView.submitDeviceNeedsUpdate' : 'orca.teamView.submitDeviceOffline', {
         name: blockedDevice?.name || t('orca.rolePill.unknownDevice'),
       }) : undefined;
   const submitText = submitLabel ?? (existingMembers ? t('orca.teamView.appendMembers', { count })
@@ -386,9 +416,10 @@ export function WorkerTeamView({
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const existingDeviceIds = existingMembers?.map(({ executionDeviceId }) => executionDeviceId) ?? [];
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices, ...existingDeviceIds]);
-  const singleDevice = devicesReady && lead.computer?.isCurrent !== false
+  const availableDevices = displayedDevices.filter(({ online, supported }) => online && supported);
+  const singleDevice = (devicesReady || (loadingDevices && previousDevices !== undefined)) && lead.computer?.isCurrent !== false
     && draft.pinnedDevices.length === 0
-    && !devices.some(({ online, supported }) => online && supported)
+    && availableDevices.length === 0
     && !draft.members.some(({ values }) => values.executionDeviceId !== null)
     && !existingDeviceIds.some((deviceId) => deviceId !== null);
   const addDevice = addDeviceId == null ? undefined : deviceById.get(addDeviceId);
@@ -398,14 +429,28 @@ export function WorkerTeamView({
   useEffect(() => {
     if (addDeviceId !== undefined && !canKeepAddOpen) setAddDeviceId(undefined);
   }, [addDeviceId, canKeepAddOpen]);
+  const displayedDeviceIds = new Set(displayedDevices.map(({ deviceId }) => deviceId));
   const unavailableDevices: WorkerTeamDevice[] = [...visibleIds]
-    .filter((deviceId): deviceId is string => deviceId !== null && !deviceById.has(deviceId))
+    .filter((deviceId): deviceId is string => deviceId !== null && !displayedDeviceIds.has(deviceId))
     .map((deviceId) => ({
       deviceId, name: t('orca.rolePill.unknownDevice'), platform: null, supported: false, online: false,
     }));
-  const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
-  const remainingDevices = devices.filter(({ deviceId, online, supported }) => online && supported && !visibleIds.has(deviceId));
-  const showDevicePicker = !showingProgress && remainingDevices.length > 0;
+  const visibleDevices = [...displayedDevices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
+  const remainingDevices = availableDevices.filter(({ deviceId }) => !visibleIds.has(deviceId));
+  const layoutKey = draftMemoryScope && JSON.stringify([draftMemoryScope.key, existingMemberHostId]);
+  useEffect(() => {
+    if (!open || !layoutKey || !devicesReady || showingProgress) return;
+    deviceCountBySession.delete(layoutKey);
+    deviceCountBySession.set(layoutKey, availableDevices.length);
+    if (deviceCountBySession.size > MAX_DEVICE_LAYOUTS) {
+      const oldest = deviceCountBySession.keys().next().value;
+      if (oldest !== undefined) deviceCountBySession.delete(oldest);
+    }
+  }, [open, layoutKey, devicesReady, showingProgress, availableDevices.length]);
+  const previousCount = layoutKey ? deviceCountBySession.get(layoutKey) : undefined;
+  const showDevicePicker = !showingProgress && (initialDeviceLoading
+    ? previousCount === undefined || previousCount > visibleDevices.length
+    : remainingDevices.length > 0);
   const computerCount = visibleDevices.length + 1;
 
   const afterVoiceSettles = async (
@@ -600,6 +645,7 @@ export function WorkerTeamView({
 
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
+    loadingDevices={loadingDevices}
     canApply={(size) => !showingProgress && fitsTeamSize(limits, size)}
     capacityHint={existingMembers && !showingProgress ? capacityHint : undefined}
     unavailable={(favorite) => {
@@ -640,10 +686,6 @@ export function WorkerTeamView({
   const selectedDeviceSubtitle = !selectedExecutionId && lead.computer?.isCurrent !== false && localName === localLabel
     ? localDescription : `${selectedDeviceName} · ${selectedDeviceStatus}`;
 
-  const memberIssue = (card: TeamMemberCard) => card.favoriteIssues.length
-    ? card.favoriteIssues.map((field) => t(`orca.teamView.favorites.fix.${field}`)).join(' ')
-    : t('orca.teamView.invalidMember');
-
   const renderMember = (card: TeamMemberCard) => {
     const { values, id } = card.member;
     const displayName = card.name || t('orca.teamView.chooseRole');
@@ -652,7 +694,9 @@ export function WorkerTeamView({
     const name = values.pluginEngine || !values.modelGroup ? card.engineName ?? engineName?.(id) : modelLabel(values, id);
     const followsCompanion = card.followsCompanionModel ??
       (!!values.selectedBotKey && !values.modelSelectionChosen && !values.modelGroup && !values.pluginEngine);
-    const effort = values.pluginEngine ? values.pluginEngine.effort : values.effort;
+    const effort = values.modelGroup
+      ? (progress ? progress.memberDisplay?.get(id)?.effort : values.routeTaskEffort)
+      : values.pluginEngine ? values.pluginEngine.effort : values.effort;
     const model = followsCompanion
       ? t('orca.teamView.companionModel')
       : [
@@ -661,7 +705,7 @@ export function WorkerTeamView({
           modelName: card.model,
           pluginModelName: values.pluginEngine?.modelId,
         }),
-        !values.modelGroup && effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
+        effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
       ].filter(Boolean).join(' · ');
     const directory = values.executionDeviceId
       ? values.remoteDirMode === 'path' && values.remoteDir
@@ -690,7 +734,7 @@ export function WorkerTeamView({
           aria-description={permission ? undefined : engineDescription}
           aria-describedby={[
             status && `${id}-status`,
-            !progress && (!card.valid || card.error) && `${id}-error`,
+            !progress && (card.warning || card.error) && `${id}-error`,
             permission && `${id}-permission`,
             task && `${id}-task`,
           ].filter(Boolean).join(' ') || undefined}
@@ -709,7 +753,7 @@ export function WorkerTeamView({
             <span title={displayName} className="min-w-0 flex-1 truncate">{displayName}</span>
             {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
             {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11">{status}</span>}
-            {!progress && (!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+            {!progress && (card.warning || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
@@ -732,7 +776,7 @@ export function WorkerTeamView({
         </button>
         {!progress && card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
         {!progress && (card.error ? <p id={`${id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
-          : !card.valid && <span id={`${id}-error`} className="sr-only">{memberIssue(card)}</span>)}
+          : card.warning && <span id={`${id}-error`} className="sr-only">{card.warning}</span>)}
         {canRemove && (
           <Button
             type="button"
@@ -797,12 +841,15 @@ export function WorkerTeamView({
     const name = device?.name ?? localName;
     const existingResidents = existingMembers?.filter((member) => member.executionDeviceId === deviceId) ?? [];
     const residents = cards.filter(({ member }) => member.values.executionDeviceId === deviceId);
+    const residentCount = residents.length + existingResidents.length;
+    if (initialDeviceLoading && device) return <DevicePlaceholder key={deviceId} columns={memberColumns(residentCount)} />;
     const status = !device ? 'online' : !device.online ? 'offline' : device.supported ? 'online' : 'needsUpdate';
     const creating = creatingDevices?.has(deviceId);
     const subtitle = <DeviceStatus status={status} protocol={device?.protocol} creating={creating}
       description={device ? undefined : localDescription} />;
     const canAddHere = canAdd && (!device || (device.online && device.supported));
-    const blockedReason = addCapacityBlockedReason ?? (device ? deviceBlockedReason(device) : undefined);
+    const blockedReason = addCapacityBlockedReason ?? (loadingDevices && addDeviceId !== deviceId
+      ? t('bots.cloud.loadingDevices') : device ? deviceBlockedReason(device) : undefined);
     const add = !progress && <TeamAddMember
       name={name}
       portalContainer={dialogContent}
@@ -819,7 +866,6 @@ export function WorkerTeamView({
       onAddRole={(role, customRole) => addMember({ kind: 'worker', role, executionDeviceId: deviceId }, customRole)}
       onAddCompanion={(companion) => addMember({ kind: 'companion', companion })}
     />;
-    const residentCount = residents.length + existingResidents.length;
     return (
       <section
         key={deviceId === null ? 'local' : `remote:${deviceId}`}
@@ -1015,7 +1061,6 @@ export function WorkerTeamView({
                     </div>
                     <svg aria-hidden width="2" height={TEAM_LEAD_CONNECTOR_HEIGHT} className="worker-team-lead-line" data-team-creating={creatingTeam || undefined}>
                       <path d={TEAM_LEAD_CONNECTOR_PATH} />
-                      {flowActive && <WorkerTeamCreationParticles path={TEAM_LEAD_CONNECTOR_PATH} />}
                     </svg>
                     <section
                       aria-label={t('orca.teamView.members')}
@@ -1027,7 +1072,7 @@ export function WorkerTeamView({
                         <h2 className="font-semibold">{t('orca.teamView.members')}</h2>
                         <span className="text-[var(--text-secondary)]">
                           <span>{t('orca.teamView.computerCount', { count: computerCount })}</span> ·{' '}
-                          <span>{t('orca.teamView.memberCount', { count: memberCount })}</span> · {t('orca.teamView.leadAssignsWork')}
+                          <span>{t('orca.teamView.memberCount', { count: memberCount })}</span> · {assignmentHint}
                         </span>
                         {creatingTeam && (
                           <span className="ml-auto flex items-center gap-1 text-[var(--status-info)]">
@@ -1035,10 +1080,10 @@ export function WorkerTeamView({
                           </span>
                         )}
                       </div>
-                      <div className="worker-team-device-grid" ref={deviceGrid}>
+                      <div className="worker-team-device-grid" ref={deviceGrid} aria-busy={loadingDevices}>
                         {renderDevice(null)}
                         {visibleDevices.map(renderDevice)}
-                        {showDevicePicker && (
+                        {showDevicePicker && (initialDeviceLoading ? <DevicePlaceholder /> : (
                           <section aria-label={t('orca.teamView.anotherComputer')} className="grid min-w-0 content-start gap-2 rounded-xl border border-dashed border-[var(--text-tertiary)] bg-[var(--canvas-surface)] p-3">
                             <div className="flex min-w-0 items-center gap-2.5 pb-1">
                               <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-[var(--border-default)] text-[var(--text-secondary)]">
@@ -1057,7 +1102,7 @@ export function WorkerTeamView({
                                 className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] px-2.5 py-1.5 text-left text-12 hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
                                 aria-label={`${device.name} ${t('orca.createWorker.deviceOnline')}`}
                                 title={device.name}
-                                disabled={!canAdd}
+                                disabled={!canAdd || loadingDevices}
                                 onClick={() => {
                                   setAutoAddPending(false);
                                   setAddDeviceId(device.deviceId);
@@ -1072,7 +1117,7 @@ export function WorkerTeamView({
                               </button>
                             ))}
                           </section>
-                        )}
+                        ))}
                       </div>
                     </section>
                   </div>
@@ -1100,10 +1145,10 @@ export function WorkerTeamView({
                             {selected.member.values.selectedBotKey ? t('orca.teamView.companionBadge') : t('orca.createWorker.plainWorker')}
                           </span>
                         </div>
-                        <p className="mb-4 shrink-0 truncate text-12 text-[var(--text-secondary)]" title={selectedDeviceName}>
-                          {selectedDeviceSubtitle}
+                        <p className="mb-4 shrink-0 truncate text-12 text-[var(--text-secondary)]" title={loadingDevices && selectedExecutionId ? undefined : selectedDeviceName}>
+                          {loadingDevices && selectedExecutionId ? t('bots.cloud.loadingDevices') : selectedDeviceSubtitle}
                         </p>
-                        {selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected)}</p>}
+                        {!loadingDevices && selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected.favoriteIssues)}</p>}
                         {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} singleDevice={singleDevice}
                           companionChoices={companionsForDevice(selected.member.values.executionDeviceId, selected.member.values.selectedBotKey)} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
                       </>
@@ -1246,6 +1291,17 @@ function TeamMemberAvatar({ bot }: { bot?: BotAvatarProps['bot'] }) {
   return bot
     ? <BotAvatar bot={bot} size="xs" className="h-[18px] w-[18px] shrink-0 text-10" />
     : <SquareTerminal size={15} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />;
+}
+
+function DevicePlaceholder({ columns = 1 }: { columns?: number }) {
+  const { t } = useTranslation();
+  return (
+    <div style={{ gridColumn: `span min(${columns}, var(--canvas-columns))` }}
+      className="flex min-w-0 flex-col gap-2 rounded-xl border border-dashed border-[var(--border-default)] p-3">
+      <span className="flex h-10 items-center text-12 text-[var(--text-secondary)]">{t('bots.cloud.loadingDevices')}</span>
+      {[0, 1, 2].map(row => <div key={row} aria-hidden className="h-8 rounded-full bg-[var(--surface-chip)]" />)}
+    </div>
+  );
 }
 
 function DeviceStatus({ status, protocol, creating, description }: {

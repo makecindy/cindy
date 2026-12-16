@@ -6,6 +6,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import type { WorkerMemberDraft } from './workerFormDraft';
+import type { TeamRoleSettings } from './workerTeamRoleSettings';
 import type { WorkerTeamDraft } from './workerTeamDraft';
 
 export interface WorkerTeamDraftScope {
@@ -25,6 +26,7 @@ export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {
 
 export interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
+  roleSettings?: TeamRoleSettings;
   confirmedDraft?: WorkerTeamDraft;
   unsavedDraft?: readonly WorkerMemberDraft[];
   favoriteDrafts?: ReadonlyMap<string, ParkedFavoriteDraft>;
