@@ -28,7 +28,7 @@ vi.mock('@/session/CompanionCardButton', () => ({
   CompanionCardButton: ({ onPress }: { onPress(): void }) => createElement('button', { onClick: onPress }),
 }));
 
-import { PendingCloudHomeNotice } from '@/session/CloudHomeUnreachableNotice';
+import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
