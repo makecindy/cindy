@@ -292,6 +292,37 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     idleMs: 1_000,
   };
 
+  it('materializes the latest boundary once in SQLite before aggregating canonical messages', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, {
+        botId: 'bot-plan',
+        sessionId: 'sess-plan',
+        createdAt: 1_000,
+        lastActivityAt: 2_000,
+        messageCount: 2,
+      });
+      const querySpy = vi.spyOn(client, 'query');
+
+      await rotateOversizedBotCanonicalSessions({
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        now: () => 50_000,
+        policy,
+      });
+
+      const rotationQuery = querySpy.mock.calls
+        .map(([sql]) => sql)
+        .find(sql => sql.includes('WITH latest_boundary'));
+      expect(rotationQuery).toBeDefined();
+      const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${rotationQuery}`).all() as { detail: string }[];
+      expect(plan.some(row => row.detail.includes('MATERIALIZE latest_boundary'))).toBe(true);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('rotates only the backing native session in place while keeping canonical_session_id and all visible messages intact', async () => {
     const { sqlite, client } = createFixtureDb();
     try {

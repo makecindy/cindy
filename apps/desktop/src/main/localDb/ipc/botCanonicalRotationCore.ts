@@ -534,7 +534,7 @@ export async function rotateOversizedBotCanonicalSessions(
   const policy = ports.policy ?? DEFAULT_BOT_CANONICAL_ROTATION_POLICY;
 
   const rows = await ports.client.query<NativeRotationCandidateRow>(
-    `WITH latest_boundary AS (
+    `WITH latest_boundary AS MATERIALIZED (
        SELECT s.id AS sessionId,
               MAX(
                 COALESCE(s.cleared_at, 0),
