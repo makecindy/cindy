@@ -340,7 +340,6 @@ export interface MakerSendTransactionSession {
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
   hasPendingSoftRetirement?(): boolean;
-  closeAfterCurrentTurn?(opts?: { soft?: boolean }): Promise<'closed' | 'deferred'>;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
 }
 
@@ -1064,6 +1063,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       await deps.reconcileCreateOptsWithDb?.(sessionId, createOpts);
       if (reason === 'workdir') await deps.preflightBotRuntimeResources(createOpts);
+      else createOpts = deps.buildCreateOptsWithStderr(createOpts);
       if (
         fromDeviceLinkClient &&
         createOpts.agentKind === 'codex' &&
@@ -1170,9 +1170,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       Object.entries(sess.hostStartupPreferences ?? {})
         .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
     );
-    const co = deps.buildCreateOptsWithStderr({ ...createOpts, ...startupPreferences, id: sessionId,
+    const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId,
       ...(sess.hostStartupPreferences ? { hostStartupPreferences: sess.hostStartupPreferences,
-        userPrompt: sess.hostStartupPreferences.userPrompt } : {}) });
+        userPrompt: sess.hostStartupPreferences.userPrompt } : {}) };
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
@@ -1363,9 +1363,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const lazy = await lazyCreateSession(sessionId, createOpts);
       return lazy.kind === 'session';
     },
-    async hydrateActiveOrcaSession(sessionId, createOpts) {
+    async hydrateActiveOrcaSession(sessionId, queuedOpts) {
       const sess = deps.getSession(sessionId);
       if (!sess) return false;
+      const createOpts = queuedOpts.orcaRole === 'lead' ? { ...queuedOpts, agentKind: sess.agentKind } : queuedOpts;
       const hydrated = await hydrateActiveOrcaSessionIfNeeded(sess, createOpts, false);
       if (sess.agentKind === 'acp' && hydrated?.kind === 'failure') {
         const outcome = hydrated.result.outcome;
@@ -1546,17 +1547,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         deps.log.info('send: restarted shared task without the account memory index before dispatch', { sessionId });
         sess = undefined;
       }
-      if (createOpts && sess?.hasRecyclableProjectResourceDrift?.()) {
-        await deps.closeSessionIfCurrent(sessionId);
-        deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
-        sess = undefined;
-      }
       await whenUserPromptInvalidationSettled();
       if (createOpts && (isClosingOrClosedSession(sess) || sess?.hasPendingSoftRetirement?.())) {
         if (isClosingOrClosedSession(sess) || await sess?.closeAfterCurrentTurn?.({ soft: true }) === 'closed') {
           deps.log.info('send: startup prompt retired, rebuilding runtime before dispatch', { sessionId });
           sess = undefined;
         }
+      }
+      if (createOpts && sess?.hasRecyclableProjectResourceDrift?.()) {
+        await deps.closeSessionIfCurrent(sessionId);
+        deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
+        sess = undefined;
       }
       if (sess?.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);

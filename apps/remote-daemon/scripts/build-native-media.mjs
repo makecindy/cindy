@@ -52,7 +52,17 @@ export function buildNativeMediaCargoPlan({
 }) {
   const cargoTarget = resolveNativeMediaCargoTarget(platform, arch);
   const exe = platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
-  const mediaArgs = ['build', '--release', ...(cargoTarget ? ['--target', cargoTarget] : [])];
+  const cargoConfig = path.join(desktopNativeDir, '.cargo', 'config.toml');
+  if (platform === 'win32' && !hasCargoConfig) {
+    throw new Error(`Missing Windows static runtime cargo config: ${cargoConfig}`);
+  }
+  const cargoConfigArgs = hasCargoConfig ? ['--config', cargoConfig] : [];
+  const mediaArgs = [
+    'build',
+    '--release',
+    ...(cargoTarget ? ['--target', cargoTarget] : []),
+    ...(platform === 'win32' ? cargoConfigArgs : []),
+  ];
   const mediaBuiltPath = path.join(
     nativeMediaDir,
     'target',
@@ -63,13 +73,12 @@ export function buildNativeMediaCargoPlan({
   const winInputDir = path.join(desktopNativeDir, 'windows-input');
   const winInputManifest = path.join(winInputDir, 'Cargo.toml');
   const winInputTargetDir = path.join(nativeMediaDir, 'target', 'windows-input');
-  const cargoConfig = path.join(desktopNativeDir, '.cargo', 'config.toml');
   const launcherTarget = path.join(nativeMediaDir, 'target', 'windows-launcher');
   const launcher = platform === 'win32' ? {
     args: [
       'build', '--locked', '--release', '--target', cargoTarget,
       '--manifest-path', path.join(path.dirname(nativeMediaDir), 'native-windows', 'Cargo.toml'),
-      '--target-dir', launcherTarget, ...(hasCargoConfig ? ['--config', cargoConfig] : []),
+      '--target-dir', launcherTarget, ...cargoConfigArgs,
     ],
     builtPath: path.join(launcherTarget, cargoTarget, 'release', 'cindy-remote-launcher.exe'),
   } : null;
@@ -78,7 +87,7 @@ export function buildNativeMediaCargoPlan({
     '--release',
     '--locked',
     ...(cargoTarget ? ['--target', cargoTarget] : []),
-    ...(hasCargoConfig ? ['--config', cargoConfig] : []),
+    ...cargoConfigArgs,
     '--manifest-path',
     winInputManifest,
     '--target-dir',
