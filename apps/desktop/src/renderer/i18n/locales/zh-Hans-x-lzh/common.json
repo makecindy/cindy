@@ -7560,7 +7560,7 @@
           "defaultWorkspaceChip": "常例：{{name}}",
           "defaultWorkspaceAria": "择派差事时所用之常例案",
           "defaultWorkspaceRadioAria": "立「{{name}}」为常例案",
-          "defaultWorkspaceRowHint": "所选者即常例案：Telegram、飞书 / Lark、X 与 Discord 中，未另择案之私聊与群，差事皆落于此。",
+          "defaultWorkspaceRowHint": "所选者即常例案：Telegram、飞书 / Lark、X、Discord 与企业微信中，未另择案之私聊与群，差事皆落于此。",
           "defaultProjectTag": "常例",
           "defaultProjectFullAccessWarning": "常例案「{{name}}」之权限为完全访问：任一群中 @ 机器人，皆将以完全访问之权于其中运行，慎之。",
           "sharedSettingsPointer": "案、模型与权限，诸官方机器人共用。",

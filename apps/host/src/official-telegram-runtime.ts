@@ -8,6 +8,7 @@ import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-c
 import { readImProjectCatalog } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
 import { lookupWorkspaces } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
+import type { HookConnectionConfig, SlackHookConfigState } from '../../desktop/src/main/hook-control/store.js';
 import { buildOfficialBotCommandMenus } from '../../desktop/src/main/im/shared/botCommands.js';
 import { imAttachmentsRoot } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 import { buildGroupContextPrefix } from '../../desktop/src/main/hook-control/groupWindow.js';
@@ -39,6 +40,7 @@ import type { createInputQueue } from './agent/input-queue.mjs';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import type { createHostMessageStore } from './message-store.js';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.js';
+import { HOST_OFFICIAL_COMPANION_PROVIDERS } from './feishu-companion-routes.js';
 
 interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHostOfficialTelegramConnection>[0],
   'assemble' | 'listAgentModels'> {
@@ -55,6 +57,34 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
   subscribeProjectsChanged?(notify: () => void): () => void;
+}
+
+export function hostOfficialHookConnection(
+  id: string, config: SlackHookConfigState,
+  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl'>,
+): HookConnectionConfig | null {
+  let channel: { name: string; url: string; enabled: boolean };
+  if (id.endsWith(':discord')) {
+    channel = { name: 'Discord', url: urls.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
+  } else if (id.endsWith(':wecom')) {
+    channel = { name: 'WeCom', url: urls.getWecomUrl?.() ?? '', enabled: config.wecomEnabled };
+  } else if (id.endsWith(':feishu')) {
+    channel = { name: 'Feishu', url: urls.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
+  } else if (id.endsWith(':telegram')) {
+    channel = { name: 'Telegram', url: urls.getTelegramUrl(), enabled: config.telegramEnabled };
+  } else {
+    return null;
+  }
+  const companion = HOST_OFFICIAL_COMPANION_PROVIDERS.find(provider => id.endsWith(`:${provider}`));
+  return {
+    id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
+    ...(companion ? { companionBotId: config.companionBotIds?.[companion] ?? null } : {}),
+    workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
+    retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
+      name => !Object.hasOwn(config.workspaces, name),
+    ),
+    createdAt: 0,
+  };
 }
 
 export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntimePorts) {
@@ -108,31 +138,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
         dispatcher: createHookDispatcher({
           resolveCompanionTarget: ports.resolveCompanionTarget,
-          getConnection: id => {
-            if (!ports.isCurrent()) return null;
-            const config = store.get();
-            let channel: { name: string; url: string; enabled: boolean };
-            if (id.endsWith(':discord')) {
-              channel = { name: 'Discord', url: ports.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
-            } else if (id.endsWith(':wecom')) {
-              channel = { name: 'WeCom', url: ports.getWecomUrl?.() ?? '', enabled: config.wecomEnabled };
-            } else if (id.endsWith(':feishu')) {
-              channel = { name: 'Feishu', url: ports.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
-            } else if (id.endsWith(':telegram')) {
-              channel = { name: 'Telegram', url: ports.getTelegramUrl(), enabled: config.telegramEnabled };
-            } else {
-              return null;
-            }
-            return {
-              id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
-              ...(id.endsWith(':feishu') ? { companionBotId: config.companionBotIds?.feishu ?? null } : {}),
-              workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
-              retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
-                name => !Object.hasOwn(config.workspaces, name),
-              ),
-              createdAt: 0,
-            };
-          },
+          getConnection: id => ports.isCurrent() ? hostOfficialHookConnection(id, store.get(), ports) : null,
           bindings: createHookBindingStore({ filePath: path.join(ports.ownerRoot, 'hook-bindings.json'), log }),
           terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), log }),
           onDemandWorktree: true,

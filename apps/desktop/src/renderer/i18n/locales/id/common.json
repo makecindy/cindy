@@ -7607,7 +7607,7 @@
           "defaultWorkspaceChip": "Default: {{name}}",
           "defaultWorkspaceAria": "Pilih proyek default untuk tugas yang dikirim",
           "defaultWorkspaceRadioAria": "Jadikan “{{name}}” proyek default",
-          "defaultWorkspaceRowHint": "Yang dipilih adalah proyek default: di Telegram, Feishu / Lark, dan X, obrolan pribadi maupun grup yang belum memilih proyek menjalankan tugasnya di sana.",
+          "defaultWorkspaceRowHint": "Yang dipilih adalah proyek default: di Telegram, Feishu / Lark, X, Discord, dan WeCom, obrolan pribadi maupun grup yang belum memilih proyek menjalankan tugasnya di sana.",
           "defaultProjectTag": "Default",
           "defaultProjectFullAccessWarning": "Proyek default “{{name}}” berizin Akses penuh: @mention dari grup mana pun dijalankan dengan akses penuh di dalamnya.",
           "sharedSettingsPointer": "Proyek, model, dan izin dipakai bersama oleh semua bot resmi.",
