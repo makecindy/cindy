@@ -5565,10 +5565,13 @@ describe('per-workdir model memory end-to-end linkage', () => {
   });
 
   it.each([
-    { remoteSupportsPi: true, localSupportsPi: false },
-    { remoteSupportsPi: false, localSupportsPi: true },
-  ])('checks project memory after leaving Device Link for a local Pi roster of $localSupportsPi', ({
-    remoteSupportsPi, localSupportsPi,
+    { fromDeviceLink: true, fromAgent: false, remoteHostId: null, remoteSupportsPi: true, localSupportsPi: false },
+    { fromDeviceLink: true, fromAgent: false, remoteHostId: null, remoteSupportsPi: false, localSupportsPi: true },
+    { fromDeviceLink: false, fromAgent: true, remoteHostId: 'lab', remoteSupportsPi: true, localSupportsPi: false },
+    { fromDeviceLink: false, fromAgent: true, remoteHostId: 'lab', remoteSupportsPi: false, localSupportsPi: true },
+    { fromDeviceLink: true, fromAgent: true, remoteHostId: 'lab', remoteSupportsPi: false, localSupportsPi: true },
+  ])('restores project memory against the destination roster for %j', ({
+    fromDeviceLink, fromAgent, remoteHostId, remoteSupportsPi, localSupportsPi,
   }) => {
     const workingDir = '/work/local';
     const choice = { kind: 'builtin', vendor: 'pi', providerId: 'pi-provider', model: 'stored' } as const;
@@ -5588,23 +5591,39 @@ describe('per-workdir model memory end-to-end linkage', () => {
       setAlternateModel: vi.fn(), normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
       evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
     };
+    const getWorkdirModelChoice = vi.fn(() => choice);
     const restore = runInNewContext(executable('prepareWorkdirModelRestore'), {
-      ...shared, isDeviceLinkDraft: true, workdirModelSelectabilityContext: roster(remoteSupportsPi),
-      clearPendingLocalWorkdirModelRestore: vi.fn(), getWorkdirModelChoice: () => choice,
+      ...shared, isDeviceLinkDraft: fromDeviceLink, effectiveAgentDeviceId: fromAgent ? 'model-device' : undefined,
+      workdirModelSelectabilityContext: roster(remoteSupportsPi),
+      clearPendingLocalWorkdirModelRestore: vi.fn(), getWorkdirModelChoice,
       getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }),
     });
-    const plan = restore({ deviceId: null, workingDir }, { deviceChanged: true, workingDirChanged: true });
+    const plan = restore({ deviceId: null, workingDir, remoteHostId }, {
+      deviceChanged: fromDeviceLink, workingDirChanged: true,
+    });
+    expect(getWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith(workingDir, { remoteHostId });
     plan.afterPatch?.();
     expect(buildRestoredWorkdirChoicePlan).not.toHaveBeenCalled();
-    expect(pendingWorkdirRestoreRef.current).toMatchObject({ choice, remoteHostId: null });
+    expect(pendingWorkdirRestoreRef.current).toMatchObject({ choice, remoteHostId });
     expect(setRestoredWorkdirModel).toHaveBeenCalledExactlyOnceWith(null);
     runInNewContext(executable('deferredWorkdirRestore'), {
-      ...shared, isDeviceLinkDraft: false, effectiveRemoteHostId: null, effectiveWorkingDir: workingDir,
+      ...shared, isDeviceLinkDraft: false, effectiveRemoteHostId: remoteHostId, effectiveWorkingDir: workingDir,
       workdirModelSelectabilityContext: roster(localSupportsPi), isDataOwnerGenerationCurrent: () => true,
     })();
     expect(pendingWorkdirRestoreRef.current).toBeNull();
     expect(buildRestoredWorkdirChoicePlan).toHaveBeenCalledTimes(localSupportsPi ? 1 : 0);
     expect(setRestoredWorkdirModel).toHaveBeenLastCalledWith(localSupportsPi ? overlay : null);
+  });
+
+  it('does not consult local project memory when the remote model device stays selected', () => {
+    const getWorkdirModelChoice = vi.fn();
+    const restore = runInNewContext(executable('prepareWorkdirModelRestore'), {
+      effectiveAgentDeviceId: 'model-device', isDeviceLinkDraft: false,
+      getWorkdirModelChoice, clearPendingLocalWorkdirModelRestore: vi.fn(),
+      normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
+    });
+    restore({ deviceId: null, workingDir: '/work/local' }, { deviceChanged: false, workingDirChanged: true });
+    expect(getWorkdirModelChoice).not.toHaveBeenCalled();
   });
 
   it('defers plugin memory restore while catalog is loading, restores once settled without mutating global draft, and cancels on manual change', () => {

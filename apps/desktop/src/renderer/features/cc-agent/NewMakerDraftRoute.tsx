@@ -3671,11 +3671,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return { draftFields: {} };
       }
       clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+      const remoteHostId = req.remoteHostId ?? null;
       const shouldRestoreWorkdirModel =
         !req.deviceId &&
         req.workingDir != null &&
-        !effectiveAgentDeviceId;
-      const remoteHostId = req.remoteHostId ?? null;
+        (remoteHostId != null || !effectiveAgentDeviceId);
       const savedWorkdirChoice = shouldRestoreWorkdirModel
         ? getWorkdirModelChoice(req.workingDir, { remoteHostId })
         : null;
@@ -3686,7 +3686,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           afterPatch: () => setRestoredWorkdirModel(null),
         };
       }
-      const status = isDeviceLinkDraft
+      const status = isDeviceLinkDraft || effectiveAgentDeviceId
         ? 'loading'
         : evaluateWorkdirModelChoiceSelectability(savedWorkdirChoice, workdirModelSelectabilityContext);
       if (status === 'loading') {
