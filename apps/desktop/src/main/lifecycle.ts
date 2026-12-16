@@ -30,6 +30,11 @@ import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactC
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
 import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
+  flushAttachedClientStorageSafely,
+  getActiveAttachedClientData,
+  isIsolatedClientWriteTarget,
+} from './attachedClientDataCore.js';
+import {
   PRE_RUN_HOOK_SKIP_EXIT_CODE,
   PRE_RUN_HOOK_UTILITY_SERVICE_NAME,
 } from './scheduler-host/pre-run-hook-protocol.js';
@@ -449,7 +454,14 @@ export function installQuitHandler(timeoutMs = 2000): void {
     'flush-storage-data',
     () => {
       try {
-        session.defaultSession.flushStorageData();
+        const result = flushAttachedClientStorageSafely({
+          flushStorageData: () => session.defaultSession.flushStorageData(),
+          sessionDataDir: () => app.getPath('sessionData'),
+          layout: getActiveAttachedClientData(),
+        });
+        if (!result.flushed) {
+          log.warn('skipped flushStorageData for unisolated attached sessionData');
+        }
       } catch (err) {
         log.warn('flushStorageData threw', err);
       }
@@ -585,17 +597,22 @@ export function installQuitHandler(timeoutMs = 2000): void {
       const crashStatus = gpuCrashTracker.record(Date.now());
       if (crashStatus.thresholdReached) {
         try {
-          const armed = recordGpuCrashLoopFallback({
-            userDataDir: app.getPath('userData'),
-            appVersion: app.getVersion(),
-            crashCount: crashStatus.crashCount,
-          });
-          if (armed) {
-            log.warn(
-              `GPU process crashed ${crashStatus.crashCount} times within window — ` +
-                'armed software-rendering fallback for next restart ' +
-                '(set XDT_DISABLE_HARDWARE_ACCELERATION=0 to bypass)',
-            );
+          const targetUserDataDir = app.getPath('userData');
+          if (!isIsolatedClientWriteTarget(targetUserDataDir)) {
+            log.warn('skipped GPU crash-loop fallback write into adopted profile directory');
+          } else {
+            const armed = recordGpuCrashLoopFallback({
+              userDataDir: targetUserDataDir,
+              appVersion: app.getVersion(),
+              crashCount: crashStatus.crashCount,
+            });
+            if (armed) {
+              log.warn(
+                `GPU process crashed ${crashStatus.crashCount} times within window — ` +
+                  'armed software-rendering fallback for next restart ' +
+                  '(set XDT_DISABLE_HARDWARE_ACCELERATION=0 to bypass)',
+              );
+            }
           }
         } catch (err) {
           log.warn('failed to persist GPU crash-loop fallback policy', err);

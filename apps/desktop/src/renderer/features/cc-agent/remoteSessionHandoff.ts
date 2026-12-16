@@ -10,9 +10,10 @@ import {
 } from './remotePrecreatedWorktree';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
+import type { Session } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
@@ -25,6 +26,7 @@ import {
   saveDraft as saveComposerDraft,
 } from '@/lib/composerDraftStore';
 import { plainTextToComposerDocument } from '@/lib/composerListDocument';
+import { remoteWorktreeProjectKey } from '@cindy/maker-shared/worktree-paths';
 import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
 import { patchDraft, setProjectWorktreePreference } from '@/state/newMakerDraft';
 import {
@@ -47,6 +49,19 @@ import type {
 } from '../../../main/maker-host/remoteOutboxStoreCore';
 
 import { buildProvisionalRemoteSession, type DeviceLinkCreateArgs } from './deviceLinkCreateArgs';
+import {
+  getModelDisplayNameCacheGeneration,
+  recordModelDisplayName,
+} from '@/state/modelDisplayNameCache';
+import {
+  findModelGroupRoute,
+  modelGroupAutoSwitchOn,
+  modelGroupSelectionForOwner,
+  type ModelGroupResolveResult,
+  type ModelGroupsConfig,
+  type ModelGroupSelection,
+  type ModelGroupSessionBindingView,
+} from '../../../shared/modelGroups';
 
 const log = createLogger('remoteSessionHandoff');
 
@@ -62,6 +77,53 @@ export interface RemoteSessionHandoffParams {
   worktree?: DesktopRemoteOutboxWorktreeIntent;
   mentions?: MentionedResource[];
   collabOptions?: Record<string, unknown>;
+  modelDisplayName?: string;
+  catalogDeviceId?: string;
+  modelGroupBinding?: Session['modelGroupBinding'];
+  discardModelGroupPreview?: boolean;
+  modelGroupPreview?: {
+    selection: ModelGroupSelection;
+    config: ModelGroupsConfig;
+    routeResult: ModelGroupResolveResult;
+    taskEffortLevel?: string | null;
+  };
+}
+
+function resolveProvisionalModelGroupBinding(
+  p: Pick<RemoteSessionHandoffParams, 'modelGroupBinding' | 'modelGroupPreview'>,
+): ModelGroupSessionBindingView | undefined {
+  if (p.modelGroupBinding) return p.modelGroupBinding;
+  const preview = p.modelGroupPreview;
+  if (!preview || preview.routeResult.outcome !== 'routed') return undefined;
+  const route = findModelGroupRoute(preview.config, preview.selection);
+  return {
+    selection: modelGroupSelectionForOwner(preview.selection),
+    routeName: route?.parent?.name ?? route?.name ?? preview.routeResult.groupName,
+    ...(route?.parent
+      ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const }
+      : {}),
+    autoSwitch: route ? modelGroupAutoSwitchOn(route) : false,
+    ...(preview.routeResult.route.accountId ? { currentAccountId: preview.routeResult.route.accountId } : {}),
+    ...(preview.taskEffortLevel
+      ? { taskEffort: true as const, taskEffortLevel: preview.taskEffortLevel }
+      : {}),
+  };
+}
+
+function seedRemoteCreationModelDisplayName(p: RemoteSessionHandoffParams): void {
+  if (!p.modelDisplayName || p.createArgs.agentKind === 'acp' || !p.createArgs.model) return;
+  const cacheGeneration = getModelDisplayNameCacheGeneration();
+  const targetDeviceId = p.catalogDeviceId ?? p.deviceId;
+  recordModelDisplayName(
+    {
+      deviceId: targetDeviceId,
+      providerId: p.createArgs.providerId ?? null,
+      agentKind: p.createArgs.agentKind,
+      modelId: p.createArgs.model,
+    },
+    p.modelDisplayName,
+    cacheGeneration,
+  );
 }
 
 export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void {
@@ -71,10 +133,17 @@ export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void 
   const existing = remoteProjectsStore.getDeviceSessions(p.deviceId).some(row => row.id === p.remoteSessionId);
   if (existing) return;
   if (p.workDir) {
+    const previewRow = remoteProjectsStore.getCreationPreview(p.remoteSessionId)?.row;
+    const modelGroupBinding = p.discardModelGroupPreview ? undefined
+      : resolveProvisionalModelGroupBinding(p) ?? previewRow?.modelGroupBinding;
     const row = buildProvisionalRemoteSession({
-      sessionId: p.remoteSessionId, workDir: p.workDir, args: p.createArgs, nowIso: p.nowIso,
+      sessionId: p.remoteSessionId,
+      workDir: p.workDir,
+      args: p.createArgs,
+      nowIso: p.nowIso,
+      ...(modelGroupBinding ? { modelGroupBinding } : {}),
     });
-    const projectDir = remoteProjectsStore.getCreationPreview(p.remoteSessionId)?.row.projectDir;
+    const projectDir = previewRow?.projectDir;
     remoteProjectsStore.mergeDeviceSessions(p.deviceId, p.deviceName, [projectDir ? { ...row, projectDir } : row]);
   }
   void refreshRemoteDeviceSessions(p.deviceId, p.deviceName)
@@ -88,43 +157,55 @@ export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void 
     });
 }
 
-export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: string | null, message: ChatMessage, files?: AttachedFile[]): void {
+export async function previewRemoteCreation(p: RemoteSessionHandoffParams, title: string | null, message: ChatMessage, files?: AttachedFile[]): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  if (getPendingRemoteCreation(p.remoteSessionId)?.clientId !== message.clientId) {
+    await recordPendingRemoteCreation({
+      deviceId: p.deviceId,
+      deviceName: p.deviceName,
+      sessionId: p.remoteSessionId,
+      clientId: message.clientId,
+      title: title ?? '',
+      createArgs: { ...p.createArgs } as Record<string, unknown>,
+      firstMessage: {
+        clientId: message.clientId,
+        content: message.content,
+        createdAt: message.createdAt ?? p.nowIso,
+        model: p.createArgs.model,
+        effort: p.createArgs.effort ?? undefined,
+        workingDir: p.workDir ?? p.createArgs.workingDir,
+        attachments: toOutboxAttachments(files),
+        ...(p.mentions?.length ? { mentions: p.mentions } : {}),
+        ...(message.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(message.agentReferences?.length ? { agentReferences: message.agentReferences } : {}),
+        ...(message.pastedTextRanges?.length ? { pastedTextRanges: message.pastedTextRanges } : {}),
+        ...(message.slashCommandRanges !== undefined
+          ? { slashCommandRanges: message.slashCommandRanges }
+          : {}),
+        permissionModeAtSend: p.createArgs.permissionMode,
+        ...(p.createArgs.planMode !== undefined ? { planModeAtSend: p.createArgs.planMode } : {}),
+      },
+      ...(p.worktree ? { worktree: p.worktree } : {}),
+      ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
+    });
+  }
+  if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Remote creation owner changed');
   remoteProjectsStore.pinSessionOrigin(p.deviceId, p.remoteSessionId);
   markSessionStarting(p.remoteSessionId);
   if (title) remoteProjectsStore.setPendingTitlePreview(p.remoteSessionId, title, Boolean(normalizeAutoTitle(message.content)));
   remoteProjectsStore.setPendingFirstSend(p.remoteSessionId, p.nowIso);
-  recordPendingRemoteCreation({
-    deviceId: p.deviceId,
-    deviceName: p.deviceName,
-    sessionId: p.remoteSessionId,
-    clientId: message.clientId,
-    title: title ?? '',
-    createArgs: { ...p.createArgs } as Record<string, unknown>,
-    firstMessage: {
-      clientId: message.clientId,
-      content: message.content,
-      createdAt: message.createdAt ?? p.nowIso,
-      model: p.createArgs.model,
-      effort: p.createArgs.effort ?? undefined,
-      workingDir: p.workDir ?? p.createArgs.workingDir,
-      attachments: toOutboxAttachments(files),
-      ...(p.mentions?.length ? { mentions: p.mentions } : {}),
-      ...(message.quotesEncoded ? { quotesEncoded: true } : {}),
-      ...(message.agentReferences?.length ? { agentReferences: message.agentReferences } : {}),
-      ...(message.pastedTextRanges?.length ? { pastedTextRanges: message.pastedTextRanges } : {}),
-      ...(message.slashCommandRanges !== undefined
-        ? { slashCommandRanges: message.slashCommandRanges }
-        : {}),
-      permissionModeAtSend: p.createArgs.permissionMode,
-      ...(p.createArgs.planMode !== undefined ? { planModeAtSend: p.createArgs.planMode } : {}),
-    },
-    ...(p.worktree ? { worktree: p.worktree } : {}),
-    ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
-  });
+  seedRemoteCreationModelDisplayName(p);
+  const modelGroupBinding = resolveProvisionalModelGroupBinding(p);
   const preview = buildTaskCreationPreview(p.remoteSessionId, p.workDir, p.createArgs, p.nowIso, title, message, files);
   remoteProjectsStore.setCreationPreview({
     ...preview,
-    row: { ...preview.row, deviceLinkDeviceId: p.deviceId, deviceLinkDeviceName: p.deviceName, deviceLinkConnectionStatus: 'connected' },
+    row: {
+      ...preview.row,
+      ...(modelGroupBinding ? { modelGroupBinding } : {}),
+      deviceLinkDeviceId: p.deviceId,
+      deviceLinkDeviceName: p.deviceName,
+      deviceLinkConnectionStatus: 'connected',
+    },
   });
 }
 
@@ -188,10 +269,27 @@ export function remoteCreationRetryId(composerKey: string, deviceId: string, arg
   return undefined;
 }
 
+type RetryableRemoteCreationError = (error: unknown) => boolean | Promise<boolean>;
+
+async function isLocalDeviceLinkOwnershipPending(error: unknown): Promise<boolean> {
+  if (!formatRemoteError(error).includes('DEVICE_LINK_STANDBY')) return false;
+  try {
+    const state = await window.electronAPI?.deviceLink?.getState?.();
+    return state?.standby === false;
+  } catch {
+    return false;
+  }
+}
+
+async function isRetryableResumedCreationError(error: unknown): Promise<boolean> {
+  return isTransientRemoteError(error) || await isLocalDeviceLinkOwnershipPending(error);
+}
+
 export async function createRemoteSessionForPreview(
   args: DeviceLinkCreateArgs, id: string,
   invoke: (channel: string, args: unknown[]) => Promise<unknown>,
   retry = false,
+  isRetryableError: RetryableRemoteCreationError = isTransientRemoteError,
 ): Promise<{ sessionId: string; workDir?: string }> {
   const owner = getDataOwnerGeneration();
   const probe = async () => {
@@ -221,9 +319,11 @@ export async function createRemoteSessionForPreview(
       retryTargets.get(owner)?.delete(id);
       return { sessionId: id, workDir: result.workDir };
     } catch (error) {
+      const verdict = isRetryableError(error);
+      const retryable = typeof verdict === 'boolean' ? verdict : await verdict;
       const pending = getPendingRemoteCreation(id);
       if (
-        isTransientRemoteError(error) &&
+        retryable &&
         pending &&
         hasPendingRemoteCreation(id) &&
         isRemoteOutboxPersistenceAvailable() &&
@@ -251,7 +351,7 @@ export async function resumePersistedRemoteCreation(
     firstMessage: DesktopRemoteOutboxCreationRecord['firstMessage'];
     files: AttachedFile[] | undefined;
     collabOptions?: Record<string, unknown>;
-  }) => Promise<boolean>,
+  }) => Promise<boolean | 'retry-persistence'>,
   options?: {
     onEditAfterFailureNavigate?: (sessionId: string) => void;
   },
@@ -282,7 +382,7 @@ export async function resumePersistedRemoteCreation(
         }
       : {}),
   };
-  previewRemoteCreation(
+  await previewRemoteCreation(
     {
       deviceId: record.deviceId,
       deviceName: record.deviceName,
@@ -306,12 +406,18 @@ export async function resumePersistedRemoteCreation(
   );
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
-  const invokeRemote = (channel: string, args: unknown[]) => invoke(record.deviceId, channel, args);
   const isCurrentOwner = () => isDataOwnerGenerationCurrent(owner);
+  const isCurrentCreation = () => isCurrentOwner() &&
+    getPendingRemoteCreation(record.sessionId)?.clientId === record.clientId;
+  if (!isCurrentCreation()) return;
+  const invokeRemote = (channel: string, args: unknown[]) => {
+    if (!isCurrentCreation()) throw new Error('Remote creation is no longer current');
+    return invoke(record.deviceId, channel, args);
+  };
 
-  const isRetryableWorktreeError = (error: unknown): boolean =>
-    isTransientRemoteError(error) ||
-    (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline');
+  const isRetryableWorktreeError = async (error: unknown): Promise<boolean> =>
+    (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline') ||
+    await isRetryableResumedCreationError(error);
 
   const createWithPrecreatedWorktreeWithRetry = async (
     worktreePath: string,
@@ -352,7 +458,7 @@ export async function resumePersistedRemoteCreation(
         return { sessionId, workDir: worktreePath };
       } catch (error) {
         if (
-          isRetryableWorktreeError(error) &&
+          await isRetryableWorktreeError(error) &&
           hasPendingRemoteCreation(record.sessionId) &&
           isRemoteOutboxPersistenceAvailable() &&
           isCurrentOwner()
@@ -398,6 +504,7 @@ export async function resumePersistedRemoteCreation(
               baseRepo: record.worktree.baseRepo,
               name: record.worktree.name ?? '',
               sourceBranch: record.worktree.sourceBranch ?? 'HEAD',
+              ...(record.worktree.onDemand ? { onDemand: true, agentKind: record.worktree.agentKind } : {}),
               ...(record.worktree.sparseProfile ? { sparseProfile: record.worktree.sparseProfile } : {}),
               resolveName: async (name) => {
                 try {
@@ -420,7 +527,7 @@ export async function resumePersistedRemoteCreation(
               break;
             }
             if (
-              isTransientRemoteError(res.error.message) &&
+              await isRetryableResumedCreationError(res.error.message) &&
               hasPendingRemoteCreation(record.sessionId) &&
               isRemoteOutboxPersistenceAvailable() &&
               isCurrentOwner()
@@ -439,7 +546,7 @@ export async function resumePersistedRemoteCreation(
             throw new Error(res.error.message);
           } catch (err) {
             if (
-              isRetryableWorktreeError(err) &&
+              await isRetryableWorktreeError(err) &&
               hasPendingRemoteCreation(record.sessionId) &&
               isRemoteOutboxPersistenceAvailable() &&
               isCurrentOwner()
@@ -477,9 +584,10 @@ export async function resumePersistedRemoteCreation(
         record.sessionId,
         invokeRemote,
         Boolean(record.hostCreateStarted),
+        isRetryableResumedCreationError,
       );
     }
-    if (!isDataOwnerGenerationCurrent(owner) || !hasPendingRemoteCreation(record.sessionId)) return;
+    if (!isCurrentCreation()) return;
     const workDir =
       created.workDir ?? record.firstMessage.workingDir ?? effectiveCreateArgs.workingDir ?? '';
     commitRemoteSessionHandoff({
@@ -494,17 +602,28 @@ export async function resumePersistedRemoteCreation(
     });
     let accepted = false;
     if (workDir) {
-      accepted = await dispatchFirstMessage({
-        deviceId: record.deviceId,
-        sessionId: record.sessionId,
-        workingDir: workDir,
-        createArgs: effectiveCreateArgs,
-        firstMessage: record.firstMessage,
-        files,
-        ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
-      });
+      let backoffMs = 3_000;
+      while (isCurrentCreation()) {
+        const result = await dispatchFirstMessage({
+          deviceId: record.deviceId,
+          sessionId: record.sessionId,
+          workingDir: workDir,
+          createArgs: effectiveCreateArgs,
+          firstMessage: record.firstMessage,
+          files,
+          ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
+        });
+        if (!isCurrentCreation()) return;
+        if (result !== 'retry-persistence') {
+          accepted = result;
+          break;
+        }
+        const action = await waitForRemoteCreationReconnect(record.sessionId, record.deviceId, backoffMs);
+        if (action === 'cancelled' || !isCurrentCreation()) return;
+        backoffMs = Math.min(backoffMs * 2, 15_000);
+      }
     }
-    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!isCurrentCreation()) return;
     if (!accepted) {
       const text =
         record.firstMessage.content.trim().length > 0
@@ -526,7 +645,7 @@ export async function resumePersistedRemoteCreation(
     remoteProjectsStore.clearCreationPreview(record.sessionId);
     completePendingRemoteCreation(record.sessionId);
   } catch (err) {
-    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!isCurrentCreation()) return;
     log.warn('resumed persisted remote creation failed', {
       sessionId: record.sessionId,
       error: String(err),
@@ -564,7 +683,12 @@ export async function resumePersistedRemoteCreation(
       clearDraftAndNotify(record.sessionId, { reason: 'sent' });
       const restoreWorkingDir = record.worktree?.workingDir ?? effectiveCreateArgs.workingDir ?? '';
       if (record.worktree?.enabled && restoreWorkingDir) {
-        setProjectWorktreePreference(restoreWorkingDir, true);
+        const mode = record.worktree.onDemand ? 'on-demand' : undefined;
+        setProjectWorktreePreference(restoreWorkingDir, true, mode);
+        const remoteKey = record.deviceId
+          ? remoteWorktreeProjectKey(record.deviceId, record.worktree.baseRepo || restoreWorkingDir)
+          : null;
+        if (remoteKey) setProjectWorktreePreference(remoteKey, true, mode);
       }
       patchDraft({
         workingDir: restoreWorkingDir,

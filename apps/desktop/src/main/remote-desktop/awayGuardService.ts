@@ -346,6 +346,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     screenLocked: deps.screenLocked,
     msSinceOwnerInput: deps.msSinceOwnerInput,
     awayAfterMs: currentAwayAfterMs,
+    needsDisplay: deps.needsDisplay,
     keepDisplayAwake: (requested) => {
       const awake = requested && !heldUntilLocked;
       if (awake && displayAwake === null) {

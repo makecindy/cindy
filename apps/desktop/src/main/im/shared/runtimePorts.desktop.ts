@@ -7,7 +7,7 @@ import * as sessionControl from '../../maker-ipc/register.js';
 import { enqueueDurableWrite, recordStartupError, redactToolInputForUntrustedBoundary } from '../../messagePersistBroadcaster.desktop.js';
 import { readImDefaultSettings } from '../defaultSettingsStore.js';
 import { persistDispatchError, persistUserMessage } from '../messagePersistence.js';
-import { getDesktopCcPrefs } from '../index.js';
+import { discordIm, feishuIm, getDesktopCcPrefs, telegramIm } from '../index.js';
 import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../maker-host/model-route-guard-live.js';
 import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc.js';
 import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
@@ -20,6 +20,7 @@ import { readInterruptedTurnAutoResumeSettings } from '../../maker-host/interrup
 import { readXdGatewayApiKey } from './apiKey.js';
 import { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 import { broadcastSessionCreated, broadcastSessionPatched } from './sessionBroadcast.js';
+import { regionalClientGate } from '../regionalClientHandoff.js';
 import { bindImRuntimePorts } from './runtimePorts.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../shared/pluginEngines.js';
 import { readImRemoteProviderRoute } from '../remoteProviderRoute.js';
@@ -30,6 +31,9 @@ import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
+    runInbound: regionalClientGate.runInbound,
+    personalTransport: channel => channel === 'discord' ? discordIm : channel === 'feishu' ? feishuIm
+      : channel === 'telegram' ? telegramIm : undefined,
     maker: () => getMaker(),
     createSession: options => sessionControl.bootstrapImSession(options),
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),

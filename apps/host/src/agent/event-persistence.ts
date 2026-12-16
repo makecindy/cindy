@@ -217,8 +217,8 @@ export function createHostEventPersistence(deps: {
     },
     findVisibleToolUseMessageByAliases: (id, aliases) =>
       findVisibleToolUseMessageByAliasesRow(getDbClient(), id, aliases),
-    patchMessageAgentMetaWithResult: (id, clientId, patch) =>
-      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch),
+    patchMessageAgentMetaWithResult: (id, clientId, patch, guard) =>
+      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch, guard),
     async broadcastMessageAgentMetaUpdate(sessionId, clientId, scope) {
       const [row] = await getDbClient()
         .drizzle.select()

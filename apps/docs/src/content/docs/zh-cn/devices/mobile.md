@@ -10,11 +10,17 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/mobile/src/session/ComposerPrButton.tsx"
+  - "apps/mobile/src/session/PromptRecommendation.tsx"
+  - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
+  - "apps/mobile/plugins/watch-voice/**"
+  - "apps/mobile/src/watch-voice/**"
+verified: 2026-12-16
+verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -25,3 +31,21 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在 iPhone 上继续对话
+
+回复结束后，如果输入框上方出现 ↘，点旁边的文字就能把整条建议填入输入框。长建议只预览一行，点开后可以修改，点发送才会发出。
+
+有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
+
+如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在 Apple Watch 上派活
+
+如果你的 iPhone 版本包含手表 App，先在 iPhone 登录并连上电脑。在配对的 Apple Watch 上打开 Cindy，点 **派个活**，听写一句话或选择快捷短语。确认文字和电脑后点 **发送**。你也可以把「给 Cindy 派个活」加入快捷指令。支持操作按钮的机型可以把它分配给操作按钮。
+
+- 在 **等我回复**、**进行中**、**已完成** 里点任务看简短结论。长文点 **在手机上打开**。如果手机没有直接跳转，打开 iPhone 的多任务界面，点底部的 Cindy 接力入口。
+- 点 **听写** 回复，或点 **继续**、**换个方案**。**停** 会请求停止正在运行的任务。只在看到已发送或已停止后，才算操作成功。
+- 在通知里核对请求。普通单选题可直接点选，低风险的读取请求可以 **允许一次**。发邮件、付款、删除或提示在 iPhone 上查看时，请在手机打开任务，核对完整内容后处理。
+- 打开 **电脑** 查看连接并切换目标。只有支持远程唤醒时才会显示 **唤醒**。离线时显示的可能是缓存，先检查手表网络，并在配对的 iPhone 上打开 Cindy 重新同步。
+- 连接耳机后，可在任务详情朗读结果。在 **晨间简报** 中点 **加入健康数据**，按系统提示选择授权项目。拒绝授权仍能看任务数量。睡眠、静息心率和步数只在手表上显示。

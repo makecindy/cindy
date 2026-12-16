@@ -203,6 +203,38 @@ it('also cancels an upload acknowledgement whose JSON body stalls after headers'
   } finally { value.stop(); await outcome; }
 });
 
+it.each(['headers', 'body', 'deadline', 'denied', 'cancel', 'malformed', 'stale'] as const)(
+  'classifies only transport failures of a media PUT without replaying it (%s)', async mode => {
+    vi.useFakeTimers();
+    const caller = new AbortController();
+    let current = true;
+    const requestFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      if (mode === 'stale') current = false;
+      if (mode === 'cancel') caller.abort();
+      if (mode === 'denied') return Response.json({ error: { code: 'CERTIFICATE_INVALID' } }, { status: 403 });
+      if (mode === 'malformed') return new Response('incomplete');
+      if (mode === 'deadline') return new Promise((_resolve, reject) => {
+        init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
+      });
+      if (mode === 'body') return new Response(new ReadableStream({ start(c) { c.error(new TypeError('lost')); } }));
+      throw new TypeError('lost');
+    });
+    const { api } = fixture(false, 'portable', requestFetch);
+    const outcome = api.putMediaChunk('unit-object', 0, Uint8Array.of(1), caller.signal, () => {
+      if (!current) throw new Error('OWNER_CHANGED');
+    }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const error = await outcome;
+    if (mode === 'denied') expect(error).toMatchObject({ status: 403, code: 'CERTIFICATE_INVALID' });
+    else if (mode === 'malformed') expect(error).toBeInstanceOf(SyntaxError);
+    else if (mode === 'cancel') expect(error).toMatchObject({ message: 'MEDIA_CANCELLED' });
+    else if (mode === 'stale') expect(error).toMatchObject({ message: 'OWNER_CHANGED' });
+    else expect(error).toMatchObject({ status: 0, code: mode === 'deadline' ? 'AGENT_NET_REQUEST_TIMEOUT' : 'AGENT_NET_NETWORK_ERROR' });
+    expect(requestFetch).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
 const requestCases = (['portable', 'node'] as const).flatMap(kind => (['headers', 'body'] as const).map(stage => ({ kind, stage })));
 it.each(requestCases)('classifies a $kind network failure during $stage as an unavailable request', async ({ kind, stage }) => {
   const requestFetch = vi.fn<typeof fetch>(async () => {
@@ -310,7 +342,7 @@ it.each([
 });
 
 it.each([
-  ['again', 'MEDIA_UPLOAD_BUSY'], ['cancel', 'MEDIA_CANCELLED'], ['owner', 'OWNER_CHANGED'], ['lost', 'Network request failed'],
+  ['again', 'MEDIA_UPLOAD_BUSY'], ['cancel', 'MEDIA_CANCELLED'], ['owner', 'OWNER_CHANGED'], ['lost', 'AGENT_NET_NETWORK_ERROR'],
 ] as const)('stops a chunk retry on %s', async (mode, reason) => {
   vi.useFakeTimers();
   const controller = new AbortController();
@@ -750,4 +782,26 @@ it('measures relayRttMs from relay-probe to relay-pong and ignores unsolicited p
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each(['portable', 'node'] as const)('syncs clock offset from Date header and retries once on %s 401 PROOF_INVALID', async kind => {
+  const serverSkewMs = 180_000;
+  const timestamps: number[] = [];
+  const fetchStub: typeof globalThis.fetch = vi.fn(async (_url, init) => {
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const raw = auth.slice('AgentNet '.length);
+    const decoded = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { proof: { at: number } };
+    timestamps.push(decoded.proof.at);
+    if (timestamps.length === 1) {
+      return Response.json(
+        { error: { code: 'PROOF_INVALID', message: 'Invalid signature' } },
+        { status: 401, headers: { date: new Date(Date.now() + serverSkewMs).toUTCString() } },
+      );
+    }
+    return Response.json({ devices: [] });
+  });
+  const value = fixture(false, kind, fetchStub);
+  await expect(value.api.request('GET', '/directory')).resolves.toEqual({ devices: [] });
+  expect(timestamps).toHaveLength(2);
+  expect(timestamps[1]! - timestamps[0]!).toBeGreaterThanOrEqual(serverSkewMs - 2_000);
 });

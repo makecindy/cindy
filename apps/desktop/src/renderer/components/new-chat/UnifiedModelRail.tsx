@@ -16,7 +16,7 @@ import {
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { ModelPickerAccountBoundary, useModelPickerAccount } from './ModelPickerAccount';
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
 import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
@@ -351,8 +351,12 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
   const usageDeviceId = props.pluginEngine.deviceId && props.pluginEngine.deviceId === selfDeviceId
     ? null
     : props.pluginEngine.deviceId;
-  const targetKey = `${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
-  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(null);
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
+    const cached = peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
+    return cached ? { targetKey, usage: cached } : null;
+  });
   const contextNow = useModelSourceNow();
   const now = contextNow || Date.now();
   useEffect(() => {
@@ -364,7 +368,9 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
     });
     return () => { active = false; };
   }, [usageDeviceId, props.pluginEngine.key, targetKey]);
-  const usage = reading?.targetKey === targetKey ? reading.usage : null;
+  const usage = reading?.targetKey === targetKey
+    ? reading.usage
+    : peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
   const pools = pickPluginEngineQuotaPools(usage, now);
   const availablePools = pools ? pools.filter((pool) => !pool.overview.limited) : null;
   const barPool = pools

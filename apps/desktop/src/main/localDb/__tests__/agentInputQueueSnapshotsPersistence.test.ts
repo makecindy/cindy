@@ -76,6 +76,36 @@ function installDb(
 }
 
 describe('agent input queue snapshot durability boundary', () => {
+  it('checks the captured writer at SQL execution before replacing or removing a saved queue', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    const sid = 'writer-bound-snapshot';
+    let current = true;
+    const client = {
+      drizzle: drizzle(sqlite),
+      exec(sql: string, values: unknown[], guard: () => void) {
+        current = false;
+        guard();
+        return sqlite.prepare(sql).run(...values);
+      },
+    };
+    mocks.getDbClient.mockReturnValue(client);
+    try {
+      await saveAgentInputQueueSnapshot(sid, [queued('original')]);
+      const payload = () => sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').pluck().get(sid);
+      const original = payload();
+      for (const rows of [[queued('edited')], []]) {
+        current = true;
+        await expect(saveAgentInputQueueSnapshot(sid, rows, false, false, () => {
+          if (!current) throw new Error('writer changed');
+        })).rejects.toThrow('writer changed');
+        expect(payload()).toBe(original);
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('reads the sender expiry receipt after queue removal and restart', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,

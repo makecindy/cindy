@@ -39,7 +39,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   const runSessionAction = vi.fn();
   const setConfirm = vi.fn();
   const toast = { error: vi.fn(), warning: vi.fn() };
-  const session = { id: 'task', deviceLinkDeviceId: 'device-1' };
+  const session = { id: 'task', title: 'Release notes', deviceLinkDeviceId: 'device-1' };
   const archiveBlockedByRunning = vi.fn(() => false);
   const preflight = vi.fn(async (_id: string, _deviceId?: string | null): Promise<string> => 'clean');
   const confirmDialog = vi.fn(async () => true);
@@ -65,7 +65,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   const actionBindings = inboxArchiveBindings(bindings);
   const closeOwnedSharedTask = callback('closeOwnedSharedTask', bindings);
   return {
-    account, runSessionAction, toast, setConfirm, archiveBlockedByRunning, preflight, confirmDialog,
+    account, runSessionAction, toast, setConfirm, archiveBlockedByRunning, preflight, confirmDialog, session,
     archive: () => callback('handleActionClick', { ...actionBindings, closeOwnedSharedTask })('task', 'archive', sharedTaskId),
     requestDelete: () => callback('handleActionClick', { ...actionBindings, closeOwnedSharedTask })('task', 'delete', sharedTaskId),
     confirm: (action: string) => callback('handleConfirm', { ...bindings, closeOwnedSharedTask,
@@ -179,7 +179,7 @@ describe('sidebar shared-task archive/delete guard', () => {
         h.confirmDialog.mockResolvedValueOnce(false);
         await h.archive();
         expect(invoke).toHaveBeenCalledWith('device-1', 'worktree:removal-preview', ['task']);
-        expect(h.confirmDialog).toHaveBeenCalledWith('unknown', []);
+        expect(h.confirmDialog).toHaveBeenCalledWith('unknown', [], { session: h.session });
         expect(h.runSessionAction).not.toHaveBeenCalled();
       } finally {
         vi.unstubAllGlobals();
@@ -453,7 +453,7 @@ describe('archive preserves the current task until preflight and confirmation fi
     const entryCallback = callbacksFromSessionModule(entry.file);
     const preflight = deferred<'clean' | 'dirty' | 'unknown' | 'timed-out'>();
     const decision = deferred<boolean>();
-    const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null };
+    const session = { id: 'task', title: 'Release notes', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null, imInboxBound: false };
     let selectedTask: string | null = 'task';
     let rowVisible = true;
     const leaveTask = () => { selectedTask = null; rowVisible = false; };
@@ -480,6 +480,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       loadActiveBoundScheduleNames: async () => new Map(scheduleNames.length > 0 ? [['task', scheduleNames]] : []),
       shouldKeepCompletedTaskActive,
       markSessionsRead: vi.fn(async () => true),
+      markCompletedTaskHandled: vi.fn(async () => true),
       loadActiveBoundSchedules: schedules,
       confirmTaskArchive: confirmDialog,
       viewedSessionIdRef: { current: 'task' }, viewedSessionId: 'task',
@@ -506,7 +507,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
       attachment, schedules,
       selected: () => selectedTask, visible: () => rowVisible,
-      session, markSessionsRead: bindings.markSessionsRead,
+      session, markSessionsRead: bindings.markSessionsRead, markCompletedTaskHandled: bindings.markCompletedTaskHandled,
       archive: () => entry.name === 'header'
         ? entryCallback(entry.handler, inboxArchiveBindings(bindings))()
         : entryCallback(entry.handler, inboxArchiveBindings(bindings))('task', 'archive'),
@@ -534,10 +535,12 @@ describe('archive preserves the current task until preflight and confirmation fi
     };
   }
 
-  it.each(['pinned', 'automation'])('keeps a %s task active when completing through the window header', async (kind) => {
+  it.each(['pinned', 'automation', 'bound IM'])('keeps a %s task active when completing through the window header', async (kind) => {
     const h = archiveHarness(entrypoints[1]!, kind === 'automation' ? ['Nightly check'] : []);
     if (kind === 'pinned') h.session.pinnedAt = '2026-12-01';
+    if (kind === 'bound IM') h.session.imInboxBound = true;
     await h.completeInHeader();
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
     expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], 'device-1', { announce: false });
     expect(h.resolvePreflight).not.toHaveBeenCalled();
     expect(h.runSessionAction).not.toHaveBeenCalled();
@@ -548,7 +551,7 @@ describe('archive preserves the current task until preflight and confirmation fi
     const completing = h.completeInHeader();
     await vi.waitFor(() => expect(h.resolvePreflight).toHaveBeenCalledOnce());
     h.preflight.resolve('dirty');
-    await vi.waitFor(() => expect(h.confirmDialog).toHaveBeenCalledWith('dirty', []));
+    await vi.waitFor(() => expect(h.confirmDialog).toHaveBeenCalledWith('dirty', [], { session: h.session }));
     await h.finish(false);
     await completing;
     expect(h.markSessionsRead).not.toHaveBeenCalled();
@@ -596,7 +599,7 @@ describe('archive preserves the current task until preflight and confirmation fi
         await vi.waitFor(() => {
           expect(h.confirmDialog).toHaveBeenCalled();
         });
-        expect(h.confirmDialog).toHaveBeenCalledWith(preflight, []);
+        expect(h.confirmDialog).toHaveBeenCalledWith(preflight, [], { session: h.session });
         expect(h.selected()).toBe('task');
         expect(h.visible()).toBe(false);
         expect(h.runSessionAction).not.toHaveBeenCalled();
@@ -651,7 +654,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       });
       expect(h.confirmDialog).toHaveBeenCalledWith('timed-out', [
         { id: 'Daily report', name: 'Daily report', deviceId: 'device-1', deletable: true },
-      ]);
+      ], { session: h.session });
       await h.finish(false);
       await pending;
       expect(h.runSessionAction).not.toHaveBeenCalled();
@@ -666,7 +669,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       });
       expect(h.confirmDialog).toHaveBeenCalledWith('clean', [
         { id: 'Daily report', name: 'Daily report', deviceId: 'device-1', deletable: true },
-      ]);
+      ], { session: h.session });
       expect(h.visible()).toBe(false);
       expect(h.runSessionAction).not.toHaveBeenCalled();
       await h.finish(false);

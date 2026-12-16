@@ -7,6 +7,7 @@ import {
   parseFilePeerFile,
   parseFilePeerPreview,
   parseFilePeerRequest,
+  parseFilePeerVideoCompat,
 } from "../filePeer";
 import { REMOTE_INVOKE_ALLOWLIST } from "../allowlist";
 
@@ -113,6 +114,24 @@ describe("file transfer signaling", () => {
     expect(parseFilePeerRequest({ ...base, range, preview: { maxWidth: 1024, format: 'webp' } })).toEqual({
       ...base,
       range,
+    });
+  });
+  it("parses optional videoCompat on open requests with or without range and ignores unknown values", () => {
+    const base = { action: "open", connection, url: "xdt-file://local/?path=/tmp/clip.webm" };
+    const range = { start: 0, end: 4095, version: "b".repeat(64) };
+    expect(parseFilePeerVideoCompat("mp4")).toBe("mp4");
+    for (const bad of [undefined, null, "", "h264", "webm", 1, true, {}]) {
+      expect(parseFilePeerVideoCompat(bad)).toBeUndefined();
+      expect(parseFilePeerRequest({ ...base, videoCompat: bad })).toEqual(base);
+    }
+    expect(parseFilePeerRequest({ ...base, videoCompat: "mp4" })).toEqual({
+      ...base,
+      videoCompat: "mp4",
+    });
+    expect(parseFilePeerRequest({ ...base, range, videoCompat: "mp4" })).toEqual({
+      ...base,
+      range,
+      videoCompat: "mp4",
     });
   });
   it("accepts empty files, optional preview marker, and rejects unbounded metadata", () => {

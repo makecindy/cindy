@@ -1069,6 +1069,19 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     });
   }
 
+  function listOfficialWecom(channels: ImOutboundChannelStatus[], explicitFilter: boolean): void {
+    const avail = getImOutboundBridge()?.availability().wecom;
+    if (!avail?.enabled && !explicitFilter) return;
+    channels.push({
+      channel: 'wecom',
+      transport: 'official',
+      available: false,
+      reason: 'unsupported',
+      formatting: IM_CHANNEL_FORMATTING.wecom,
+      note: 'The official WeCom organization bot does not support proactive outbound messages yet; replies to the current WeCom conversation are delivered automatically.',
+    });
+  }
+
   async function callOfficialToolRaw(
     target: ParsedImTargetId,
     tool: string,
@@ -2325,6 +2338,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (!shouldInclude(provider, 'official', filter)) continue;
         jobs.push(listOfficialProvider(provider, targets, channels, filter, explicitFilter));
       }
+      if (shouldInclude('wecom', 'official', filter)) listOfficialWecom(channels, explicitFilter);
       if (shouldInclude('slack', 'official', filter)) {
         jobs.push(slackHelper.listTargets(targets, channels, filter, explicitFilter, assertCurrent));
       }

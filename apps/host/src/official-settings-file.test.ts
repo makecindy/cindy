@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { mock } from 'node:test';
 
+import { createPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.ts';
+import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.ts';
 import { createSlackHookStore } from '../../desktop/src/main/hook-control/store.ts';
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import {
@@ -78,6 +80,64 @@ function officialConnection(t: test.TestContext, root: string, admission: { asse
 
 const ALL_ENABLED = { slack: true, telegram: true, x: true, feishu: true, discord: true };
 const LEGACY_SETTINGS = `${JSON.stringify({ enabled: true, bindingsCache: [], workspaces: {} })}\n`;
+
+test('an admitted connection can verify bindings while paused or held, without allowing writes', async t => {
+  const root = ownerRoot(t);
+  const project = path.join(root, 'repo');
+  const file = path.join(root, OFFICIAL_SETTINGS_FILE);
+  const fp = 'official-account-fixture';
+  let current = false;
+  let admitted = true;
+  let held = false;
+  const settings = { version: 2, accounts: { [fp]: { telegram: { enabled: true } } }, workspaces: { repo: project } };
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const bindings = createHookBindingStore({ filePath: path.join(root, 'hook-bindings.json'), log: quiet });
+  bindings.set('slack:' + fp + ':telegram', 'thread', 'id');
+  bindings.set('slack:no-account:telegram', 'thread', 'unverified');
+  bindings.set('slack:' + fingerprint + ':telegram', 'thread', 'foreign');
+  const connection = createHostOfficialTelegramConnection({
+    ownerRoot: root, settingsFile: file, accountFingerprint: fp,
+    isCurrent: () => current,
+    admission: { assertCurrent() { if (!admitted) throw new Error('lost admission'); } },
+    assertWritable() { if (held) throw new Error('profile held'); },
+    getTelegramUrl: () => '', getAuthToken: async () => null,
+    refreshAuthToken: async () => false,
+    deviceInfo: () => ({ deviceId: 'fixture-cloud-host', deviceName: 'Fixture device' }),
+    agents: ['codex'],
+  } as Parameters<typeof createHostOfficialTelegramConnection>[0]);
+  t.after(() => connection.close());
+  const bound = createPersistedInboxBinding(connection.inboxScope, () => [], quiet);
+  const check = (id = 'id') => bound(id, { workingDir: project });
+  assert.equal(check(), false);
+  current = true;
+  assert.equal(check(), false);
+  connection.start();
+  assert.equal(check(), false);
+  await connection.preparation();
+  assert.equal(check(), true);
+  assert.equal(check('foreign'), false);
+  assert.equal(check('unverified'), false);
+  const before = fs.readFileSync(file, 'utf8');
+  held = true;
+  assert.equal(check(), true);
+  await assert.rejects(connection.control('official-offline'), /profile held/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  await connection.pause();
+  assert.equal(check(), true);
+  assert.equal(check('foreign'), false);
+  assert.equal(check('unverified'), false);
+  current = false;
+  assert.equal(check(), false);
+  current = true;
+  admitted = false;
+  assert.equal(check(), false);
+  admitted = true;
+  assert.equal(check(), true);
+  held = false;
+  assert.equal(check(), true);
+  connection.close();
+  assert.equal(check(), false);
+});
 
 test('an official connection touches an explicit legacy settings file only after start admits it', async t => {
   const root = ownerRoot(t);

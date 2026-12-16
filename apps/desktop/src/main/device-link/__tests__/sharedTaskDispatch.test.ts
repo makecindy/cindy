@@ -430,4 +430,19 @@ describe('sharedTask dispatch scope', () => {
       args: ['mem-2', { kind: 'permission', behavior: 'allow' }],
     })).toThrow('PERMISSION_DENIED');
   });
+
+  it('accepts optional videoCompat and reusable flags on shared-task media:fetch and rejects malformed values', () => {
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'device-link:media:fetch',
+      args: [{ url: 'xdt-file://open?path=/tmp/clip.webm', videoCompat: 'mp4', reusable: true }],
+    })).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'device-link:media:fetch',
+      args: [{ url: 'xdt-file://open?path=/tmp/clip.webm', videoCompat: 'mkv' }],
+    })).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'device-link:media:fetch',
+      args: [{ url: 'xdt-file://open?path=/tmp/clip.webm', reusable: 'yes' }],
+    })).toThrow('PERMISSION_DENIED');
+  });
 });

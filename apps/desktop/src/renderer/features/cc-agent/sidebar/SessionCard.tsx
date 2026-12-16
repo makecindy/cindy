@@ -1,3 +1,4 @@
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -234,7 +235,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const snoozeAction = useSessionSnooze(session);
   const canOpenTaskMenu = !navigationOnly || isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const islandActivity = useAgentIslandActivity(session.id);
-  const ownAttentionKind = useSessionAttentionKind(session.id);
+  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
@@ -247,6 +248,13 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const pendingIssueConfirm = useSidebarIssueConfirm(
     session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,
   );
+  const rowHasAttentionNotification = session.deviceLinkDeviceId
+    ? ownAttentionKind !== undefined ||
+      orcaWorkerAttentionKind !== undefined ||
+      remoteSchedule?.hasUnreadRun === true
+    : hasAttentionNotification ||
+      orcaWorkerAttentionKind !== undefined ||
+      remoteSchedule?.hasUnreadRun === true;
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
@@ -263,7 +271,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       ? remoteActivity?.phase === 'running' || remoteWorkerRunning || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
     hasAttentionNotification: inboxRemoteRank === undefined
-      ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true
+      ? rowHasAttentionNotification
       : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
@@ -337,7 +345,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     t,
   );
   const canHighlightDisplayTitle = canHighlightSessionDisplayTitle(session, t);
-  const isArchived = session.status === 'archived';
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
@@ -542,9 +550,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     },
-    [isEditing, onClick, session.id, trackPointerNavigation],
+    [isEditing, onClick, session, trackPointerNavigation],
   );
 
   const handleAuxClick = useCallback(
@@ -558,9 +567,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     },
-    [isEditing, onClick, session.id],
+    [isEditing, onClick, session],
   );
 
   const handleDoubleClick = useCallback(
@@ -754,7 +764,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         session={session}
         isRunning={leftIconRunning}
         isAttached={isAttached}
-        hasAttentionNotification={hasAttentionNotification}
+        hasAttentionNotification={rowHasAttentionNotification}
         isActive={isActive}
         showAttentionDot={false}
       />
@@ -871,6 +881,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             metaKey: e.metaKey,
             ctrlKey: e.ctrlKey,
             altKey: e.altKey,
+            session,
           });
         }
       }}
@@ -911,7 +922,13 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       {...themeDecorRowProps(isActive)}
     >
       {variant === 'list' ? (
-        <div className={cn('relative pl-3 pr-2.5 py-2', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}>
+        <div className={cn(
+          'relative py-2',
+          showInlineProjectIcon && cardInfoPrRef
+            ? 'pl-[clamp(3px,calc(100%_-_117px),12px)] pr-[clamp(2px,calc(100%_-_118px),10px)]'
+            : 'pl-3 pr-2.5',
+          SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+        )}>
           <span
             aria-hidden
             className={cn(
@@ -958,7 +975,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                   activeForeground={isActive}
                 />
               ) : (
-                <div className="flex min-w-0 flex-1 items-center gap-1">
+                <div className={cn(
+                  'flex min-w-0 flex-1 items-center overflow-x-clip',
+                  showInlineProjectIcon && cardInfoPrRef
+                    ? 'gap-x-[clamp(1px,calc(25%_-_5px),4px)]'
+                    : 'gap-1',
+                )}>
                   <SidebarTitleMarquee
                     title={displayTitle}
                     className={cn(
@@ -1007,6 +1029,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                       data-project-source
                       className={cn(
                         'inline-flex min-w-0 items-center gap-1 text-xs font-normal',
+                        showInlineProjectIcon && 'min-w-[14px]',
                         isActive
                           ? 'text-sidebar-item-active-foreground/70'
                           : 'text-[var(--cmd-palette-item-meta)]',
@@ -1121,7 +1144,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               )}
               {showCardUnarchiveAction ? (
                 <CardAction
-                  label={t('ccAgent.sidebar.sessionMenu.unarchive')}
+                  label={t(inboxMode && session.status === 'active' ? 'ccAgent.sidebar.inbox.restore' : 'ccAgent.sidebar.sessionMenu.unarchive')}
                   onClick={() => handleUnarchiveSelect()}
                 >
                   <Undo size={13} strokeWidth={2} />
@@ -1281,7 +1304,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               session={session}
               isRunning={leftIconRunning}
               isAttached={isAttached}
-              hasAttentionNotification={hasAttentionNotification}
+              hasAttentionNotification={rowHasAttentionNotification}
               isActive={isActive}
               size={11}
             />
@@ -1365,6 +1388,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
+            hasUnreadOrBusyState={
+              rightStatusKind === 'done' ||
+              rightStatusKind === 'awaiting' ||
+              rightStatusKind === 'error' ||
+              rightStatusKind === 'running'
+            }
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>
@@ -1565,7 +1594,7 @@ function TimeActionsSlot({
                     <CardAction
                       variant="list"
                       isActive={isActive}
-                      label={t('ccAgent.sidebar.sessionMenu.unarchive')}
+                      label={t(inboxMode && session.status === 'active' ? 'ccAgent.sidebar.inbox.restore' : 'ccAgent.sidebar.sessionMenu.unarchive')}
                       onClick={() => onUnarchive()}
                     >
                       <Undo size={14} strokeWidth={2} />

@@ -392,6 +392,24 @@ describe('Feishu owner binding updates', () => {
     expect(wsClient.getCurrentStatus()).toBe('connected');
   });
 
+  it('retries closing the original socket when the SDK refuses teardown', async () => {
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const refused = new Error('socket close failed');
+    mocks.close.mockImplementationOnce(() => { throw refused; });
+    const afterTeardown = vi.fn();
+    const options = { announceOffline: false, afterTeardown, clearOwnerBeforeIdle: true };
+    await expect(wsClient.stop(options)).rejects.toBe(refused);
+    expect(mocks.unbindClient).not.toHaveBeenCalled();
+    expect(mocks.clearOwner).not.toHaveBeenCalled();
+    expect(afterTeardown).not.toHaveBeenCalled();
+    await wsClient.stop(options);
+    expect(mocks.close).toHaveBeenCalledTimes(2);
+    expect(afterTeardown).toHaveBeenCalledOnce();
+    expect(wsClient.getCurrentStatus()).toBe('idle');
+  });
+
   it('commits guarded teardown without waiting for the lifecycle notice', async () => {
     mocks.firstAllowed.mockReturnValue('ou_previous_owner');
     const connecting = wsClient.start(credentials, { announceLifecycle: false });

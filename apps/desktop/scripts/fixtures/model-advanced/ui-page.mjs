@@ -5,9 +5,12 @@ export default {
   notCovered:'Account entitlement, live model calls and persistent quote storage; quote API, host context result and speed availability use fixtures',
   cases:{
     'byok-bound':{about:'BYOK model with a built-in engine and an available enterprise-bound plugin engine'},
+    'byok-plugin-only-list':{about:'Plugin-only BYOK list facts, discount and the shared model access switch'},
     'byok-plugin-only':{about:'Plugin-only BYOK model with an unavailable local engine and a settings action'},
     pricing:{about:'Inline API price editing through the unchanged quote API'},
     'pricing-narrow':{about:'Inline API prices at phone width', viewport:{width:320,height:800}},
+    'pricing-switch':{about:'The model dialog holds its geometry while the next harness quote is pending', viewport:{width:1200,height:1200}},
+    'custom-reasoning':{about:'Custom model without declared reasoning levels offers automatic, two manual presets and omission'},
     'image-unknown':{about:'Undeclared image input: two explicit choices, no default'},
     'image-unsupported':{about:'Unsupported catalog default restores inheritance'},
     'image-mixed':{about:'Different engine defaults require an explicit common choice'},
@@ -23,6 +26,52 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'custom-reasoning') {
+      if (ui.role === 'before') return;
+      await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
+      const trigger = page.getByRole('combobox', { name: await ui.t('newChat.modelSelector.effortLabel'), exact: true });
+      await trigger.click();
+      await page.getByRole('option', { name: await ui.t('settings.providers.models.advanced.reasoningOmit') }).waitFor();
+      if (await page.getByRole('option').count() !== 4) throw Error('Missing manual reasoning choices');
+      await ui.capture('reasoning-options');
+      await page.getByRole('option').nth(1).click();
+      const defaults = page.getByText(await ui.t('settings.providers.models.advanced.defaultEffort'), { exact: true });
+      await defaults.waitFor();
+      await ui.capture('reasoning-enabled');
+      await trigger.click();
+      await page.getByRole('option', { name: await ui.t('settings.providers.connection.modelTypeAutomatic'), exact: true }).click();
+      await defaults.waitFor({ state: 'hidden' });
+      await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
+      return;
+    }
+    if (ui.case === 'byok-plugin-only-list') {
+      if (ui.role === 'before') return;
+      const name = 'Sonnet 5.5 · Droid';
+      const toggle = checked => page.getByRole('switch', { name, checked, exact: true });
+      const configure = page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name }), exact: true });
+      const dialog = page.getByRole('dialog');
+      const row = page.getByText(name, { exact: true }).locator('..');
+      await row.locator('[data-discount-badge]').getByText('↓60%').waitFor();
+      if (ui.viewport.width >= 960) {
+        for (const [fact, value] of [
+          ['context', '200,000'], ['input-price', '¥5.6'], ['output-price', '¥28'], ['effort', await ui.t('effortLevels.high')],
+        ]) {
+          await row.locator(`[data-model-fact="${fact}"]`).getByText(value, { exact: true }).waitFor();
+        }
+      }
+      await toggle(true).click();
+      await toggle(false).waitFor();
+      await configure.click();
+      await dialog.getByRole('button', { name: await ui.t('settings.providers.models.enableModel'), exact: true }).click();
+      await toggle(true).waitFor();
+      await configure.click();
+      await dialog.getByRole('button', { name: await ui.t('settings.providers.models.disableModel'), exact: true }).click();
+      await toggle(false).waitFor();
+      await toggle(false).click();
+      await toggle(true).waitFor();
+      await page.mouse.move(0, 0);
+      return;
+    }
     if (ui.case.startsWith('byok-')) {
       await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: ui.case === 'byok-plugin-only' ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5' }) }).click();
       const dialog = page.getByRole('dialog');
@@ -95,6 +144,31 @@ export default {
       await page.waitForFunction(label => document.querySelector('input[aria-label="' + label + '"]')?.value === '1.2', await ui.t('settings.providers.models.priceOverride.input'));
       await price.scrollIntoViewIfNeeded();
       await ui.capture('pricing-initial', { locator: price });
+      if (ui.case === 'pricing-switch') {
+        const dialog = page.getByRole('dialog');
+        const current = price.getByRole('radio', { checked: true });
+        const next = price.getByRole('radio', { checked: false }).first();
+        const nextName = await next.textContent();
+        await next.scrollIntoViewIfNeeded();
+        const before = await dialog.boundingBox();
+        await next.click();
+        await price.locator('[data-model-price-input]:disabled').first().waitFor();
+        const pending = await dialog.boundingBox();
+        if (!before || !pending || before.y !== pending.y || before.height !== pending.height) {
+          throw new Error('The dialog resized while waiting for the harness quote');
+        }
+        if (await current.textContent() === nextName || await input.inputValue() !== '1.2') {
+          throw new Error('The selected harness and its quote changed before the new quote loaded');
+        }
+        await ui.capture('pricing-switch-pending', { locator: price });
+        await ui.emit('priceLoadFinished');
+        await price.getByRole('radio', { name: nextName, checked: true }).waitFor();
+        if (await input.inputValue() !== '2.4' || await input.isDisabled()) {
+          throw new Error('The new quote did not replace the previous harness quote');
+        }
+        await ui.capture('pricing-switch-ready', { locator: price });
+        return;
+      }
       await input.fill('-1');
       await price.getByRole('heading', { name: await ui.t('settings.providers.models.advanced.pricing'), exact: true }).first().click();
       if (await input.inputValue() !== '1.2') throw Error('Invalid price was not restored');

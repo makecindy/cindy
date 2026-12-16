@@ -186,12 +186,16 @@ describe('useRemoteSessionBackgroundTasks', () => {
     hidden.unmount();
   });
 
-  it('主进程隐藏广播暂停 15 秒轮询,未超间隔恢复不重刷,超间隔恢复立即补刷', async () => {
-    let emitWindowHidden: ((hidden: boolean) => void) | undefined;
+  it.each([
+    { source: '窗口隐藏', physicalHidden: undefined },
+    { source: '离开遮罩', physicalHidden: false },
+  ])('$source 时暂停 15 秒轮询，恢复时只补刷到期请求', async ({ physicalHidden }) => {
+    type HiddenListener = (hidden: boolean, physicalHidden?: boolean) => void;
+    let emitWindowHidden: HiddenListener | undefined;
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
-        onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+        onWindowHiddenChange: (cb: HiddenListener) => {
           emitWindowHidden = cb;
           return () => {
             emitWindowHidden = undefined;
@@ -206,7 +210,7 @@ describe('useRemoteSessionBackgroundTasks', () => {
       expect(mocks.activity).toHaveBeenCalledTimes(1);
 
       await act(async () => {
-        emitWindowHidden?.(true);
+        emitWindowHidden?.(true, physicalHidden);
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
@@ -225,7 +229,7 @@ describe('useRemoteSessionBackgroundTasks', () => {
       expect(mocks.activity).toHaveBeenCalledTimes(2);
 
       await act(async () => {
-        emitWindowHidden?.(true);
+        emitWindowHidden?.(true, physicalHidden);
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(45_000);

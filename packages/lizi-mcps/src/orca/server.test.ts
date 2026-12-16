@@ -22,11 +22,14 @@ function payloadOf(result: unknown): Record<string, unknown> {
   return JSON.parse(first.text) as Record<string, unknown>;
 }
 
-async function harness(readWorker: OrcaMcpDeps['readWorker']) {
-  const server = createOrcaMcpServer({ readWorker } as unknown as OrcaMcpDeps, {
+async function harness(readWorker: OrcaMcpDeps['readWorker'], options?: {
+  endTeam: OrcaMcpDeps['endTeam']; vendorOptions: Record<string, unknown>;
+}) {
+  const server = createOrcaMcpServer({ readWorker, endTeam: options?.endTeam } as unknown as OrcaMcpDeps, {
     agentKind: 'claude-code',
     workingDir: '/tmp',
     sessionId: 'lead-1',
+    vendorOptions: options?.vendorOptions,
   } as OrcaMcpSessionCtx);
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'orca-test-client', version: '0.0.0' });
@@ -39,6 +42,32 @@ async function harness(readWorker: OrcaMcpDeps['readWorker']) {
     },
   };
 }
+
+it('returns the original pending archive IDs and retries after the Lead role is cleared', async () => {
+  const vendorOptions: Record<string, unknown> = { orcaRole: 'lead' };
+  const calls: Array<Parameters<OrcaMcpDeps['endTeam']>[0]> = [];
+  const { client, cleanup } = await harness(async () => BASE, {
+    vendorOptions,
+    endTeam: async params => {
+      calls.push(params);
+      return params.retryOnly ? { ok: true } : {
+        ok: true, pendingWorkerArchives: [{ workerId: 'original-worker', status: 'archive_pending' }],
+      };
+    },
+  });
+  try {
+    expect(payloadOf(await client.callTool({ name: 'end_team', arguments: {} }))).toMatchObject({
+      pending_worker_archives: [{ worker_id: 'original-worker', status: 'archive_pending' }],
+    });
+    delete vendorOptions.orcaRole;
+    expect(payloadOf(await client.callTool({ name: 'end_team', arguments: {} }))).toMatchObject({
+      instruction: 'Workflow ended. All workers have been archived.',
+    });
+    expect(calls).toEqual([{ leadSessionId: 'lead-1' }, { leadSessionId: 'lead-1', retryOnly: true }]);
+  } finally {
+    await cleanup();
+  }
+});
 
 describe('cindy_orca.read_worker', () => {
   it('把本轮 terminal error 一并交给 Lead', async () => {
@@ -93,5 +122,70 @@ describe('cindy_orca.read_report', () => {
     ]);
     await client.close();
     await server.close();
+  });
+});
+
+describe('cindy_orca saved team server instance isolation', () => {
+  it('isolates JSON-RPC requestId keys across distinct McpServer instances sharing the same deps', async () => {
+    const batchStore = new Map();
+    let activeTeamId: string | undefined;
+    const deps = {
+      getWorkerBatchStore: () => batchStore,
+      savedTeams: async () => ({
+        ok: true as const,
+        teams: [{
+          id: 'team-tpl-1',
+          name: 'Review',
+          revision: 1,
+          members: [{ role: 'reviewer', agent: 'codex', model: 'gpt-5', providerId: 'openai' }],
+        }],
+        activeTeamId,
+        labels: [],
+        assertCurrent: () => {},
+        assertReplayCurrent: () => {},
+        checkRevision: async () => true,
+        isTeamCurrent: async () => true,
+      }),
+      approveSavedTeamBatch: async ({ workers }: { workers: readonly { label: string }[] }) => ({
+        ok: true as const,
+        permissionByLabel: new Map(workers.map((worker) => [worker.label, 'auto' as const])),
+        confirmedUpgrade: false,
+        persistWorkerPermissionMode: false,
+      }),
+      startTeam: async () => {
+        activeTeamId = 'team-live-1';
+        return { ok: true as const, teamId: 'team-live-1', workerPermissionMode: 'auto' as const, reused: false };
+      },
+      createWorker: async ({ label, role }: { label: string; role: string }) => ({
+        ok: true as const,
+        workerId: `w-${Math.random().toString(36).slice(2, 6)}`,
+        workerSessionId: `s-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        role,
+      }),
+    } as unknown as OrcaMcpDeps;
+
+    const callOnFreshServer = async (tool: 'start_team' | 'create_workers') => {
+      const server = createOrcaMcpServer(deps, {
+        agentKind: 'claude-code',
+        workingDir: '/tmp',
+        sessionId: 'lead-shared',
+        sessionInstanceId: 'inst-shared',
+      });
+      const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'orca-test-client', version: '0.0.0' });
+      await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+      try {
+        return payloadOf(await client.callTool({ name: tool, arguments: { saved_team_id: 'team-tpl-1' } }));
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    };
+
+    const started = await callOnFreshServer('start_team');
+    expect(started).toMatchObject({ ok: true, success_count: 1 });
+    const added = await callOnFreshServer('create_workers');
+    expect(added).toMatchObject({ ok: true, success_count: 1 });
   });
 });
