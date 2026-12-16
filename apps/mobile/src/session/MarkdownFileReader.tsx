@@ -50,7 +50,8 @@ export function MarkdownFileReader({
   );
   const webViewRef = useRef<WebView>(null);
   const loadedRef = useRef(false);
-  const appliedRef = useRef<Map<string, string>>(new Map());
+  const appliedRef = useRef(new Map<string, string | symbol>());
+  const readyImageTokensRef = useRef(new WeakMap<MarkdownImageResolution, symbol>());
   const resolvedImagesRef = useRef(resolvedImages);
   resolvedImagesRef.current = resolvedImages;
   const quoteEnabled = !!onQuoteSelection;
@@ -87,10 +88,12 @@ export function MarkdownFileReader({
     if (!map || !webView || !loadedRef.current) return;
     const chunks: string[] = [];
     for (const [rawUrl, resolution] of map.entries()) {
-      const signature =
-        resolution.status === 'ready'
-          ? `ready:${resolution.uri.length}:${resolution.uri.slice(0, 32)}`
-          : resolution.status;
+      let signature: string | symbol = resolution.status;
+      if (resolution.status === 'ready') {
+        const tokens = readyImageTokensRef.current;
+        signature = tokens.get(resolution) ?? Symbol();
+        tokens.set(resolution, signature);
+      }
       if (!forceAll && appliedRef.current.get(rawUrl) === signature) continue;
       appliedRef.current.set(rawUrl, signature);
       chunks.push(buildImageHydrateJs(rawUrl, resolution));
