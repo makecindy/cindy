@@ -346,6 +346,41 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('maps virtual paths inside nested-quote and embedded subshell commands without breaking sibling names', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localParent = agentStyle(parent);
+    const localCopy = agentStyle(path.join(parent, 'p copy'));
+    try {
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${PARENT}"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localParent}"'`);
+      expect(workspace.mapCommand(`powershell -Command "Remove-Item -Recurse -Force '${PARENT}'"`))
+        .toBe(`powershell -Command "Remove-Item -Recurse -Force '${localParent}'"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command "Remove-Item -Recurse -Force '${PARENT}'"`, 'cmd'))
+        .toBe(`powershell -NoProfile -Command "Remove-Item -Recurse -Force '${localParent}'"`);
+      expect(workspace.mapCommand(`bash -c "rm -rf '${PARENT}'"`))
+        .toBe(`bash -c "rm -rf '${localParent}'"`);
+      expect(workspace.mapCommand(`bash -c "rm -rf \\"${PARENT}\\""`))
+        .toBe(`bash -c "rm -rf \\"${localParent}\\""`);
+      expect(workspace.mapCommand(`cmd //c "rd /s /q ${PARENT}"`))
+        .toBe(`cmd //c "rd /s /q ${localParent}"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'cd ${PARENT}; Remove-Item -Recurse -Force *'`))
+        .toBe(`powershell -NoProfile -Command 'cd ${localParent}; Remove-Item -Recurse -Force *'`);
+      expect(workspace.mapCommand(`bash -c "rm -rf ${PARENT} && echo done"`))
+        .toBe(`bash -c "rm -rf ${localParent} && echo done"`);
+      expect(workspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${SHADOW} copy"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localCopy}"'`);
+
+      const windowsWorkspace = new ExecutorWorkspace({ workingDir, aliases: [{ from: 'C:/Agent/workspace', to: workingDir }] });
+      const localWork = agentStyle(workingDir);
+      expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "C:\\Agent\\workspace\\sub dir" ; echo "a\\b"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localWork}/sub dir" ; echo "a\\b"'`);
+      expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item C:\\Agent\\workspace\\sub -Recurse; echo a\\b'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item ${localWork}/sub -Recurse; echo a\\b'`);
+    } finally {
+      await executor.close();
+    }
+  });
+
   // symlink-platform-skip: Windows filesystems are case-insensitive, so they cannot represent this POSIX alias distinction.
   it.skipIf(process.platform === 'win32')('keeps case-distinct canonical aliases on case-sensitive hosts', ({ skip }) => {
     const actual = path.join(root, 'actual', 'project');

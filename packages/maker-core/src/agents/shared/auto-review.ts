@@ -2264,8 +2264,7 @@ function powerShellCommandPayload(tokens: string[]): string | null {
 function cmdCommandPayload(tokens: string[]): string | null {
   if (executableName(tokens[0] ?? '') !== 'cmd') return null;
   for (let i = 1; i < tokens.length; i++) {
-    const flag = tokens[i].toLowerCase();
-    if (flag === '/c' || flag === '/k' || flag === '/r') {
+    if (/^\/\/?[ckr]$/i.test(tokens[i])) {
       return tokens.slice(i + 1).join(' ');
     }
   }
@@ -2276,9 +2275,9 @@ function windowsDestructiveRmTargets(tokens: string[]): string[] | null {
   const bin = executableName(tokens[0] ?? '');
   if (bin !== 'rd' && bin !== 'rmdir' && bin !== 'del' && bin !== 'erase') return null;
   const args = tokens.slice(1);
-  if (!args.some((token) => /^\/s$/i.test(token))) return null;
+  if (!args.some((token) => /^\/\/?s$/i.test(token))) return null;
   const targets = operandsIncludingAttachedPowerShellPaths(
-    args.filter((token) => !token.startsWith('/')),
+    args.filter((token) => !/^\/\/?[a-zA-Z](?::|$)/.test(token)),
   );
   return targets.length > 0 ? targets : null;
 }
@@ -5425,7 +5424,7 @@ function extractDeleteOperands(args: string[], stripSlashFlags: boolean): string
       continue;
     }
     if (!optionsEnded) {
-      if (stripSlashFlags && /^\/[a-zA-Z](?::|$)/.test(token)) continue;
+      if (stripSlashFlags && /^\/\/?[a-zA-Z](?::|$)/.test(token)) continue;
       if (token.startsWith('-') && token !== '-') {
         const attached = powerShellLocationAttachedTarget(token);
         if (attached !== undefined) {
@@ -5468,7 +5467,7 @@ function recursiveDeleteInvocation(tokens: string[]): { recursive: boolean; targ
     return { recursive: true, targets: extractDeleteOperands(args, false) };
   }
   if (bin === 'rd' || bin === 'rmdir' || bin === 'del' || bin === 'erase') {
-    const recursive = args.some((token) => /^\/s$/i.test(token) || isPowerShellRecurseFlag(token));
+    const recursive = args.some((token) => /^\/\/?s$/i.test(token) || isPowerShellRecurseFlag(token));
     if (!recursive) return { recursive: false, targets: [] };
     return { recursive: true, targets: extractDeleteOperands(args, true) };
   }
@@ -5611,7 +5610,10 @@ function decodeShellOperand(
     if (platform !== 'win32') {
       return value.replace(/\\(.)/g, '$1');
     }
-    return value.replace(/\\([\s'"()[\]{}!&;|<>?*$`])/g, '$1');
+    if (/^[A-Za-z]:\\|^\\\\/.test(value)) {
+      return value;
+    }
+    return value.replace(/\\([\s'"()[\]{}!&;|<>$`])/g, '$1');
   }
   if (shellKind === 'powershell') {
     return value.replace(/`([\s'"()[\]{}!&;|<>?*$`])/g, '$1');
@@ -5751,12 +5753,14 @@ function checkSingleCatastrophicTarget(
   opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
 ): CatastrophicDeleteMatch | null {
   let candidate = toForwardSlashes(candidateInput);
-  if (/^\/\*\*?$/.test(candidate)) {
+  if (/^\/(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {
     candidate = '/';
-  } else if (/^[A-Za-z]:\/\*\*?$/.test(candidate)) {
+  } else if (/^[A-Za-z]:\/(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {
     candidate = candidate.slice(0, 3);
-  } else if (/\/\*\*?$/.test(candidate)) {
-    candidate = candidate.replace(/\/\*\*?$/, '') || '/';
+  } else if (/\/(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {
+    candidate = candidate.replace(/\/(?:\*\*?|\.\*|\*\.\*)$/, '') || '/';
+  } else if (/^(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {
+    candidate = '.';
   }
   if (/[$`*?[\]]/.test(candidate)) return null;
 
@@ -5805,8 +5809,8 @@ function catastrophicDirectoryChangeTarget(
   shellKind: CatastrophicDeleteShell,
 ): { changesDirectory: boolean; target?: string } {
   const bin = executableName(tokens[0] ?? '');
-  if ((bin === 'cd' || bin === 'chdir') && (shellKind === 'cmd' || tokens.slice(1).some((token) => /^\/d$/i.test(token)))) {
-    const args = tokens.slice(1).filter((token) => !/^\/d$/i.test(token));
+  if ((bin === 'cd' || bin === 'chdir') && (shellKind === 'cmd' || tokens.slice(1).some((token) => /^\/\/?d$/i.test(token)))) {
+    const args = tokens.slice(1).filter((token) => !/^\/\/?d$/i.test(token));
     return { changesDirectory: true, target: args[0] };
   }
   return directoryChangeTarget(tokens);

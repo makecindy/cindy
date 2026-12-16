@@ -335,6 +335,37 @@ describe('permission ceiling', () => {
     const defaultGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
     expect(defaultGate.authorize(cmdArgvActions[0]).ok).toBe(false);
 
+    const msysCmdArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '//d', '//s', '//c', 'cd && rd /s /q Users'],
+      cwd: fsRoot,
+    }, project);
+    expect(defaultGate.authorize(msysCmdArgvActions[0]).ok).toBe(false);
+
+    const cmdRArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '/r', 'rd /s /q Users'],
+      cwd: fsRoot,
+    }, project);
+    expect(defaultGate.authorize(cmdRArgvActions[0]).ok).toBe(false);
+
+    const virtualParent = '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/0123456789abcdef/run/fs/workspace/p';
+    const virtualProject = virtualParent + '/p';
+    const parentDir = path.dirname(project);
+    const mappedWorkspace = new ExecutorWorkspace({
+      workingDir: project,
+      aliases: [{ from: virtualProject, to: project }, { from: virtualParent, to: parentDir }],
+    });
+    const mappedGate = new ExecutorGate(mappedWorkspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    const mappedExecutor = new RemoteExecutor({ workspace: mappedWorkspace, gate: mappedGate, rgPath: 'unused' });
+    try {
+      const blockedPs = await mappedExecutor.callTool('Bash', {
+        command: `powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${virtualParent}"'`,
+      });
+      expect(blockedPs.isError).toBe(true);
+      expect(text(blockedPs)).toContain(parentDir.replace(/\\/g, '/'));
+    } finally {
+      await mappedExecutor.close();
+    }
+
     const safeCmdArgvActions = execServerActions('process/start', {
       argv: ['cmd.exe', '/c', 'cd && rd /s /q Desktop'],
       cwd: outside,
