@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioAttachmentPlayer } from '@/session/AudioAttachmentPlayer';
 import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
+import { ComposerAttachmentPreview } from '@/session/ComposerAttachmentPreview';
+import { buildMediaPayload } from '@/session/messagePayload';
+import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
+import type { RemoteSerializedAttachment } from '@/session/types';
 import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import type { AudioPlaybackControls } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
@@ -73,11 +79,18 @@ vi.mock('@/session/PreviewChrome', () => ({
   PreviewFooter: () => null,
   PreviewHeader: (props: Record<string, unknown>) => { runtime.nodes.set('preview.header', props); return null; },
 }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
-vi.mock('@/session/BotGroupTextAttachmentPreview', () => ({
-  BotGroupTextAttachmentPreview: () => null, botGroupTextAttachmentPreviewKind: () => null,
+vi.mock('@/session/ImageLightbox', () => ({
+  ImageLightbox: ({ annotation }: { annotation?: { submitLabel: string } }) => (
+    <div data-testid="draft.preview.image" data-annotation={annotation?.submitLabel} />
+  ),
 }));
-vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
+vi.mock('@/session/BotGroupTextAttachmentPreview', () => ({
+  BotGroupTextAttachmentPreview: () => <div data-testid="draft.preview.text" />,
+  botGroupTextAttachmentPreviewKind: (name: string) => name.endsWith('.txt') ? 'text' : null,
+}));
+vi.mock('@/session/PdfDocumentPreview', () => ({
+  PdfDocumentPreview: () => <div data-testid="draft.preview.pdf" />,
+}));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
 vi.mock('@/session/mediaPlayerWebView', () => ({
@@ -320,5 +333,102 @@ describe('full-screen audio attachment controls', () => {
     );
     expect(runtime.share).toHaveBeenCalledWith('file:///tmp/clip.webm', { mimeType: 'video/webm' });
     expect(releaseOriginal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Android task draft PDF route lifecycle', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const notePdf = {
+    id: 'fixture', name: 'sample.pdf', path: '/fixture/sample.pdf', ext: 'pdf',
+    size: 10, mimeType: 'application/pdf', category: 'text',
+  } as const;
+  const annotatedImage = {
+    key: 'fixture', title: 'sample.png', url: 'data:image/png;base64,AA==',
+    payload: buildMediaPayload({ kind: 'image', url: 'data:image/png;base64,AA==', previewable: true }, 'sample.png'),
+  } as const;
+  const resultMeta = { ossKey: 'fixture', size: 10, expiresAt: '2099-01-01T00:00:00Z', previewable: false };
+  const pdf = { ...resultMeta, url: 'data:application/pdf;base64,JVBERg==', mimeType: 'application/pdf' };
+  const onClose = vi.fn();
+  const annotation = { submitLabel: 'Keep annotation', onSubmit() {} };
+  const routeSource = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
+  const caller = routeSource.match(/<ComposerAttachmentPreview[\s\S]*?\/>/)?.[0];
+  if (!caller) throw new Error('Missing task draft preview caller');
+  beforeEach(() => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    runtime.os = 'android';
+    runtime.nodes.clear();
+    container = document.createElement('div');
+    root = createRoot(container);
+    onClose.mockClear();
+  });
+  afterEach(() => act(() => root.unmount()));
+
+  async function show(
+    focused: boolean,
+    lookup: ResolveRemoteMediaFn,
+    draft: RemoteSerializedAttachment = notePdf,
+    annotate = false,
+  ) {
+    await act(async () => root.render(<ComposerAttachmentPreview attachments={[draft]}
+      images={annotate ? [annotatedImage] : []} selectedId={draft.id} onClose={onClose} annotation={annotation}
+      resolveRemoteMedia={lookup} suspendPdfPreview={runtime.os === 'android' && !focused} />));
+  }
+
+  it('wires task focus to PDF suspension only on Android', () => {
+    expect(caller).toContain("suspendPdfPreview={Platform.OS === 'android' && !liveScreensFocused}");
+  });
+
+  it('releases the pending Android PDF renderer when the task blurs and reopens the unchanged draft on refocus', async () => {
+    const reads: Array<{ signal?: AbortSignal; finish(data: typeof pdf): void }> = [];
+    const lookup: ResolveRemoteMediaFn = (_request, options) => new Promise(finish => {
+      reads.push({ signal: options?.signal, finish });
+    });
+    await show(true, lookup);
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.signal?.aborted).toBe(false);
+    await show(false, lookup);
+    expect(reads[0]?.signal?.aborted).toBe(true);
+    await act(async () => reads[0]?.finish(pdf));
+    expect(container.querySelector('[data-testid="draft.preview.pdf"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    await show(true, lookup);
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[1]?.finish(pdf));
+    expect(container.querySelector('[data-testid="draft.preview.pdf"]')).not.toBeNull();
+  });
+
+  it('takes an already rendered Android PDF offscreen without clearing its selected draft', async () => {
+    const lookup = vi.fn<ResolveRemoteMediaFn>(async () => pdf);
+    await show(true, lookup);
+    expect(container.querySelector('[data-testid="draft.preview.pdf"]')).not.toBeNull();
+    await show(false, lookup);
+    expect(container.querySelector('[data-testid="draft.preview.pdf"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('keeps iOS PDF rendering independent of task route focus', async () => {
+    runtime.os = 'ios';
+    const lookup = vi.fn<ResolveRemoteMediaFn>(async () => pdf);
+    await show(true, lookup);
+    await show(false, lookup);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="draft.preview.pdf"]')).not.toBeNull();
+  });
+
+  it('does not suppress the Android image gallery or its annotation, even if the selected metadata looks like PDF', async () => {
+    const lookup = vi.fn<ResolveRemoteMediaFn>(async () => pdf);
+    await show(false, lookup, notePdf, true);
+    const image = container.querySelector('[data-testid="draft.preview.image"]');
+    expect(image?.getAttribute('data-annotation')).toBe('Keep annotation');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('leaves Android audio and ordinary text previews mounted when the task blurs', async () => {
+    await show(false, async () => ({ ...resultMeta, ...tone }), { ...notePdf, name: 'sample.wav', ext: 'wav', mimeType: 'audio/wav' });
+    expect(runtime.nodes.get('message.audioToggle')).toBeDefined();
+    await show(false, async () => ({ ...resultMeta, url: 'data:text/plain,fixture', mimeType: 'text/plain' }),
+      { ...notePdf, name: 'sample.txt', ext: 'txt', mimeType: 'text/plain' });
+    expect(container.querySelector('[data-testid="draft.preview.text"]')).not.toBeNull();
   });
 });

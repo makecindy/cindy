@@ -13972,6 +13972,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             attachments={attachments}
             images={composerGalleryImages}
             selectedId={composerPreviewAttachmentId}
+            suspendPdfPreview={Platform.OS === 'android' && !liveScreensFocused}
             annotation={composerAnnotations.trayAnnotation}
             resolveRemoteMedia={resolveRemoteMedia}
             onClose={() => setComposerPreviewAttachmentId(null)}
