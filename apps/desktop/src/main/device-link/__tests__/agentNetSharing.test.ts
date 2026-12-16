@@ -1119,6 +1119,7 @@ it.each([
     await refreshReceivedShares('initial');
     const initial = budget()!;
     expect(initial.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS);
+    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
     await vi.advanceTimersByTimeAsync(awakeBeforeSleepMs);
     if (expiredBeforeSleep) {
       const before = Date.now();
@@ -1128,7 +1129,6 @@ it.each([
       expect(budget()).toMatchObject({ id: initial.id, remainingMs: 0 });
     }
     tracker.events.emit('suspend');
-    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
     await vi.advanceTimersByTimeAsync(sleepMs);
     const asleep = budget()!;
     tracker.events.emit('resume');
