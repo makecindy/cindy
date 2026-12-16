@@ -452,6 +452,7 @@ interface RootDividerProps extends RootDividerPropsExtra {
   onCommitted: (layout: Layout) => void;
   preserveChatWidth?: boolean;
   nonChatFloorPx?: number;
+  rightTabsCollapsed?: boolean;
   rightTabsWidthScope?: RightTabsWidthScope;
   scopedRightTabsWidth?: number;
 }
@@ -573,7 +574,11 @@ function preserveDefaultRightTabsFraction(
   opChildren[opRightIdx].fraction = targetRight;
   opChildren[opChatIdx].fraction = targetChat;
   if (opChildren[opRightIdx].node.type === 'pane' && persistedRight.node.type === 'pane') {
-    opChildren[opRightIdx].node.preferredWidth = persistedRight.node.preferredWidth;
+    if (persistedRight.node.preferredWidth === undefined) {
+      delete opChildren[opRightIdx].node.preferredWidth;
+    } else {
+      opChildren[opRightIdx].node.preferredWidth = persistedRight.node.preferredWidth;
+    }
   }
 }
 
@@ -590,6 +595,7 @@ function RootDivider({
   onCommitted,
   preserveChatWidth = false,
   nonChatFloorPx = 0,
+  rightTabsCollapsed = false,
   rightTabsWidthScope = 'default',
   scopedRightTabsWidth,
 }: RootDividerProps): ReactNode {
@@ -664,6 +670,22 @@ function RootDivider({
               : -1;
           const rightTabsRelaySource =
             compressingChat && relay !== null && rightTabsIndex >= 0 && relay.sources.includes(rightTabsIndex);
+          if (!rightTabsCollapsed && (scopedRightTabsWidth === undefined || rightTabsRelaySource)) {
+            const available = availableWidthRootRef.current?.getBoundingClientRect().width || availableWidthHint || 0;
+            const entry = activeSplitLedger(op.layout.content.children).entries.find(
+              (item) => item.node.type === 'pane' && item.node.panelKind === 'right-tabs',
+            );
+            if (entry?.node.type === 'pane' && available > 0) {
+              const chatMin = effectiveChatMinPx(available, nonChatFloorPx);
+              const baseWidth = !rightTabsRelaySource
+                ? (measuredPanePx(entry.node) ?? entry.share * available)
+                : entry.share * available;
+              const retainedWidth = Math.round(
+                Math.max(NON_CHAT_FLOOR_PX, Math.min(baseWidth, available - chatMin, 16000)),
+              );
+              writeRightTabsPreferredWidth(rightTabsWidthScope, retainedWidth);
+            }
+          }
           preserveDefaultRightTabsFraction(op.layout, persistedLayout, rightTabsRelaySource);
         }
       }
@@ -1476,6 +1498,7 @@ export function LayoutRoot({
                 )
               }
               nonChatFloorPx={activeNonChatFloorPx}
+              rightTabsCollapsed={rightTabsCollapsed || suppressNonChatPanels}
               rightTabsWidthScope={rightTabsWidthScope}
               scopedRightTabsWidth={scopedRightTabsWidth}
               onLive={setLiveFractions}

@@ -993,4 +993,46 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     );
     expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
   });
+
+  it('伙伴场景未自定义右侧宽时，三栏布局拖动左侧分割线松手后保持未触碰的右侧栏宽度不回弹', () => {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => <div data-panel-drag-root="ghost:left" />,
+    });
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 40cqw, calc(100cqw - 400px))',
+    );
+
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 480);
+    mockPaneWidth('right-tabs', 480);
+
+    dragDividerLeftAt(rendered.container, -60, 0);
+    expect(setCalls).toHaveLength(1);
+    const committed = (setCalls[0].content as SplitNode).children;
+    expect(committed[0].fraction).toBeCloseTo(0.25, 6);
+    expect(committed[1].fraction).toBeCloseTo(0.35, 6);
+    expect(committed[2].fraction).toBeCloseTo(0.4, 6);
+    expect(committed[2].node).not.toHaveProperty('preferredWidth');
+
+    expect(readRightTabsPreferredWidth('partner')).toBe(480);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 480px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('group', true, 1200));
+    dragDividerLeftAt(rendered.container, 60, 0);
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
+  });
 });
