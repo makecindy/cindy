@@ -254,7 +254,7 @@ describe('reopening a rewound draft', () => {
     const previews: Record<string, string> = {};
     function Composer(props: { connected: boolean; paused?: boolean }) {
       b.syncedComposerDraftRef.current = useSyncedComposerDraft({
-        deviceId, sessionKey, ...props, invoke: invoke as unknown as RemoteInvoke,
+        deviceId, sessionKey, localDeviceId: 'phone', ...props, invoke: invoke as unknown as RemoteInvoke,
         getCurrentText: () => b.draftRef.current,
         getCurrentAttachments: () => b.attachmentsRef.current,
         hasPendingAttachmentInput: b.hasAttachmentInput,
@@ -394,6 +394,65 @@ describe('reopening a rewound draft', () => {
     leave();
     expect(await hasSyncedComposerDraft('s1', 'host')).toBe(false);
   });
+
+  it.each(['mounted', 'unmounted', 'already empty', 'missing time', 'push before timeout', 'push after timeout',
+    'older first', 'newer first', 'older last while away', 'stale last', 'older push only'])(
+    'keeps an attachment-only rewind across delayed sent clear receipts (%s)', async mode => {
+      const h = await open('host', 's1', true, undefined, 'previous message');
+      const beginSend = () => {
+        let finish!: (response: unknown) => void;
+        invoke.mockReturnValueOnce(new Promise((resolve, reject) => {
+          finish = response => response instanceof Error ? reject(response) : resolve(response);
+        }));
+        h.b.sendInFlightRef.current = true;
+        h.applyComposerDocument(emptyComposerDocument());
+        h.b.sendInFlightRef.current = false;
+        expect(invoke).toHaveBeenLastCalledWith('host', 'maker:composer-draft:mutate', [
+          expect.objectContaining({ op: 'clear', reason: 'sent', sessionKey: 's1' }),
+        ]);
+        return (response: unknown) => act(async () => finish(response));
+      };
+      const first = beginSend();
+      const second = ['older first', 'newer first', 'older last while away', 'stale last', 'older push only'].includes(mode)
+        ? beginSend() : undefined;
+      await h.preview({ text: '', images: [image], files: [file] });
+      await h.confirm();
+      const empty = { sessionKey: 's1', draft: null, revision: 6, clearedAt: 3 };
+      const previous = { applied: true, draft: null, revision: 5, clearedAt: 2 };
+      if (mode === 'unmounted' || mode === 'older last while away') unmount();
+      const echo = (sourceDeviceId?: string) => act(() => vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0](
+        'host', { ...empty, op: 'clear', updatedAt: 3, sourceDeviceId },
+      ));
+      if (mode.startsWith('push') || mode === 'older push only') {
+        if (second) await second(previous);
+        if (mode !== 'push after timeout') echo('phone');
+        await first(new Error('timeout'));
+        if (mode === 'push after timeout') echo('phone');
+      } else if (second && mode !== 'older first') {
+        await second(mode === 'stale last' ? { ...empty, applied: true } : previous);
+        await first(mode === 'stale last' ? previous : { ...empty, applied: true });
+      } else {
+        if (second) await first(previous);
+        await (second ?? first)({ ...empty, applied: mode !== 'already empty', clearedAt: mode === 'missing time' ? undefined : 3 });
+      }
+      leave();
+      const cached = await readSyncedComposerDraft('host', 's1');
+      for (const revision of [6, 8]) {
+        invoke.mockResolvedValueOnce({ ...empty, revision });
+        const next = await open('host', 's1', true);
+        if (revision === 6 && mode === 'mounted') echo('phone');
+        if (revision === 6 && mode === 'unmounted') echo();
+        expect((await next.resend()).files).toMatchObject([{ url: image.url }, file]);
+        leave();
+      }
+      expect(cached?.revision).toBe(6);
+      if (mode !== 'missing time') expect(cached?.hostClearedAt).toBe(3);
+      expect(cached?.pendingClear).toBeUndefined();
+      invoke.mockResolvedValueOnce({ ...empty, revision: 9, clearedAt: 4 });
+      expect((await open('host', 's1', true)).b.attachmentsRef.current).toEqual([]);
+      expect(invoke).toHaveBeenCalledTimes(second ? 6 : 5);
+    },
+  );
 
   async function rewindWithSyncedText() {
     const h = await open('host', 's1', true);

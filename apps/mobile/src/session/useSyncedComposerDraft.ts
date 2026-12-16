@@ -23,11 +23,12 @@ import { confirmsDraftUpload } from './rewindDraftUploads';
 import { isRewindAttachmentId, rewindImageUrl } from '@/session/rewindAttachmentSource';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
-  clearPendingRemoteDraftClear,
   readSyncedComposerDraft,
   readSyncedComposerDraftSync,
+  recordDraftClearProgress,
   recordPendingRemoteDraftAttachmentRemoval,
   recordPendingRemoteDraftClear,
+  rewindClearReceipt,
   removeCachedRewindAttachments,
   hasStashedRewindAttachments,
   orderReplacementAttachments,
@@ -680,8 +681,7 @@ export function useSyncedComposerDraft(
     const settledEmpty = record.revision === revision ? emptySettlement : undefined;
     writeSyncedComposerDraft(deviceId, sessionKey, {
       ...current, deviceId, sessionKey, text: record.text, attachments: record.attachments, revision,
-      ...(current?.rewindAttachments?.length && settledEmpty?.clearedAt !== undefined
-        ? { hostClearedAt: settledEmpty.clearedAt } : {}),
+      ...(settledEmpty && rewindClearReceipt(current, revision, settledEmpty.clearedAt)),
       updatedAt: Math.max(current?.updatedAt ?? 0, record.updatedAt), dirtyText: undefined,
     }, { immediate: true });
     releaseIdleDraftScope(localDraftScopeKey(deviceId, sessionKey), scope);
@@ -1023,7 +1023,8 @@ export function useSyncedComposerDraft(
       replay = { record: currentDraft, op: 'hydrate' };
     }
     const bufferedClearedAt = pending.latestClear?.revision === confirmedClearRevision ? pending.latestClear.clearedAt : undefined;
-    const clearedAt = confirmedClearRevision && !replay && (!presentHere || confirmedClearRevision >= revisionRef.current)
+    const currentClear = confirmedClearRevision > 0 && !replay && (!presentHere || confirmedClearRevision >= revisionRef.current);
+    const clearedAt = currentClear
       ? (revision === confirmedClearRevision && confirmed ? outcome.clearedAt : undefined) ?? bufferedClearedAt : undefined;
     const { scope } = pending;
     recordSharedClear(scope, confirmedClearRevision);
@@ -1037,20 +1038,19 @@ export function useSyncedComposerDraft(
       getUnattributedTextRevision(replay) <= Math.max(confirmedClearRevision, scope.textEdit.observedRevision)) {
       scope.textEdit.observedRevision = Math.max(scope.textEdit.observedRevision, replay.record.revision);
     }
-    if (presentHere && !supersededHandoff) {
-      clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
-    } else {
-      const record = replay?.record;
-      writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
-        ...cached,
-        pendingClear: undefined,
+    const record = replay?.record;
+    writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
+      ...cached,
+      pendingClear: undefined,
+      ...(currentClear && rewindClearReceipt(cached, confirmedClearRevision, clearedAt)),
+      ...(!presentHere || supersededHandoff ? {
         dirtyText: supersededHandoff ? undefined : cached.dirtyText,
         text: cached.dirtyText && !supersededHandoff ? cached.text : (record?.text ?? cached.text),
         attachments: record?.attachments ?? cached.attachments,
         revision: Math.max(cached.revision, settledBarrier, record?.revision ?? 0),
         updatedAt: Math.max(cached.updatedAt, record?.updatedAt ?? 0),
-      }, { immediate: true });
-    }
+      } : {}),
+    }, { immediate: true });
     getPendingClearFlight(targetDeviceId, targetSessionKey);
     if (presentHere) {
       locallyClearedRef.current = true;
@@ -1132,14 +1132,10 @@ export function useSyncedComposerDraft(
             publishTextSettlement(targetDeviceId, targetSessionKey, scope, cached, replay.record, getDraftTextOrigin(replay));
             return { ok: true };
           }
-          if (revision !== undefined) {
-            if (cached?.dirtyText && cached.revision < revision) {
-              writeSyncedComposerDraft(targetDeviceId, targetSessionKey, { ...cached, revision }, { immediate: true });
-            }
-          }
           const presentHere = scopeCurrent();
           const currentClearedAt = revision === scope.clearRevision && (replay?.record.revision ?? 0) <= (revision ?? 0)
             ? clearedAt : undefined;
+          if (revision !== undefined) recordDraftClearProgress(cached, revision, currentClearedAt);
           if (presentHere && revision !== undefined) {
             observeLocalClear(targetDeviceId, targetSessionKey, revision, epoch, false, currentClearedAt);
           }
@@ -1508,6 +1504,15 @@ export function useSyncedComposerDraft(
         }
         return;
       }
+      const cached = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+      if (cached?.rewindAttachments?.length) {
+        const sameRevision = revision === cached.revision;
+        if (sameRevision || (isLocalEcho && locallyClearedRef.current)) recordDraftClearProgress(cached, revision, clearedAt);
+        if (sameRevision) {
+          noteClearedAt(clearedAt);
+          return;
+        }
+      }
       if (isLocalEcho) {
         recordSharedClear(localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey)), revision);
         if (!locallyClearedRef.current) {
@@ -1522,7 +1527,7 @@ export function useSyncedComposerDraft(
           lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, revision);
           locallyClearedRef.current = true;
           noteClearedAt(clearedAt);
-          if (readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.localUploads?.length) {
+          if (cached?.localUploads?.length) {
             writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
           }
           clearPresentation();
@@ -1906,7 +1911,6 @@ export function useSyncedComposerDraft(
           if (
             parsed.clearedAt !== undefined &&
             revisionRef.current > 0 &&
-            !(cached?.rewindAttachments?.length && parsed.revision === cached.revision) &&
             parsed.clearedAt !== lastClearedAtRef.current
           ) {
             applyCleared(deviceId, sessionKey, parsed.revision, undefined, parsed.clearedAt);

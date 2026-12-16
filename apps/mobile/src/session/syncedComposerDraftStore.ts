@@ -544,19 +544,19 @@ export function recordPendingRemoteDraftClear(
   );
 }
 
-export function clearPendingRemoteDraftClear(deviceId: string, sessionKey: string): void {
-  const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
-  if (!prev?.pendingClear) return;
-  const next: SyncedComposerDraftCacheEntry = {
-    ...prev,
-    pendingClear: undefined,
-  };
-  writeSyncedComposerDraft(
-    deviceId,
-    sessionKey,
-    hasRetainedEntryState(next) ? next : null,
-    { immediate: true },
-  );
+export function rewindClearReceipt(
+  entry: SyncedComposerDraftCacheEntry | undefined, revision: number, clearedAt?: number,
+) {
+  if (!entry?.rewindAttachments?.length || revision < entry.revision) return;
+  if (revision === entry.revision && (clearedAt === undefined || clearedAt === entry.hostClearedAt)) return;
+  return { revision, hostClearedAt: clearedAt };
+}
+
+export function recordDraftClearProgress(entry: SyncedComposerDraftCacheEntry | undefined, revision: number, clearedAt?: number) {
+  if (!entry || entry.pendingClear) return;
+  const receipt = rewindClearReceipt(entry, revision, clearedAt);
+  if (!receipt && !(entry.dirtyText && revision > entry.revision)) return;
+  writeSyncedComposerDraft(entry.deviceId, entry.sessionKey, { ...entry, revision, ...receipt }, { immediate: true });
 }
 
 export function recordPendingRemoteDraftAttachmentRemoval(
@@ -597,11 +597,8 @@ export function clearPendingRemoteDraftAttachmentRemoval(
   const next: SyncedComposerDraftCacheEntry = {
     ...prev,
     pendingRemovedAttachmentIds: remaining.length ? remaining : undefined,
+    ...(receipt?.applied && !receipt.draft ? rewindClearReceipt(prev, receipt.revision, receipt.clearedAt) : undefined),
   };
-  if (prev.rewindAttachments?.length && receipt?.applied && !receipt.draft && receipt.revision >= prev.revision) {
-    next.revision = receipt.revision;
-    next.hostClearedAt = receipt.clearedAt;
-  }
   writeSyncedComposerDraft(
     deviceId,
     sessionKey,
