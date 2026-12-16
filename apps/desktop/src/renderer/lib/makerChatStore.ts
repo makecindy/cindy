@@ -235,7 +235,7 @@ import {
   hasPersistedRemoteOutboxMessage,
   hasPersistedRemoteOutboxSession,
   isDesktopRemoteOutboxHydrated,
-  persistRemoteDispatchIntent,
+  persistRemoteDispatchState,
   persistRemoteOutboxMessage,
   removeRemoteOutboxMessage,
   removeRemoteOutboxSession,
@@ -11750,8 +11750,8 @@ async function dispatchRemoteOptimisticSend(
       void requestInputProjection(sessionId);
       return { kind: 'accepted' };
     }
-    const persisted = await persistRemoteDispatchIntent(
-      sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs,
+    const persisted = await persistRemoteDispatchState(
+      sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'confirming',
     );
     if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
     if (record.accepted) return { kind: 'accepted' };
@@ -11820,6 +11820,16 @@ async function dispatchRemoteOptimisticSend(
         return { kind: 'deferred' };
       }
       if (isDefinitelyUndeliveredRemoteMutationError(error)) {
+        if (record.needsDeliveryProof) {
+          showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+          if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+          return { kind: 'deferred' };
+        }
+        await persistRemoteDispatchState(
+          sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+        );
+        if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+        if (record.accepted) return { kind: 'accepted' };
         markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
         return { kind: 'deferred' };
       }

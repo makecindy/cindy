@@ -595,21 +595,22 @@ export async function persistRemoteOutboxMessage(input: {
   }
 }
 
-export async function persistRemoteDispatchIntent(
+export async function persistRemoteDispatchState(
   sessionId: string, clientId: string, deviceId: string, expectedClearBoundaryMs: number | null | undefined,
+  state: 'queued' | 'confirming',
 ): Promise<boolean> {
   const key = messageRecordKey(sessionId, clientId);
   const existing = persistedMessagesByKey.get(key);
   if (!existing || existing.deviceId !== deviceId || !isRemoteOutboxPersistenceAvailable()) return false;
   const updated: DesktopRemoteOutboxMessageRecord = {
-    ...existing, deliveryMode: 'queue', state: 'confirming', needsDeliveryProof: true,
+    ...existing, deliveryMode: 'queue', state, needsDeliveryProof: state === 'confirming',
     expectedClearBoundaryMs, updatedAt: Date.now(),
   };
   const owner = getDataOwnerGeneration();
   try {
     await window.electronAPI!.remoteOutbox!.upsert(updated);
   } catch {
-    log.warn('remote outbox dispatch intent not saved');
+    log.warn('remote outbox dispatch state not saved');
     return false;
   }
   if (persistedMessagesByKey.get(key) !== existing || !isDataOwnerGenerationCurrent(owner)) return false;

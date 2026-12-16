@@ -7141,6 +7141,64 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
   });
 
+  it.each(['offline', 'prior timeout', 'write failure'])('restores remote delivery after %s', async scenario => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    let saved!: DesktopRemoteOutboxMessageRecord;
+    let resetAttempts = 0;
+    let online = false;
+    const attempts: string[] = [];
+    const delivered: string[] = [];
+    vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mockImplementation(async record => {
+      if (record.kind === 'message') {
+        if (attempts.length && record.state === 'queued') {
+          resetAttempts += 1;
+          if (scenario === 'write failure') throw new Error('ENOSPC');
+        }
+        saved = record;
+      }
+      return record;
+    });
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'local-db:messages:around-client-id') throw new Error('[NOT_FOUND] missing');
+      if (channel !== 'maker:input:enqueue') throw new Error(channel);
+      const item = args[1] as AgentInputQueuedMessage;
+      attempts.push(item.clientId);
+      if (scenario === 'prior timeout' && attempts.length === 1) throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] lost');
+      if (!online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      delivered.push(item.text);
+      return projection(SESSION_ID, { pendingQueue: [item] });
+    });
+    const send = (text: string) => makerChatStore.sendMessage(SESSION_ID, text, MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await send('first');
+    await vi.advanceTimersByTimeAsync(0);
+    const clientId = saved.clientId;
+    if (scenario === 'prior timeout') {
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, clientId);
+      expect(attempts).toEqual([clientId, clientId]);
+      expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('unconfirmed');
+    }
+    expect(resetAttempts).toBe(scenario === 'prior timeout' ? 0 : 1);
+    const restart = saved;
+    makerChatStore.purgeSession(SESSION_ID);
+    online = true;
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(restart);
+    onDeviceLinkStatusChanged?.({ status: 'online' });
+    await vi.advanceTimersByTimeAsync(0);
+    if (scenario !== 'offline') {
+      expect(restart).toMatchObject({ state: 'confirming', needsDeliveryProof: true });
+      expect(delivered).toEqual([]);
+      expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('unconfirmed');
+      return;
+    }
+    expect(restart.state).toBe('queued');
+    expect(restart.needsDeliveryProof).toBeFalsy();
+    expect(attempts).toEqual([clientId, clientId]);
+    await send('next');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered).toEqual(['first', 'next']);
+  });
+
   it('keeps a remote message locally when known offline and pumps it after relay recovery', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
