@@ -15,6 +15,7 @@ import {
   clampAppearanceUiSize,
   clampAppearanceWindowZoom,
   isAppIcon,
+  normalizeAppearanceSettings,
   type AppearanceOverrides,
   type AppearanceSettings,
   type WallpaperId,
@@ -531,6 +532,11 @@ export function publishAppearanceFromOwner(settings: AppearanceSettings, check?:
   applyAppearanceToWindows(settings);
   applyDockIcon(settings);
   broadcast(settings, check);
+}
+
+export function publishHostAppearanceChanged(rawValue: unknown): void {
+  if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) return;
+  publishAppearanceFromOwner(normalizeAppearanceSettings(rawValue));
 }
 
 export function refreshAppearanceTheme(check?: () => void): Promise<AppearanceSettings> | undefined {

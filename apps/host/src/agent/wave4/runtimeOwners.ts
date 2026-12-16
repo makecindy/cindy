@@ -555,7 +555,11 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       switch (name) {
         case 'appearance-settings:ensure-wallpaper-image': return value => ensure(value, 'image');
         case 'appearance-settings:ensure-wallpaper-video': return value => ensure(value, 'video');
+        case 'appearance-settings:import-wallpaper': return value => writer().importGlobal(args(value)[0]);
         case 'appearance-settings:remove-wallpaper': return () => writer().remove();
+        case 'appearance-settings:reset-fields': return value => writer().resetFields(args(value)[0]);
+        case 'appearance-settings:select-theme': return value => writer().selectTheme(args(value)[0]);
+        case 'companion-wallpapers:import-wallpaper': return value => writer().importCompanion(args(value)[0], args(value)[1]);
         case 'companion-wallpapers:set-patch':
         case 'companion-wallpapers:remove-wallpaper':
         case 'companion-wallpapers:reset':

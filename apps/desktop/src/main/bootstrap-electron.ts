@@ -1460,9 +1460,17 @@ import {
   applyAppearanceToWindows,
   getPersistedWindowZoom,
   installWindowZoomRestoration,
+  publishAppearanceFromOwner,
+  publishHostAppearanceChanged,
   registerAppearanceSettingsIpc,
   updatePersistedWindowZoom,
 } from './appearance-settings-ipc.js';
+import { appearanceService, invalidateAppearanceStoresForHost, readAppearanceSettings } from './appearance-settings-store.js';
+import { prepareLocalThemePackage } from './appearance/themes.js';
+import { createHostThemeSelectionController, runHostCompanionWallpaperImport, runHostGlobalWallpaperImport, runHostResetAppearanceFields } from './attachedAppearanceClientCore.js';
+import { pickAndPrepareCustomWallpaper } from './custom-wallpaper.js';
+import type { AppearanceSettings } from '../shared/appearanceSettings.js';
+import type { CompanionWallpaperMap } from '../shared/companionWallpapers.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
 import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
@@ -1997,6 +2005,12 @@ function installHostClientMode(): boolean {
     boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
   const worktreeCreates = new Map<string, { sender: Electron.WebContents; signal: AbortSignal; count: number }>();
+  const hostThemeSelection = createHostThemeSelectionController();
+  const resetHostAppearanceProjection = () => {
+    hostThemeSelection.reset();
+    appearanceService.setClientThemeProjection(undefined);
+    invalidateAppearanceStoresForHost();
+  };
   const readMemberOwner = () => {
     const auth = authManager.getAuthState();
     return auth.canEnterApp && !isAppSessionBoundaryPending() && !auth.ownerBoundaryPending ? projectWindowOwnerStamp() : null;
@@ -2081,6 +2095,59 @@ function installHostClientMode(): boolean {
           });
         }
         return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'appearance-settings:import-wallpaper'
+        || entry.channel === 'companion-wallpapers:import-wallpaper'
+        || entry.channel === 'appearance-settings:reset-fields'
+        || entry.channel === 'appearance-settings:select-theme') {
+        const owner = projectWindowOwnerStamp();
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        const checkWindow = () => {
+          document.signal.throwIfAborted();
+          assertTrustedAppRendererEvent(event);
+          if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) throwIpcError('OWNER_CHANGED', 'Appearance account changed');
+          if (!owner.dataOwnerId || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending) {
+            throwIpcError('PRECONDITION_FAILED', 'Appearance authority unavailable');
+          }
+        };
+        const checkPicker = () => {
+          checkWindow();
+          if (!parent || parent.isDestroyed()) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires an application window');
+        };
+        const publish = (settings: AppearanceSettings) => {
+          invalidateAppearanceStoresForHost();
+          publishAppearanceFromOwner(settings);
+        };
+        if (entry.channel === 'appearance-settings:import-wallpaper') {
+          return runHostGlobalWallpaperImport({
+            check: checkPicker, checkDelivery: checkWindow,
+            pickAndPrepare: () => pickAndPrepareCustomWallpaper(parent!),
+            invoke: payload => ipcProxy.invoke(entry, [payload], document) as Promise<AppearanceSettings>,
+            publish,
+          });
+        }
+        if (entry.channel === 'companion-wallpapers:import-wallpaper') {
+          return runHostCompanionWallpaperImport(args[0], {
+            check: checkPicker, checkDelivery: checkWindow,
+            pickAndPrepare: () => pickAndPrepareCustomWallpaper(parent!),
+            invoke: (validKey, payload) => ipcProxy.invoke(entry, [validKey, payload], document) as Promise<CompanionWallpaperMap>,
+          });
+        }
+        if (entry.channel === 'appearance-settings:reset-fields') {
+          return runHostResetAppearanceFields(args[0], {
+            check: checkWindow, checkDelivery: checkWindow,
+            invoke: fields => ipcProxy.invoke(entry, [fields], document) as Promise<AppearanceSettings>,
+            publish,
+          });
+        }
+        return hostThemeSelection.select(args[0], {
+          check: checkWindow, checkDelivery: checkWindow,
+          prepareTheme: selection => prepareLocalThemePackage(selection),
+          invoke: payload => ipcProxy.invoke(entry, [payload], document) as Promise<AppearanceSettings>,
+          commitProjection: (selection, values) => appearanceService.setClientThemeProjection(selection, values),
+          readCurrent: () => readAppearanceSettings(),
+          publish,
+        });
       }
       if (entry.channel === 'media:cache-for-session') {
         return forwardSessionImage(args, {
@@ -2437,7 +2504,10 @@ function installHostClientMode(): boolean {
     authManager.receiveHostAuthState(auth);
     rosterSync.ownerChanged(previousOwner, projectWindowOwnerStamp());
     eventBridge.refreshOwner();
-    if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) refreshWindowBindings();
+    if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) {
+      resetHostAppearanceProjection();
+      refreshWindowBindings();
+    }
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
     if (ownerChanged) acceptHostOwnerChange(auth);
     if (ownerChanged) refreshHostOwnerCaches(auth);
@@ -2461,6 +2531,7 @@ function installHostClientMode(): boolean {
         migrationAttachment.abort();
         migrationAttachment = new AbortController();
       }
+      if (connectedInstance && instanceId && connectedInstance !== instanceId) resetHostAppearanceProjection();
       const attachment = migrationAttachment.signal;
       confirmedMigrationClient = () => signal.aborted ? undefined : eventClient;
       if (confirmedMigrationClient()?.instanceId) migrationConfirmations.emit('confirmed');
@@ -2749,7 +2820,8 @@ function installHostClientMode(): boolean {
           }
         }
       } else if (domain === 'appearance') {
-        sendToAllWindows('appearance-settings:changed', value);
+        invalidateAppearanceStoresForHost();
+        publishHostAppearanceChanged(value);
       } else if (domain === 'layout') {
         sendToAllWindows('layout:changed', { layout: value });
       } else if (domain === 'shortcuts') {

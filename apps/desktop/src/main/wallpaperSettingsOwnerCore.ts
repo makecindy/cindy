@@ -1,4 +1,5 @@
 import { wallpaperRequests, recycleAfterCommit, bindCompanionWallpaperCommands, withProfileWallpaperLock } from './companionWallpaperCommandsCore.js';
+import { decodeWallpaperMediaPayload, parseAppearanceResetFields, sanitizeThemeAppearanceDefaults } from './attachedAppearanceCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -28,7 +29,7 @@ type Profile = () => string;
 type Lock = <T>(action: () => Promise<T>, check?: Check) => Promise<T>;
 type BlobUrl = (hash: string, ext: string, scope: 'client-wallpaper') => string;
 
-export function createCompanionWallpaperStore(profile: Profile, withClientWallpaperLock: Lock) {
+export function createCompanionWallpaperStore(profile: Profile, withClientWallpaperLock: Lock, options?: { assertWritable?: () => void }) {
   const log = createLogger('companion-wallpaper-settings');
   const MAX_COMPANION_WALLPAPERS_BYTES = 128 * 1024;
 
@@ -50,6 +51,7 @@ export function createCompanionWallpaperStore(profile: Profile, withClientWallpa
     preserveUnreadableFile: true,
     logLoadedValue: false,
     logReadErrorDetails: false,
+    assertWritable: options?.assertWritable,
   });
 
   function assertCompanionKey(key: unknown): asserts key is string {
@@ -93,6 +95,7 @@ export function createCompanionWallpaperStore(profile: Profile, withClientWallpa
   async function setCompanionCustomWallpaperUrl(
     key: string,
     url: string,
+    assertWritable?: () => void,
   ): Promise<CompanionWallpaperMap> {
     assertCompanionKey(key);
     const normalizedUrl = normalizeCustomWallpaperUrl(url);
@@ -113,7 +116,7 @@ export function createCompanionWallpaperStore(profile: Profile, withClientWallpa
       if (updated) entries[key] = updated;
       else delete entries[key];
       return { entries };
-    });
+    }, { assertWritable });
     return next.entries;
   }
 
@@ -194,7 +197,7 @@ export function createCompanionWallpaperStore(profile: Profile, withClientWallpa
   };
 }
 
-export function createWallpaperPlaylistStore(profile: Profile) {
+export function createWallpaperPlaylistStore(profile: Profile, options?: { assertWritable?: () => void }) {
   const filePath = () => path.join(profile(), 'wallpaper-playlist.json');
   const MAX_BYTES = 256 * 1024;
 
@@ -223,6 +226,7 @@ export function createWallpaperPlaylistStore(profile: Profile) {
     logLoadedValue: false,
     logReadErrorDetails: false,
     preserveUnreadableFile: true,
+    assertWritable: options?.assertWritable,
   });
   return {
     wallpaperPlaylist, referencedPlaylistMedia,
@@ -232,6 +236,7 @@ export function createWallpaperPlaylistStore(profile: Profile) {
 export function createCustomWallpaperStore(
   profile: Profile, blobUrl: BlobUrl, referencedPlaylistMedia: () => string[],
   readReferencedCompanionWallpaperUrls: () => string[],
+  options?: { assertWritable?: () => void },
 ) {
   const filePath = () => path.join(profile(), 'custom-wallpaper.json');
   let appearanceWallpaperReferences: () => string[] = () => [];
@@ -254,6 +259,7 @@ export function createCustomWallpaperStore(
     preserveUnreadableFile: true,
     logLoadedValue: false,
     logReadErrorDetails: false,
+    assertWritable: options?.assertWritable,
   });
 
   function readCustomWallpaperUrl(): string {
@@ -347,17 +353,31 @@ export interface WallpaperAppearance {
   read(): AppearanceSettings;
   referencedWallpapers(): string[];
   updateAtomic: OverrideSettingsFile<AppearanceSettings>['updateAtomic'];
+  resetFields?(fields: readonly string[], assertWritable: Check): Promise<{ settings: AppearanceSettings; clearedWallpaper: boolean }>;
+  setThemeProjection?(defaults: Partial<AppearanceSettings> | undefined): void;
+}
+
+export interface WallpaperMediaStorage {
+  writeBlob(input: { buffer: Buffer; mimeType: 'image/webp' | 'video/mp4'; assertStillValid?: Check }): Promise<{ url: string }>;
+  recycle(keepUrls: string[], check?: Check): Promise<void>;
 }
 
 export function createWallpaperSettingsOwner(
-  profile: string, appearance: WallpaperAppearance, blobUrl: BlobUrl,
+  profile: string, appearance: WallpaperAppearance, blobUrl: BlobUrl, media?: WallpaperMediaStorage,
 ) {
   const lock: Lock = (work, check) => withProfileWallpaperLock(profile, work, check);
   const buddy = createCompanionWallpaperStore(() => profile, lock);
   const playlist = createWallpaperPlaylistStore(() => profile);
   const custom = createCustomWallpaperStore(() => profile, blobUrl,
     playlist.referencedPlaylistMedia, buddy.readReferencedCompanionWallpaperUrls);
-  custom.configureAppearanceWallpaperReferences(() => appearance.referencedWallpapers());
+  const stagingThemeUrls = new Set<string>();
+  custom.configureAppearanceWallpaperReferences(() => [...appearance.referencedWallpapers(), ...stagingThemeUrls]);
+  const recycleMedia: Recycle | undefined = media
+    ? async (check) => {
+      check?.();
+      await media.recycle(custom.readReferencedClientWallpaperUrls(), check);
+    }
+    : undefined;
   const playlistActive = () => {
     playlist.wallpaperPlaylist.invalidateIfChanged();
     return !!playlist.wallpaperPlaylist.readStrict().current;
@@ -382,5 +402,110 @@ export function createWallpaperSettingsOwner(
     deliver();
     return appearance.read();
   }
-  return { companion, remove, references: custom.readReferencedClientWallpaperUrls };
+  async function importGlobal(rawMedia: unknown, check: Check, deliver: Check) {
+    if (!media) throwIpcError('UNSUPPORTED_CAPABILITY', 'Wallpaper media storage unavailable');
+    const decoded = decodeWallpaperMediaPayload(rawMedia);
+    return lock(async () => {
+      check();
+      const written = await media.writeBlob({ ...decoded, assertStillValid: check });
+      try {
+        await custom.customWallpaperStore.writePatchAtomic({ url: written.url, fallbackUrl: undefined, pluginSource: undefined }, { assertWritable: check });
+      } catch (error) {
+        if (recycleMedia) await recycleMedia(check).catch(() => undefined);
+        throw error;
+      }
+      if (recycleMedia) await recycleAfterCommit(recycleMedia, check, deliver);
+      deliver();
+      return appearance.read();
+    }, check);
+  }
+  async function importCompanion(key: unknown, rawMedia: unknown, check: Check, deliver: Check) {
+    if (!media) throwIpcError('UNSUPPORTED_CAPABILITY', 'Wallpaper media storage unavailable');
+    if (!isValidCompanionWallpaperKey(key)) throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+    const decoded = decodeWallpaperMediaPayload(rawMedia);
+    return lock(async () => {
+      check();
+      const written = await media.writeBlob({ ...decoded, assertStillValid: check });
+      let next: CompanionWallpaperMap;
+      try { next = await buddy.setCompanionCustomWallpaperUrl(key, written.url, check); }
+      catch (error) {
+        if (recycleMedia) await recycleMedia(check).catch(() => undefined);
+        throw error;
+      }
+      if (recycleMedia) await recycleAfterCommit(recycleMedia, check, deliver);
+      deliver();
+      return next;
+    }, check);
+  }
+  async function resetFields(rawFields: unknown, check: Check, deliver: Check) {
+    if (!appearance.resetFields) throwIpcError('UNSUPPORTED_CAPABILITY', 'Appearance reset unavailable');
+    const fields = parseAppearanceResetFields(rawFields);
+    check();
+    const { clearedWallpaper } = await appearance.resetFields(fields, check);
+    if (clearedWallpaper) {
+      deliver();
+      if (playlistActive()) {
+        try {
+          check();
+          await playlist.wallpaperPlaylist.updateAtomic(({ value }) => (value.current ? { current: null, trigger: 'manual' } : null), { assertWritable: check });
+        } catch { deliver(); }
+      }
+    }
+    deliver();
+    return appearance.read();
+  }
+  async function selectTheme(rawPayload: unknown, check: Check, deliver: Check) {
+    if (!appearance.setThemeProjection) throwIpcError('UNSUPPORTED_CAPABILITY', 'Theme selection unavailable');
+    if (rawPayload === null) {
+      return lock(async () => {
+        check();
+        appearance.setThemeProjection!(undefined);
+        if (recycleMedia) await recycleAfterCommit(recycleMedia, check, deliver);
+        deliver();
+        return appearance.read();
+      }, check);
+    }
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) throwIpcError('INVALID_PARAMS', 'Invalid theme package selection');
+    const payload = rawPayload as { defaults?: unknown; wallpaper?: unknown; fallbackWallpaper?: unknown };
+    if (Object.keys(payload).some(k => k !== 'defaults' && k !== 'wallpaper' && k !== 'fallbackWallpaper')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid theme package selection');
+    }
+    if (payload.fallbackWallpaper !== undefined && payload.wallpaper === undefined) {
+      throwIpcError('INVALID_PARAMS', 'Theme fallback wallpaper requires primary wallpaper');
+    }
+    const nextDefaults = sanitizeThemeAppearanceDefaults(payload.defaults, { allowCustomWallpaperId: false });
+    const primary = payload.wallpaper !== undefined ? decodeWallpaperMediaPayload(payload.wallpaper) : undefined;
+    const fallback = payload.fallbackWallpaper !== undefined ? decodeWallpaperMediaPayload(payload.fallbackWallpaper, { imageOnly: true }) : undefined;
+    if ((primary || fallback) && !media) throwIpcError('UNSUPPORTED_CAPABILITY', 'Wallpaper media storage unavailable');
+    return lock(async () => {
+      check();
+      const staged: string[] = [];
+      let committed = false;
+      try {
+        if (primary && media) {
+          const written = await media.writeBlob({ ...primary, assertStillValid: check });
+          stagingThemeUrls.add(written.url);
+          staged.push(written.url);
+          nextDefaults.customWallpaperUrl = written.url;
+          nextDefaults.wallpaperId = 'custom';
+        }
+        if (fallback && media) {
+          const writtenFallback = await media.writeBlob({ ...fallback, assertStillValid: check });
+          stagingThemeUrls.add(writtenFallback.url);
+          staged.push(writtenFallback.url);
+          nextDefaults.customWallpaperFallbackUrl = writtenFallback.url;
+        }
+        check();
+        appearance.setThemeProjection!(nextDefaults);
+        committed = true;
+      } finally {
+        for (const url of staged) stagingThemeUrls.delete(url);
+        if (!committed && staged.length && recycleMedia) await recycleMedia(check).catch(() => undefined);
+      }
+      if (recycleMedia) await recycleAfterCommit(recycleMedia, check, deliver);
+      deliver();
+      return appearance.read();
+    }, check);
+  }
+  return { companion, remove, importGlobal, importCompanion, resetFields, selectTheme, references: custom.readReferencedClientWallpaperUrls };
 }

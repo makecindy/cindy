@@ -41,7 +41,8 @@ import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
-import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
+import { readProfileSettings, resetAppearanceSettingsFields, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
+import { getHostThemeWallpaperUrls, setHostThemeAppearanceProjection } from '../../../../desktop/src/main/attachedAppearanceCore.js';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
 import { MakerMemoryManager } from '@cindy/maker-core';
@@ -426,7 +427,17 @@ function batchWallpaper(s: BatchSource, realm: () => 'cn' | 'global', current: (
       appearance: {
         read, referencedWallpapers() {
           const value = read();
-          return [value.customWallpaperUrl, value.customWallpaperFallbackUrl].filter((url): url is string => !!url);
+          return [value.customWallpaperUrl, value.customWallpaperFallbackUrl, ...getHostThemeWallpaperUrls(s.profileDir)]
+            .filter((url): url is string => !!url);
+        },
+        resetFields(fields, assertWritable) {
+          return resetAppearanceSettingsFields(input, fields, () => {
+            check();
+            assertWritable();
+          });
+        },
+        setThemeProjection(defaults) {
+          setHostThemeAppearanceProjection(s.profileDir, defaults);
         },
         async updateAtomic(update, options) {
           const { appearance: before, sources } = snapshotOf();
