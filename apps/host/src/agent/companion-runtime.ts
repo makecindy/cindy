@@ -525,7 +525,8 @@ export function startHostCompanionRuntime(ports: {
   function publish() {
     if (!current()) return;
     ports.host.homes.update(companionSnapshot({ enabled: registry?.enabled === true, selfDeviceId: registry ? ports.selfDeviceId : null,
-      humanActorId: registry?.humanActorId ?? null, actors: registry?.registeredActors ?? [], demotedBotIds: runtime?.shadowIds() ?? [] }));
+      humanActorId: registry?.humanActorId ?? null, actors: registry?.registeredActors ?? [], demotedBotIds: runtime?.shadowIds() ?? [],
+      localOnly: registry?.enabled ? runtime?.localOnly() : undefined }));
     const projection = JSON.stringify([ports.host.homes.snapshot(), profiles]);
     if (projection !== lastProjection) {
       lastProjection = projection;
