@@ -911,7 +911,7 @@ export class ExecutorWorkspace {
     if (!aliases.length) return command;
     const prefixes = aliasPrefixes(aliases, { escapedSeparators: true });
     type QuoteState = 'none' | 'single' | 'double';
-    type InnerQuoteState = 'none' | 'single' | 'double' | 'escaped-double';
+    type InnerQuoteState = 'none' | 'single' | 'double';
     type ScannerState = {
       pos: number;
       quote: QuoteState;
@@ -992,14 +992,7 @@ export class ExecutorWorkspace {
         if (state.escaped) { state.escaped = false; continue; }
         if (dialect === 'bash' && char === '\\' && (state.quote === 'none'
           || (state.quote === 'double' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')))) {
-          if (state.quote === 'double') {
-            if (command[i + 1] === '"' && state.innerQuote !== 'single') {
-              state.innerQuote = state.innerQuote === 'escaped-double' ? 'none' : 'escaped-double';
-            } else if (command[i + 1] === '\x60'
-              || (command[i + 1] === '$' && /[({'\x27]/.test(command[i + 2] ?? ''))) {
-              state.shellPayload = false;
-            }
-          }
+          if (state.quote !== 'none') state.shellPayload = false;
           state.escaped = true;
           continue;
         }
@@ -1023,22 +1016,22 @@ export class ExecutorWorkspace {
           state.innerQuote = 'none';
           state.shellPayload = false;
         } else if (state.quote === 'single') {
-          if (char === '\n' || char === '\r' || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
+          if (char === '\\' || char === '\x60') {
             state.shellPayload = false;
-          } else if (char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"')) {
-            state.escaped = true;
-          } else if (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"')) {
-            state.escaped = true;
-          } else if (char === '\x60') {
+            if ((char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"'))
+              || (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"'))) {
+              state.escaped = true;
+            }
+          } else if (char === '\n' || char === '\r' || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
             state.shellPayload = false;
           } else if (char === '"') {
             state.innerQuote = state.innerQuote === 'double' ? 'none' : 'double';
           }
         } else if (state.quote === 'double') {
-          if (char === '\n' || char === '\r' || char === '\x60'
+          if (char === '\\' || char === '\x60' || char === '\n' || char === '\r'
             || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
             state.shellPayload = false;
-          } else if (char === "'" && state.innerQuote !== 'escaped-double') {
+          } else if (char === "'") {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
           }
         }
@@ -1103,7 +1096,6 @@ export class ExecutorWorkspace {
     const isNestedQuoteBoundary = (
       text: string,
       index: number,
-      start: number,
       stateAtStart: ScannerState,
       aliasTo: string,
     ): boolean => {
@@ -1119,7 +1111,7 @@ export class ExecutorWorkspace {
           const ch = text[pos];
           if (inOuter) {
             if (inner === 'none') {
-              if (/[\s/;|&()<>]/.test(ch)) return true;
+              if (/[\s/;|&()<>$\x60*?[{]/.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
               if (ch === outerClose) {
                 inOuter = false;
                 pos += 1;
@@ -1127,17 +1119,15 @@ export class ExecutorWorkspace {
               }
               if (stateAtStart.quote === 'single' && ch === '"') { inner = 'double'; pos += 1; continue; }
               if (stateAtStart.quote === 'double' && ch === "'") { inner = 'single'; pos += 1; continue; }
-              if (ch === '\\' && text[pos + 1] === '"') { inner = 'escaped-double'; pos += 2; continue; }
               return false;
             }
             if (ch === '/') return true;
             if (inner === 'double' && ch === '"') { inner = 'none'; pos += 1; continue; }
             if (inner === 'single' && ch === "'") { inner = 'none'; pos += 1; continue; }
-            if (inner === 'escaped-double' && ch === '\\' && text[pos + 1] === '"') { inner = 'none'; pos += 2; continue; }
             return false;
           }
           if (inner === 'none') {
-            if (/[\s/;|&()<>]/.test(ch)) return true;
+            if (/[\s/;|&()<>$\x60*?[{]/.test(ch)) return true;
             if (ch === "'") { inner = 'single'; pos += 1; continue; }
             if (ch === '"') { inner = 'double'; pos += 1; continue; }
             return false;
@@ -1155,10 +1145,6 @@ export class ExecutorWorkspace {
       if (stateAtStart.innerQuote === 'single' && char === "'") {
         return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
-      if ((stateAtStart.innerQuote === 'escaped-double' || (stateAtStart.quote === 'single' && text.slice(start - 2, start) === '\\"'))
-        && char === '\\' && text[index + 1] === '"') {
-        return isOuterBoundary(index + 2) && isSafeNestedTarget(aliasTo, true);
-      }
       if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
         return isSafeNestedTarget(aliasTo, false);
       }
@@ -1172,19 +1158,15 @@ export class ExecutorWorkspace {
       alias?: { from: string; to: string },
     ): 'separator' | 'punctuation' | null => {
       const char = text[index];
-      if (char === undefined || char === '/') return 'separator';
+      if (char === undefined || char === '/' || char === '\\') return 'separator';
       const stateAtStart = contextAt(start);
-      const isEscapedNestedClose = char === '\\' && text[index + 1] === '"'
-        && (stateAtStart.innerQuote === 'escaped-double'
-          || (stateAtStart.quote === 'single' && text.slice(start - 2, start) === '\\"'));
-      if (char === '\\' && !isEscapedNestedClose) return 'separator';
       const { quote: context } = contextAt(index, stateAtStart);
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
       if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
       if (char === listSeparator && inPathList(stateAtStart.wordStart, start)) return 'separator';
       if (context !== 'none') {
-        return alias && isNestedQuoteBoundary(text, index, start, stateAtStart, alias.to.replace(/[\\/]+$/, ''))
+        return alias && isNestedQuoteBoundary(text, index, stateAtStart, alias.to.replace(/[\\/]+$/, ''))
           ? 'separator'
           : null;
       }
@@ -1216,7 +1198,6 @@ export class ExecutorWorkspace {
           if (context === 'double' && char === '"') break;
           if (stateAtStart.innerQuote === 'double' && char === '"') break;
           if (stateAtStart.innerQuote === 'single' && char === "'") break;
-          if (stateAtStart.innerQuote === 'escaped-double' && char === '\\' && command[suffixEnd + 1] === '"') break;
           if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s'"\x60;|&()<>}\]]/.test(char)) break;
           if (pathList && char === listSeparator) break;
           if (context === 'none' && /[\s'"\x60;:|&()<>}\]]/.test(char)) break;
