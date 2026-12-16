@@ -463,15 +463,15 @@ export async function revParseCommit(repoDir: string, ref: string): Promise<stri
   }
 }
 
-async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal): Promise<boolean> {
+async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal) {
   try {
-    await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
+    const { stdout } = await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
     throwIfCreateAborted(signal);
-    return true;
+    return { ref, commit: stdout.trim() };
   } catch (error) {
     throwIfCreateAborted(signal);
     if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted
-      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return false;
+      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return null;
     throw error;
   }
 }
@@ -1610,14 +1610,15 @@ async function createWorktreeInner(
       }
     }
 
-    const checkoutSource = await timed('verify source', async () => {
+    const verifiedSource = await timed('verify source', async () => {
       if (!sourceBranch.startsWith('refs/') && sourceBranch !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceBranch)) {
         const localRef = `refs/heads/${sourceBranch}`;
-        if (await verifyWorktreeSource(baseRepo, localRef, signal)) return localRef;
+        const local = await verifyWorktreeSource(baseRepo, localRef, signal);
+        if (local) return local;
       }
-      return await verifyWorktreeSource(baseRepo, sourceBranch, signal) ? sourceBranch : null;
+      return verifyWorktreeSource(baseRepo, sourceBranch, signal);
     });
-    if (!checkoutSource) {
+    if (!verifiedSource) {
       return {
         ok: false,
         error: {
@@ -1628,6 +1629,7 @@ async function createWorktreeInner(
       };
     }
 
+    const checkoutSource = verifiedSource.ref;
     if (options?.refreshDefaultSource) {
       await refreshSelectedDefaultSource(baseRepo, sourceBranch);
     }
@@ -1835,7 +1837,9 @@ async function createWorktreeInner(
         }
       } else {
         const addArgs = buildWorktreeAddArgs(branch, worktreePath, checkoutSource);
-        const sourceCommit = branchOrigin ? null : await revParseCommit(baseRepo, checkoutSource);
+        const sourceCommit = !branchOrigin && options?.refreshDefaultSource && checkoutSource.startsWith('refs/remotes/origin/')
+          ? await revParseCommit(baseRepo, checkoutSource)
+          : verifiedSource.commit;
         try {
           await timed('git worktree add', () => gitExec(addArgs, baseRepo, createGitOpts));
         } catch (err) {
