@@ -67,9 +67,29 @@ function isManagedSecretStorageKey(key: string): boolean {
   );
 }
 
+const OAUTH_ACCOUNTS_CACHE_LIMIT = 256;
+const oauthAccountsManifestCache = new Map<string, { stamp: string; value: string }>();
+
 function readPhysical(storageKey: string): string | null {
   if (!safeStorage.isEncryptionAvailable()) return null;
   const filepath = path.join(secretDir(), `${storageKey}.enc`);
+  if (storageKey.endsWith('-accounts')) {
+    const stat = fs.statSync(filepath, { bigint: true, throwIfNoEntry: false });
+    if (!stat) {
+      oauthAccountsManifestCache.delete(filepath);
+      return null;
+    }
+    const stamp = `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`;
+    const cached = oauthAccountsManifestCache.get(filepath);
+    if (cached && cached.stamp === stamp) return cached.value;
+    const value = safeStorage.decryptString(Buffer.from(fs.readFileSync(filepath, 'utf-8'), 'base64'));
+    if (oauthAccountsManifestCache.size >= OAUTH_ACCOUNTS_CACHE_LIMIT) {
+      const oldest = oauthAccountsManifestCache.keys().next().value;
+      if (oldest !== undefined) oauthAccountsManifestCache.delete(oldest);
+    }
+    oauthAccountsManifestCache.set(filepath, { stamp, value });
+    return value;
+  }
   if (!fs.existsSync(filepath)) return null;
   return safeStorage.decryptString(Buffer.from(fs.readFileSync(filepath, 'utf-8'), 'base64'));
 }
@@ -78,8 +98,10 @@ function writePhysical(storageKey: string, value: string): boolean {
   if (!safeStorage.isEncryptionAvailable()) return false;
   fs.mkdirSync(secretDir(), { recursive: true });
   const encrypted = safeStorage.encryptString(value);
+  const filepath = path.join(secretDir(), `${storageKey}.enc`);
+  oauthAccountsManifestCache.delete(filepath);
   fs.writeFileSync(
-    path.join(secretDir(), `${storageKey}.enc`),
+    filepath,
     encrypted.toString('base64'),
     'utf-8',
   );
@@ -134,8 +156,10 @@ const electronSecretIo: SecretStorageIo = {
   remove(storageKey) {
     const scopedKey = resolveOwnerScopedSecretStorageKey(storageKey);
     if (!scopedKey) return { success: true };
+    const filepath = path.join(secretDir(), `${scopedKey}.enc`);
+    oauthAccountsManifestCache.delete(filepath);
     try {
-      fs.unlinkSync(path.join(secretDir(), `${scopedKey}.enc`));
+      fs.unlinkSync(filepath);
       return { success: true };
     } catch (err) {
       if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -301,7 +325,7 @@ export function providerSecretSavedForSetup(id: ProviderSecretId): boolean {
   const physicalKey = resolveOwnerScopedSecretStorageKey(providerSecretStorageKey(id));
   if (!physicalKey) return false;
   try {
-    fs.statSync(path.join(secretDir(), `${physicalKey}.enc`));
+    fs.statSync(path.join(secretDir(), `${physicalKey}.enc`), { bigint: true });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -604,7 +628,7 @@ const ghostSecretStore = createGhostSecretStore({
   saved(key) {
     const physicalKey = resolveOwnerScopedSecretStorageKey(key);
     if (!physicalKey) return false;
-    try { fs.statSync(path.join(secretDir(), `${physicalKey}.enc`)); return true; }
+    try { fs.statSync(path.join(secretDir(), `${physicalKey}.enc`), { bigint: true }); return true; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;

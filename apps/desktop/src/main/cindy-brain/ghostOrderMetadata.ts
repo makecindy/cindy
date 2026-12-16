@@ -2,18 +2,27 @@ import type { InstalledGhost } from '../../shared/ghost.js';
 import type { GhostComposerOrderHints } from '../../shared/ghostComposer.js';
 import { deliveryNamespaceFields, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
-import { PluginMarketLedger } from '../plugin-market/ledger.js';
+import {
+  PluginMarketLedger,
+  type PluginMarketAuthorizationLookup,
+  type PluginMarketAuthorizationTarget,
+} from '../plugin-market/ledger.js';
 import { loadGhostRecentIds } from './ghostRecentUsageStore.js';
 import { readGhostRecommendationEntries } from './ghostRecommendationStore.js';
+
+export type GhostLedgerLookup = (
+  target: PluginMarketAuthorizationTarget,
+) => PluginMarketAuthorizationLookup;
 
 export function readMarketGhostUpdatedAtById(
   ghosts: readonly InstalledGhost[],
   ledgerFilePath = ownerScopedUserDataPath('plugin-market', 'ledger.v1.json'),
+  preloadedLookup?: GhostLedgerLookup,
 ): Map<string, number> {
   const updatedAtById = new Map<string, number>();
   if (ghosts.length === 0) return updatedAtById;
   try {
-    const { lookup } = new PluginMarketLedger(ledgerFilePath).createListingLookup();
+    const lookup = preloadedLookup ?? new PluginMarketLedger(ledgerFilePath).createReadOnlyLookup();
     for (const ghost of ghosts) {
       const found = lookup({
         ghostId: ghost.manifest.id,
@@ -43,9 +52,10 @@ function positiveTimestamp(value: unknown): number | undefined {
 export function readGhostActivityTimestampsById(
   ghosts: readonly InstalledGhost[],
   ledgerFilePath?: string,
+  preloadedLookup?: GhostLedgerLookup,
 ): Map<string, GhostActivityTimestamps> {
   const timestampsById = new Map<string, GhostActivityTimestamps>();
-  for (const [id, updatedAt] of readMarketGhostUpdatedAtById(ghosts, ledgerFilePath)) {
+  for (const [id, updatedAt] of readMarketGhostUpdatedAtById(ghosts, ledgerFilePath, preloadedLookup)) {
     timestampsById.set(id, { updatedAt });
   }
   try {

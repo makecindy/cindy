@@ -461,6 +461,7 @@ import {
   readGhostComposerOrderHints,
   readMarketGhostUpdatedAtById,
   type GhostActivityTimestamps,
+  type GhostLedgerLookup,
 } from './ghostOrderMetadata.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import {
@@ -1581,6 +1582,10 @@ function availableGhosts(): InstalledGhost[] {
 function projectGhostForRenderer(
   ghost: InstalledGhost,
   timestamps?: GhostActivityTimestamps,
+  batch?: {
+    ledgerLookup?: GhostLedgerLookup;
+    byokDirectory?: ReturnType<typeof readByokPluginDirectory>;
+  },
 ): InstalledGhost {
   const withTimestamps =
     timestamps && (timestamps.installedAt !== undefined || timestamps.updatedAt !== undefined)
@@ -1594,18 +1599,40 @@ function projectGhostForRenderer(
     const runtimeManifest = ghost.manifest;
     const storeId = installedGhostStoragePart(ghost);
     const oauthManager = getGhostOauthAccountManager();
-    const expiredAccountCount = (runtimeManifest.network?.secrets ?? []).reduce(
-      (count, secret) =>
-        secret.source === 'oauth' && secret.oauth
-          ? count +
-            oauthManager.clientMigrationExpiredAccountCount(storeId, secret.key)
-          : count,
-      0,
-    );
-    const suggest = getGhostOauthReauthSuggest(runtimeManifest, storeId);
-    const record = typeof ghost.namespace === 'string' && ghost.namespace !== 'local'
-      ? getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace }) : null;
-    const directory = readByokPluginDirectory();
+    let expiredAccountCount = 0;
+    let oauthScopeStale: { secretKey: string; missingScopeCount: number } | undefined;
+    if (typeof oauthManager.projectSecretStates === 'function') {
+      const projected = oauthManager.projectSecretStates(storeId, runtimeManifest);
+      expiredAccountCount = projected.expiredAccountCount;
+      oauthScopeStale = projected.oauthScopeStale;
+    } else {
+      expiredAccountCount = (runtimeManifest.network?.secrets ?? []).reduce(
+        (count, secret) =>
+          secret.source === 'oauth' && secret.oauth
+            ? count +
+              oauthManager.clientMigrationExpiredAccountCount(storeId, secret.key)
+            : count,
+        0,
+      );
+      const suggest = getGhostOauthReauthSuggest(runtimeManifest, storeId);
+      if (suggest) {
+        oauthScopeStale = {
+          secretKey: suggest.secretKey,
+          missingScopeCount: suggest.missingScopeCount,
+        };
+      }
+    }
+    let record: ReturnType<ReturnType<typeof getPluginMarketLedger>['installationForAuthorization']> = null;
+    if (typeof ghost.namespace === 'string' && ghost.namespace !== 'local') {
+      if (batch?.ledgerLookup) {
+        const lookup = batch.ledgerLookup({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
+        if (lookup.kind === 'invalid') throw new Error('Plugin market ledger is unreadable');
+        record = lookup.kind === 'found' ? lookup.record : null;
+      } else {
+        record = getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
+      }
+    }
+    const directory = batch?.byokDirectory ?? readByokPluginDirectory();
     const managedBy = record?.byokManaged && record.installed && record.sha256 === ghost.installedPackageSha256
       ? directory.providers.filter(p => p.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
         && p.pluginEngine.ghostId === record.ghostId).map(p => p.name) : undefined;
@@ -1623,14 +1650,7 @@ function projectGhostForRenderer(
       ...(managedBy ? { byokManagedBy: managedBy } : {}),
       ...(byokBindingRequired ? { byokBindingRequired: true as const } : {}),
       ...(expiredAccountCount > 0 ? { oauthAuthorizationExpired: { expiredAccountCount } } : {}),
-      ...(suggest
-        ? {
-            oauthScopeStale: {
-              secretKey: suggest.secretKey,
-              missingScopeCount: suggest.missingScopeCount,
-            },
-          }
-        : {}),
+      ...(oauthScopeStale ? { oauthScopeStale } : {}),
     };
   } catch (error) {
     log.warn('ghost oauth renderer projection omitted', {
@@ -11232,9 +11252,22 @@ export function registerGhostIpc(
     isBoundaryPending: isAppSessionBoundaryPending,
     list: () => {
       const visible = availableGhosts();
-      const timestampsById = readGhostActivityTimestampsById(visible);
+      let ledgerLookup: GhostLedgerLookup | undefined;
+      try {
+        ledgerLookup = getPluginMarketLedger().createReadOnlyLookup();
+      } catch {
+        ledgerLookup = undefined;
+      }
+      let byokDirectory: ReturnType<typeof readByokPluginDirectory> | undefined;
+      try {
+        byokDirectory = readByokPluginDirectory();
+      } catch {
+        byokDirectory = undefined;
+      }
+      const timestampsById = readGhostActivityTimestampsById(visible, undefined, ledgerLookup);
+      const batch = { ledgerLookup, byokDirectory };
       return visible.map((ghost) =>
-        projectGhostForRenderer(ghost, timestampsById.get(installedGhostStoragePart(ghost))),
+        projectGhostForRenderer(ghost, timestampsById.get(installedGhostStoragePart(ghost)), batch),
       );
     },
     isScanComplete: () => getGhostManager().isInstallationScanComplete(),
@@ -12557,12 +12590,29 @@ function broadcastGhostsChanged(
   const available = ghosts.filter((ghost) =>
     isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)),
   );
+  let ledgerLookup: GhostLedgerLookup | undefined;
+  if (typeof getPluginMarketLedger === 'function') {
+    try {
+      ledgerLookup = getPluginMarketLedger().createReadOnlyLookup();
+    } catch {
+      ledgerLookup = undefined;
+    }
+  }
+  let byokDirectory: ReturnType<typeof readByokPluginDirectory> | undefined;
+  if (typeof readByokPluginDirectory === 'function') {
+    try {
+      byokDirectory = readByokPluginDirectory();
+    } catch {
+      byokDirectory = undefined;
+    }
+  }
   const timestampsById =
     typeof readGhostActivityTimestampsById === 'function'
-      ? readGhostActivityTimestampsById(available)
+      ? readGhostActivityTimestampsById(available, undefined, ledgerLookup)
       : undefined;
+  const batch = ledgerLookup || byokDirectory ? { ledgerLookup, byokDirectory } : undefined;
   const visible = available.map((ghost) =>
-    projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost))),
+    projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost)), batch),
   );
   broadcastGhostWindowPush('ghosts:changed', { ghosts: visible });
   notifyMobilePluginsChanged();

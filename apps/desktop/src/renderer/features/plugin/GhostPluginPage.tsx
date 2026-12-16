@@ -20,6 +20,7 @@ import { selectPluginRecommendationBatch, type PluginRecommendationDeck } from '
 import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIcon, marketItemSummary } from './lib/marketDetailCache';
 
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -549,10 +550,14 @@ function LocalPluginCatalogSource({
     () => installedGhostMarketKeyFor(ghosts),
     [ghosts],
   );
-  const installedGhostLocationsKey = ghosts
-    .map((ghost) => `${ghost.manifest.id}\0${ghost.dir}`)
-    .sort()
-    .join('\0');
+  const installedGhostLocationsKey = useMemo(
+    () =>
+      ghosts
+        .map((ghost) => `${ghost.manifest.id}\0${ghost.dir}`)
+        .sort()
+        .join('\0'),
+    [ghosts],
+  );
   const [selection, setSelection] = useState<{ id: string; reviewPluginId?: string } | null>(null);
   const selectedId = selection?.id ?? null;
   const setSelectedId = useCallback((id: string | null) => setSelection(id ? { id } : null), []);
@@ -620,10 +625,11 @@ function LocalPluginCatalogSource({
   activeDetailCacheRef.current = detailCache;
   const lastDetailScrollRef = useRef(0);
   useEffect(() => {
+    if (!active) return;
     const onScroll = () => { lastDetailScrollRef.current = Date.now(); };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     return () => document.removeEventListener('scroll', onScroll, true);
-  }, []);
+  }, [active]);
   const prefetchMarketDetail = useCallback((item: PluginMarketItem, isCurrent: () => boolean) => {
     const scrollStamp = lastDetailScrollRef.current;
     if (Date.now() - scrollStamp < 250) return;
@@ -844,17 +850,29 @@ function LocalPluginCatalogSource({
     setSearchParams(next, { replace: true });
   }, [location.state, searchParams, setSearchParams]);
   const marketItems = useMemo(() => marketSnapshot?.items ?? [], [marketSnapshot]);
-  const publicPublishersByPluginId = useMemo(() => {
+  const { publicPublishersByPluginId, marketItemsByPluginId, installedMarketItemsByGhostId } = useMemo(() => {
     const publishers = new Map<string, PluginMarketItem['publisherKind']>();
+    const byPluginId = new Map<string, PluginMarketItem>();
+    const installedByGhostId = new Map<string, PluginMarketItem[]>();
     for (const item of marketItems) {
+      byPluginId.set(item.pluginId, item);
       if (publicPublisherFilter(item)) publishers.set(item.pluginId, item.publisherKind);
+      if (item.installState === 'installed' || item.installState === 'update-available') {
+        const bucket = installedByGhostId.get(item.ghostId);
+        if (bucket) bucket.push(item);
+        else installedByGhostId.set(item.ghostId, [item]);
+      }
     }
-    return publishers;
+    return {
+      publicPublishersByPluginId: publishers,
+      marketItemsByPluginId: byPluginId,
+      installedMarketItemsByGhostId: installedByGhostId,
+    };
   }, [marketItems]);
   const todayCandidates = useMemo(() => todayPool.filter(item => {
-    const latest = marketItems.find(current => current.pluginId === item.pluginId) ?? item;
+    const latest = marketItemsByPluginId.get(item.pluginId) ?? item;
     return !consumedToday.has(item.pluginId) && latest.installState !== 'installed' && latest.installState !== 'update-available';
-  }), [todayPool, marketItems, consumedToday]);
+  }), [todayPool, marketItemsByPluginId, consumedToday]);
   const todayItems = useMemo(() => selectPluginRecommendationBatch(todayCandidates, recommendationBatch), [todayCandidates, recommendationBatch]);
   const customSourceNames = useMemo(
     () => marketSnapshot?.customSourceNames ?? [],
@@ -880,7 +898,10 @@ function LocalPluginCatalogSource({
             !ghosts.some((candidate) => candidate.manifest.id === 'xd-mivo'),
         )
         .map((ghost) => {
-          const marketItem = marketItemForInstalledGhost(marketItems, ghost);
+          const marketItem = marketItemForInstalledGhost(
+            installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [],
+            ghost,
+          );
           const presentation = marketPresentationForInstalledGhost(ghost, marketItem);
           const listItem = toGhostPluginListItem(ghost, presentation);
           const marketUpdate = ghost.retirement ? null : pluginUpdateForInstalledVersion(marketItem);
@@ -906,7 +927,7 @@ function LocalPluginCatalogSource({
               : githubUpdateByInstanceId.get(installedGhostStoragePart(ghost)) ?? null,
           };
         }),
-    [ghosts, marketItems, publicPublishersByPluginId, githubUpdateByInstanceId],
+    [ghosts, installedMarketItemsByGhostId, publicPublishersByPluginId, githubUpdateByInstanceId],
   );
   const installedItems = useMemo(
     () =>
@@ -918,10 +939,13 @@ function LocalPluginCatalogSource({
   const publishableInstalledItems = useMemo(() => {
     const eligible = new Set(ghosts.filter((ghost) =>
       ghost.publishingSource?.kind === 'local' &&
-      !localPublishingUnavailableKey(ghost, marketItemForInstalledGhost(marketItems, ghost)),
+      !localPublishingUnavailableKey(
+        ghost,
+        marketItemForInstalledGhost(installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [], ghost),
+      ),
     ).map(installedGhostStoragePart));
     return allInstalledItems.filter((item) => eligible.has(item.id));
-  }, [ghosts, marketItems, allInstalledItems]);
+  }, [ghosts, installedMarketItemsByGhostId, allInstalledItems]);
   const teamPublishableInstalledItems = useMemo(() => {
     if (!showEnterprise) return [];
     const eligible = new Set(ghosts.filter((ghost) => teamPublishingUnavailableKey(ghost) === null)
@@ -2019,8 +2043,44 @@ function LocalPluginCatalogSource({
     else toast.error(t('settings.ghosts.contribution.installForAccount'));
   }, [searchParams, contributor, contributionOwner, ghosts]);
 
-  const publishingInstalledRevision = JSON.stringify([installedGhostMarketKey, installedGhostLocationsKey,
-    ghosts.map(ghost => [installedGhostStoragePart(ghost), ghostInstallApprovalToken(ghost.approval), ghost.publishingSource])]);
+  const handleSelectInstalledCard = useCallback(
+    (id: string, reviewPluginId?: string) => {
+      capturePluginCatalogScroll(`installed:${id}`);
+      setSelection({ id, reviewPluginId });
+    },
+    [capturePluginCatalogScroll],
+  );
+  const handleReapproveInstalledCard = useCallback(
+    (id: string) => {
+      void handleRecoverInstall(id);
+    },
+    [handleRecoverInstall],
+  );
+  const handleMarketUpdateCard = useCallback(
+    (id: string) => {
+      void handleMarketUpdate(id);
+    },
+    [handleMarketUpdate],
+  );
+  const handleGithubUpdateCard = useCallback(
+    (update: NonNullable<PresentedGhostPluginItem['githubUpdate']>) => {
+      void handleGithubUpdate(update);
+    },
+    [handleGithubUpdate],
+  );
+  const publishingInstalledRevision = useMemo(
+    () =>
+      JSON.stringify([
+        installedGhostMarketKey,
+        installedGhostLocationsKey,
+        ghosts.map((ghost) => [
+          installedGhostStoragePart(ghost),
+          ghostInstallApprovalToken(ghost.approval),
+          ghost.publishingSource,
+        ]),
+      ]),
+    [installedGhostMarketKey, installedGhostLocationsKey, ghosts],
+  );
   const publicationDialogView = publicationDialog && publicationDialog.owner === contributionOwner && publicationDialog.instanceId === selectedDetail?.id ? (
     <PluginPublishDialog
       key={publicationDialog.id}
@@ -2391,20 +2451,11 @@ function LocalPluginCatalogSource({
           cache: installedGridCache,
           renderItem: index => {
             const item = primaryInstalledItems[index]!;
-            const select = (reviewPluginId?: string) => {
-              capturePluginCatalogScroll(`installed:${item.id}`);
-              setSelection({ id: item.id, reviewPluginId });
-            };
-            const market = item.marketItem;
             return (
-              <GhostPluginCard
+              <InstalledGhostGridCard
                 key={item.id}
                 item={item}
                 sourceLabel={item.origin ? t(`settings.ghosts.page.origin.${item.origin}`) : undefined}
-                marketItem={item.marketItem}
-                author={item.author}
-                updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
-                updateScheduled={item.marketUpdate?.updateScheduled === true}
                 updateBusy={
                   ((item.marketUpdate !== null || item.githubUpdate !== null) && marketBusyId !== null) ||
                   batchRunning
@@ -2414,23 +2465,13 @@ function LocalPluginCatalogSource({
                     ? githubUpdateKey(item.githubUpdate.instanceId) === marketInstallBusyId
                     : item.marketUpdate?.pluginId === marketInstallBusyId
                 }
-                updateProgressKey={
-                  item.githubUpdate ? githubUpdateKey(item.githubUpdate.instanceId) : undefined
-                }
-                onUpdate={
-                  item.marketUpdate
-                    ? () => void handleMarketUpdate(item.id)
-                    : item.githubUpdate
-                      ? () => void handleGithubUpdate(item.githubUpdate!)
-                      : undefined
-                }
-                onReapprove={() => void handleRecoverInstall(item.id)}
                 effectiveEnabled={effectiveEnabled(item.id, item.enabled)}
-                onPrimary={() => handlePrimaryAction(item)}
-                onManage={() => select()}
-                onReviews={mode === 'cloud' && !item.retirement && market?.sourceType === 'server' && market.scope !== 'personal'
-                  ? () => select(market.pluginId)
-                  : undefined}
+                cloudMode={mode === 'cloud'}
+                onSelect={handleSelectInstalledCard}
+                onPrimary={handlePrimaryAction}
+                onMarketUpdate={handleMarketUpdateCard}
+                onGithubUpdate={handleGithubUpdateCard}
+                onReapprove={handleReapproveInstalledCard}
                 onIconLoadError={handleMarketIconLoadError}
               />
             );
@@ -2849,7 +2890,79 @@ export function MarketPluginCard({
   );
 }
 
-export function GhostPluginCard({
+const InstalledGhostGridCard = memo(function InstalledGhostGridCard({
+  item,
+  sourceLabel,
+  updateBusy,
+  updatePending,
+  effectiveEnabled,
+  cloudMode,
+  onSelect,
+  onPrimary,
+  onMarketUpdate,
+  onGithubUpdate,
+  onReapprove,
+  onIconLoadError,
+}: {
+  item: PresentedGhostPluginItem;
+  sourceLabel?: string;
+  updateBusy: boolean;
+  updatePending: boolean;
+  effectiveEnabled: boolean;
+  cloudMode: boolean;
+  onSelect: (id: string, reviewPluginId?: string) => void;
+  onPrimary: (item: GhostPluginListItem) => void;
+  onMarketUpdate: (id: string) => void;
+  onGithubUpdate: (update: NonNullable<PresentedGhostPluginItem['githubUpdate']>) => void;
+  onReapprove: (id: string) => void;
+  onIconLoadError: () => void;
+}) {
+  const market = item.marketItem;
+  const handleUpdate = useMemo(
+    () =>
+      item.marketUpdate
+        ? () => onMarketUpdate(item.id)
+        : item.githubUpdate
+          ? () => onGithubUpdate(item.githubUpdate!)
+          : undefined,
+    [item.id, item.marketUpdate, item.githubUpdate, onMarketUpdate, onGithubUpdate],
+  );
+  const handleReapprove = useCallback(() => onReapprove(item.id), [item.id, onReapprove]);
+  const handlePrimary = useCallback(() => onPrimary(item), [item, onPrimary]);
+  const handleManage = useCallback(() => onSelect(item.id), [item.id, onSelect]);
+  const reviewPluginId =
+    cloudMode && !item.retirement && market?.sourceType === 'server' && market.scope !== 'personal'
+      ? market.pluginId
+      : undefined;
+  const handleReviews = useMemo(
+    () => (reviewPluginId ? () => onSelect(item.id, reviewPluginId) : undefined),
+    [item.id, reviewPluginId, onSelect],
+  );
+  return (
+    <GhostPluginCard
+      item={item}
+      sourceLabel={sourceLabel}
+      marketItem={item.marketItem}
+      author={item.author}
+      updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
+      updateScheduled={item.marketUpdate?.updateScheduled === true}
+      updateBusy={updateBusy}
+      updatePending={updatePending}
+      updateProgressKey={
+        item.githubUpdate ? githubUpdateKey(item.githubUpdate.instanceId) : undefined
+      }
+      onUpdate={handleUpdate}
+      onReapprove={handleReapprove}
+      effectiveEnabled={effectiveEnabled}
+      onPrimary={handlePrimary}
+      onManage={handleManage}
+      onReviews={handleReviews}
+      onIconLoadError={onIconLoadError}
+    />
+  );
+});
+
+export const GhostPluginCard = memo(function GhostPluginCard({
   item,
   readOnly = false,
   sourceLabel,
@@ -3180,7 +3293,7 @@ export function GhostPluginCard({
       ) : null}
     </article>
   );
-}
+});
 
 function CardRetryButton({
   size,
