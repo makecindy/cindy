@@ -4,6 +4,8 @@ import type { MobileImagePreprocessInput, MobileImagePreprocessOutput } from '@/
 import type { AnnotationStroke } from '@/session/imageAnnotationModel';
 import { registerAdoptedInFlightUpload } from './inFlightUploadAdoption';
 
+export const MOBILE_UPLOAD_STEP_TIMEOUT_MS = 180_000;
+
 export type MobileLocalAttachmentKind = 'image' | 'file';
 
 export interface MobileLocalAttachmentUploadCandidate {
@@ -228,7 +230,7 @@ export function createMobileLocalAttachmentUploadController(
     const timer = setTimeout(() => {
       expired = true;
       rejectTimeout(new Error(i18n.t('composer.upload.timeout')));
-    }, 180_000);
+    }, MOBILE_UPLOAD_STEP_TIMEOUT_MS);
     const step = <T>(value: Promise<T>): Promise<T> => Promise.race([
       value.then((result) => {
         if (expired || task.prepared !== preparation || (task.discarded && !task.handoff)) {
@@ -295,7 +297,7 @@ export function createMobileLocalAttachmentUploadController(
       timer = setTimeout(() => {
         timedOut = true;
         task.abort.abort();
-      }, 180_000);
+      }, MOBILE_UPLOAD_STEP_TIMEOUT_MS);
     };
     armTimeout();
     const step = <T>(value: T | Promise<T>, late?: (result: T) => void): Promise<T> => Promise.race([

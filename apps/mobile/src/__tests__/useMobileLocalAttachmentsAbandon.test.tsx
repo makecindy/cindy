@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
-import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import { incomingShareSlotOrder, type MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
 import {
@@ -195,6 +196,68 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     act(() => harness.latest().retryPendingUpload(harness.latest().pendingUploads[0].localId));
     expect(harness.latest().pendingUploads[0].failed).toBeFalsy();
     expect(harness.expansion().active).toBe(false);
+  });
+
+  it.each(['claimed', 'unclaimed', 'removed', 'stalled', 'switch', 'exit'])('finishes a pending draft read before disposing a staged upload (%s)', async mode => {
+    const harness = mount('session-a');
+    const id = 'att-pick.png';
+    const uri = 'file:///stage/' + id;
+    let finish!: () => void;
+    const read = new Promise<void>(resolve => { finish = resolve; });
+    const claim = vi.fn(() => mode !== 'unclaimed');
+    const discard = vi.fn();
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
+    vi.mocked(harness.options.onUploaded).mockImplementation(() => ({
+      read: read.then(() => harness.first.takeStagedUpload(id, claim)), settled,
+    }));
+    act(() => harness.first.enqueueUploads([imageCandidate('pick.png', vi.fn())], { token: 'token' }));
+    await act(async () => { await flush(); });
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    if (mode === 'removed') harness.latest().releaseUploadedSources([id]);
+    vi.useFakeTimers();
+    try {
+      if (mode !== 'switch') act(() => root.unmount());
+      if (mode === 'exit' || mode === 'switch' || mode === 'stalled') {
+        act(() => harness.first.discardAllPendingUploadsForScopeChange());
+        harness.first.releaseUploadedSources([id], discard);
+        if (mode === 'switch') {
+          harness.rerender('session-b');
+          expect(harness.latest().getUploadedSource(id)).toBeUndefined();
+          harness.latest().takeStagedUpload(id, claim);
+          expect(claim).not.toHaveBeenCalled();
+        }
+      }
+      if (mode !== 'removed') expect(runtime.deleteFile).not.toHaveBeenCalledWith(uri, expect.anything());
+      if (mode === 'stalled') await vi.advanceTimersByTimeAsync(180_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => { finish(); await flush(); });
+    expect(claim).toHaveBeenCalledTimes(mode === 'removed' || mode === 'stalled' ? 0 : 1);
+    expect((runtime.deleteFile.mock.calls as unknown[][]).filter(args => args[0] === uri)).toHaveLength(['claimed', 'exit', 'switch'].includes(mode) ? 0 : 1);
+    expect(harness.latest().getUploadedSource(id)).toBeUndefined();
+    expect(discard).toHaveBeenCalledTimes(mode === 'stalled' ? 1 : 0);
+    await act(async () => { settle(); await flush(); });
+    expect(discard).toHaveBeenCalledTimes(['exit', 'switch', 'stalled'].includes(mode) ? 1 : 0);
+  });
+
+  it('transfers a staged upload once and leaves the picker file alone', async () => {
+    const harness = mount('session-a');
+    act(() => harness.first.enqueueUploads([imageCandidate('pick.png', vi.fn())], { token: 'token' }));
+    await act(async () => { await flush(); });
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    const id = 'att-pick.png';
+    const claim = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    harness.latest().takeStagedUpload('unknown', claim);
+    harness.latest().takeStagedUpload(id, claim);
+    expect(harness.latest().getUploadedSource(id)?.uri).toBe('file:///stage/att-pick.png');
+    harness.latest().takeStagedUpload(id, claim);
+    harness.latest().takeStagedUpload(id, claim);
+    expect(claim.mock.calls).toEqual([['file:///stage/att-pick.png'], ['file:///stage/att-pick.png']]);
+    expect(harness.latest().getUploadedSource(id)).toBeUndefined();
+    harness.rerender('session-b');
+    expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///stage/att-pick.png', expect.anything());
   });
 
   it('keeps upload identity resolvable after source cleanup and releases it with the attachment', async () => {
@@ -424,6 +487,46 @@ it('restores share source order when concurrent uploads complete in reverse orde
   expect(attachments.map(item => item.name)).toEqual(['second.pdf']);
   await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
   expect(attachments.map(item => item.name)).toEqual(['first.pdf', 'second.pdf']);
+});
+
+it('keeps selection order when a staged file moves to the draft during upload', async () => {
+  const harness = mount('session-a');
+  const names = ['a.png', 'b.png', 'c.png'];
+  let files: RemoteSerializedAttachment[] = [];
+  vi.mocked(harness.options.onUploaded).mockImplementation(file => {
+    files = harness.latest().insertUploadedAttachment(files, file);
+    if (file.name !== 'c.png') harness.latest().takeStagedUpload(file.id, () => true);
+  });
+  act(() => harness.first.enqueueUploads(names.map((name, index) => ({
+    ...imageCandidate(name, vi.fn()), incomingShareOrder: { batchId: 'picked', index },
+  })), { token: 'token' }));
+  await act(async () => { await flush(); });
+  for (const name of ['c.png', 'b.png']) {
+    await act(async () => { runtime.uploads.find(upload => upload.name === name)!.resolve(); await flush(); });
+  }
+  const handoff = await harness.latest().beginOutboxAttachmentHandoff();
+  const pending = await handoff.prepare();
+  const item = buildOutboxItem({
+    sessionId: 'session-a', clientId: 'batch', text: '', permissionModeAtSend: 'ask', readyAttachments: files,
+    claimedUploads: pending.map(({ localId, source }) => ({ localId, failed: false, name: source.name })),
+    attachmentOrder: incomingShareSlotOrder([
+      ...files.map(file => harness.latest().getUploadedOrder(file.id)),
+      ...pending.map(({ source }) => source.incomingShareOrder),
+    ]),
+  });
+  expect(item.slotMeta.map(slot => slot.name)).toEqual(names);
+  expect(item.slotByLocalId[pending[0].localId]).toBe(0);
+  await act(async () => {
+    handoff.release(false);
+    runtime.uploads.find(upload => upload.name === 'a.png')!.resolve();
+    await harness.latest().waitForPendingUploads();
+  });
+  expect(files.map(file => file.name)).toEqual(names);
+  expect(harness.latest().getUploadedSource('att-b.png')).toBeUndefined();
+  harness.latest().releaseUploadedSources(files.map(file => file.id));
+  expect(harness.latest().getUploadedOrder('att-b.png')).toBeUndefined();
+  expect(runtime.deleteFile).toHaveBeenCalledOnce();
+  expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-c.png', { idempotent: true });
 });
 
 describe('recent photos added together', () => {

@@ -15,6 +15,9 @@ import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
 import type { RemoteSerializedAttachment } from "./types";
 import { reconcileCommittedComposerDraft } from './composerDraftStore';
+import { composerDocumentProjectedText } from './composerDocument';
+import { isRewindAttachmentId } from './rewindAttachmentSource';
+import { readSyncedComposerDraft, removeCachedRewindAttachments, retireDraftUploads } from './syncedComposerDraftStore';
 import { withAsyncStorageFullRecovery } from './asyncStorageFull';
 import { migrateLegacySessionMessageCache } from './mobileSessionMessageCache';
 import { cancelledCreationDraft } from './cancelledCreationDraft';
@@ -30,6 +33,27 @@ export const mobileDurableOutbox = createDurableOutbox(outboxStorage, async (rec
     }
   };
   await reconcileCommittedComposerDraft(record.item.sessionId, record.draftHandoff, check);
+  const attachments = outboxItemAttachments(record.item);
+  const ids = attachments.map(file => file.id).filter(isRewindAttachmentId);
+  const replacementIds = Array.isArray(record.draftHandoff.replacementIds)
+    ? record.draftHandoff.replacementIds.filter(id => typeof id === 'string')
+    : attachments.length ? attachments.map(file => file.id) : undefined;
+  if (ids.length || replacementIds) {
+    check();
+    await readSyncedComposerDraft(record.deviceId, record.item.sessionId);
+    check();
+    if (replacementIds) {
+      const { before, after, replacementTextAt } = record.draftHandoff;
+      const beforeText = composerDocumentProjectedText(before);
+      const sent = !composerDocumentProjectedText(after) && beforeText
+        ? (replacementTextAt !== undefined
+          ? { text: beforeText, updatedAt: replacementTextAt, sentAt: record.createdAt }
+          : { text: beforeText, updatedAt: record.createdAt, sentAt: record.createdAt, maxUpdatedAt: true })
+        : undefined;
+      retireDraftUploads(record.deviceId, record.item.sessionId, replacementIds, sent);
+    }
+    removeCachedRewindAttachments(record.deviceId, record.item.sessionId, ids);
+  }
 });
 
 export async function suspendCreationDraftForCleanup(record: { sessionId: string; deviceId: string }): Promise<void> {

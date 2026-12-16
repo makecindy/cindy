@@ -19,6 +19,7 @@ import { preprocessMobileImageForUpload } from '@/session/mobileImagePreprocess'
 import {
   createMobileLocalAttachmentUploadController,
   isCameraUnavailableOnSimulator,
+  MOBILE_UPLOAD_STEP_TIMEOUT_MS,
   type MobileLocalAttachmentUploadCandidate,
   type MobileLocalAttachmentUploadController,
   type MobileLocalAttachmentUploadDeps,
@@ -52,7 +53,7 @@ export interface UseMobileLocalAttachmentsOptions {
     attachment: RemoteSerializedAttachment,
     candidate: MobileLocalAttachmentUploadCandidate,
     localId: string,
-  ) => void;
+  ) => void | { read: Promise<void>; settled: Promise<unknown> };
   onError: (message: string | null, context?: { uploadLocalId?: string }) => void;
   onPicked?: () => void;
   onPickerSettled?: () => void;
@@ -80,9 +81,11 @@ export interface UseMobileLocalAttachmentsResult {
   getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
+  takeStagedUpload: (id: string, claim: (uri: string) => boolean) => void;
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
+  getUploadedOrder: (id: string) => MobileLocalAttachmentUploadCandidate['incomingShareOrder'];
   getUploadedAttachmentId: (localId: string) => string | undefined;
-  releaseUploadedSources: (ids: readonly string[]) => void;
+  releaseUploadedSources: (ids: readonly string[], onExit?: () => void) => void;
   pendingUploads: readonly PendingLocalAttachmentUpload[];
   pastePlaceholderCount: number;
   imageSelectionRevision: number;
@@ -195,7 +198,19 @@ export function useMobileLocalAttachments(
     optionsRef.current.onError(t('composer.upload.clipboardReadFailed'));
   };
 
-  const uploadedSourcesRef = useRef(new Map<string, MobileLocalAttachmentUploadCandidate & { localId: string }>());
+  const uploadedSourcesRef = useRef(new Map<string, {
+    localId: string;
+    order: MobileLocalAttachmentUploadCandidate['incomingShareOrder'];
+    source?: MobileLocalAttachmentUploadCandidate;
+    draft?: NonNullable<ReturnType<UseMobileLocalAttachmentsOptions['onUploaded']>>;
+    releaseAt?: number;
+    onExit?: () => void;
+  }>());
+  const activeUpload = (id: string) => {
+    const upload = uploadedSourcesRef.current.get(id);
+    return upload?.releaseAt === undefined ? upload : undefined;
+  };
+  const getUploadedOrder = (id: string) => activeUpload(id)?.order;
   const stagingUrisRef = useRef(new Set<string>());
   const stagingOwnerRef = useRef(`${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const controller = useMemo(() => createMobileLocalAttachmentUploadController({
@@ -243,11 +258,16 @@ export function useMobileLocalAttachments(
         return;
       }
       uploadedSourcesRef.current.set(attachment.id, {
-        ...candidate, localId, uri: stageUri, name: attachment.name, mimeType: attachment.mimeType,
-        size: attachment.size, resolve: undefined, skipPreprocess: true, cleanupLocalUris: undefined,
-        onAbandoned: undefined, onConsumed: undefined,
+        localId, order: candidate.incomingShareOrder,
+        source: {
+          ...candidate, uri: stageUri, name: attachment.name, mimeType: attachment.mimeType,
+          size: attachment.size, resolve: undefined, skipPreprocess: true, cleanupLocalUris: undefined,
+          onAbandoned: undefined, onConsumed: undefined,
+        },
       });
-      optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
+      const draft = optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
+      const upload = uploadedSourcesRef.current.get(attachment.id);
+      if (upload?.source && draft) upload.draft = draft;
       if (candidate.cleanupLocalUris) {
         if (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri) {
           void candidate.cleanupLocalUris(localUris).catch(() => undefined);
@@ -327,6 +347,32 @@ export function useMobileLocalAttachments(
     }
   };
 
+  const releaseStage = useCallback((id: string, exiting: boolean, onExit?: () => void) => {
+    const upload = uploadedSourcesRef.current.get(id);
+    if (!upload) return onExit?.();
+    const release = () => {
+      if (uploadedSourcesRef.current.get(id) !== upload) return;
+      uploadedSourcesRef.current.delete(id);
+      if (upload.source && stagingUrisRef.current.delete(upload.source.uri)) void deleteLocalUris([upload.source.uri]);
+    };
+    if (!exiting || !upload.draft) {
+      release();
+      return onExit?.();
+    }
+    upload.onExit ??= onExit;
+    if (upload.releaseAt !== undefined) return;
+    upload.releaseAt = Date.now() + MOBILE_UPLOAD_STEP_TIMEOUT_MS;
+    const finish = () => {
+      clearTimeout(timeout);
+      release();
+      upload.onExit?.();
+      delete upload.onExit;
+    };
+    const timeout = setTimeout(finish, MOBILE_UPLOAD_STEP_TIMEOUT_MS);
+    void upload.draft.read.then(release, release);
+    void upload.draft.settled.then(finish, finish);
+  }, []);
+
   useEffect(() => () => {
     disposedRef.current = true;
     controller.dispose();
@@ -337,9 +383,7 @@ export function useMobileLocalAttachments(
       if (releasable.length > 0) void entry.cleanup(releasable).catch(() => undefined);
     }
     const pastedUris = [...pastedImageLocalUrisRef.current].filter((uri) => !controller.isRetainingUri(uri));
-    void deleteLocalUris([...stagingUrisRef.current]);
-    stagingUrisRef.current.clear();
-    uploadedSourcesRef.current.clear();
+    for (const id of uploadedSourcesRef.current.keys()) releaseStage(id, true);
     pastedImageLocalUrisRef.current.clear();
     if (pastedUris.length > 0) void deleteLocalUris(pastedUris);
     if (pastePlaceholderTimerRef.current) {
@@ -347,7 +391,7 @@ export function useMobileLocalAttachments(
       pastePlaceholderTimerRef.current = null;
     }
     flushPastePlaceholderWaiters();
-  }, [controller]);
+  }, [controller, releaseStage]);
 
   const waitForPendingUploadsInScope = async (): Promise<{ failedCount: number }> => {
     if (!isAttachmentScopeActive()) return { failedCount: 0 };
@@ -585,20 +629,32 @@ export function useMobileLocalAttachments(
       }
     },
     insertUploadedAttachment: (current, attachment) => {
-      const order = uploadedSourcesRef.current.get(attachment.id)?.incomingShareOrder;
+      const order = getUploadedOrder(attachment.id);
       if (!order) return [...current, attachment];
       let position = current.length;
       for (let i = 0; i < current.length; i++) {
-        const other = uploadedSourcesRef.current.get(current[i].id)?.incomingShareOrder;
+        const other = getUploadedOrder(current[i].id);
         if (other?.batchId !== order.batchId) continue;
         position = i + 1;
         if (other.index > order.index) { position = i; break; }
       }
       return [...current.slice(0, position), attachment, ...current.slice(position)];
     },
-    getUploadedSource: (id) => uploadedSourcesRef.current.get(id),
-    getUploadedAttachmentId: (localId) => [...uploadedSourcesRef.current].find(([, source]) => source.localId === localId)?.[0],
-    releaseUploadedSources: (ids) => {
+    takeStagedUpload: (id, claim) => {
+      const upload = uploadedSourcesRef.current.get(id);
+      if (!upload?.source || !stagingUrisRef.current.has(upload.source.uri)) return;
+      if (upload.releaseAt === undefined ? !isAttachmentScopeActive()
+        : Date.now() >= upload.releaseAt || upload.source.attachmentScopeKey !== attachmentScopeKey
+          || upload.source.attachmentScopeGeneration !== attachmentScopeGeneration) return;
+      if (claim(upload.source.uri)) {
+        stagingUrisRef.current.delete(upload.source.uri);
+        delete upload.source;
+      }
+    },
+    getUploadedOrder,
+    getUploadedSource: (id) => activeUpload(id)?.source,
+    getUploadedAttachmentId: (localId) => [...uploadedSourcesRef.current].find(([, source]) => source.releaseAt === undefined && source.localId === localId)?.[0],
+    releaseUploadedSources: (ids, onExit) => {
       for (const id of ids) {
         const deferred = deferredCleanupEntriesRef.current.get(id);
         if (deferred) {
@@ -606,11 +662,7 @@ export function useMobileLocalAttachments(
           const releasable = deferred.uris.filter((uri) => !controller.isRetainingUri(uri));
           if (releasable.length > 0) void deferred.cleanup(releasable).catch(() => undefined);
         }
-        const source = uploadedSourcesRef.current.get(id);
-        if (!source) continue;
-        uploadedSourcesRef.current.delete(id);
-        stagingUrisRef.current.delete(source.uri);
-        void deleteLocalUris([source.uri]);
+        releaseStage(id, !!onExit, onExit);
       }
     },
     pendingUploads,

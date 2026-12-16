@@ -107,16 +107,19 @@ import {
   isDurableOutboxCreationHeld,
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
-import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
+import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, retainComposerUploads } from '@/session/durableOutboxFiles';
 import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import {
+  retirePendingComposerDraft,
+  updateStashedRewindText,
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
+import { captureReplacementDraft, hasStashedRewindAttachments, localDraftAttachment, removeCachedRewindAttachments, retireDraftUploads } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -314,6 +317,7 @@ import {
   type CompanionQuoteOptions,
   type MobileMessageActionBusyKind,
   type MobileMessageDraft,
+  type MobileMessageRewindDraft,
   type MobileMessageEditDraft,
 } from '@/session/MessageRenderer';
 import {
@@ -1034,7 +1038,9 @@ import { normalizeRemoteOpDirEntries, parentRelPath } from '@/session/fileBrowse
 import * as Clipboard from 'expo-clipboard';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
+import { isInlineRewindImage, rewindImageUrl } from '@/session/rewindAttachmentSource';
 import {
+  buildRewindDraftAttachments,
   buildRewindPreviewState,
   isCommitReadyRewindState,
   rewindCommitBindOpts,
@@ -1119,6 +1125,16 @@ const shareCharacterAsset = require('../../assets/share/cindy-share-character.jp
 const shareLogoLightAsset = require('../../assets/login/login-wordmark.png');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareLogoDarkAsset = require('../../assets/login/login-wordmark-dark.png');
+
+type SessionRewindState = RewindPreviewState & {
+  target?: {
+    draft: MobileMessageRewindDraft;
+    request: number;
+    deviceId: string;
+    owner: ReturnType<typeof getMobileAuthOwner>;
+    previousDocument: ComposerDocument;
+  };
+};
 
 interface MessageEditingState {
   clientId: string;
@@ -1654,6 +1670,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     waitForPendingUploads,
     beginOutboxAttachmentHandoff,
     getUploadedSource,
+    getUploadedOrder,
+    takeStagedUpload,
     insertUploadedAttachment,
     getUploadedAttachmentId,
     releaseUploadedSources,
@@ -1678,7 +1696,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setMediaAssetAttachments((current) => ({ ...current, [sourceId]: attachment.id }));
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
-      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
+      return syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
     onError: (message) => {
       setAttachmentError(message);
@@ -1696,7 +1714,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [queueEditing, setQueueEditing] = useState<QueueEditingState | null>(null);
   const [messageEditing, setMessageEditing] = useState<MessageEditingState | null>(null);
   const messageEditingRef = useRef<MessageEditingState | null>(null);
-  const [messageEditSubmitting, setMessageEditSubmitting] = useState(false);
+  const [submittingMessageEdit, setSubmittingMessageEdit] = useState<MessageEditingState | null>(null);
+  const messageEditSubmitting = submittingMessageEdit !== null;
   const messageEditSubmittingRef = useRef(false);
   const messageEditLockGenerationRef = useRef(0);
   const messageEditSeqRef = useRef(0);
@@ -1786,7 +1805,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     for (const attachment of editing?.stashedAttachments ?? []) {
       attachmentsById.set(attachment.id, attachment);
     }
-    releaseUploadedSources([...attachmentsById.keys()]);
     attachmentsRef.current = [];
     setAttachments([]);
     setAttachmentPreviews({});
@@ -1795,7 +1813,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setAttachmentError(null);
     composerAnnotationsRef.current?.forgetAllAttachments();
     for (const attachment of attachmentsById.values()) {
-      discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
+      releaseUploadedSources([attachment.id], () => {
+        if (isMobileAuthOwnerCurrent(outboxOwner)) discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
+      });
     }
   };
   useEffect(() => () => {
@@ -2014,10 +2034,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [forkModelPickerOpen, setForkModelPickerOpen] = useState(false);
   const [pendingCreationModelPickerOpen, setPendingCreationModelPickerOpen] = useState(false);
   const modelCatalogOpen = modelSheetOpen || forkModelPickerOpen || pendingCreationModelPickerOpen;
-  const [rewindState, setRewindState] = useState<RewindPreviewState>({ kind: 'idle' });
-  const [prevRewindSessionId, setPrevRewindSessionId] = useState(sessionId);
-  if (prevRewindSessionId !== sessionId) {
-    setPrevRewindSessionId(sessionId);
+  const [rewindState, setRewindState] = useState<SessionRewindState>({ kind: 'idle' });
+  const rewindScope = JSON.stringify([outboxOwner.generation, deviceId, sessionId]);
+  const [previousRewindScope, setPreviousRewindScope] = useState(rewindScope);
+  if (previousRewindScope !== rewindScope) {
+    setPreviousRewindScope(rewindScope);
     setRewindState({ kind: 'idle' });
     setMessageActionBusy(null);
     setForkModelPickerOpen(false);
@@ -3889,7 +3910,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setMessageEditing(null);
     messageEditLockGenerationRef.current += 1;
     messageEditSubmittingRef.current = false;
-    setMessageEditSubmitting(false);
+    setSubmittingMessageEdit(null);
     setSettlingQueueItems(() => EMPTY_SETTLING_ITEMS);
     settlingAddedAtRef.current.clear();
     setSettlingBaseline({ ...EMPTY_SETTLING_BASELINE, sessionId });
@@ -5646,6 +5667,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     paused: Boolean(
       queueEditing ||
         messageEditing ||
+        (submittingMessageEdit && hasStashedRewindAttachments(deviceId, sessionId, submittingMessageEdit.stashedAttachments)) ||
         isCompanionSubpage ||
         !sessionId ||
         !deviceId ||
@@ -5653,6 +5675,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ),
     getCurrentText: () => draftRef.current,
     getCurrentAttachments: () => attachmentsRef.current,
+    hasPendingAttachmentInput: hasAttachmentInput,
+    takeStagedUpload,
     onApplyRemoteText: (text) => {
       const next = applyRemoteSyncedDraftText(composerDocumentRef.current, text);
       if (next !== composerDocumentRef.current) {
@@ -5688,6 +5712,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   syncedComposerDraftRef.current = syncedComposerDraft;
   useRemoteDraftImagePreviews({
     enabled: Boolean(deviceId && remoteHistoryAvailable),
+    rewindSessionId: sessionId,
     scopeKey: `${deviceId ?? ''}\u0000${sessionId}`,
     attachments,
     attachmentPreviews,
@@ -7287,7 +7312,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setSending(true);
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
     const ownerAtSend = getMobileAuthOwner();
-    let finishHandoff = !independent && !options.messageEditResend ? beginSendHandoff() : undefined;
+    const sendsComposerDraft = !independent && !options.messageEditResend;
+    let finishHandoff = sendsComposerDraft ? beginSendHandoff() : undefined;
     let releaseEarlyBackgroundSend: (() => void) | undefined;
     let keepScreenForFeedback = false;
     try {
@@ -7378,9 +7404,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           : undefined;
     const uploadsInFlight = outboxEligible && !independent ? getPendingUploadCount() : 0;
     const willHaveAttachments = !independent && (attachmentsRef.current.length > 0 || uploadsInFlight > 0);
-    const earlyLocalCommand = independent || options.messageEditResend || willHaveAttachments ? null : parseMobileLocalSystemCommand(body);
+    const earlyLocalCommand = !sendsComposerDraft || willHaveAttachments ? null : parseMobileLocalSystemCommand(body);
     const pendingSkillAtSend = pendingSkillSelectionRef.current;
-    const parsedDesktopCommandAtSend = independent || options.messageEditResend ? null : parseMobileDesktopCommand(body, commandsAtSend);
+    const parsedDesktopCommandAtSend = sendsComposerDraft ? parseMobileDesktopCommand(body, commandsAtSend) : null;
     const eligibleDesktopCommand = willHaveAttachments && !['goal', 'side'].includes(parsedDesktopCommandAtSend?.name ?? '')
       ? null : parsedDesktopCommandAtSend;
     const earlyDesktopCommand =
@@ -7490,13 +7516,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSending(false);
       return;
     }
-    if (!independent && !options.messageEditResend) {
+    if (sendsComposerDraft) {
       collapseComposerAfterSend();
     }
     const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch;
     if (!useDurableOutbox && finishHandoff) {
       if (finishHandoff()) return;
       finishHandoff = undefined;
+    }
+    if (!useDurableOutbox && !independent && attachmentsRef.current.some(file => file.path.startsWith('file:'))) {
+      sendInFlightRef.current = false;
+      setSending(false);
+      setError(t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
+      return;
     }
     const outboxClientId = useDurableOutbox ? reservedClientId ?? createOutboxClientId() : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
@@ -7687,8 +7719,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             permissionModeAtSend, planModeAtSend, readyAttachments, readyPreviews,
             ...(voiceDictationAtSend ? { voiceDictation: true } : {}),
             attachmentOrder: incomingShareSlotOrder([
-              ...readyAttachments.map(
-                  (attachment) => getUploadedSource(attachment.id)?.incomingShareOrder),
+              ...readyAttachments.map(attachment => getUploadedOrder(attachment.id)),
               ...pendingSources.map(({ source }) => source.incomingShareOrder),
             ]),
             claimedUploads: pendingSources.map(({ localId, source }) => ({ localId, failed: false, kind: source.kind, previewUri: source.uri })),
@@ -7721,16 +7752,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId) && threadRootSessionId && threadRootClientId
               ? { thread: { rootSessionId: threadRootSessionId, rootClientId: threadRootClientId } }
               : {}),
-            ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
+            ...(sendsComposerDraft ? { draftHandoff: {
+              before: documentBeforeSend, after: documentAfterOptimisticClear,
+              ...captureReplacementDraft(deviceId, sessionId, readyAttachments),
+            } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
-          for (let slot = 0; slot < readyAttachments.length; slot++) {
-            const source = getUploadedSource(readyAttachments[slot].id);
-            if (!source && !outboxAttachmentNeedsLocalBytes(readyAttachments[slot])) continue;
-            if (!source) throw new Error(t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
-            record.uploads.push(await retainOutboxFile(record, item.attachmentSlots.findIndex(
-                    (attachment) => attachment?.id === readyAttachments[slot].id), source));
-          }
+          if (readyAttachments.length) await retainComposerUploads(record, getUploadedSource,
+            () => new Error(t('session.screen.attachmentsNotCarriedBack', { count: 1 })));
           for (const { localId, source } of pendingSources) {
             record.uploads.push(await retainOutboxFile(record, item.slotByLocalId[localId]!, source));
           }
@@ -7769,17 +7798,37 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
+          const sentDraftAttachmentIds = sendsComposerDraft ? readyAttachments.map(file => file.id) : [];
+          const replacementIds = record.draftHandoff?.replacementIds ?? (sentDraftAttachmentIds.length ? sentDraftAttachmentIds : undefined);
+          if (replacementIds) retireDraftUploads(deviceId, sessionId, replacementIds);
+          if (sentDraftAttachmentIds.length) {
+            removeCachedRewindAttachments(deviceId, sessionId, sentDraftAttachmentIds);
+            retirePendingComposerDraft(deviceId, sessionId, sentDraftAttachmentIds);
+          }
           if (!sendScopeStillAlive()) {
-            const stored = readComposerDocumentDraftSync(sessionId);
-            if (!independent && stored && composerDocumentsEqual(stored, documentBeforeSend)) {
+            const stored = sendsComposerDraft && readComposerDocumentDraftSync(sessionId);
+            const clearStored = Boolean(stored && composerDocumentsEqual(stored, documentBeforeSend));
+            if (clearStored) {
               saveComposerDraft(sessionId, '');
               saveComposerDocumentDraft(sessionId, emptyComposerDocument());
               clearQuotes(sessionId);
             }
+            if (sendsComposerDraft && !composerDocumentProjectedText(documentAfterOptimisticClear)
+              && (clearStored || (!stored && !composerDocumentHasContent(documentBeforeSend)))) {
+              const sentText = composerDocumentProjectedText(documentBeforeSend);
+              retirePendingComposerDraft(deviceId, sessionId, sentDraftAttachmentIds, sentText);
+              if (sentText) {
+                const replacementTextAt = record.draftHandoff?.replacementTextAt;
+                retireDraftUploads(deviceId, sessionId, [], replacementTextAt !== undefined
+                  ? { text: sentText, updatedAt: replacementTextAt, sentAt: record.createdAt }
+                  : { text: sentText, updatedAt: record.createdAt, sentAt: record.createdAt, maxUpdatedAt: true });
+              }
+            }
             return messageAccepted;
           }
           if (!independent && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
-            applyComposerDocument(documentAfterOptimisticClear);
+            if (sendsComposerDraft) applyComposerDocument(documentAfterOptimisticClear);
+            else applyComposerDocument(documentAfterOptimisticClear, { persist: false });
           }
           rememberSentAttachmentPreviews(record.item.clientId, readyAttachments, (attachment) => {
             const slot = item.attachmentSlots.findIndex((a) => a?.id === attachment.id);
@@ -8145,6 +8194,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         clearQueueItemSending(queued, enqueueAccepted, projectionBeforeSend);
       }
       messageAccepted = enqueueAccepted;
+      if (enqueueAccepted && sendsComposerDraft && sendAttachments.length && isMobileAuthOwnerCurrent(ownerAtSend)) {
+        const sentIds = sendAttachments.map(file => file.id);
+        retireDraftUploads(deviceId, sessionId, sentIds);
+        removeCachedRewindAttachments(deviceId, sessionId, sentIds);
+        retirePendingComposerDraft(deviceId, sessionId, sentIds);
+      }
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
       if (sessionAtSend.permissionMode === 'plan') {
@@ -8261,6 +8316,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .finally(() => setStopPending(false));
   };
 
+  const getLocalDraftAttachment = useCallback((id: string) =>
+    deviceId && isMobileAuthOwnerCurrent(outboxOwner) && deviceIdRef.current === deviceId && outboxSessionAliveRef.current === sessionId
+      ? localDraftAttachment(deviceId, sessionId, id) : undefined, [deviceId, outboxOwner, sessionId]);
+  const composerAttachmentPreviews = useMemo(() => {
+    let previews: Record<string, string> | undefined;
+    for (const file of attachments) {
+      if (file.category === 'image' && file.path.startsWith('file:') && !attachmentPreviews[file.id]
+        && getLocalDraftAttachment(file.id)?.path === file.path) {
+        previews ??= { ...attachmentPreviews };
+        previews[file.id] = file.path;
+      }
+      if (attachmentPreviews[file.id] || !isInlineRewindImage(file)) continue;
+      previews ??= { ...attachmentPreviews };
+      previews[file.id] = `data:${file.mimeType};base64,${file.base64}`;
+    }
+    return previews ?? attachmentPreviews;
+  }, [attachments, attachmentPreviews, getLocalDraftAttachment]);
   const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';
@@ -8570,7 +8642,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       onRetryPending={retryPendingUpload}
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
-      previews={attachmentPreviews}
+      previews={composerAttachmentPreviews}
       removeDisabled={composerLayout.attachment.remove.disabled}
       removeDisabledReason={composerLayout.attachment.remove.disabledReason ?? undefined}
       testIDPrefix="session"
@@ -8584,7 +8656,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       onPress={() => composerInputRef.current?.focus()}
       pastePlaceholderCount={pastePlaceholderCount}
       pendingUploads={pendingUploads}
-      previews={attachmentPreviews}
+      previews={composerAttachmentPreviews}
       testID="session.attachmentCollapsedBadge"
     />
   ) : null;
@@ -8954,12 +9026,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ...current,
       ...editing.stashedAttachments.filter((attachment) => !currentIds.has(attachment.id)),
     ];
+    attachmentsRef.current = nextAttachments;
+    setAttachments(nextAttachments);
     composerInputRef.current?.applyDocumentAndSetSelection(
       document, composerDocumentProjectedText(document).length,
     );
     applyComposerDocument(document);
-    attachmentsRef.current = nextAttachments;
-    setAttachments(nextAttachments);
   }, [applyComposerDocument]);
 
   const cancelMessageEdit = useCallback(() => {
@@ -9063,21 +9135,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (hasBlockingPendingQueue) cancelMessageEdit();
   }, [cancelMessageEdit, hasBlockingPendingQueue, messageEditing]);
 
-  function persistMessageEditDraft(draftSessionId: string, input: { stash: ComposerDocument; replacement: ComposerDocument | null }) {
-    const merged = mergeMessageEditDraft({
-      stored: readComposerDocumentDraftSync(draftSessionId),
-      ...input,
-    });
-    saveComposerDraft(draftSessionId, composerDocumentProjectedText(merged));
-    saveComposerDocumentDraft(draftSessionId, merged);
-  }
-
   async function submitMessageEdit(documentOverride?: ComposerDocument) {
     const editing = messageEditingRef.current;
     if (!editing || messageEditSubmittingRef.current || sendInFlightRef.current) return;
     if (!deviceId || !canUseComposer) return;
+    const owner = getMobileAuthOwner();
+    const { stashedAttachments } = editing;
     const seq = messageEditSeqRef.current;
-    const stillCurrent = () => messageEditSeqRef.current === seq && outboxSessionAliveRef.current === sessionId;
+    const currentSession = () => outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId;
+    const stillCurrent = () => messageEditSeqRef.current === seq && currentSession() && isMobileAuthOwnerCurrent(owner);
+    function persistMessageEditDraft(draftSessionId: string, input: { stash: ComposerDocument; replacement: ComposerDocument | null }) {
+      const stored = readComposerDocumentDraftSync(draftSessionId);
+      const merged = mergeMessageEditDraft({ stored, ...input });
+      const text = composerDocumentProjectedText(merged);
+      if (deviceId && (!stored || composerDocumentsEqual(stored, input.stash))) {
+        updateStashedRewindText(deviceId, draftSessionId, composerDocumentProjectedText(input.stash), stashedAttachments, text);
+      }
+      saveComposerDraft(draftSessionId, text);
+      saveComposerDocumentDraft(draftSessionId, merged);
+    }
     let document = documentOverride ?? composerDocumentRef.current;
     const inputAtSend = composerInputRef.current;
     if (!documentOverride && inputAtSend?.flushDocument) {
@@ -9103,7 +9179,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     messageEditSubmittingRef.current = true;
-    setMessageEditSubmitting(true);
+    setSubmittingMessageEdit(editing);
     const lockGeneration = ++messageEditLockGenerationRef.current;
     setError(null);
     setComposerVoiceHoldArmed(false);
@@ -9120,6 +9196,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : {}),
           stillCurrent,
         });
+        if (!isMobileAuthOwnerCurrent(owner)) return;
       } catch (err) {
         if (stillCurrent()) setError(messageEditErrorText(err) ?? humanizeRemoteError(err));
         return;
@@ -9148,8 +9225,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         messageEditResend: true,
         voiceDictation: editVoiceDictation,
       });
+      if (!isMobileAuthOwnerCurrent(owner)) return;
       await requestSync({ reason: 'rewind-commit', replaceMessages: true }).catch(() => undefined);
-      if (outboxSessionAliveRef.current !== sessionId) {
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!currentSession()) {
         persistMessageEditDraft(sessionId, {
           stash: editing.stashedDocument,
           replacement: accepted === true ? null : resendDocument,
@@ -9160,7 +9239,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (messageEditLockGenerationRef.current === lockGeneration) {
         messageEditSubmittingRef.current = false;
-        setMessageEditSubmitting(false);
+        setSubmittingMessageEdit(null);
       }
     }
   }
@@ -9282,12 +9361,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } else {
       discardQueueEditTransientAttachments(editing);
     }
+    attachmentsRef.current = [...editing.stashedAttachments];
+    setAttachments(attachmentsRef.current);
     composerInputRef.current?.applyDocumentAndSetSelection(
       restoredDocument, composerDocumentProjectedText(restoredDocument).length,
     );
     applyComposerDocument(restoredDocument);
-    attachmentsRef.current = [...editing.stashedAttachments];
-    setAttachments([...editing.stashedAttachments]);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, voiceDictationMarks, voiceDictationScope]);
 
   const cancelQueueEdit = useCallback(() => exitQueueEdit(false), [exitQueueEdit]);
@@ -9978,21 +10057,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerGalleryImages = useMemo<MobileMessageGalleryImage[]>(() => {
     const images: MobileMessageGalleryImage[] = [];
     for (const attachment of attachments) {
-      const preview = attachment.category === 'image' ? attachmentPreviews[attachment.id] : undefined;
-      if (!preview) continue;
-      const src = composerAnnotations.trayImageSourceUri(attachment.id, preview);
+      if (attachment.category !== 'image') continue;
+      const preview = composerAttachmentPreviews[attachment.id];
+      const original = rewindImageUrl(attachment, sessionId);
+      if (!original && !preview) continue;
+      const src = original ?? composerAnnotations.trayImageSourceUri(attachment.id, preview);
       const payload = buildMediaPayload({
         kind: 'image',
-        previewable: true,
+        mimeType: attachment.mimeType,
+        previewable: !original,
         title: attachment.name,
         url: src,
       }, attachment.name);
-      if (payload.kind === 'media') {
-        images.push({ key: attachment.id, payload, title: attachment.name, url: src });
-      }
+      images.push({
+        key: attachment.id, payload, title: attachment.name, url: src,
+        ...(original && preview ? { previewUri: preview } : {}),
+      });
     }
     return images;
-  }, [attachments, attachmentPreviews, composerAnnotations.trayImageSourceUri]);
+  }, [attachments, composerAttachmentPreviews, composerAnnotations.trayImageSourceUri, sessionId]);
   useEffect(() => {
     if (contextSheetOpen) mediaTapAcceptedRef.current = false;
   }, [contextSheetOpen]);
@@ -12231,13 +12314,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     patchSession: patchSessionFromList,
   });
 
-  const previewRewindAtMessage = useCallback(async (clientId: string, draft: MobileMessageDraft) => {
-    if (messageActionBusy) return;
+  const previewRewindAtMessage = useCallback(async (clientId: string, draft: MobileMessageRewindDraft) => {
+    if (messageActionBusy || !deviceId || draft.sessionId !== sessionId) return;
     const seq = ++rewindRequestSeqRef.current;
+    const target = {
+      draft, request: seq, deviceId, owner: getMobileAuthOwner(), previousDocument: composerDocumentRef.current,
+    };
     setMessageActionBusy({ clientId, kind: 'rewind' });
     setError(null);
     setRewindState({
       kind: 'loading',
+      target,
       clientId,
       draftText: draft.text,
       draftQuotes: draft.quotes,
@@ -12247,14 +12334,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     try {
       const preview = await maker.rewindPreview(sessionId, clientId);
       if (rewindRequestSeqRef.current !== seq) return;
-      setRewindState(buildRewindPreviewState(
-        clientId,
-        draft.text,
-        preview,
-        draft.quotes,
-        draft.orderedBody,
-        draft.document,
-      ));
+      setRewindState({
+        ...buildRewindPreviewState(clientId, draft.text, preview, draft.quotes, draft.orderedBody, draft.document),
+        target,
+      });
     } catch (err) {
       if (rewindRequestSeqRef.current !== seq) return;
       setRewindState({
@@ -12269,7 +12352,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (rewindRequestSeqRef.current === seq) setMessageActionBusy(null);
     }
-  }, [maker, messageActionBusy, sessionId]);
+  }, [deviceId, maker, messageActionBusy, sessionId]);
 
 
   const forkRecovery = useForkRecovery({
@@ -12865,9 +12948,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ]);
   }, [deviceId, maker, messageActionBusy, sessionId]);
 
+  const cancelRewind = useCallback(() => {
+    if (rewindState.target && rewindState.target.request !== rewindRequestSeqRef.current) return;
+    rewindRequestSeqRef.current += 1;
+    setRewindState({ kind: 'idle' });
+  }, [rewindState]);
+
   const confirmRewind = useCallback(async () => {
     if (!deviceId || messageActionBusy || !isCommitReadyRewindState(rewindState)) return;
     const state = rewindState;
+    const target = state.target;
+    const currentScope = () => !target || (
+      target.draft.sessionId === sessionId && outboxSessionAliveRef.current === sessionId
+      && target.deviceId === deviceId && deviceIdRef.current === deviceId && isMobileAuthOwnerCurrent(target.owner)
+    );
+    const composerChanged = () => target && (
+      hasAttachmentInput() || attachmentsRef.current.length > 0 || sendInFlightRef.current
+      || queueEditingRef.current || messageEditingRef.current
+      || !composerDocumentsEqual(composerDocumentRef.current, target.previousDocument)
+    );
+    if (!currentScope() || (target && target.request !== rewindRequestSeqRef.current)) return;
+    if (composerChanged()) {
+      cancelRewind();
+      setError(t('interaction.rewind.draftInUse'));
+      return;
+    }
     const seq = ++rewindRequestSeqRef.current;
     setMessageActionBusy({ clientId: state.clientId, kind: 'rewind' });
     setError(null);
@@ -12877,22 +12982,36 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         state.clientId,
         rewindCommitBindOpts(state),
       );
+      if (target && !isMobileAuthOwnerCurrent(target.owner)) return;
       remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
-      if (rewindRequestSeqRef.current !== seq) {
+      if (rewindRequestSeqRef.current !== seq || !currentScope()) {
         remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
-      voiceDictationMarks.clear(voiceDictationScope());
-      applyComposerDocument(state.draftDocument ?? migrateLegacyComposerDraft(
-        state.draftText,
-        state.draftQuotes,
-        state.draftOrderedBody,
-      ));
-      clearQuotes(sessionId);
+      const originals = target?.draft.attachments ?? [];
+      if (composerChanged()) {
+        if (originals.length) setAttachmentError(t('session.screen.attachmentsNotCarriedBack', { count: originals.length }));
+      } else {
+        voiceDictationMarks.clear(voiceDictationScope());
+        applyComposerDocument(state.draftDocument ?? migrateLegacyComposerDraft(
+          state.draftText,
+          state.draftQuotes,
+          state.draftOrderedBody,
+        ));
+        clearQuotes(sessionId);
+        if (originals.length) {
+          const files = buildRewindDraftAttachments(originals, sessionId, state.clientId);
+          attachmentsRef.current = files;
+          setAttachments(files);
+          syncedComposerDraftRef.current?.cacheRewindAttachments(files);
+          const count = originals.length - files.length;
+          setAttachmentError(count ? t('session.screen.attachmentsNotCarriedBack', { count }) : null);
+        }
+      }
       setRewindState({ kind: 'idle' });
       await requestSync({ reason: 'rewind-commit', replaceMessages: true });
     } catch (err) {
-      if (rewindRequestSeqRef.current !== seq) return;
+      if (rewindRequestSeqRef.current !== seq || !currentScope()) return;
       setError(formatRemoteError(err));
       setRewindState({
         kind: 'error',
@@ -12907,7 +13026,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (rewindRequestSeqRef.current === seq) setMessageActionBusy(null);
     }
   }, [
-    applyComposerDocument, deviceId, maker, messageActionBusy, requestSync, rewindState, sessionId,
+    applyComposerDocument, cancelRewind, deviceId, hasAttachmentInput, maker, messageActionBusy, requestSync, rewindState, sessionId, t,
     voiceDictationMarks, voiceDictationScope,
   ]);
 
@@ -13988,6 +14107,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             images={composerGalleryImages}
             selectedId={composerPreviewAttachmentId}
             annotation={composerAnnotations.trayAnnotation}
+            getLocalDraftAttachment={getLocalDraftAttachment}
             resolveRemoteMedia={resolveRemoteMedia}
             onClose={() => setComposerPreviewAttachmentId(null)}
           />
@@ -14009,7 +14129,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <>
               <RewindPreviewPanel
                 committing={!!messageActionBusy && isCommitReadyRewindState(rewindState)}
-                onCancel={() => setRewindState({ kind: 'idle' })}
+                onCancel={cancelRewind}
                 onConfirm={() => void confirmRewind()}
                 state={rewindState}
                 bottomOverlayHeight={bottomOverlayHeight}

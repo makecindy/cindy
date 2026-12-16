@@ -13,7 +13,7 @@ import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
-import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
+import { composerDocumentHasContent, composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -131,7 +131,7 @@ function existingHarness(args = 'target') {
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
     voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'existing-task',
     boundByokNeedsReselection: false, composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
-    composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
+    composerDocumentHasContent, composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
     beginSendHandoff: () => () => false,
@@ -148,6 +148,10 @@ function existingHarness(args = 'target') {
     dismissPromptRecommendation: noop, hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc,
     resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
     beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
+    captureReplacementDraft: vi.fn(() => undefined),
+    retireDraftUploads: vi.fn(),
+    removeCachedRewindAttachments: vi.fn(),
+    retirePendingComposerDraft: vi.fn(),
     attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
@@ -160,7 +164,9 @@ function existingHarness(args = 'target') {
   };
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });
   bindings.applyComposerDocument = vi.fn((doc: typeof initial) => { bindings.composerDocumentRef.current = doc; });
-  return { bindings, release, run: () => new Function(...Object.keys(bindings), compiledExisting)(...Object.values(bindings))() as Promise<void> };
+  const run = (options?: { documentOverride: typeof initial; messageEditResend: true }) =>
+    new Function(...Object.keys(bindings), compiledExisting)(...Object.values(bindings))(options) as Promise<boolean | undefined>;
+  return { bindings, release, run };
 }
 
 describe('new task /goal page callback', () => {
@@ -382,10 +388,48 @@ describe('existing task /goal send boundary', () => {
     else leave();
     finishSnapshot();
     await send;
+    expect(h.bindings.captureReplacementDraft).toHaveBeenCalledExactlyOnceWith('host', 'existing-task', []);
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       deviceId: 'host', item: expect.objectContaining({ sessionId: 'existing-task', text: 'final text from the IME' }),
+      draftHandoff: { before: visible, after: emptyComposerDocument() },
     }));
     expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
+  });
+
+  it.each(['visible', 'left', 'with file'])('keeps an identical stashed draft out of an edited resend (%s)', async mode => {
+    const { bindings, run } = existingHarness();
+    const document = textComposerDocument('same text');
+    const file = { id: 'message-edit:original:0', name: 'edit.txt', path: '/repo/edit.txt', category: 'text', size: 3 };
+    const files = mode === 'with file' ? [file] : [];
+    const saveComposerDraft = vi.fn();
+    const retireDraftUploads = vi.fn();
+    const removeCachedRewindAttachments = vi.fn();
+    const retirePendingComposerDraft = vi.fn();
+    bindings.messageEditSubmittingRef.current = true;
+    bindings.composerDocumentRef.current = document;
+    bindings.attachmentsRef.current = files;
+    Object.assign(bindings, {
+      readComposerDocumentDraftSync: () => document, saveComposerDraft, saveComposerDocumentDraft: vi.fn(), clearQuotes: vi.fn(),
+      captureReplacementDraft: vi.fn(() => ({ replacementIds: files.map(f => f.id), replacementTextAt: 10 })),
+      getUploadedOrder: () => undefined, getUploadedSource: vi.fn(), retainComposerUploads: vi.fn(),
+      retireDraftUploads, removeCachedRewindAttachments, retirePendingComposerDraft,
+    });
+    bindings.mobileDurableOutbox.add.mockImplementationOnce(async () => {
+      if (mode !== 'visible') bindings.outboxSessionAliveRef.current = 'another-task';
+    });
+    await expect(run({ documentOverride: document, messageEditResend: true })).resolves.toBe(true);
+    expect(bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce();
+    const record = bindings.mobileDurableOutbox.add.mock.calls[0][0] as DurableOutboxRecord;
+    expect(record.item.text).toBe('same text');
+    expect(record.item.attachmentSlots).toEqual(files);
+    expect(record.draftHandoff).toBeUndefined();
+    expect(bindings.captureReplacementDraft).not.toHaveBeenCalled();
+    expect(retireDraftUploads).not.toHaveBeenCalled();
+    expect(removeCachedRewindAttachments).not.toHaveBeenCalled();
+    expect(retirePendingComposerDraft).not.toHaveBeenCalled();
+    expect(saveComposerDraft).not.toHaveBeenCalled();
+    if (mode === 'visible') expect(bindings.applyComposerDocument).toHaveBeenCalledWith(emptyComposerDocument(), { persist: false });
+    else expect(bindings.applyComposerDocument).not.toHaveBeenCalled();
   });
 
   it('leaves the new account draft intact when the old send commits during an account switch', async () => {

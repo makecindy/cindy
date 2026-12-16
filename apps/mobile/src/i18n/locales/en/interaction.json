@@ -217,6 +217,7 @@
     }
   },
   "rewind": {
+    "draftInUse": "Finish handling your draft and attachments before rewinding.",
     "readError": "Couldn't read the rewind preview. Sync again and retry.",
     "noFilesNote": "No project file changes were detected after this message. Continuing will remove the later chat.",
     "conversationOnlyNote": "Project files cannot be restored because no Git savepoint is available. Continuing will remove the chat after this message; files will not return to their earlier state.",

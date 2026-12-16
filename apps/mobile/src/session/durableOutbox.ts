@@ -291,7 +291,7 @@ export interface DurableOutboxRecord {
   uploads: DurableUpload[];
   prepared?: QueuedRemoteMessage;
   enqueueStarted?: boolean;
-  draftHandoff?: { before: ComposerDocument; after: ComposerDocument };
+  draftHandoff?: { before: ComposerDocument; after: ComposerDocument; replacementIds?: string[]; replacementTextAt?: number };
   clearBoundaryMs?: number | null;
   retrySafe?: boolean;
   historyConfirmed?: boolean;

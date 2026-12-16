@@ -184,6 +184,12 @@ export interface RemoteFileRef {
 
 export type RemoteImageRef =
   | {
+      base64: string;
+      mimeType: string;
+      originalName: string;
+      url?: never;
+    }
+  | {
       url: string;
       originalName: string;
       name?: string;

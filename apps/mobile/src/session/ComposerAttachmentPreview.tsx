@@ -14,6 +14,7 @@ export function ComposerAttachmentPreview({
   images,
   selectedId,
   annotation,
+  getLocalDraftAttachment,
   resolveRemoteMedia,
   onClose,
 }: {
@@ -21,6 +22,7 @@ export function ComposerAttachmentPreview({
   images: readonly MobileMessageGalleryImage[];
   selectedId: string | null;
   annotation: ImageLightboxAnnotationConfig;
+  getLocalDraftAttachment?(id: string): RemoteSerializedAttachment | undefined;
   resolveRemoteMedia: ResolveRemoteMediaFn;
   onClose(): void;
 }) {
@@ -29,6 +31,14 @@ export function ComposerAttachmentPreview({
   if (!attachment) return null;
   const image = images.find((item) => item.key === attachment.id);
   const audio = attachmentPreviewKind(attachment.name, attachment.mimeType) === "audio";
+  const source = attachment.url || attachment.path;
+  const resolveLocal = /^file:/i.test(source) ? async () => {
+    const local = getLocalDraftAttachment?.(attachment.id);
+    if (!local || local.path !== source || local.path !== attachment.path || local.name !== attachment.name
+      || local.size !== attachment.size || local.mimeType !== attachment.mimeType || local.category !== attachment.category)
+      throw new Error("MEDIA_SOURCE_MISSING");
+    return { url: local.path, mimeType: local.mimeType, size: local.size };
+  } : undefined;
   return (
     <>
       {image ? (
@@ -38,16 +48,17 @@ export function ComposerAttachmentPreview({
           images={images}
           initialImageKey={image.key}
           initialUrl={image.url}
+          onResolveRemoteMedia={resolveRemoteMedia}
           onClose={onClose}
         />
       ) : (
         <RemoteAttachmentPreview
-          key={attachment.id}
+          key={resolveLocal ? source : attachment.id}
           name={attachment.name}
           mediaKind={audio ? "audio" : undefined}
           onClose={onClose}
-          resolve={async (signal, forceRefresh) => {
-            const source = attachment.url || attachment.path;
+          resolveForShare={resolveLocal}
+          resolve={resolveLocal ?? (async (signal, forceRefresh) => {
             if (!source) throw new Error("MEDIA_SOURCE_MISSING");
             const direct: boolean = audio ? isDirectPreviewableMediaUrl(source) : isPayloadDirectPreviewableUrl(source);
             if (direct)
@@ -60,7 +71,7 @@ export function ComposerAttachmentPreview({
               },
               { front: true, signal, ...(forceRefresh ? { forceRefresh: true } : {}) },
             );
-          }}
+          })}
         />
       )}
     </>

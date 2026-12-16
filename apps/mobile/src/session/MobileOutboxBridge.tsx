@@ -38,6 +38,7 @@ import {
   initializeComposerAttachmentStage,
   initializeOutboxFiles,
 } from "./durableOutboxFiles";
+import { initializeDraftUploads } from './rewindDraftUploads';
 import { uploadRetainedAttachment } from "./newSessionAttachmentUploads";
 import { resolveNewSessionSkillDraft, sessionFromCreateResult } from "./newSession";
 import { createMobileOutboxCreationHandlers } from "./mobileOutboxCreation";
@@ -129,6 +130,12 @@ export function MobileOutboxBridge() {
     peerReady: new Map(),
   });
   useChatOutboxDelivery(accountId);
+  useEffect(() => {
+    const cleanup = () => { void initializeDraftUploads().catch(() => undefined); };
+    cleanup();
+    const listener = AppState.addEventListener('change', state => { if (state === 'active') cleanup(); });
+    return () => listener.remove();
+  }, []);
   useEffect(() => {
     try {
       initializeComposerAttachmentStage();

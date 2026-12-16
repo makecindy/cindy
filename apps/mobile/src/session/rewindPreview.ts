@@ -1,6 +1,28 @@
 import type { ChatQuote } from '@cindy/maker-shared/chat-quotes';
+import { isCanonicalBase64 } from '@cindy/maker-shared';
+import { MOBILE_MAX_ATTACHMENTS } from '@/session/attachments';
+import { isRewindFilePath, isRewindImageMimeType, isRewindImageRef } from '@/session/rewindAttachmentSource';
+import { buildMessageEditAttachments } from '@/session/messageEdit';
+import type { NormalizedAttachment } from '@/session/messageNormalize';
 import { i18n } from '@/i18n';
 import type { ComposerDocument } from '@/session/composerDocument';
+
+export function buildRewindDraftAttachments(
+  attachments: readonly NormalizedAttachment[],
+  sessionId: string,
+  clientId: string,
+) {
+  const reusable = attachments.flatMap(item => {
+    if (item.kind === 'file') return item.path && isRewindFilePath(item.path) ? [item] : [];
+    if (!item.uri) return [];
+    if (isRewindImageRef(item.uri, sessionId)) return [item];
+    const mimeType = /^data:(image\/[a-z]+);base64,/.exec(item.uri)?.[1];
+    return mimeType && isRewindImageMimeType(mimeType) ? [{ ...item, mimeType }] : [];
+  });
+  return buildMessageEditAttachments(reusable, `rewind:${clientId}`)
+    .filter(file => file.base64 === undefined || (file.base64 && isCanonicalBase64(file.base64)))
+    .slice(0, MOBILE_MAX_ATTACHMENTS);
+}
 
 export interface RewindPreviewPayload {
   canRewind: boolean;

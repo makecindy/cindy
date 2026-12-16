@@ -217,6 +217,7 @@
     }
   },
   "rewind": {
+    "draftInUse": "Conclua a edição do rascunho e dos anexos antes de voltar atrás.",
     "readError": "Não foi possível ler a pré-visualização da reversão. Sincronize e tente novamente.",
     "noFilesNote": "Não foram detetadas alterações nos ficheiros do projeto após esta mensagem. Continuar irá remover a conversa posterior.",
     "conversationOnlyNote": "Não é possível restaurar os ficheiros do projeto porque não existe um ponto de restauro Git disponível. Continuar irá remover a conversa após esta mensagem; os ficheiros não voltarão ao estado anterior.",

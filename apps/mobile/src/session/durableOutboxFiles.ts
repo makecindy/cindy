@@ -2,6 +2,10 @@ import * as FileSystem from "expo-file-system/legacy";
 import { Directory } from "expo-file-system";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DURABLE_OUTBOX_PREFIX, isLoadableOutboxRecord, type DurableOutboxRecord, type DurableUpload } from "./durableOutbox";
+import type { RemoteSerializedAttachment } from './types';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { localDraftAttachment, readSyncedComposerDraftSync } from './syncedComposerDraftStore';
+import { confirmsDraftUpload } from './rewindDraftUploads';
 import type { MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
 import { isAttachmentOssRef } from './attachmentOssRef';
 import { isPeerAttachmentRef } from '@cindy/device-link';
@@ -68,6 +72,53 @@ export async function retainOutboxFile(
   });
   const target = durableOutboxUploadUri(record, upload);
   return { ...upload, size: await copyRetainedBytes(source.uri, target, source.size) };
+}
+
+export async function retainComposerUploads(
+  record: DurableOutboxRecord,
+  getSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined,
+  missing: () => Error,
+) {
+  const { deviceId, item, accountId } = record;
+  const { sessionId, attachmentSlots } = item;
+  const owner = getMobileAuthOwner();
+  if (owner.accountKey !== accountId) throw missing();
+  const slots = [...attachmentSlots];
+  const slotMeta = [...item.slotMeta];
+  function applyConfirmedUpload(slot: number, file: RemoteSerializedAttachment) {
+    if (!isMobileAuthOwnerCurrent(owner) || !record.draftHandoff?.replacementIds?.includes(file.id)) return false;
+    const draft = readSyncedComposerDraftSync(deviceId, sessionId);
+    if (!draft?.skippedHostAttachmentIds?.length) return false;
+    const confirmed = draft.attachments.find(item => confirmsDraftUpload(file, item));
+    const path = file.category === 'image' ? confirmed?.mediaUrl : confirmed?.stagedPath;
+    if (!path) return false;
+    slots[slot] = { ...file, path, url: file.category === 'image' ? path : undefined };
+    slotMeta[slot] = { ...slotMeta[slot], previewUri: null };
+    return true;
+  }
+  for (const [slot, file] of attachmentSlots.entries()) {
+    if (!file) continue;
+    if (!isMobileAuthOwnerCurrent(owner)) throw missing();
+    const local = localDraftAttachment(deviceId, sessionId, file.id);
+    if (local) {
+      if (local.size !== file.size || local.name !== file.name || (file.path.startsWith('file:') && file.path !== local.path)) throw missing();
+      const upload = await retainOutboxFile(record, slot, {
+        ...local, uri: local.path, kind: local.category === 'image' ? 'image' : 'file',
+      }).catch(error => {
+        if (!applyConfirmedUpload(slot, file)) throw error;
+      });
+      if (!upload) continue;
+      record.uploads.push(upload);
+      slots[slot] = null;
+      slotMeta[slot] = { kind: upload.kind, name: upload.name,
+        previewUri: upload.kind === 'image' ? durableOutboxUploadUri(record, upload) : null };
+      continue;
+    }
+    const source = getSource(file.id);
+    if (source) record.uploads.push(await retainOutboxFile(record, slot, source));
+    else if ((file.path.startsWith('file:') || outboxAttachmentNeedsLocalBytes(file)) && !applyConfirmedUpload(slot, file)) throw missing();
+  }
+  record.item = { ...item, attachmentSlots: slots, slotMeta };
 }
 
 const runtime = globalThis as typeof globalThis & {

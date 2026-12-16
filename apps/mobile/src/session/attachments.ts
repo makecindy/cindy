@@ -238,7 +238,9 @@ export function buildAttachmentPersistImageRefs(
   return attachments
     .filter((item) => item.category === 'image')
     .map((item) => ({
-      url: item.url || item.path,
+      ...(!item.url && item.base64 && item.path.startsWith('clipboard://')
+        ? { base64: item.base64 }
+        : { url: item.url || item.path }),
       originalName: item.originalName ?? item.name,
       mimeType: item.mimeType,
       ...(item.sha256 ? { size: item.size, sha256: item.sha256 } : {}),
