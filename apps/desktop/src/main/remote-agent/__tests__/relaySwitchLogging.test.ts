@@ -22,6 +22,8 @@ it.each([
   ['unknown dispatch outcome', 'start', { code: 'TURN_DISPATCH_UNCONFIRMED', message: 'The execution result is unknown' }, 'other'],
   ['Host declines to issue a credential because the group is unavailable', 'start',
     { message: PROVIDER_GROUP_UNAVAILABLE_ERROR }, 'other'],
+  ['plugin action-required prose mentioning subscription unavailable', 'run',
+    { reason: 'acp-action-required', message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Configure plugin settings' }, 'other'],
 ] as const)('logs one shared reason on Host and visitor for %s', (_name, phase, failure, reason) => {
   const rows: Record<string, unknown>[] = [];
   const event = { type: 'error', data: { ...failure, isTerminal: true } };

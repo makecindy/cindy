@@ -8,6 +8,7 @@ import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AcpAccountError,
+  AcpActionRequiredError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   type AgentEvent,
@@ -101,6 +102,7 @@ const {
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
   onLocalPluginAccountQuotaModelsChanged,
+  pluginEngineFailureCause,
   pluginUsageState,
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
@@ -2246,4 +2248,47 @@ it('clears model and claude cooldowns from all-empty models[] windows by group l
   });
   await readPluginEnginePoolView(PROVIDER, undefined, true);
   expect(h.clearCooling).not.toHaveBeenCalled();
+});
+
+it('does not switch or cool plugin accounts when session/new or prompt returns acp-action-required', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+  const actionError = new AcpActionRequiredError({
+    kind: 'action-required',
+    userMessage: 'HTTP 529 overloaded_error [SUBSCRIPTION_ACCOUNT_LIMITED] Configure plugin settings',
+    action: 'open-plugin-settings',
+  });
+  const startupError = new AgentStartupStoppedError(actionError);
+  expect(pluginEngineFailureCause(startupError)).toEqual({
+    message: 'acp-action-required',
+    reason: 'acp-action-required',
+  });
+
+  const start = vi.fn(async (_options: StartSessionOptions) => {
+    throw startupError;
+  });
+  const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+  await expect(agent.startSession({
+    providerId: PROVIDER, sessionId: 'action-required-start', model: 'dsh-v1', workingDir: '/w',
+  })).rejects.toBe(startupError);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(A);
+
+  const lease = await acquirePluginEngineAccount(PROVIDER, 'dsh-v1', ['task:action-required-run']);
+  expect(lease!.accountId).toBe(A);
+  expect(
+    lease!.observeFailure(
+      {
+        reason: 'acp-action-required',
+        errorStatus: 429,
+        message: 'HTTP 529 overloaded_error [SUBSCRIPTION_ACCOUNT_LIMITED] authentication_failed quota exceeded',
+      },
+      'dsh-v1',
+      'run',
+    ),
+  ).toBe(false);
+  lease!.release();
+
+  const next = await acquirePluginEngineAccount(PROVIDER, 'dsh-v1', ['task:action-required-after']);
+  expect(next!.accountId).toBe(A);
+  next!.release();
 });

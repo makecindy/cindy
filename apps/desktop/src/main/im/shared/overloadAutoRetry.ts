@@ -248,6 +248,19 @@ function channelErrorMessage(record: Record<string, unknown>): string | undefine
     ?? (typeof record.message === 'string' ? record.message : undefined);
 }
 
+function isAcpActionRequiredErrorChain(error: unknown): boolean {
+  let current: unknown = error;
+  const visited = new Set<unknown>();
+  for (let depth = 0; depth < 4 && current instanceof Error && !visited.has(current); depth += 1) {
+    visited.add(current);
+    if (current.name === 'AcpActionRequiredError' || (current as { reason?: unknown }).reason === ACP_ACTION_REQUIRED_REASON) {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export function extractChannelTurnErrorSignals(
   errorData: unknown,
   errorReason?: string | null,
@@ -257,7 +270,9 @@ export function extractChannelTurnErrorSignals(
     const message = typeof errorData === 'string' ? errorData : channelErrorMessage(record);
     const usageText = message?.replace(/\brequest inline media budget exceeded\b/gi, '');
     const extracted = extractNonSecretErrorSignals(usageText ?? '');
-    const reason = errorReason?.trim() || readStringField(record, 'reason');
+    const reason = isAcpActionRequiredErrorChain(errorData)
+      ? ACP_ACTION_REQUIRED_REASON
+      : (errorReason?.trim() || readStringField(record, 'reason'));
     const sdkError = readStringField(record, 'sdkError')
       ?? readStringField(record, 'errorTag');
     const errorStatus = readNumberField(record, 'errorStatus')

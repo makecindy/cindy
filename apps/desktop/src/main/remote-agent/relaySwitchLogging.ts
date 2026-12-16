@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { createLogger } from '../logger';
 import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, REMOTE_AGENT_CLOSED_REASON, type ProviderGroupFailurePhase } from '../provider-group/failurePolicy';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume';
@@ -28,6 +29,7 @@ export function relaySwitchReason(
   failure: InterruptedTurnErrorSignals & { code?: string; name?: string },
   phase: ProviderGroupFailurePhase,
 ): SwitchReason {
+  if (failure.reason === ACP_ACTION_REQUIRED_REASON) return 'other';
   const observed: typeof failure = failure.reason === REMOTE_AGENT_CLOSED_REASON ? { reason: failure.reason } : failure;
   const { code, name, message = '' } = observed;
   const signals = providerGroupFailureSignals({

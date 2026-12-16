@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { AcpActionRequiredError, AgentStartupStoppedError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { setMainLocale } from '../../../i18n.desktop';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import {
@@ -28,6 +28,17 @@ describe('overloadAutoRetry decision matrix', () => {
     expect(isChannelFallbackCandidateError(failure)).toBe(false);
     expect(isPreDispatchAccountSwitchError(failure)).toBe(false);
     expect(isPreDispatchFallbackCandidateError(failure)).toBe(false);
+
+    const startupFailure = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: 'HTTP 529 overloaded_error. [SUBSCRIPTION_ACCOUNT_LIMITED] Configure plugin settings.',
+    }));
+    expect(extractChannelTurnErrorSignals(startupFailure, 'LAZY_CREATE_FAILED').reason).toBe('acp-action-required');
+    expect(isChannelOverloadError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isChannelFallbackCandidateError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isPreDispatchAccountSwitchError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(startupFailure, 'REHYDRATE_FAILED')).toBe(false);
   });
 
   let unbind: (() => void) | null = null;

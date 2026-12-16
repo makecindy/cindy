@@ -1,4 +1,5 @@
 import {
+  ACP_ACTION_REQUIRED_REASON,
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -325,7 +326,7 @@ export function isGrokBillingRejection(data: unknown): boolean {
 
 export function isBillingDepletionError(data: unknown): boolean {
   const root = asRecord(data);
-  if (!root) return false;
+  if (!root || root.reason === ACP_ACTION_REQUIRED_REASON) return false;
   const text = collectText(collectRecords(root));
   const status = finiteNumber(root.errorStatus ?? root.status) ?? undefined;
   const fields = asRecord(root.error);
@@ -351,7 +352,7 @@ export function extractUsageLimitRecoveryHint(
   opts?: UsageLimitRecoveryParseOptions,
 ): UsageLimitRecoveryHint | null {
   const root = asRecord(data);
-  if (!root) return null;
+  if (!root || root.reason === ACP_ACTION_REQUIRED_REASON) return null;
   const records = collectRecords(root);
   const text = collectText(records);
 

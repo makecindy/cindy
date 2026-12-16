@@ -1,6 +1,7 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
+  ACP_ACTION_REQUIRED_REASON,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -33,6 +34,7 @@ export type ProviderGroupFailureDecision =
 
 export type ProviderGroupStayReason =
   | 'no-signal'
+  | 'action-required'
   | 'context'
   | 'invalid-request'
   | 'session-login-mismatch'
@@ -191,6 +193,15 @@ function errorCodeOf(message: string): string | null {
 
 export function providerGroupFailureSignals(error: unknown): InterruptedTurnErrorSignals {
   if (error instanceof Error) {
+    const visited = new Set<unknown>();
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current instanceof Error && !visited.has(current); depth += 1) {
+      visited.add(current);
+      if (current.name === 'AcpActionRequiredError' || (current as { reason?: unknown }).reason === ACP_ACTION_REQUIRED_REASON) {
+        return { message: ACP_ACTION_REQUIRED_REASON, reason: ACP_ACTION_REQUIRED_REASON };
+      }
+      current = (current as { cause?: unknown }).cause;
+    }
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
     const detail = error as Error & InterruptedTurnErrorSignals;
@@ -233,6 +244,7 @@ export function decideProviderGroupFailure(
   }
 
   if (reason === REMOTE_RUN_ENDED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return { action: 'stay', why: 'local' };
+  if (reason === ACP_ACTION_REQUIRED_REASON) return { action: 'stay', why: 'action-required' };
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return { action: 'stay', why: 'user' };
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return { action: 'stay', why: 'local' };
   const code = errorCodeOf(message);
@@ -318,12 +330,13 @@ export function describeProviderGroupFailure(
   decision: ProviderGroupFailureDecision,
 ): Record<string, unknown> {
   const message = typeof signals?.message === 'string' ? signals.message : '';
+  const code = signals?.reason === ACP_ACTION_REQUIRED_REASON ? null : errorCodeOf(message);
   return {
     action: decision.action,
     ...(decision.action === 'switch'
       ? { cause: decision.cause, ...(decision.connection ? { connection: decision.connection } : {}), cool: decision.cool }
       : { why: decision.why }),
-    ...(errorCodeOf(message) ? { code: errorCodeOf(message) } : {}),
+    ...(code ? { code } : {}),
     ...(signals?.reason ? { reason: signals.reason } : {}),
     ...(signals?.sdkError ? { sdkError: signals.sdkError } : {}),
     ...(signals?.errorStatus !== undefined ? { errorStatus: signals.errorStatus } : {}),
