@@ -225,13 +225,17 @@ export function updateMissingHostDraft(key: string, text?: JSONContent | null, t
   }
 }
 
-export function captureLocalComposerDraftStaging(key: string, text: JSONContent | null): (() => void) | undefined {
+export function captureLocalComposerDraftStaging(
+  key: string, text: JSONContent | null, remoteWriteAt?: number,
+): (() => void) | undefined {
   try {
     const store = storage();
     const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
     const raw = store?.getItem(storageKey);
     const staged = raw && parseStored(raw);
-    if (!store || !staged || JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
+    if (!store || !staged) return;
+    if (remoteWriteAt !== undefined && (!staged.missingHostHandler || staged.updatedAt > remoteWriteAt)) return;
+    if (JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
     return () => {
       try {
         if (store.getItem(storageKey) === raw) store.removeItem(storageKey);
