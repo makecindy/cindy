@@ -34981,7 +34981,10 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(handle.isTurnRunning?.()).toBe(false);
       expect(seen).toContainEqual(expect.objectContaining({
-        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', isTerminal: true }),
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, reconnectAttempt: 3,
+          message: expect.stringContaining('Last reconnect attempt: 3/5.'),
+        }),
       }));
       expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
       expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
@@ -34993,15 +34996,28 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     vi.useFakeTimers();
     try {
       const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'https-late');
-      emitReconnect(handlers, 1);
+      const retry = (attempt: number, status: number) => handlers.error?.({
+        threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+        error: { message: 'Reconnecting... ' + attempt + '/5', additionalDetails: 'PRIVATE_RESPONSE',
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status } } },
+      } as never);
+      retry(1, 503);
       handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
       await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
       expect(handle.isTurnRunning?.()).toBe(true);
-      emitReconnect(handlers, 1);
+      retry(2, 502);
       await vi.advanceTimersByTimeAsync(0);
       expect(seen).toContainEqual(expect.objectContaining({
-        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', isTerminal: true }),
+        type: 'error', data: expect.objectContaining({ isTerminal: false, willRetry: true, errorStatus: 502 }),
       }));
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, errorStatus: 502,
+          reconnectAttempt: 2, reconnectMaxAttempts: 5,
+          message: expect.stringMatching(/Last reconnect attempt: 2[/]5.*HTTP 502/),
+        }),
+      }));
+      expect(JSON.stringify(seen)).not.toContain('PRIVATE_RESPONSE');
       expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
       await handle.close();
     } finally { vi.useRealTimers(); }
