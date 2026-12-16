@@ -12,7 +12,9 @@ vi.mock('@/hooks/useLimitedAppearancePreference', () => ({
   useLimitedAppearanceMascot: () => ({ shown: state.shown }),
 }));
 vi.mock('../WinterSnowcapArt', () => ({ WinterSnowcapArt: () => <span data-snow /> }));
-vi.mock('../WinterMascot', () => ({ WinterMascot: () => <span data-cat /> }));
+vi.mock('../WinterMascot', () => ({
+  WinterMascot: ({ seasonal }: { seasonal: boolean }) => <span data-cat={seasonal ? 'holiday' : 'daily'} />,
+}));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: (enabled: boolean) => enabled ? [{
     manifest: { id: 'test-cat', mcpApps: {
@@ -43,6 +45,7 @@ it.each([
   Object.assign(state, { season, shown, enabled, approved });
   const { container, rerender } = render(<WinterCap editor={null} mascot />);
   expect(!!container.querySelector('[data-cat]')).toBe(showCat);
+  if (showCat) expect(container.querySelector('[data-cat]')?.getAttribute('data-cat')).toBe(season ? 'holiday' : 'daily');
   expect(!!container.querySelector('[data-snow]')).toBe(season);
   rerender(<WinterCap editor={null} mascot={false} />);
   expect(container.querySelector('[data-cat]')).toBeNull();

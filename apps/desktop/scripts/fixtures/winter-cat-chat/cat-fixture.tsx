@@ -5,7 +5,7 @@ import { pluginUiInterestKey, type PluginUiInterest } from '../../../src/shared/
 import { saveWinterPerch } from '../../../src/renderer/components/xmas/watchWinterPerch';
 import '../../../src/renderer/components/xmas/winter.css';
 
-function CatPage() {
+function CatPage({ daily }: { daily: boolean }) {
   const [edge, setEdge] = useState('bottom');
   useEffect(() => saveWinterPerch(edge === 'left' ? 0 : edge === 'right' ? 1 : .5), [edge]);
   return <main className="h-screen bg-background p-6 text-foreground">
@@ -17,7 +17,7 @@ function CatPage() {
     <div className="fixed rounded-xl border bg-card p-4" style={{ width: 'min(32rem, calc(100vw - 32px))', height: 72,
       left: edge === 'right' ? undefined : 16, right: edge === 'right' ? 16 : undefined,
       top: edge === 'top' ? 60 : undefined, bottom: edge === 'top' ? undefined : edge === 'left' || edge === 'right' ? '35%' : 24 }}>
-      <WinterMascot busy={false} />
+      <WinterMascot busy={false} seasonal={!daily} />
       <input aria-label="外部输入框" className="w-full bg-transparent text-sm" placeholder="点击小猫打开 · 拖动保留 · Esc 关闭" />
     </div>
   </main>;
@@ -36,7 +36,7 @@ mountPage({
         views: [{ id: 'chat', title: '小猫聊天', scope: 'global', resourceUri: 'ui://chat' }],
         contributions: [{ id: 'chat', title: '小猫聊天', position: 'window.mascot', view: 'chat', visible: ctx.case !== 'approved' }],
       } } }, enabled: ctx.case !== 'default', dir: 'cat-fixture',
-      approval: ctx.case === 'approved' ? { state: 'approved', revision: 'fixture' } : { state: 'legacy-unapproved' },
+      approval: ctx.case === 'approved' || ctx.case === 'daily' ? { state: 'approved', revision: 'fixture' } : { state: 'legacy-unapproved' },
     }] }), onChanged: subscription('ghosts.onChanged') },
     maker: {
       onPluginUiState: subscription('maker.onPluginUiState'),
@@ -50,5 +50,5 @@ mountPage({
     },
     onWindowHiddenChange: subscription('onWindowHiddenChange'),
   }),
-  render: () => <CatPage />,
+  render: ctx => <CatPage daily={ctx.case === 'daily'} />,
 });

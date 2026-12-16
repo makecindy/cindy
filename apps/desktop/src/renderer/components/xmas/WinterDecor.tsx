@@ -130,7 +130,7 @@ function WinterCapLayer({ typing, mascot, busy }: { typing: WinterTyping | null;
   return (
     <>
       {active && <WinterSnowcapArt typing={typing} />}
-      {mascot && shown && <WinterMascot busy={busy} typing={typing} />}
+      {mascot && shown && <WinterMascot busy={busy} typing={typing} seasonal={active} />}
     </>
   );
 }

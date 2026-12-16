@@ -9,6 +9,7 @@ export default {
     missing: { about: 'No installed plugin' },
     unauthorized: { about: 'Plugin is awaiting approval' },
     approved: { about: 'An approved plugin reveals its action and keeps its live view across fullscreen Escape' },
+    daily: { about: 'Outside the holiday season, a draggable static cat opens the approved view' },
   },
   async check(page, ui) {
     const label = await ui.t('settings.appearance.limitedAppearance.catChat.title');
@@ -24,7 +25,9 @@ export default {
       return;
     }
     const cat = page.getByRole('button', { name: label, exact: true });
-    if (ui.case === 'approved') {
+    const waitForCatFocus = () => page.locator('.winter-mascot:focus').waitFor({ timeout: 1000 });
+    const approved = ui.case === 'approved' || ui.case === 'daily';
+    if (approved) {
       await page.evaluate(() => {
         const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
         Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
@@ -39,11 +42,25 @@ export default {
         });
       });
     }
-    await cat.focus();
-    await cat.press('Enter');
+    if (ui.case === 'daily') {
+      await cat.locator('.lucide-cat').waitFor();
+      if (await cat.locator('.winter-powder-air, .winter-cat-perched').count()) throw new Error('Unexpected holiday art');
+      const box = await cat.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + 48, box.y - 10, { steps: 6 });
+      await page.mouse.up();
+      if (await cat.getAttribute('aria-expanded') !== 'false' || (await cat.boundingBox()).x - box.x < 30)
+        throw new Error('Daily cat drag did not reposition cleanly');
+      await ui.capture('daily');
+      await cat.locator('.lucide-cat').click();
+    } else {
+      await cat.focus();
+      await cat.press('Enter');
+    }
     const dialog = page.getByRole('dialog', { name: label });
     await dialog.waitFor();
-    if (ui.case === 'approved') {
+    if (approved) {
       const frame = dialog.locator('iframe');
       await frame.waitFor();
       await page.waitForFunction(() => getComputedStyle(document.querySelector('iframe')).opacity === '1');
@@ -61,7 +78,7 @@ export default {
           await cat.getAttribute('aria-expanded') !== 'true') throw new Error('Fullscreen Escape dismissed the plugin');
       await page.keyboard.press('Escape');
       await dialog.waitFor({ state: 'hidden' });
-      if (!await cat.evaluate(element => element === document.activeElement)) throw new Error('Focus did not return to cat');
+      await waitForCatFocus();
       return;
     }
     const state = ui.case === 'unauthorized' ? 'unauthorized' : 'disabled';
@@ -90,12 +107,12 @@ export default {
     }
     await dialog.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
-    if (!await cat.evaluate(element => element === document.activeElement)) throw new Error('Focus did not return to cat');
+    await waitForCatFocus();
     await cat.press('Space');
     await dialog.waitFor();
     await page.getByRole('button', { name: await ui.t('settings.appearance.limitedAppearance.catChat.close'), exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
-    if (!await cat.evaluate(element => element === document.activeElement)) throw new Error('Close button did not restore focus');
+    await waitForCatFocus();
     const box = await cat.boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();

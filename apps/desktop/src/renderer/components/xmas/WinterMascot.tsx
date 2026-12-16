@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Cat } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,7 +30,46 @@ function captureWinterPointer(target: Element | null, pointerId: number): void {
   }
 }
 
-export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: WinterTyping | null }) {
+function watchDailyCat(el: HTMLElement, waitingLabel: string, toggle: () => void) {
+  const perch = watchWinterPerch(el, waitingLabel, () => {});
+  const controller = new AbortController();
+  const { signal } = controller;
+  let press: { id: number; x: number; y: number; left: number; dragged: boolean } | null = null;
+  const cancel = () => {
+    press = null;
+    el.style.removeProperty('translate');
+  };
+  el.addEventListener('pointerdown', e => {
+    if (press || e.button !== 0 || !e.isPrimary) return;
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY, left: el.getBoundingClientRect().left, dragged: false };
+    captureWinterPointer(el, e.pointerId);
+  }, { signal });
+  const move = (e: PointerEvent) => {
+    if (!press || e.pointerId !== press.id) return;
+    const dx = e.clientX - press.x, dy = e.clientY - press.y;
+    if (!press.dragged && Math.hypot(dx, dy) <= 5) return;
+    press.dragged = true;
+    el.style.translate = `${dx}px ${dy}px`;
+  };
+  el.addEventListener('pointermove', move, { signal });
+  el.addEventListener('pointerup', e => {
+    if (!press || e.pointerId !== press.id) return;
+    move(e);
+    const { dragged, left, x } = press;
+    cancel();
+    if (dragged) perch.land(left + e.clientX - x);
+    else toggle();
+  }, { signal });
+  const cancelPointer = (e: PointerEvent) => { if (press?.id === e.pointerId) cancel(); };
+  el.addEventListener('pointercancel', cancelPointer, { signal });
+  el.addEventListener('lostpointercapture', cancelPointer, { signal });
+  window.addEventListener('blur', cancel, { signal });
+  return () => { controller.abort(); cancel(); perch.dispose(); };
+}
+
+export function WinterMascot({ busy, typing = null, seasonal = true }: {
+  busy: boolean; typing?: WinterTyping | null; seasonal?: boolean;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
@@ -55,6 +95,9 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    if (!seasonal) return watchDailyCat(el, waitingLabel, () => {
+      if (chatAvailable.current) setChatOpen(open => !open);
+    });
     let layers = Array.from(el.querySelectorAll<SVGElement>('[data-depth]'));
     let pupils = Array.from(el.querySelectorAll<SVGEllipseElement>('.winter-pupil'));
     const reduced = winterReducedMotion(window);
@@ -401,7 +444,7 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
       cancelAnimationFrame(moveFrame); document.removeEventListener('pointermove', queueFollow); document.documentElement.removeEventListener('pointerleave', reset);
       reduced.removeEventListener('change', onReducedChange);
     };
-  }, [typing, waitingLabel, workingLabel]);
+  }, [seasonal, typing, waitingLabel, workingLabel]);
   const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -412,6 +455,7 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
   return (
     <>
       <span
+        key={seasonal ? 'holiday' : 'daily'}
         ref={ref}
         className="winter-mascot"
         data-context-menu={menu ? '' : undefined}
@@ -429,8 +473,11 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
         }}
         onContextMenu={onContextMenu}
       >
-        <WinterCatArt />
-        <span className="winter-powder-air" />
+        {seasonal ? <><WinterCatArt /><span className="winter-powder-air" /></> : (
+          <span className="pointer-events-auto mx-auto mt-1 grid size-8 cursor-grab touch-none select-none place-items-center rounded-full border border-border bg-background text-muted-foreground hover:text-foreground active:cursor-grabbing">
+            <Cat aria-hidden size={19} />
+          </span>
+        )}
       </span>
       {hasChat && <PluginMascotPopover anchor={ref} candidates={candidates} open={chatOpen} onOpenChange={setChatOpen} />}
       <DropdownMenu open={menu !== null} onOpenChange={(open) => { if (!open) closeMenu(); }}>

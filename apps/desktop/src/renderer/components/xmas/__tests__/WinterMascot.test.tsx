@@ -41,6 +41,34 @@ afterEach(() => {
 });
 
 describe('WinterMascot', () => {
+  it('keeps the daily action draggable without holiday art or typing reactions', () => {
+    const typing = { caretLeft: () => null, listen: vi.fn(() => vi.fn()) };
+    const view = (seasonal: boolean) => <div><WinterMascot busy={false} seasonal={seasonal} typing={typing} /></div>;
+    const { container, rerender } = render(view(false));
+    const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
+    expect(cat.querySelector('.lucide-cat')).not.toBeNull();
+    expect(cat.querySelector('.winter-powder-air, .winter-cat-perched')).toBeNull();
+    expect(typing.listen).not.toHaveBeenCalled();
+    const send = (type: string, x: number) => act(() => { cat.dispatchEvent(pointer(type, x, 420)); });
+    send('pointerdown', 120);
+    send('pointermove', 140);
+    send('pointerup', 120);
+    send('pointerdown', 120);
+    send('pointercancel', 120);
+    send('pointerup', 120);
+    expect(cat.getAttribute('aria-expanded')).toBe('false');
+    send('pointerdown', 120);
+    send('pointerup', 122);
+    expect(cat.getAttribute('aria-expanded')).toBe('true');
+    rerender(view(true));
+    expect(container.querySelector('.winter-powder-air')).not.toBeNull();
+    expect(typing.listen).toHaveBeenCalledOnce();
+    rerender(view(false));
+    expect(typing.listen.mock.results[0].value).toHaveBeenCalledOnce();
+    expect(container.querySelector('.winter-powder-air')).toBeNull();
+    expect(container.querySelector('.winter-mascot')?.getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('opens and closes on an accessibility click without pointer events', () => {
     const { container } = render(<div><WinterMascot busy={false} /></div>);
     const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
