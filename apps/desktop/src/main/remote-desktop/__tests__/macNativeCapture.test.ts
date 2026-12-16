@@ -2,7 +2,17 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { REMOTE_DESKTOP_OFFER_BUDGET } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
+const h = vi.hoisted(() => ({
+  spawn: vi.fn(), execFile: vi.fn(), gpu: false, open: vi.fn(), close: vi.fn(),
+}));
+vi.mock('../macGpuCapture', () => ({
+  macGpuCaptureEnabled: () => h.gpu,
+  MacGpuCapture: class {
+    constructor(readonly options: unknown) { h.open(options); }
+    async frame() { return { textureId: 'test', width: 1920, height: 1080 }; }
+    stop() { h.close(); }
+  },
+}));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
 vi.mock('electron', () => ({
   app: { isPackaged: true },
@@ -25,6 +35,9 @@ beforeEach(() => {
   );
   h.spawn.mockReset();
   h.execFile.mockReset();
+  h.gpu = false;
+  h.open.mockReset();
+  h.close.mockReset();
 });
 afterEach(() => {
   owners.splice(0).forEach((o) => o.stop());
@@ -49,6 +62,31 @@ function setup(encodeOnRequest = false) {
   owners.push(owner);
   return { child, owner };
 }
+
+it('closes an idle Mac GPU stream and resumes once with the same exclusions', async () => {
+  vi.useFakeTimers();
+  h.gpu = true;
+  const { owner } = setup();
+  owner.setExcludedWindows([12, 15]);
+  const texture = { target: {} as Electron.WebContents, current: () => true };
+  const read = () => owner.frame('1', false, undefined, { unchanged: true, keyframe: true, texture });
+  await expect(read()).resolves.toHaveProperty('textureId');
+  expect(owner.privacyReady).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  await read();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(h.close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1050);
+  expect(h.close).toHaveBeenCalledOnce();
+  expect(owner.privacyReady).toBe(false);
+  await expect(read()).resolves.toHaveProperty('textureId');
+  expect(h.open).toHaveBeenCalledTimes(2);
+  expect(h.open).toHaveBeenLastCalledWith(expect.objectContaining({ excluded: [12, 15] }));
+  expect(owner.privacyReady).toBe(true);
+  owner.stop();
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(h.close).toHaveBeenCalledTimes(2);
+});
 
 it('bounds and shares the Mac audio service probe and retries after a stalled service recovers', async () => {
   vi.useFakeTimers({ toFake: ['performance'] });

@@ -18,7 +18,6 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
   private var moveChannel: RTCDataChannel?
-  private var moveSequence = 0
   private var lastReliableSequence = 0
   private var track: RTCVideoTrack?
   private var audioTrack: RTCAudioTrack?
@@ -340,9 +339,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           let events = message["events"] as? [[String: Any]], events.count <= 64 else { return false }
     if isUnorderedMoveBatch(events), let moveChannel, moveChannel !== channel,
        moveChannel.readyState == .open, moveChannel.bufferedAmount < 16384 {
-      moveSequence += 1
       guard let data = try? JSONSerialization.data(
-        withJSONObject: ["sequence": moveSequence, "after": lastReliableSequence, "events": events]
+        withJSONObject: ["sequence": sequence, "after": lastReliableSequence, "events": events]
       ), data.count <= 32_768 else { return false }
       return moveChannel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }

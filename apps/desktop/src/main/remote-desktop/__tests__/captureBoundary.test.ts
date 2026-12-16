@@ -3408,6 +3408,34 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   expect(h.lockState).toHaveBeenCalledTimes(1);
 });
 
+it('accepts GPU teardown only for the current host, lease and offer', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+  h.windowsSupport.mockResolvedValue('missing');
+  h.lockState.mockResolvedValue('unlocked');
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } }, 'sdp',
+    { fps: 30, quality: 'auto', audio: false }, false, 'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const cmd = h.owner.send.mock.lastCall[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
+  await expect(pending).resolves.toBe('answer');
+  const gpu = h.handlers.get(DESKTOP_LOCAL.GPU_CAPTURE);
+  const { WindowsGpuCapture } = await import('../gpuCapture');
+  const stop = vi.spyOn(WindowsGpuCapture.prototype, 'stop');
+  try {
+    await expect(gpu(event(), 'wrong', 'stop', cmd.id)).rejects.toThrow();
+    await expect(gpu(event(), h.lease, 'stop', 'earlier')).resolves.toBe(false);
+    expect(stop).not.toHaveBeenCalled();
+    await expect(gpu(event(), h.lease, 'stop', cmd.id)).resolves.toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+    await expect(gpu(event(), h.lease, true)).rejects.toThrow();
+  } finally {
+    stop.mockRestore();
+  }
+});
+
 it('defaults to GPU and refreshes only the leased display for fallback', async () => {
   vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
   h.windowsSupport.mockResolvedValue('missing');

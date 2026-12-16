@@ -38,6 +38,7 @@ const api: DesktopCaptureApi = {
   liveScreenFrames: (lease, keyframe) =>
     ipcRenderer.invoke(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES, lease, keyframe),
   gpuCapture: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease),
+  stopGpuCapture: (lease, offerId) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease, 'stop', offerId),
   gpuFallback: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease, true),
 };
 function receiveGpuCaptureFrames(): void {

@@ -57,8 +57,10 @@ export async function nativeCaptureStream(
   onMotion?: (moving: boolean) => void,
   encodedFrames?: (track: MediaStreamTrack) => Promise<number | undefined>,
   drawTexture?: (textureId: string, canvasId: string) => boolean,
+  onResize?: () => void,
 ): Promise<{
   stream: MediaStream;
+  readonly size: { width: number; height: number };
   readonly recentMacTexture: boolean;
   stop(): void;
   clear(): void;
@@ -72,6 +74,7 @@ export async function nativeCaptureStream(
   let notifyCrop: ((width: number) => void) | undefined;
   let sourceWidth = 0;
   let sourceHeight = 0;
+  let sizeChanged = false;
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
   if (!context) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
@@ -170,6 +173,7 @@ export async function nativeCaptureStream(
     canvas.width = portrait ? Math.ceil(width / 4) * 4 : width + (mac ? width % 2 : 0);
     notifyCrop?.(portrait && canvas.width !== width ? width : 0);
     canvas.height = height + (mac ? height % 2 : 0);
+    sizeChanged = true;
   };
   const draw = async () => {
     const current = epoch;
@@ -221,6 +225,10 @@ export async function nativeCaptureStream(
         context.drawImage(bitmap, 0, 0);
       }
       pushFrame();
+      if (sizeChanged) {
+        sizeChanged = false;
+        if (track) onResize?.();
+      }
       const now = performance.now();
       lastPicture = now;
       lastMacTexture = mac && typeof frame === 'object' && 'textureId' in frame ? now : -Infinity;
@@ -258,12 +266,13 @@ export async function nativeCaptureStream(
     pushFrame();
   }
   const stop = () => {
+    if (stopped) return;
     stopped = true;
     cancelPicture();
     lastThumb = null;
     if (timer) clearTimeout(timer);
     timer = null;
-    stream.getTracks().forEach((track) => track.stop());
+    track?.stop();
     if (canvas.id) canvas.remove();
     canvas.width = canvas.height = 1;
   };
@@ -289,6 +298,7 @@ export async function nativeCaptureStream(
         );
     } catch {
       pulling = false;
+      if (stopped) return;
       stop();
       if (alive()) failed();
     }
@@ -296,6 +306,9 @@ export async function nativeCaptureStream(
   timer = setTimeout(() => void pull(), Math.round(1000 / fps));
   return {
     stream,
+    get size() {
+      return { width: canvas.width, height: canvas.height };
+    },
     get recentMacTexture() {
       return !held && !paused && !stopped && !needPicture && performance.now() - lastMacTexture < 1000;
     },

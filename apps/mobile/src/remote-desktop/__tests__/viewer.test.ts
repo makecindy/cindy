@@ -140,11 +140,12 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     cancelVideoFrameCallback: (key: number) => videoFrames.delete(key),
   });
   const dataChannel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close() {} };
+  const moveChannel = { ...dataChannel, send: vi.fn() };
   class Peer {
     connectionState = 'connected';
     localDescription = { sdp: "offer" };
-    createDataChannel() {
-      return dataChannel;
+    createDataChannel(label: string) {
+      return label === "input-move-v1" ? moveChannel : dataChannel;
     }
     addTransceiver() {}
     async createOffer() {
@@ -205,6 +206,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
   return {
     resize: () => resize(),
     dataChannel,
+    moveChannel,
     messages,
     elements,
     bgDraws,
@@ -364,6 +366,29 @@ describe("native media overlay", () => {
     v.ack();
     v.flush();
     expect(batches()).toHaveLength(2);
+  });
+
+  it("sends a touch scroll and its aim together on the reliable WebRTC channel", () => {
+    const v = viewer(true);
+    v.send({ type: "init", epoch: "one", width: 1920, height: 1080 });
+    v.playVideo();
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "mode", mode: "touch" });
+    v.flush();
+    v.dataChannel.send.mockClear();
+    v.frame(100);
+    v.pointer("pointerdown", 1, 100, 250);
+    v.pointer("pointerdown", 2, 200, 250);
+    v.pointer("pointermove", 1, 100, 230);
+    v.pointer("pointermove", 2, 200, 230);
+    v.frame(120);
+    v.flush();
+    expect(v.moveChannel.send).not.toHaveBeenCalled();
+    expect(v.dataChannel.send).toHaveBeenCalledOnce();
+    expect(JSON.parse(v.dataChannel.send.mock.calls[0][0]).events).toMatchObject([
+      { kind: "move", x: 0.375 },
+      { kind: "scroll", dx: 0, dy: 20 },
+    ]);
   });
 
   it("sends the initial scroll aim and two-finger delta as one native batch", async () => {

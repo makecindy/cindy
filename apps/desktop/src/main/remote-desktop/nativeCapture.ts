@@ -532,6 +532,14 @@ export class NativeDesktopCapture {
   private windows: WindowsDesktopConnection | null = null;
   private macGpu: MacGpuCapture | null = null;
   private macGpuFailed = false;
+  private macGpuIdle?: ReturnType<typeof setTimeout>;
+  private closeMacGpu(): void {
+    clearTimeout(this.macGpuIdle);
+    this.macGpuIdle = undefined;
+    this.macGpu?.stop();
+    this.macGpu = null;
+    this.confirmedExclusion = '';
+  }
   noteInput(): void {
     this.macGpu?.noteActivity();
   }
@@ -760,17 +768,18 @@ export class NativeDesktopCapture {
               adaptive: (settings?.quality ?? 'auto') === 'auto',
               excluded: this.excludedWindows ? this.excludedWindows.split(',').map(Number) : [],
             });
+            this.macGpuIdle = setTimeout(() => this.closeMacGpu(), 5000);
+            this.macGpuIdle.unref?.();
           }
+          this.macGpuIdle?.refresh();
           const frame = await this.macGpu.frame(request?.keyframe === true);
           if (generation !== this.generation || !texture.current()) return null;
           if (frame && 'textureId' in frame) this.confirmedExclusion = this.excludedWindows;
           return frame;
         } catch (error) {
           if (generation !== this.generation || !texture.current()) return null;
-          this.macGpu?.stop();
-          this.macGpu = null;
+          this.closeMacGpu();
           this.macGpuFailed = true;
-          this.confirmedExclusion = '';
           log.warn('Mac GPU capture falling back to native JPEG', {
             reason: error instanceof Error ? error.message : 'screen unavailable',
           });
@@ -1030,11 +1039,9 @@ export class NativeDesktopCapture {
 
   private teardown(preservePreparing: boolean): void {
     clearX11CaptureDisplayCache();
-    this.confirmedExclusion = '';
     if (!preservePreparing) this.preparing = null;
     this.generation++;
-    this.macGpu?.stop();
-    this.macGpu = null;
+    this.closeMacGpu();
     this.macGpuFailed = false;
     this.windows?.close();
     this.windows = null;

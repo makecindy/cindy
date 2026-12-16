@@ -597,6 +597,7 @@ const clipboardCounter = new ClipboardCounter(resolveDesktopInputBinary);
 let videoPaused = false;
 const gpuCapture = new WindowsGpuCapture();
 let gpuDisplay: string | null = null;
+let gpuOfferId: string | undefined;
 function stopGpuCapture(fallback: boolean): void {
   const lease = videoLease;
   const wasActive = gpuCapture.active;
@@ -719,6 +720,7 @@ function stopVideo(): void {
   nativeSettings = undefined;
   gpuCapture.stop();
   gpuDisplay = null;
+  gpuOfferId = undefined;
   nativeCapture.stop();
   clearX11CaptureDisplayCache();
   nativeCapture.setWindow(null);
@@ -1390,6 +1392,7 @@ function requestHost(
     }, timeoutMs);
     pending = { id, op: command.op, resolve, reject, timer };
     try {
+      if (command.op === 'offer') gpuOfferId = command.gpuCapture ? id : undefined;
       currentHost.send(DESKTOP_LOCAL.COMMAND, command);
       if (command.op === 'offer') hostPeerActive = true;
     } catch {
@@ -2313,7 +2316,7 @@ export function registerRemoteDesktopIpc(
     return current() ? frame : null;
   });
   if (gpuCaptureEnabled()) prepareWindowsGpuCapture();
-  ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, fallback?: unknown) => {
+  ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, operation?: unknown, offerId?: unknown) => {
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -2325,8 +2328,16 @@ export function registerRemoteDesktopIpc(
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
     const target = host;
     const generation = offerGeneration;
-    if (fallback === true) {
+    if (operation === 'stop') {
+      if (typeof offerId !== 'string' || offerId !== gpuOfferId) return false;
+      gpuOfferId = undefined;
+      gpuDisplay = null;
+      gpuCapture.stop();
+      return true;
+    }
+    if (operation === true) {
       const id = gpuDisplay;
+      gpuOfferId = undefined;
       gpuDisplay = null;
       gpuCapture.stop();
       const available = await sources(false, 1500);
@@ -2341,6 +2352,7 @@ export function registerRemoteDesktopIpc(
       };
       return source.id;
     }
+    if (operation !== undefined) throwIpcError('INVALID_PARAMS', 'Invalid GPU capture operation');
     const display = screen.getAllDisplays().find((item) => String(item.id) === gpuDisplay);
     if (!display) return false;
     const center = screen.dipToScreenPoint({

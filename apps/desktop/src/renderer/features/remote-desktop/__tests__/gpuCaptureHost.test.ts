@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import { REMOTE_DESKTOP_NETWORK } from '@cindy/device-link';
 import { startDesktopCaptureHost } from '../captureHost';
 import { gpuCaptureStream } from '../gpuCaptureStream';
 
@@ -7,6 +8,7 @@ vi.mock('../gpuCaptureStream', () => ({ gpuCaptureStream: vi.fn() }));
 const disposers: Array<() => void> = [];
 afterEach(() => {
   disposers.splice(0).forEach((dispose) => dispose());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.mocked(gpuCaptureStream).mockReset();
 });
@@ -50,7 +52,11 @@ function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
     getParameters: () => ({ encodings: [{}] }),
     setParameters: vi.fn(async () => {}),
   };
+  let peer!: Peer;
   class Peer {
+    constructor() { peer = this; }
+    connectionState = 'new';
+    onconnectionstatechange?: () => void;
     localDescription = { sdp: 'answer' };
     iceGatheringState = 'complete';
     signalingState = 'have-remote-offer';
@@ -85,6 +91,7 @@ function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
     viewHeartbeat: vi.fn(async () => {}),
     input: vi.fn(async () => {}),
     gpuCapture: vi.fn(async () => true),
+    stopGpuCapture: vi.fn(async () => {}),
     onCommand: (callback: typeof command) => {
       command = callback;
       return () => {};
@@ -110,10 +117,28 @@ function setup(options: { gpu: 'ok' | 'fail'; audio?: boolean }) {
     videoSender,
     gpuMedia,
     gpuStop,
+    connection: (state: string) => {
+      peer.connectionState = state;
+      peer.onconnectionstatechange?.();
+    },
     display,
     gpuFallback: () => command({ op: 'capture-reset', lease: 'lease', gpuFallback: true }),
   };
 }
+
+it.each(['failed', 'closed', 'disconnected'])('ends only the matching GPU pump after RTC becomes %s', async (state) => {
+  vi.useFakeTimers();
+  const h = setup({ gpu: 'ok' });
+  await flush();
+  h.connection(state);
+  if (state === 'disconnected') {
+    await vi.advanceTimersByTimeAsync(REMOTE_DESKTOP_NETWORK.disconnectedMs - 1);
+    expect(h.api.stopGpuCapture).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  expect(h.api.stopGpuCapture).toHaveBeenCalledExactlyOnceWith('lease', 'offer');
+  expect(h.api.stop).not.toHaveBeenCalled();
+});
 
 it('streams the GPU capture without display capture when audio is off', async () => {
   const h = setup({ gpu: 'ok' });

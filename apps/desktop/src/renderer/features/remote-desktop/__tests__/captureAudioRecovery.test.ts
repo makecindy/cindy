@@ -362,6 +362,29 @@ it.each([
   },
 );
 
+it('retunes the same native track in both directions before getSettings catches up', async () => {
+  const h = setup();
+  const size = { width: 3840, height: 2160 };
+  Object.assign(h.nativeSource, { size });
+  h.offer(false, true, false, 'auto', 30);
+  await flush();
+  const video = h.peers[0].video;
+  const sender = video.setParameters.mock.calls.at(-1)![0] as {
+    encodings: Array<{ scaleResolutionDownBy?: number }>;
+  };
+  video.getParameters = () => sender;
+  const resize = vi.mocked(nativeCaptureStream).mock.calls.at(-1)![8]!;
+  expect(sender.encodings[0].scaleResolutionDownBy).toBe(1.5);
+  for (const [width, height, scale] of [[1920, 1080, 1], [3840, 2160, 1.5]]) {
+    h.pause();
+    h.swap();
+    Object.assign(size, { width, height });
+    resize();
+    await flush();
+    expect(sender.encodings[0].scaleResolutionDownBy).toBe(scale);
+  }
+});
+
 it('aligns non-16:9 Retina display scaling to even encoder dimensions', async () => {
   const h = setup();
   (h.video.video as unknown as { getSettings: () => { width: number; height: number } }).getSettings =
@@ -995,6 +1018,77 @@ it('falls back to native capture on lock or UAC, restores GPU capture on unlock,
   expect(restored.video.stop).toHaveBeenCalledOnce();
 });
 
+it.each(['gpu', 'unlock'])('disposes all unclaimed tracks when %s replacement fails', async (source) => {
+  const h = setup();
+  if (source === 'gpu') {
+    Object.assign(h.api, { gpuCapture: vi.fn(), gpuFallback: vi.fn(async () => 'screen:1') });
+    vi.mocked(gpuCaptureStream).mockResolvedValueOnce({ stream: media(false), stop: vi.fn() } as any);
+    h.command({
+      id: 'offer', op: 'offer', lease: 'lease', sdp: 'offer', attemptId: 'attempt',
+      gpuCapture: true, settings: { audio: false, fps: 30, quality: 'auto' },
+    });
+  } else h.offer(true, false);
+  await flush();
+  const replacement = media(true);
+  h.capture.mockResolvedValueOnce(replacement);
+  h.peers[0].video.replaceTrack.mockRejectedValueOnce(new Error('InvalidModificationError'));
+  if (source === 'gpu') h.command({ op: 'capture-reset', lease: 'lease', gpuFallback: true });
+  else h.restoreDisplay();
+  await flush();
+  expect(h.peers[0].video.replaceTrack).toHaveBeenCalledWith(replacement.video);
+  expect(replacement.video.stop).toHaveBeenCalledOnce();
+  expect(replacement.sound.stop).toHaveBeenCalledOnce();
+});
+
+it.each(['unlock', 'relock', 'stop'])('honors the last display request during native fallback (%s)', async (end) => {
+  const h = setup();
+  const initial = media(false);
+  const restored = media(false);
+  h.capture.mockResolvedValueOnce(initial).mockResolvedValueOnce(restored);
+  h.offer(false, false);
+  await flush();
+  let finish!: () => void;
+  vi.mocked(nativeCaptureStream).mockImplementationOnce(
+    () => new Promise((resolve) => { finish = () => resolve(h.nativeSource as any); }),
+  );
+  h.reset();
+  h.restoreDisplay('screen:2');
+  if (end === 'relock') h.reset();
+  if (end === 'stop') h.stop();
+  finish();
+  await flush();
+  expect(h.capture).toHaveBeenCalledTimes(end === 'unlock' ? 2 : 1);
+  if (end === 'unlock') expect(h.peers[0].video.track).toBe(restored.video);
+  else expect(h.peers[0].video.replaceTrack).not.toHaveBeenCalledWith(restored.video);
+});
+
+it.each(['success', 'failure'])('rolls back a display switch invalidated by a new lock (%s)', async (outcome) => {
+  const h = setup();
+  h.offer(false, false);
+  await flush();
+  const peer = h.peers[0];
+  const original = peer.video.track;
+  const replacement = media(false);
+  h.capture.mockResolvedValueOnce(replacement);
+  let finish!: () => void;
+  peer.video.replaceTrack.mockImplementationOnce(
+    (next) => new Promise<void>((resolve) => {
+      finish = () => { peer.video.track = next; resolve(); };
+    }),
+  );
+  if (outcome === 'failure')
+    peer.video.replaceTrack.mockRejectedValueOnce(new Error('InvalidModificationError'));
+  h.restoreDisplay();
+  await flush();
+  h.reset();
+  finish();
+  await flush();
+  expect(peer.video.replaceTrack).toHaveBeenLastCalledWith(original);
+  expect(peer.close).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0);
+  expect(replacement.video.stop).toHaveBeenCalledOnce();
+  if (outcome === 'success') expect(peer.video.track).toBe(original);
+});
+
 it('reports a native stream that already ended as not kept', async () => {
   const h = setup();
   h.offer(false);
@@ -1537,9 +1631,16 @@ it('coalesces moves that overtake a reliable press and discards moves overtaken 
   reliable.onmessage({ data: JSON.stringify({ sequence: 7, events: [{ kind: 'release' }] }) });
   await vi.advanceTimersByTimeAsync(120);
   expect(h.api.input).toHaveBeenCalledTimes(3);
-  sendMove(4, 8);
-  await vi.advanceTimersByTimeAsync(100);
-  expect(h.api.input).toHaveBeenLastCalledWith('lease', 4, [motion], true);
+  reliable.onmessage({ data: JSON.stringify({ sequence: 8, events: [press] }) });
+  sendMove(4, 9);
+  await vi.advanceTimersByTimeAsync(120);
+  expect(h.api.input).toHaveBeenLastCalledWith('lease', 8, [press]);
+  const up = { ...press, down: false };
+  reliable.onmessage({ data: JSON.stringify({ sequence: 9, events: [up] }) });
+  expect(h.api.input).toHaveBeenCalledTimes(5);
+  expect(h.api.input).toHaveBeenLastCalledWith('lease', 9, [up]);
+  sendMove(5, 9);
+  expect(h.api.input).toHaveBeenLastCalledWith('lease', 5, [motion], true);
 });
 
 it.each(['drain', 'release', 'close', 'hide', 'stop', 'overtake'] as const)(
@@ -1692,7 +1793,8 @@ it.each([
 it.each(['startup', 'runtime'])('revalidates the display on GPU %s failure', async (phase) => {
   const h = setup();
   const fallback = vi.fn(async () => 'screen:1');
-  Object.assign(h.api, { gpuCapture: vi.fn(), gpuFallback: fallback });
+  const stopGpuCapture = vi.fn();
+  Object.assign(h.api, { gpuCapture: vi.fn(), gpuFallback: fallback, stopGpuCapture });
   const gpu = { stream: media(false), stop: vi.fn() };
   if (phase === 'startup') vi.mocked(gpuCaptureStream).mockRejectedValueOnce(new Error('unsupported'));
   else vi.mocked(gpuCaptureStream).mockResolvedValueOnce(gpu as any);
@@ -1713,6 +1815,8 @@ it.each(['startup', 'runtime'])('revalidates the display on GPU %s failure', asy
   expect(fallback).toHaveBeenCalledWith('lease');
   expect(h.capture).toHaveBeenCalledOnce();
   expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
+  h.stop();
+  expect(stopGpuCapture).not.toHaveBeenCalled();
 });
 
 it('caps Windows auto video between drags and probes back up only after the queue drains', async () => {

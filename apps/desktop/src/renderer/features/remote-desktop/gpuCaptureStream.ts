@@ -25,8 +25,12 @@ export async function gpuCaptureStream(
     'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
   document.body.appendChild(canvas);
   const stream = canvas.captureStream();
+  const [track] = stream.getTracks() as CanvasCaptureMediaStreamTrack[];
+  let stopped = false;
   const stop = () => {
-    stream.getTracks().forEach((track) => track.stop());
+    if (stopped) return;
+    stopped = true;
+    track?.stop();
     canvas.remove();
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -50,8 +54,7 @@ export async function gpuCaptureStream(
     clearTimeout(timer);
   }
   const refresh = () => {
-    if (!alive() || !canvas.isConnected) return;
-    const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
+    if (stopped || !alive() || !canvas.isConnected) return;
     if (!track || track.readyState === 'ended') return;
     const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!context) return;

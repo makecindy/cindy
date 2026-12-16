@@ -406,6 +406,17 @@ struct ReceiverTests {
     assert(fastPeer.channel.sent.count == 2)
     fastMove.stop()
     assert(fastPeer.moveChannel.closes == 1)
+    let (resumed, resumedPeer) = start()
+    resumedPeer.connectionState = .connected
+    assert(resumed.epoch == fastMove.epoch)
+    assert(resumed.sendInput(["sequence": 4, "events": [["kind": "move", "x": 0.4, "y": 0.5]]]))
+    let firstMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[0]) as! [String: Any]
+    assert(firstMove["sequence"] as? Int == 4 && firstMove["after"] as? Int == 0)
+    assert(resumed.sendInput(["sequence": 5, "events": [["kind": "release"]]]))
+    assert(resumed.sendInput(["sequence": 6, "events": [["kind": "move", "x": 0.5, "y": 0.5]]]))
+    let followingMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[1]) as! [String: Any]
+    assert(followingMove["sequence"] as? Int == 6 && followingMove["after"] as? Int == 5)
+    resumed.stop()
     let hevcOrder = RemoteDesktopCodecPreference.hardwareFirst([
       RTCRtpCodecCapability("VP8"),
       RTCRtpCodecCapability("H264", ["packetization-mode": "1"]),

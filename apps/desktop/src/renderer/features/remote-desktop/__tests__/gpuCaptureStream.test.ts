@@ -62,6 +62,26 @@ it('resolves once the preload draws the first frame', async () => {
   expect(canvas()).toBeNull();
 });
 
+it('stops only its own video after the shared stream changes tracks', async () => {
+  const audio = { stop: vi.fn() };
+  const next = { stop: vi.fn() };
+  const tracks = [track];
+  Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
+    configurable: true,
+    value: () => ({ getTracks: () => [...tracks], getVideoTracks: () => [tracks[0]] }),
+  });
+  const source = await gpuCaptureStream(async () => {
+    canvas()!.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    return true;
+  }, () => true);
+  tracks.splice(0, 1, next, audio);
+  source.stop();
+  source.stop();
+  expect(track.stop).toHaveBeenCalledOnce();
+  expect(audio.stop).not.toHaveBeenCalled();
+  expect(next.stop).not.toHaveBeenCalled();
+});
+
 it('replaces a stale canvas from an earlier session', async () => {
   stubCanvasCapture();
   const stale = document.createElement('canvas');

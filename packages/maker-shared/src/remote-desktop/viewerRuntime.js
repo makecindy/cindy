@@ -1622,19 +1622,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const dx = next.x - multi.lastX,
         dy = next.y - multi.lastY;
       if (control && mode !== "pan") {
-        if (!multi.aimed && insideDesktop(next)) {
-          const p = point(next);
-          cx = p.x;
-          cy = p.y;
-          queue({ kind: "move", x: cx, y: cy });
-          multi.aimed = true;
-        }
         const sx = multi.restX - dx,
           sy = multi.restY - dy,
           wx = Math.trunc(sx),
           wy = Math.trunc(sy);
         multi.restX = sx - wx;
         multi.restY = sy - wy;
+        if (!multi.aimed && (wx || wy) && insideDesktop(next)) {
+          const p = point(next);
+          cx = p.x;
+          cy = p.y;
+          queue({ kind: "move", x: cx, y: cy }, true);
+          multi.aimed = true;
+        }
         if (multi.aimed && (wx || wy))
           queue({
             kind: "scroll",

@@ -9,9 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{Interface, PCWSTR},
+    core::{Interface, HRESULT, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, BOOL, HANDLE, RECT},
+        Foundation::{CloseHandle, BOOL, HANDLE, RECT, S_OK},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::*,
@@ -245,6 +245,29 @@ struct Slot {
     _texture: ID3D11Texture2D,
 }
 
+fn require_slot_ownership(status: HRESULT) -> napi::Result<()> {
+    if status != S_OK {
+        return Err(failure("slot-sync", status));
+    }
+    Ok(())
+}
+
+impl Slot {
+    fn acquire(&self) -> napi::Result<()> {
+        let status =
+            unsafe { (self.mutex.vtable().AcquireSync)(self.mutex.as_raw(), 0, SLOT_WAIT_MS) };
+        require_slot_ownership(status)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
 struct PointerScratch {
     staging: ID3D11Texture2D,
     background: ID3D11Texture2D,
@@ -287,16 +310,6 @@ struct Session {
 }
 
 unsafe impl Send for Session {}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        for slot in &self.slots {
-            unsafe {
-                let _ = CloseHandle(slot.handle);
-            }
-        }
-    }
-}
 
 fn contains(rect: &RECT, x: i32, y: i32) -> bool {
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
@@ -823,12 +836,7 @@ impl Session {
         busy: &[AtomicBool],
     ) -> napi::Result<GpuCaptureFrame> {
         self.next_slot = (index + 1) % SLOTS;
-        unsafe {
-            self.slots[index]
-                .mutex
-                .AcquireSync(0, SLOT_WAIT_MS)
-                .map_err(|e| failure("slot-sync", e))?;
-        }
+        self.slots[index].acquire()?;
         let region = if self.draw_pointer {
             self.draw_pointer_shape()
         } else {
@@ -847,11 +855,12 @@ impl Session {
                     .VideoProcessorBlt(&self.processor, &slot.view, 0, &streams);
             let [mut stream] = streams;
             ManuallyDrop::drop(&mut stream.pInputSurface);
-            let _ = slot.mutex.ReleaseSync(0);
+            let released = slot.mutex.ReleaseSync(0);
             if let (Some(region), Some(scratch)) = (region, &self.pointer_scratch) {
                 self.write_pointer_region(&scratch.background, &region);
             }
             blit.map_err(|e| failure("convert", e))?;
+            released.map_err(|e| failure("slot-release", e))?;
         }
         let sample = self.sample.as_ref().map(|(staging, x, y)| unsafe {
             self.context.CopySubresourceRegion(
@@ -1199,7 +1208,7 @@ mod tests {
             assert_eq!(frame.sample, Some(vec![0, 0, 0]));
             let slot = &session.slots[0];
             let actual = unsafe {
-                slot.mutex.AcquireSync(0, SLOT_WAIT_MS).expect("lock");
+                slot.acquire().expect("lock");
                 session.context.CopyResource(&readback, &slot._texture);
                 slot.mutex.ReleaseSync(0).expect("unlock");
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -1214,6 +1223,52 @@ mod tests {
             };
             assert_eq!(actual, expected, "x={x}, visible={visible}");
             busy[0].store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn only_s_ok_grants_write_access_to_a_shared_texture() {
+        use windows::Win32::Foundation::{E_FAIL, WAIT_ABANDONED, WAIT_TIMEOUT};
+        assert!(require_slot_ownership(S_OK).is_ok());
+        for status in [
+            HRESULT(WAIT_ABANDONED.0 as i32),
+            HRESULT(WAIT_TIMEOUT.0 as i32),
+            E_FAIL,
+        ] {
+            assert!(require_slot_ownership(status).is_err());
+        }
+    }
+
+    #[test]
+    fn unavailable_slot_is_never_published_and_owns_its_handle() {
+        let (mut session, _) = Session::open(&GpuCaptureOptions {
+            x: 0,
+            y: 0,
+            max_edge: 640,
+            sample_x: None,
+            sample_y: None,
+            draw_pointer: Some(false),
+        })
+        .expect("open");
+        let index = session.slots.len() - 1;
+        session.slots[index].acquire().expect("acquire");
+        unsafe {
+            session.slots[index]
+                .mutex
+                .ReleaseSync(1)
+                .expect("change key")
+        };
+        let busy = [const { AtomicBool::new(false) }; SLOTS];
+        let result = session.convert(index, (0., 0.), &busy);
+        assert!(result.is_err());
+        assert!(!busy[index].load(Ordering::SeqCst));
+        let slot = session.slots.pop().unwrap();
+        let handle = slot.handle;
+        let mut flags = 0;
+        unsafe {
+            windows::Win32::Foundation::GetHandleInformation(handle, &mut flags).unwrap();
+            drop(slot);
+            assert!(windows::Win32::Foundation::GetHandleInformation(handle, &mut flags).is_err());
         }
     }
 

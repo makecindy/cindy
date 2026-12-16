@@ -161,6 +161,32 @@ it.each([60, 30, undefined])('only rearms matching Mac frame timers early (sourc
   owner.stop();
   expect(vi.getTimerCount()).toBe(0);
 });
+it.each(['resolve', 'reject'])('leaves replacement tracks live when a stopped read settles (%s)', async (end) => {
+  const h = setup();
+  const failed = vi.fn();
+  const tracks = [h.track];
+  const audio = { ...h.track, stop: vi.fn() };
+  const next = { ...h.track, stop: vi.fn() };
+  h.canvas.captureStream.mockReturnValue({ getTracks: () => [...tracks], getVideoTracks: () => [h.track] });
+  let finish!: () => void;
+  const read = vi.fn().mockResolvedValueOnce('anBlZw==').mockImplementationOnce(
+    () => new Promise((resolve, reject) => {
+      finish = () => end === 'resolve' ? resolve('anBlZw==') : reject(new Error('retired'));
+    }),
+  );
+  const owner = await nativeCaptureStream(read, () => true, failed);
+  await vi.advanceTimersByTimeAsync(67);
+  tracks.push(audio);
+  owner.stop();
+  tracks.splice(0, 1, next);
+  finish();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.track.stop).toHaveBeenCalledOnce();
+  expect(audio.stop).not.toHaveBeenCalled();
+  expect(next.stop).not.toHaveBeenCalled();
+  expect(failed).not.toHaveBeenCalled();
+});
+
 it('drops an in-flight decoded image after stop', async () => {
   const h = setup();
   const owner = await nativeCaptureStream(
@@ -512,6 +538,23 @@ it('stops reading while paused and asks for a full picture when unpaused', async
   expect(failed).not.toHaveBeenCalled();
   owner.stop();
 });
+it('reports changed encoder dimensions only after drawing a new display size', async () => {
+  const h = setup();
+  const resize = vi.fn();
+  const owner = await nativeCaptureStream(
+    async () => 'anBlZw==', () => true, vi.fn(), vi.fn(), 30, undefined, undefined, undefined, resize,
+  );
+  expect(owner.size).toEqual({ width: 1600, height: 1000 });
+  expect(resize).not.toHaveBeenCalled();
+  owner.hold();
+  Object.assign(h.bitmap, { width: 3840, height: 2160 });
+  expect(owner.resume()).toBe(true);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(resize).toHaveBeenCalledOnce();
+  expect(owner.size).toEqual({ width: 3840, height: 2160 });
+  owner.stop();
+});
+
 it('resumes after a display swap by dropping the old frame but keeping the stream and picture', async () => {
   const h = setup();
   const clearRect = vi.fn();
