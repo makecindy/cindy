@@ -1903,6 +1903,31 @@ it('defaults Antigravity local, remote, and shared account nodes to Gemini weekl
     },
   };
 
+  const localGenericLabelDisjointModels: SubscriptionAccountView = {
+    id: 'local-generic-label-disjoint',
+    identity: 'generic-disjoint@example.com',
+    accountKey: 'plugin:agy:local-generic-label-disjoint',
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: 'local-generic-label-disjoint',
+    status: 'ready',
+    running: 0,
+    capacity: [
+      makeReadyEstimate('weekly', 1_000_000, 100),
+      makeReadyEstimate('5h', 100_000, 10, 300),
+    ],
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: 'Models · 5h', remainingPercent: 10, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+          { label: 'Models · weekly', remainingPercent: 80, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+        ],
+      },
+    },
+  };
+
   const sharedAccount0 = {
     state: 'ready' as const,
     updatedAt: now - 1_000,
@@ -2046,6 +2071,7 @@ it('defaults Antigravity local, remote, and shared account nodes to Gemini weekl
           ]),
           localExpiredGeminiWithUnlabeled,
           localMultiSubmodel,
+          localGenericLabelDisjointModels,
         ],
       }],
     ]),
@@ -2083,6 +2109,7 @@ it('defaults Antigravity local, remote, and shared account nodes to Gemini weekl
   const localLegacyCapacity = allNodes.get(`account:${agyProviderId}\u0000local-2`)!;
   const localExpiredAccount = allNodes.get(`account:${agyProviderId}\u0000local-expired-gemini`)!;
   const localMultiSubmodelAccount = allNodes.get(`account:${agyProviderId}\u0000local-multi-submodel`)!;
+  const localGenericDisjointAccount = allNodes.get(`account:${agyProviderId}\u0000local-generic-label-disjoint`)!;
   const remoteAccount = allNodes.get(`account:mini\u0000${agyProviderId}\u0000remote-1`)!;
   const shareAccount1 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#1`)!;
   const shareAccount2 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#2`)!;
@@ -2110,6 +2137,16 @@ it('defaults Antigravity local, remote, and shared account nodes to Gemini weekl
     atMs: geminiReset,
     deltaPercent: 92,
     projectedPercent: 100,
+  });
+
+  expect(localGenericDisjointAccount.left).toBe(80);
+  expect(localGenericDisjointAccount.poolSummary?.totalFullTokens).toBeNull();
+  expect(localGenericDisjointAccount.poolSummary?.totalUsableTokens).toBeNull();
+  expect(localGenericDisjointAccount.poolSummary?.recovery.nextWave).toMatchObject({
+    atMs: geminiReset,
+    projectedPercent: 100,
+    deltaTokens: null,
+    deltaUsd: null,
   });
 
   expect(remoteAccount.left).toBe(21);

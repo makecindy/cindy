@@ -26,7 +26,7 @@ import {
   type QuotaPoolWindow,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
-import { capacityGroupPoolKey, capacityIsOnePool, capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
+import { capacityGroupPoolKey, capacityIsOnePool, capacityIsPerQuotaGroup, capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
 import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
@@ -903,12 +903,12 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
 
     const focusAntigravityAccountToGemini = (
       account: SubscriptionAccountView,
-    ): { account: SubscriptionAccountView; focused: PluginQuotaWindow[] | null; capacityGroupName: string | null } => {
+    ): { account: SubscriptionAccountView; focused: PluginQuotaWindow[] | null; capacityGroupName: string | null; canReadCapacity: boolean } => {
       const plugin = account.usage?.plugin;
       const windows = plugin?.windows;
-      if (!plugin || !windows || windows.length < 2) return { account, focused: null, capacityGroupName: null };
+      if (!plugin || !windows || windows.length < 2) return { account, focused: null, capacityGroupName: null, canReadCapacity: false };
       const liveWindows = windows.filter(isLivePluginWindow);
-      if (liveWindows.length < 2) return { account, focused: null, capacityGroupName: null };
+      if (liveWindows.length < 2) return { account, focused: null, capacityGroupName: null, canReadCapacity: false };
       const picked = new Set<PluginQuotaWindow>();
       for (const model of geminiModelsFromWindows(liveWindows)) {
         const selected = selectPluginWindowsForModel(liveWindows, model, now, {
@@ -920,7 +920,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         for (const window of selected.windows) picked.add(window);
       }
       const focused = liveWindows.filter((window) => picked.has(window));
-      if (focused.length === 0 || focused.length === liveWindows.length) return { account, focused: null, capacityGroupName: null };
+      if (focused.length === 0 || focused.length === liveWindows.length) return { account, focused: null, capacityGroupName: null, canReadCapacity: false };
       const accountGroups = liveWindows.map((window) => parsePluginQuotaWindowLabel(window.label).groupName);
       const focusedGroupNames = [
         ...new Set(focused.map((window) => parsePluginQuotaWindowLabel(window.label).groupName).filter((name): name is string => Boolean(name))),
@@ -930,6 +930,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         : focusedGroupNames.length === 1
           ? focusedGroupNames[0]!
           : null;
+      const selectedPoolKey = capacityGroupName ? capacityGroupPoolKey(capacityGroupName) : null;
+      const inSelectedCapacityGroup = (window: PluginQuotaWindow): boolean => {
+        const name = parsePluginQuotaWindowLabel(window.label).groupName;
+        return name !== null && capacityGroupPoolKey(name) === selectedPoolKey;
+      };
+      const canReadCapacity = isSinglePluginQuotaPool(liveWindows) || (
+        capacityIsPerQuotaGroup(accountGroups)
+        && selectedPoolKey !== null
+        && focused.every(inSelectedCapacityGroup)
+        && isSinglePluginQuotaPool(liveWindows.filter(inSelectedCapacityGroup))
+      );
       return {
         account: {
           ...account,
@@ -940,6 +951,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         },
         focused,
         capacityGroupName,
+        canReadCapacity,
       };
     };
 
@@ -951,14 +963,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       label: string,
       focused: readonly PluginQuotaWindow[],
       capacityGroupName: string | null,
+      canReadCapacity: boolean,
       options?: PluginWindowMatchOptions,
     ): QuotaPoolMemberInput => {
-      const selectedPoolKey = capacityGroupName ? capacityGroupPoolKey(capacityGroupName) : null;
-      const allInCapacityGroup = selectedPoolKey !== null && focused.every((window) => {
-        const name = parsePluginQuotaWindowLabel(window.label).groupName;
-        return name !== null && capacityGroupPoolKey(name) === selectedPoolKey;
-      });
-      const singleScope = allInCapacityGroup && isSinglePluginQuotaPool(focused);
+      const singleScope = canReadCapacity && isSinglePluginQuotaPool(focused);
       const poolWindows: QuotaPoolWindow[] = focused.map((window) => {
         const mins = effectivePluginWindowMinutes(window) ?? PLUGIN_WEEKLY_WINDOW_MINUTES;
         return {
@@ -979,7 +987,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         plan: capacityPlanLabel(accountFamilyOf(providerId, originalAccount), originalAccount),
         windows: poolWindows,
         multiPoolAggregation: 'highest',
-        capacity: originalAccount.capacity ?? null,
+        capacity: canReadCapacity ? (originalAccount.capacity ?? null) : null,
         capacityGroupName,
         off: originalAccount.paused,
         payAsYouGo: Boolean(originalAccount.apiKey),
@@ -1000,7 +1008,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const key = verifiedQuotaMember(defaultAccount, scopedModel, now, matchOptions);
       const memberId = `${where?.agentDeviceId ?? 'local'}\u0000${providerId}\u0000${account.id}`;
       const member = focusedDefault?.focused
-        ? focusedAntigravityPoolMember(memberId, providerId, account, defaultAccount, label, focusedDefault.focused, focusedDefault.capacityGroupName, matchOptions)
+        ? focusedAntigravityPoolMember(
+            memberId,
+            providerId,
+            account,
+            defaultAccount,
+            label,
+            focusedDefault.focused,
+            focusedDefault.capacityGroupName,
+            focusedDefault.canReadCapacity,
+            matchOptions,
+          )
         : poolMemberForAccount(memberId, providerId, defaultAccount, label, scopedModel, matchOptions);
       return {
         name: label,
