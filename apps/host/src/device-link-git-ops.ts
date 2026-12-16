@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
+import {
+  GIT_CONTEXT_CHANGED_CHANNEL,
+  GIT_CONTEXT_GET_CHANNEL,
+  GIT_CONTEXT_GET_FOR_SESSION_CHANNEL,
+  GIT_REVIEW_REMOTE_OP_CHANNEL,
+} from '@cindy/device-link';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
@@ -11,7 +16,6 @@ import type { createRemoteControlAccess } from '../../desktop/src/main/device-li
 import { getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
 import {
   createGitContextCore,
-  GIT_CONTEXT_CHANGED_CHANNEL,
   GIT_CONTEXT_CORE_INVOKE,
 } from '../../desktop/src/main/git-context/gitContextCore.js';
 import type { GitWatchSubscribeFn } from '../../desktop/src/main/git-context/GitContextService.js';
@@ -47,17 +51,18 @@ export interface HostDeviceLinkGitOpsHandle {
   dispose(): Promise<void>;
 }
 
+function watchEventName(filename: string | Buffer | null): string {
+  if (typeof filename === 'string' && filename.length > 0) return filename;
+  if (Buffer.isBuffer(filename) && filename.length > 0) return filename.toString('utf8');
+  return 'HEAD';
+}
+
 export function createHostNodeGitWatchSubscribe(): GitWatchSubscribeFn {
   return async (dir, _ignore, onEvents, onError) => {
     let closed = false;
     const watcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
       if (closed) return;
-      let rawName = 'HEAD';
-      if (typeof filename === 'string' && filename.length > 0) {
-        rawName = filename;
-      } else if (Buffer.isBuffer(filename) && filename.length > 0) {
-        rawName = filename.toString('utf8');
-      }
+      const rawName = watchEventName(filename);
       const name = rawName === 'HEAD.lock' ? 'HEAD' : rawName;
       onEvents([{ path: path.join(dir, name), type: 'update' }]);
     });
@@ -137,6 +142,13 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
     getWorktree: () => worktrees,
   });
 
+  const currentHoldGeneration = () => deps.profileHoldGeneration?.() ?? 0;
+  const assertHoldCurrent = (generation: number) => {
+    if (currentHoldGeneration() !== generation) {
+      throwIpcError('PRECONDITION_FAILED', 'Host profile is held');
+    }
+  };
+
   const readDeviceReview = assembleDeviceGitReviewReads(
     {
       getWorktree: () => worktrees,
@@ -148,20 +160,27 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
   registry.register(GIT_REVIEW_REMOTE_OP_CHANNEL, async ([args]) => {
     refuseWhileHeld();
     assertCurrent();
+    const holdGeneration = currentHoldGeneration();
     const replyChecks: Array<() => boolean> = [];
+    let result: unknown;
     try {
-      const result = await readDeviceReview(args as GitReviewRemoteOpArgs, createReviewContext(replyChecks));
-      assertCurrent();
-      if (!replyChecks.every((check) => check())) {
-        throwIpcError('PERMISSION_DENIED', 'Remote Git review is not authorized');
-      }
-      return result;
+      result = await readDeviceReview(args as GitReviewRemoteOpArgs, createReviewContext(replyChecks));
     } catch (error) {
+      assertCurrent();
+      assertHoldCurrent(holdGeneration);
       if (isSshUnavailable(error)) {
         return { ok: false, message: 'SSH workspace review is unavailable on the controlled device' };
       }
       throw error;
     }
+    assertCurrent();
+    assertHoldCurrent(holdGeneration);
+    if (!replyChecks.every((check) => check())) {
+      throwIpcError('PERMISSION_DENIED', 'Remote Git review is not authorized');
+    }
+    assertCurrent();
+    assertHoldCurrent(holdGeneration);
+    return result;
   });
 
   const gitContext = createGitContextCore({
@@ -171,7 +190,7 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
   });
 
   async function resolveWatchTarget(workdir: unknown): Promise<string> {
-    const result = await gitContextReads['git-context:get']!([workdir], createReadContext());
+    const result = await gitContextReads[GIT_CONTEXT_GET_CHANNEL]!([workdir], createReadContext());
     return (result as { workdir: string }).workdir;
   }
 
@@ -199,7 +218,7 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
 
   registry.register(GIT_CONTEXT_CORE_INVOKE.GET, async ([workdir]) => {
     assertCurrent();
-    const result = await gitContextReads['git-context:get']!([workdir], createReadContext());
+    const result = await gitContextReads[GIT_CONTEXT_GET_CHANNEL]!([workdir], createReadContext());
     assertCurrent();
     return result;
   });
@@ -207,8 +226,10 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
   registry.register(GIT_CONTEXT_CORE_INVOKE.GET_FOR_SESSION, async ([payload]) => {
     refuseWhileHeld();
     assertCurrent();
-    const result = await gitContextReads['git-context:get-for-session']!([payload], createReadContext());
+    const holdGeneration = currentHoldGeneration();
+    const result = await gitContextReads[GIT_CONTEXT_GET_FOR_SESSION_CHANNEL]!([payload], createReadContext());
     assertCurrent();
+    assertHoldCurrent(holdGeneration);
     return result;
   });
 

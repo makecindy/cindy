@@ -18,10 +18,6 @@ export type GitWatchSubscribeFn = (
   onError: (message: string) => void,
 ) => Promise<WatcherHostSubscription>;
 
-const defaultSubscribeFn: GitWatchSubscribeFn = async () => {
-  throw new Error('GitContextService requires subscribeFn');
-};
-
 export interface GitContextSnapshot {
   workdir: string;
   head: GitHeadInfo | null;
@@ -56,11 +52,11 @@ export class GitContextService {
 
   constructor(opts: {
     onChanged: (snapshot: GitContextSnapshot) => void;
-    subscribeFn?: GitWatchSubscribeFn;
+    subscribeFn: GitWatchSubscribeFn;
     unwatchGraceMs?: number;
   }) {
     this.onChanged = opts.onChanged;
-    this.subscribeFn = opts.subscribeFn ?? defaultSubscribeFn;
+    this.subscribeFn = opts.subscribeFn;
     this.unwatchGraceMs = opts.unwatchGraceMs ?? UNWATCH_GRACE_MS;
   }
 

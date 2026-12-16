@@ -625,10 +625,15 @@ test('git-context watcher refcounts isolate consumers and release on controller 
   };
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  let holdGeneration = 0;
+  let holdGenerationSequence = null;
   const registry = createInvokeRegistry();
   const gitOps = registerHostDeviceLinkGitOps({
     registry,
     worktrees: { getForSession: async () => null },
+    profileHoldGeneration: () => holdGenerationSequence
+      ? (holdGenerationSequence.shift() ?? holdGeneration)
+      : holdGeneration,
     dispatch: {
       captureInboundController: () => () => true,
       remoteInvokeEpoch: () => '1',
@@ -710,6 +715,16 @@ test('git-context watcher refcounts isolate consumers and release on controller 
     asController('ctrl-limit', () => registry.dispatch('git-context:watch', [dir, 'tab-64'])),
     { code: 'PRECONDITION_FAILED' },
   );
+
+  holdGenerationSequence = [0, 1];
+  await assert.rejects(
+    asController('ctrl-hold', () => registry.dispatch('git-context:get-for-session', [{ sessionId: 'sess-refcount' }])),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  holdGenerationSequence = null;
+  const sessionAfterHold = await asController('ctrl-hold', () =>
+    registry.dispatch('git-context:get-for-session', [{ sessionId: 'sess-refcount' }]));
+  assert.equal(sessionAfterHold.workdir, path.resolve(dir));
 });
 
 
@@ -783,6 +798,8 @@ test('device-link git review enforces shared-task, owner and visibility gates th
     shareCurrent: true,
     fileRead: true,
     connection: {},
+    holdGeneration: 0,
+    holdSequence: null,
   };
   const worktrees = { getForSession: async () => null };
   const registry = createInvokeRegistry();
@@ -803,6 +820,9 @@ test('device-link git review enforces shared-task, owner and visibility gates th
       remoteControlAccessGeneration: () => state.remoteGeneration,
     },
     readDeviceLinkSettings: () => ({ remoteControlEnabled: state.enabled }),
+    profileHoldGeneration: () => state.holdSequence
+      ? (state.holdSequence.shift() ?? state.holdGeneration)
+      : state.holdGeneration,
     controllerAllowed: (peer) => peer === ownerPeer && state.allowed,
     assertCurrent: () => {},
     refuseWhileHeld: () => {},
@@ -864,6 +884,10 @@ test('device-link git review enforces shared-task, owner and visibility gates th
   state.allowed = false;
   await assert.rejects(invoke('summary', { sessionId: 'task' }), { code: 'PERMISSION_DENIED' });
   state.allowed = true;
+
+  state.holdSequence = [0, 1];
+  await assert.rejects(invoke('summary', { sessionId: 'task' }), { code: 'PRECONDITION_FAILED' });
+  state.holdSequence = null;
 
   worktrees.getForSession = async () => {
     state.deviceGeneration += 1;

@@ -17,6 +17,13 @@ import {
   DEVICE_REMOTE_SETTINGS_TIMEOUT_MS,
 } from './deviceRemoteSettings.js';
 import { WOL_WAKE_CHANNEL, WOL_WAKE_TIMEOUT_MS } from './wol.js';
+import {
+  GIT_CONTEXT_CHANGED_CHANNEL,
+  GIT_CONTEXT_GET_CHANNEL,
+  GIT_CONTEXT_GET_FOR_SESSION_CHANNEL,
+  GIT_CONTEXT_WATCH_CHANNEL,
+  GIT_CONTEXT_UNWATCH_CHANNEL,
+} from './gitContext.js';
 import { DL_VOICE_CALL_CHANNEL } from './voiceCall.js';
 import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
@@ -187,10 +194,10 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:provider-share:received-catalogs',
   'maker:model-catalog:read',
   'maker:git-safety:get',
-  'git-context:get',
-  'git-context:get-for-session',
-  'git-context:watch',
-  'git-context:unwatch',
+  GIT_CONTEXT_GET_CHANNEL,
+  GIT_CONTEXT_GET_FOR_SESSION_CHANNEL,
+  GIT_CONTEXT_WATCH_CHANNEL,
+  GIT_CONTEXT_UNWATCH_CHANNEL,
   'git-context:pr-refs:list',
   'git-context:pr-refs:list-all',
   'git-context:pr-refs:manage',
@@ -504,7 +511,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
   'maker:new-maker-worktree-branch:changed',
-  'git-context:changed',
+  GIT_CONTEXT_CHANGED_CHANNEL,
   'maker:session-model-pref:changed',
   'learn:event',
 ]);

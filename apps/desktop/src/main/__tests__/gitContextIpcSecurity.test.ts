@@ -3,15 +3,17 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const ipcSource = readFileSync(new URL('../git-context/ipc.ts', import.meta.url), 'utf8');
+const coreSource = readFileSync(new URL('../git-context/gitContextCore.ts', import.meta.url), 'utf8');
 
 describe('git-context remote IPC security contract', () => {
   it('guards local SSH probes before any session lookup or host connection', () => {
     const guard = ipcSource.indexOf('assertTrustedAppRendererEvent(event);');
-    const remoteLookup = ipcSource.indexOf('if (deviceLinkInvoke || requestedRemoteHostId)');
+    const sessionResolution = ipcSource.indexOf('gitContextCore!.getForSession(payload)');
 
     expect(ipcSource).toContain('if (requestedRemoteHostId !== null && !deviceLinkInvoke)');
+    expect(coreSource).toContain('if (deviceLinkInvoke || parsed.requestedRemoteHostId)');
     expect(guard).toBeGreaterThanOrEqual(0);
-    expect(remoteLookup).toBeGreaterThan(guard);
+    expect(sessionResolution).toBeGreaterThan(guard);
   });
 
   it('keeps device-link invokes on their async-context authorization path', () => {

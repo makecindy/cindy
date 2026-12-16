@@ -1,11 +1,17 @@
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 
-import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { optionalNullableString, requireBoundedString, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import {
+  GIT_CONTEXT_CHANGED_CHANNEL,
+  GIT_CONTEXT_GET_CHANNEL,
+  GIT_CONTEXT_GET_FOR_SESSION_CHANNEL,
+  GIT_CONTEXT_UNWATCH_CHANNEL,
+  GIT_CONTEXT_WATCH_CHANNEL,
+} from '@cindy/device-link';
 import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   GitContextService,
@@ -26,22 +32,18 @@ import {
   type StoredSessionGitTarget,
 } from './remoteSessionDirResolver.js';
 
-const log = createLogger('git-context/core');
-
 export const GIT_CONTEXT_CORE_INVOKE = {
-  GET: 'git-context:get',
-  GET_FOR_SESSION: 'git-context:get-for-session',
-  WATCH: 'git-context:watch',
-  UNWATCH: 'git-context:unwatch',
+  GET: GIT_CONTEXT_GET_CHANNEL,
+  GET_FOR_SESSION: GIT_CONTEXT_GET_FOR_SESSION_CHANNEL,
+  WATCH: GIT_CONTEXT_WATCH_CHANNEL,
+  UNWATCH: GIT_CONTEXT_UNWATCH_CHANNEL,
 } as const;
-
-export const GIT_CONTEXT_CHANGED_CHANNEL = 'git-context:changed';
 
 const MAX_WATCHES_PER_CONTROLLER = 64;
 
 export interface GitContextCoreDeps {
   onChanged: (snapshot: GitContextSnapshot) => void;
-  subscribeFn?: GitWatchSubscribeFn;
+  subscribeFn: GitWatchSubscribeFn;
   unwatchGraceMs?: number;
   resolveRemoteGitHost?: (remoteHostId: string) => Promise<RemoteGitHost | null>;
   isDeviceLinkInvoke?: () => boolean;
@@ -75,31 +77,28 @@ export async function lookupAuthoritativeSessionGitTarget(
   requestedRemoteHostId: string | null,
   deviceLinkInvoke: boolean,
 ): Promise<StoredSessionGitTarget | null> {
-  try {
-    const db = getDbClient().drizzle;
-    const [row] = await db
-      .select({
-        workingDir: sessions.workingDir,
-        worktreePath: sessions.worktreePath,
-        remoteHostId: sessions.remoteHostId,
-      })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-    if (!row) return null;
-    return resolveAuthoritativeSessionGitTarget({
-      stored: row,
-      requestedRemoteHostId,
-      isDeviceLink: deviceLinkInvoke,
-      liveLocalWorktreePath: worktreeStore.get(sessionId)?.path ?? null,
-    });
-  } catch (err) {
-    log.warn('remote git context session lookup failed', {
-      sessionId,
-      err: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  const db = getDbClient().drizzle;
+  const [row] = await db
+    .select({
+      workingDir: sessions.workingDir,
+      worktreePath: sessions.worktreePath,
+      remoteHostId: sessions.remoteHostId,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!row) return null;
+  return resolveAuthoritativeSessionGitTarget({
+    stored: row,
+    requestedRemoteHostId,
+    isDeviceLink: deviceLinkInvoke,
+    liveLocalWorktreePath: worktreeStore.get(sessionId)?.path ?? null,
+  });
+}
+
+export interface SessionGitContextAuthorizers {
+  authorizeDir?: (dir: string) => Promise<boolean>;
+  authorizeGitDir?: (gitDir: string) => Promise<boolean>;
 }
 
 export async function resolveSessionGitContextTarget(
@@ -110,9 +109,10 @@ export async function resolveSessionGitContextTarget(
     remoteHostId: string | null;
   },
   resolveRemoteGitHost?: (remoteHostId: string) => Promise<RemoteGitHost | null>,
+  authorizers?: SessionGitContextAuthorizers,
 ): Promise<SessionGitDirResult> {
   if (input.remoteHostId) {
-    if (!resolveRemoteGitHost) return { workdir: null, head: null, source: null };
+    if (!resolveRemoteGitHost) throwIpcError('PRECONDITION_FAILED', 'Remote Git host resolver is unavailable');
     const host = await resolveRemoteGitHost(input.remoteHostId);
     if (!host) return { workdir: null, head: null, source: null };
     const telemetryPath = await getSessionGitTelemetryCandidateLive(input.sessionId, 'linux');
@@ -127,7 +127,7 @@ export async function resolveSessionGitContextTarget(
     sessionId: input.sessionId,
     fallbackWorktreePath: input.fallbackWorktreePath,
     fallbackWorkingDir: input.fallbackWorkingDir,
-  });
+  }, authorizers);
 }
 
 export function createGitContextCore(deps: GitContextCoreDeps) {
@@ -211,7 +211,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       const dir = requireString(workdir, 'workdir');
       return service.get(dir, options);
     },
-    async getForSession(payload: unknown): Promise<SessionGitDirResult> {
+    async getForSession(payload: unknown, authorizers?: SessionGitContextAuthorizers): Promise<SessionGitDirResult> {
       const parsed = parseGetForSessionPayload(payload);
       let { fallbackWorkingDir, fallbackWorktreePath } = parsed;
       let remoteHostId = parsed.requestedRemoteHostId;
@@ -237,6 +237,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
           remoteHostId,
         },
         deps.resolveRemoteGitHost,
+        authorizers,
       );
     },
     async watchForController(

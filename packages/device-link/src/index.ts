@@ -16,6 +16,7 @@ export { InvokeScheduler } from "./invokeScheduler.js";
 export * from "./pushTransfer.js";
 export * from "./pushTransferDictionary.js";
 export * from "./topics.js";
+export * from "./gitContext.js";
 export * from "./attachmentOssRef.js";
 export * from "./contactsSyncProtocol.js";
 export * from "./pluginSyncProtocol.js";

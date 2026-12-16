@@ -1,6 +1,7 @@
 import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from './composerDraft.js';
+import { GIT_CONTEXT_CHANGED_CHANNEL } from './gitContext.js';
 
 export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}` | BotGroupViewTopic;
 
@@ -144,7 +145,7 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
   'maker:new-maker-worktree-branch:changed',
-  'git-context:changed',
+  GIT_CONTEXT_CHANGED_CHANNEL,
   'learn:event',
   'sidebar-settings:project-order-changed',
   'sidebar-settings:project-imports-changed',
