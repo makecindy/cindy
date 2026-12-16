@@ -719,14 +719,23 @@ export async function toClaudeSdkContent(
   });
 
   const prefix = refs.length > 0 ? `${refs.join(' ')} ` : '';
+  const hasOmittedImage = [...resolvedImages.values()].some(({ block }) => block === 'invalid-image');
   const managedImageReferences = formatManagedImageReferences(
-    content.filter((_block, idx) => resolvedImages.get(idx)?.block !== 'invalid-image'),
+    content.map((block, idx) => block.type === 'image' && resolvedImages.get(idx)?.block === 'invalid-image'
+      ? { ...block, managedUrl: undefined } : block),
   );
   const textBody = managedImageReferences
     ? [...textParts, managedImageReferences].join('\n')
     : textParts.join('\n');
   const text = `${prefix}${textBody}`.trim();
-  const imageBlocks = [...resolvedImages.values()].flatMap(({ block }) => (block && block !== 'invalid-image' ? [block] : []));
+  let imageNumber = 0;
+  const imageBlocks = content.flatMap<ClaudeSdkContentBlock>((input, idx) => {
+    if (input.type !== 'image') return [];
+    imageNumber += 1;
+    const block = resolvedImages.get(idx)?.block;
+    if (!block || block === 'invalid-image') return [];
+    return hasOmittedImage ? [{ type: 'text', text: `[Original image ${imageNumber}]` }, block] : [block];
+  });
   if (imageBlocks.length === 0) return text || prefix.trim();
   return text ? [...imageBlocks, { type: 'text', text }] : imageBlocks;
 }
