@@ -811,6 +811,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registerHostFileOpChannels(registry, {
     ...deps.fileOps,
     assertCurrent,
+    assertCaller: channel => { remoteResourceContext(channel); },
     captureAccess: captureFileOpAccess,
     captureWriteAdmission: () => {
       const checkAccess = captureFileOpAccess(true);

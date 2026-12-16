@@ -20,11 +20,6 @@ export const TEXT_PREVIEW_INLINE_MAX_BYTES = Math.min(
   TEXT_PREVIEW_INLINE_LIMIT_MB * 1024 * 1024,
 );
 
-export interface TextFilePreviewParams {
-  filePath: string;
-  allowFileTransfer?: boolean;
-}
-
 export interface TextFilePreviewResult {
   success: boolean;
   error?: string;

@@ -7,6 +7,7 @@ import {
 import { readTextFilePreview } from '../../desktop/src/main/text-file-preview.js';
 import { resolveWorkspacePathCached } from '../../desktop/src/main/pathResolver.js';
 import { checkRemoteWorkingDir } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
+import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
   createFileBrowserRemoteOpHandler,
   READ_ONLY_FILE_BROWSER_REMOTE_OPS,
@@ -19,6 +20,7 @@ export interface HostDeviceLinkFileOpsPorts {
 
 export interface HostFileOpRegistrationDeps extends HostDeviceLinkFileOpsPorts {
   assertCurrent: () => void;
+  assertCaller: (channel: string) => void;
   captureAccess: (write: boolean) => () => void;
   captureWriteAdmission: () => () => void;
 }
@@ -28,6 +30,8 @@ export interface HostInvokeRegistrar {
 }
 
 const log = createLogger('host-device-link-file-ops');
+const TEXT_PREVIEW_ChanNEL = 'text-file:read-preview';
+const FS_RESOLVE_PATH_ChanNEL = 'fs:resolve-path';
 
 function isPathAllowed(filePath: string): boolean {
   return isPathAllowedAgainst(filePath, getSystemPathBlocklistWithRealpaths());
@@ -43,7 +47,8 @@ export function registerHostFileOpChannels(
     return injected;
   };
 
-  registry.register('text-file:read-preview', async ([params]) => {
+  registry.register(TEXT_PREVIEW_ChanNEL, async ([params]) => {
+    deps.assertCaller(TEXT_PREVIEW_ChanNEL);
     const checkAccess = deps.captureAccess(false);
     checkAccess();
     const result = await readTextFilePreview(params, {
@@ -54,7 +59,8 @@ export function registerHostFileOpChannels(
     return result;
   });
 
-  registry.register('fs:resolve-path', async ([raw]) => {
+  registry.register(FS_RESOLVE_PATH_ChanNEL, async ([raw]) => {
+    deps.assertCaller(FS_RESOLVE_PATH_ChanNEL);
     const checkAccess = deps.captureAccess(false);
     checkAccess();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -68,13 +74,14 @@ export function registerHostFileOpChannels(
       isPathAllowed,
       refresh: params.refresh === true,
     }).catch((err) => {
+      if (isIpcError(err)) throw err;
       log.warn('fs:resolve-path failed', {
         error: err instanceof Error ? err.message : String(err),
       });
       return null;
     });
-    if (result === null) return { status: 'none' as const, candidates: [] as string[] };
     checkAccess();
+    if (result === null) return { status: 'none' as const, candidates: [] as string[] };
     return result;
   });
 
