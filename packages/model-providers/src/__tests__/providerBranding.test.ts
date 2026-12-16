@@ -149,11 +149,17 @@ describe('provider branding', () => {
     ).toBe(false);
   });
 
-  it('resolves namespaced and flat model IDs to the same manufacturer and logo', () => {
+  it('groups flat MiniMax IDs with their namespaced variants without overriding other namespaces', () => {
+    const brand = { key: 'minimax', label: 'MiniMax', logoKind: 'minimax' };
+    for (const id of ['minimax-m4', 'MiniMax-M3.1-Flash', 'minimax/minimax-m4']) {
+      expect(modelBrand({ id }), id).toEqual(brand);
+    }
+    expect(modelBrand({ id: 'custom/minimax-m4' })?.key).toBe('namespace:custom');
+    expect(modelBrand({ id: 'minimaximal-m4' })).toBeUndefined();
+  });
+
+  it('resolves Xiaomi, Meta, and StepFun model brands with official SVG logo marks', () => {
     const cases = [
-      ['minimax/minimax-m4', 'minimax', 'MiniMax', 'minimax'],
-      ['minimax-m4', 'minimax', 'MiniMax', 'minimax'],
-      ['MiniMax-M3.1-Flash', 'minimax', 'MiniMax', 'minimax'],
       ['xiaomi/mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
       ['mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
       ['meta/muse-spark-1.2', 'meta', 'Meta', 'meta'],
