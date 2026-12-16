@@ -1,4 +1,5 @@
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
+import type { HiddenChatGroup } from '@cindy/maker-shared/chatConversationList';
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
@@ -13,12 +14,20 @@ import { cn } from '@/lib/utils';
 import type { BotGroupMemberView, ChatInvitePreview } from '../../../shared/botGroupChat';
 import { isChatInviteLink } from '../../../shared/chatInvitation';
 import { BotAvatar } from './BotAvatar';
-import { refreshBotGroups } from './botGroupStore';
+import { getBotGroupListSnapshot, refreshBotGroups } from './botGroupStore';
 import { chatErrorKey } from './chatError';
+import { HiddenChatGroupsDialog } from './HiddenChatGroupsDialog';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const api = () => window.electronAPI.maker.chatServer;
+
+async function findHiddenJoinedGroup(groupId: string): Promise<HiddenChatGroup | undefined> {
+  const hiddenGroups = api().hiddenGroups;
+  if (!hiddenGroups || getBotGroupListSnapshot().groups.some(group => group.id === groupId)) return undefined;
+  const listed = await hiddenGroups({ type: 'list' });
+  return listed?.ok ? listed.groups.find(group => group.id === groupId && !group.dissolvedAt) : undefined;
+}
 
 export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = false, created = false, members = [], onClose, onJoined }: {
   groupId?: string; initialLink?: string; malformedLink?: boolean; created?: boolean; onClose: () => void; onJoined?: (id: string, configureMask?: boolean) => void;
@@ -41,6 +50,7 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   const [unusable, setUnusable] = useState(malformedLink);
   const [busy, setBusy] = useState(!!groupId || (fromLink && !malformedLink));
   const [copied, setCopied] = useState(false);
+  const [hiddenGroup, setHiddenGroup] = useState<HiddenChatGroup>();
   const busyRef = useRef(false);
   const mounted = useRef(true);
   const operation = useRef(crypto.randomUUID());
@@ -113,7 +123,12 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
           setUnusable(chatErrorKey(result.errorCode) === key('invalidInvite'));
           setError(t(chatErrorKey(result.errorCode))); return;
         }
-        if (result.joined) { onJoined?.(result.groupId); onClose(); return; }
+        if (result.joined) {
+          const hidden = await findHiddenJoinedGroup(result.groupId).catch(() => undefined);
+          if (!current()) return;
+          if (hidden) { setHiddenGroup(hidden); return; }
+          onJoined?.(result.groupId); onClose(); return;
+        }
         const status = BOT_GROUP_PERSONAL_REPLIES_ENABLED ? await api().status().catch(() => undefined) : undefined;
         if (!current()) return;
         setMaskSupported(status?.personalMask === true);
@@ -145,6 +160,9 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   const title = t(key(groupId ? created ? 'groupCreated' : 'invite' : 'join'));
   const creator = members.find(member => member.isSelf);
   const locked = () => busyRef.current && (revokeConfirm || (!groupId && !(fromLink && !preview)));
+  if (hiddenGroup) {
+    return <HiddenChatGroupsDialog initialGroup={hiddenGroup} onClose={onClose} onRestored={id => { onJoined?.(id); onClose(); }} />;
+  }
   return <Dialog.Root open onOpenChange={open => !open && !locked() && onClose()}>
     <Dialog.Portal><Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
       <Dialog.Content ref={contentRef} onPointerDownOutside={e => e.preventDefault()}
