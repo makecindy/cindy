@@ -973,6 +973,39 @@ describe('wrapTeamDeps', () => {
     } finally { restoreRunning(); h.workers.stop(); }
   });
 
+  it.each(['refused', 'retirement failed', 'unknown'] as const)(
+    'reconciles a missing remote session through the Lead queue when delivery is %s', async outcome => {
+      const h = await trackedTeam({ handle: (_device, channel) => {
+        if (channel === 'maker:list-active') return ok({ sessions: [] });
+        if (channel === 'maker:input:get-projection') return fail('IPC_ERROR', '[NOT_FOUND] Session remote-1 not found');
+      } });
+      try {
+        await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
+        h.deps.sendAutoBridgeToLead.mockImplementationOnce(async () => {
+          if (outcome === 'retirement failed') {
+            store.saveWorkerRemoteReport.mockRejectedValueOnce(new Error('storage unavailable'));
+            return { accepted: true };
+          }
+          store.readInputDeliveryReceipts.mockResolvedValueOnce([]);
+          return { accepted: false, reportRejected: outcome === 'refused', deliveryUnknown: outcome === 'unknown' };
+        });
+        const { runtime } = h.workers;
+        await runtime.pollNow();
+        expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledWith('lead-1', expect.stringContaining('无法确认'),
+          'w-1', undefined, expect.any(String));
+        expect(runtime.hasPendingReport('proxy-1')).toBe(true);
+        expect(h.getWorker().status).toBe('error');
+        await runtime.pollNow();
+        await runtime.pollNow();
+        expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledTimes(outcome === 'refused' ? 2 : 1);
+        expect(store.saveWorkerRemoteReport).toHaveBeenLastCalledWith('w-1', null);
+        expect(runtime.hasPendingReport('proxy-1')).toBe(false);
+        expect(h.getWorker().status).toBe('error');
+        expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+      } finally { h.workers.stop(); }
+    },
+  );
+
   it.each([true, false])('reconciles an automatic handoff without sending twice after retirement fails (visible input: %s)', async (visibleInput) => {
     const report = reportService();
     const h = await trackedTeam({ handle: report.handle });
