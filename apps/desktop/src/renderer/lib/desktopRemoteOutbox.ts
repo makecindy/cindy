@@ -595,22 +595,26 @@ export async function persistRemoteOutboxMessage(input: {
   }
 }
 
-export function markRemoteOutboxAwaitingProof(sessionId: string, clientId: string): void {
+export async function persistRemoteDispatchIntent(
+  sessionId: string, clientId: string, deviceId: string, expectedClearBoundaryMs: number | null | undefined,
+): Promise<boolean> {
   const key = messageRecordKey(sessionId, clientId);
   const existing = persistedMessagesByKey.get(key);
-  if (!existing || existing.deliveryMode !== 'queue' || !isRemoteOutboxPersistenceAvailable()) return;
+  if (!existing || existing.deviceId !== deviceId || !isRemoteOutboxPersistenceAvailable()) return false;
   const updated: DesktopRemoteOutboxMessageRecord = {
-    ...existing, state: 'confirming', needsDeliveryProof: true, updatedAt: Date.now(),
+    ...existing, deliveryMode: 'queue', state: 'confirming', needsDeliveryProof: true,
+    expectedClearBoundaryMs, updatedAt: Date.now(),
   };
-  persistedMessagesByKey.set(key, updated);
   const owner = getDataOwnerGeneration();
-  const outbox = window.electronAPI!.remoteOutbox!;
-  void outbox.upsert(updated).catch(() => {
-    if (persistedMessagesByKey.get(key) !== updated || !isDataOwnerGenerationCurrent(owner)) return;
-    return outbox.upsert(updated);
-  }).catch(() => {
-    log.warn('remote outbox delivery confirmation status not saved');
-  });
+  try {
+    await window.electronAPI!.remoteOutbox!.upsert(updated);
+  } catch {
+    log.warn('remote outbox dispatch intent not saved');
+    return false;
+  }
+  if (persistedMessagesByKey.get(key) !== existing || !isDataOwnerGenerationCurrent(owner)) return false;
+  persistedMessagesByKey.set(key, updated);
+  return true;
 }
 
 export function updateRemoteOutboxMessageAttachments(

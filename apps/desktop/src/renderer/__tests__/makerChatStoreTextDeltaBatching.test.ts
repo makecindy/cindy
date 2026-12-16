@@ -5385,7 +5385,7 @@ describe('makerChatStore text delta batching', () => {
     await expect(send).resolves.toBe(true);
 
     resolvePreflight(true);
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
     expect(deviceLinkInvoke).toHaveBeenCalledWith(
       'device-1',
       'maker:input:enqueue',
@@ -5477,7 +5477,7 @@ describe('makerChatStore text delta batching', () => {
     expect(enqueueCalls).toBe(0);
 
     onDeviceLinkStatusChanged?.({ status: 'online' });
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
     expect(projectionProbes).toBe(2);
     expect(enqueueCalls).toBe(1);
   });
@@ -5624,7 +5624,7 @@ describe('makerChatStore text delta batching', () => {
     ]);
 
     resolveFirst(projection(SESSION_ID, { pendingQueue: firstQueued ? [firstQueued] : [] }));
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(sentTexts).toEqual(['first pending', 'second pending']);
   });
@@ -5690,7 +5690,7 @@ describe('makerChatStore text delta batching', () => {
       },
     });
     resolveFirst(projection(SESSION_ID));
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(sentTexts).toEqual(['first pending', 'second pending']);
   });
@@ -5760,7 +5760,7 @@ describe('makerChatStore text delta batching', () => {
     expect(secondPreflightCalls).toBe(1);
 
     resolveSecondPreflight(true);
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
     expect(sentTexts).toEqual(['before clear', 'after clear']);
   });
 
@@ -7027,6 +7027,91 @@ describe('makerChatStore text delta batching', () => {
       .map(([, , args]) => (args[1] as AgentInputQueuedMessage).text)).toEqual(['check receipt', 'next']);
   });
 
+  it('keeps a failed remote dispatch intent retryable without sending until persisted', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    let full = true;
+    const sent: string[] = [];
+    vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mockImplementation(async (record) => {
+      if (full && record.kind === 'message' && record.needsDeliveryProof) throw new Error('ENOSPC');
+      return record;
+    });
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel !== 'maker:input:enqueue') throw new Error(channel);
+      const item = args[1] as AgentInputQueuedMessage;
+      sent.push(item.clientId);
+      return projection(SESSION_ID, { pendingQueue: [item] });
+    });
+    await makerChatStore.sendMessage(SESSION_ID, 'keep me', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([]);
+    const [pending] = makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+    expect(pending).toMatchObject({ text: 'keep me', remoteDelivery: { state: 'failed' } });
+    full = false;
+    await makerChatStore.retryRemotePendingMessage(SESSION_ID, pending.clientId);
+    expect(sent).toEqual([pending.clientId]);
+  });
+
+  it('does not dispatch across an owner change while persisting the remote dispatch intent', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    let writing = false;
+    vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mockImplementation(async record => {
+      if (record.kind === 'message' && record.needsDeliveryProof) {
+        writing = true;
+        await blocked;
+      }
+      return record;
+    });
+    deviceLinkInvoke.mockImplementation(async () => projection(SESSION_ID));
+    await makerChatStore.sendMessage(SESSION_ID, 'first account', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writing).toBe(true);
+    setDataOwnerGeneration('owner-b');
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
+  });
+
+  it('persists the remote dispatch boundary before enqueue and verifies a miss after restart', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const clearBoundaryMs = Date.now();
+    let cleared = false;
+    let resolveClear!: (value: AgentInputProjection) => void;
+    let saved: DesktopRemoteOutboxMessageRecord | undefined;
+    const sent: string[] = [];
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:clear-session') return new Promise<AgentInputProjection>(resolve => { resolveClear = resolve; });
+      if (channel === 'maker:close-session') return undefined;
+      if (channel === 'maker:input:get-projection' && cleared) return projection(SESSION_ID, { clearBoundaryMs });
+      if (channel === 'local-db:messages:around-client-id') throw new Error('[NOT_FOUND] missing');
+      if (channel !== 'maker:input:enqueue') throw new Error(channel);
+      const item = args[1] as AgentInputQueuedMessage;
+      sent.push(item.clientId);
+      if (sent.length === 1) {
+        saved = vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.lastCall![0] as DesktopRemoteOutboxMessageRecord;
+        throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+      }
+      return projection(SESSION_ID, { clearBoundaryMs, pendingQueue: [item] });
+    });
+    makerChatStore.clearSession(SESSION_ID);
+    await makerChatStore.sendMessage(SESSION_ID, 'check first', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    expect(sent).toEqual([]);
+    cleared = true;
+    resolveClear(projection(SESSION_ID, { clearBoundaryMs }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saved).toMatchObject({ state: 'confirming', needsDeliveryProof: true, expectedClearBoundaryMs: clearBoundaryMs });
+    makerChatStore.purgeSession(SESSION_ID);
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(saved!);
+    onInputProjection?.(projection(SESSION_ID, { clearBoundaryMs }));
+    await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved!.clientId);
+    expect(sent).toEqual([saved!.clientId]);
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery?.state).toBe('failed');
+    await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved!.clientId);
+    expect(sent).toEqual([saved!.clientId, saved!.clientId]);
+  });
+
   it('keeps an ambiguous input without repeating the write after reconnect', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     const enqueue = vi.fn(() => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] reply lost'); });
@@ -7170,7 +7255,7 @@ describe('makerChatStore text delta batching', () => {
       .length;
 
     onDeviceLinkStatusChanged?.({ status: 'online' });
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(enqueueAttempts).toBe(2);
     if (failure.includes('DEVICE_LINK_MEDIA_ACCESS_DENIED')) {
@@ -7738,8 +7823,7 @@ describe('makerChatStore text delta batching', () => {
       mimeType: 'image/png',
       size: 1,
     });
-    await flushPromises();
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
     expect(enqueueCalls).toBe(1);
   });
 
@@ -8128,8 +8212,7 @@ describe('makerChatStore text delta batching', () => {
     ]);
 
     resolveClear(projection(SESSION_ID));
-    await flushPromises();
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
     expect(enqueueCalls).toBe(1);
   });
 
@@ -8749,7 +8832,7 @@ describe('makerChatStore text delta batching', () => {
     online = true;
     remoteProjectsStore.clear();
     onPresenceChanged?.({ deviceId: 'device-1', online: true });
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(sentTexts).toEqual(['first offline', 'second offline']);
     expect(
@@ -8835,9 +8918,7 @@ describe('makerChatStore text delta batching', () => {
       mimeType: 'image/png',
       size: 1,
     });
-    await flushPromises();
-    await flushPromises();
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(sentTexts).toEqual(['first annotated', 'second plain']);
   });
@@ -8880,7 +8961,7 @@ describe('makerChatStore text delta batching', () => {
 
     online = true;
     onPresenceChanged?.({ deviceId: 'device-1', online: true });
-    await flushPromises();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(preflightCalls).toBe(2);
     expect(sentTexts).toEqual(['wait for preflight']);

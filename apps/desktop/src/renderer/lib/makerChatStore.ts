@@ -235,7 +235,7 @@ import {
   hasPersistedRemoteOutboxMessage,
   hasPersistedRemoteOutboxSession,
   isDesktopRemoteOutboxHydrated,
-  markRemoteOutboxAwaitingProof,
+  persistRemoteDispatchIntent,
   persistRemoteOutboxMessage,
   removeRemoteOutboxMessage,
   removeRemoteOutboxSession,
@@ -11750,6 +11750,17 @@ async function dispatchRemoteOptimisticSend(
       void requestInputProjection(sessionId);
       return { kind: 'accepted' };
     }
+    const persisted = await persistRemoteDispatchIntent(
+      sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs,
+    );
+    if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+    if (record.accepted) return { kind: 'accepted' };
+    if (!persisted || !isRemoteOptimisticSendScopeActive(sessionId, record)
+      || hasPendingRemoteClearFence(sessionId)) {
+      showRemoteQueueDelivery(sessionId, record, { state: record.needsDeliveryProof ? 'unconfirmed' : 'failed' });
+      if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+      return { kind: 'deferred' };
+    }
     const retryProof = record.retryProofCurrent;
     record.retryProofCurrent = undefined;
     if (retryProof && !retryProof()) {
@@ -11813,7 +11824,6 @@ async function dispatchRemoteOptimisticSend(
         return { kind: 'deferred' };
       }
       record.needsDeliveryProof = true;
-      markRemoteOutboxAwaitingProof(sessionId, record.queued.clientId);
       const confirmation = beginRemoteQueueConfirmation(sessionId, record);
       const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation,
         record.retrySafe && record.attempt === 1).catch(() => 'unknown' as const);
