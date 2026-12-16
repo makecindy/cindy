@@ -244,6 +244,26 @@ struct Slot {
     _texture: ID3D11Texture2D,
 }
 
+struct PointerScratch {
+    staging: ID3D11Texture2D,
+    background: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+}
+
+impl PointerRegion {
+    fn bounds(&self, left: u32, top: u32) -> D3D11_BOX {
+        D3D11_BOX {
+            left,
+            top,
+            front: 0,
+            right: left + self.width,
+            bottom: top + self.height,
+            back: 1,
+        }
+    }
+}
+
 struct Session {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -256,9 +276,8 @@ struct Session {
     slots: Vec<Slot>,
     slots_source_size: (u32, u32),
     next_slot: usize,
-    composite: ID3D11Texture2D,
     pointer: Pointer,
-    pointer_staging: Option<(ID3D11Texture2D, u32, u32)>,
+    pointer_scratch: Option<PointerScratch>,
     draw_pointer: bool,
     primed: bool,
     pending: Option<(f64, f64)>,
@@ -420,26 +439,6 @@ impl Session {
                 },
             )
             .map_err(|e| failure("source", e))?;
-            let composite = texture(
-                &device,
-                &D3D11_TEXTURE2D_DESC {
-                    Width: source_width,
-                    Height: source_height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC {
-                        Count: 1,
-                        Quality: 0,
-                    },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
-                },
-            )
-            .map_err(|e| failure("composite", e))?;
-
             let rate = DXGI_RATIONAL {
                 Numerator: 60,
                 Denominator: 1,
@@ -462,7 +461,7 @@ impl Session {
             let mut input = None;
             video
                 .CreateVideoProcessorInputView(
-                    &composite,
+                    &source,
                     &enumerator,
                     &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                         FourCC: 0,
@@ -614,9 +613,8 @@ impl Session {
                     slots,
                     slots_source_size: (source_width, source_height),
                     next_slot: 0,
-                    composite,
                     pointer: Pointer::default(),
-                    pointer_staging: None,
+                    pointer_scratch: None,
                     draw_pointer: options.draw_pointer.unwrap_or(true),
                     primed: false,
                     pending: None,
@@ -697,89 +695,87 @@ impl Session {
         }
     }
 
-    fn draw_pointer_shape(&mut self) {
-        let (width, height) = (self.slots_source_size.0, self.slots_source_size.1);
-        let Some(region) = self.pointer.region(width, height) else {
-            return;
-        };
-        let staging = match &self.pointer_staging {
-            Some((texture, w, h)) if *w >= region.width && *h >= region.height => texture.clone(),
-            _ => {
-                let w = region.width.max(64).next_power_of_two();
-                let h = region.height.max(64).next_power_of_two();
-                let Ok(texture) = texture(
+    fn draw_pointer_shape(&mut self) -> Option<PointerRegion> {
+        let (width, height) = self.slots_source_size;
+        let region = self.pointer.region(width, height)?;
+        if !matches!(&self.pointer_scratch, Some(s) if s.width >= region.width && s.height >= region.height)
+        {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: region.width.max(64).next_power_of_two(),
+                Height: region.height.max(64).next_power_of_two(),
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                ..Default::default()
+            };
+            self.pointer_scratch = Some(PointerScratch {
+                width: desc.Width,
+                height: desc.Height,
+                background: texture(&self.device, &desc).ok()?,
+                staging: texture(
                     &self.device,
                     &D3D11_TEXTURE2D_DESC {
-                        Width: w,
-                        Height: h,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        SampleDesc: DXGI_SAMPLE_DESC {
-                            Count: 1,
-                            Quality: 0,
-                        },
                         Usage: D3D11_USAGE_STAGING,
-                        BindFlags: 0,
                         CPUAccessFlags: (D3D11_CPU_ACCESS_READ.0 | D3D11_CPU_ACCESS_WRITE.0) as u32,
-                        MiscFlags: 0,
+                        ..desc
                     },
-                ) else {
-                    return;
-                };
-                self.pointer_staging = Some((texture.clone(), w, h));
-                texture
-            }
-        };
+                )
+                .ok()?,
+            });
+        }
+        let scratch = self.pointer_scratch.as_ref()?;
+        let bounds = region.bounds(region.left, region.top);
         unsafe {
-            self.context.CopySubresourceRegion(
-                &staging,
-                0,
-                0,
-                0,
-                0,
-                &self.composite,
-                0,
-                Some(&D3D11_BOX {
-                    left: region.left,
-                    top: region.top,
-                    front: 0,
-                    right: region.left + region.width,
-                    bottom: region.top + region.height,
-                    back: 1,
-                }),
-            );
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            if self
-                .context
-                .Map(&staging, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut mapped))
-                .is_err()
-            {
-                return;
+            for target in [&scratch.staging, &scratch.background] {
+                self.context.CopySubresourceRegion(
+                    target,
+                    0,
+                    0,
+                    0,
+                    0,
+                    &self.source,
+                    0,
+                    Some(&bounds),
+                );
             }
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(
+                    &scratch.staging,
+                    0,
+                    D3D11_MAP_READ_WRITE,
+                    0,
+                    Some(&mut mapped),
+                )
+                .ok()?;
             let pixels = std::slice::from_raw_parts_mut(
                 mapped.pData as *mut u8,
                 mapped.RowPitch as usize * region.height as usize,
             );
             self.pointer
                 .blend(pixels, mapped.RowPitch as usize, &region);
-            self.context.Unmap(&staging, 0);
+            self.context.Unmap(&scratch.staging, 0);
+        }
+        self.write_pointer_region(&scratch.staging, &region);
+        Some(region)
+    }
+
+    fn write_pointer_region(&self, texture: &ID3D11Texture2D, region: &PointerRegion) {
+        unsafe {
             self.context.CopySubresourceRegion(
-                &self.composite,
+                &self.source,
                 0,
                 region.left,
                 region.top,
                 0,
-                &staging,
+                texture,
                 0,
-                Some(&D3D11_BOX {
-                    left: 0,
-                    top: 0,
-                    front: 0,
-                    right: region.width,
-                    bottom: region.height,
-                    back: 1,
-                }),
+                Some(&region.bounds(0, 0)),
             );
         }
     }
@@ -826,15 +822,19 @@ impl Session {
         busy: &[AtomicBool],
     ) -> napi::Result<GpuCaptureFrame> {
         self.next_slot = (index + 1) % SLOTS;
-        unsafe { self.context.CopyResource(&self.composite, &self.source) };
-        if self.draw_pointer {
-            self.draw_pointer_shape();
-        }
-        let slot = &self.slots[index];
         unsafe {
-            slot.mutex
+            self.slots[index]
+                .mutex
                 .AcquireSync(0, SLOT_WAIT_MS)
                 .map_err(|e| failure("slot-sync", e))?;
+        }
+        let region = if self.draw_pointer {
+            self.draw_pointer_shape()
+        } else {
+            None
+        };
+        let slot = &self.slots[index];
+        unsafe {
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: BOOL(1),
                 pInputSurface: ManuallyDrop::new(Some(self.input.clone())),
@@ -847,6 +847,9 @@ impl Session {
             let [mut stream] = streams;
             ManuallyDrop::drop(&mut stream.pInputSurface);
             let _ = slot.mutex.ReleaseSync(0);
+            if let (Some(region), Some(scratch)) = (region, &self.pointer_scratch) {
+                self.write_pointer_region(&scratch.background, &region);
+            }
             blit.map_err(|e| failure("convert", e))?;
         }
         let sample = self.sample.as_ref().map(|(staging, x, y)| unsafe {
@@ -1108,6 +1111,83 @@ mod tests {
         assert_eq!(frame.sample.as_ref().map(Vec::len), Some(3));
         assert!(busy[frame.slot as usize].load(Ordering::SeqCst));
         assert!(frame.ready_us >= frame.acquired_us);
+    }
+
+    #[test]
+    fn pointer_moves_and_visibility_restore_the_clean_desktop_between_conversions() {
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        let (mut session, info) = Session::open(&GpuCaptureOptions {
+            x: 0,
+            y: 0,
+            max_edge: 8192,
+            sample_x: Some(4),
+            sample_y: Some(4),
+            draw_pointer: Some(true),
+        })
+        .expect("open");
+        let black = vec![0xff000000u32; (info.source_width * info.source_height) as usize];
+        unsafe {
+            session.context.UpdateSubresource(
+                &session.source,
+                0,
+                None,
+                black.as_ptr().cast(),
+                info.source_width * 4,
+                0,
+            );
+        }
+        let readback = texture(
+            &session.device,
+            &D3D11_TEXTURE2D_DESC {
+                Width: info.width,
+                Height: info.height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..Default::default()
+            },
+        )
+        .expect("readback");
+        let busy: Vec<AtomicBool> = (0..SLOTS).map(|_| AtomicBool::new(false)).collect();
+        session.pointer = pointer(POINTER_COLOR, 32, 32, 128, vec![255; 4096]);
+        for (x, visible, expected) in [
+            (-16, true, [true, false]),
+            (16, true, [false, true]),
+            (16, false, [false, false]),
+            (0, true, [true, true]),
+        ] {
+            session.pointer.x = x;
+            session.pointer.visible = visible;
+            let frame = session.convert(0, (0., 0.), &busy).expect("convert");
+            assert_eq!(frame.sample, Some(vec![0, 0, 0]));
+            let slot = &session.slots[0];
+            let actual = unsafe {
+                slot.mutex.AcquireSync(0, SLOT_WAIT_MS).expect("lock");
+                session.context.CopyResource(&readback, &slot._texture);
+                slot.mutex.ReleaseSync(0).expect("unlock");
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                session
+                    .context
+                    .Map(&readback, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .expect("map");
+                let row = (mapped.pData as *const u8).add(4 * mapped.RowPitch as usize);
+                let result = [*row.add(4) > 128, *row.add(24) > 128];
+                session.context.Unmap(&readback, 0);
+                result
+            };
+            assert_eq!(actual, expected, "x={x}, visible={visible}");
+            busy[0].store(false, Ordering::SeqCst);
+        }
     }
 
     #[test]
