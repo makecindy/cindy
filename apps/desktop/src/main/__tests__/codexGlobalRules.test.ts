@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { unified } from 'unified';
@@ -409,6 +409,44 @@ describe('prepareCodexGlobalRulesCopy', () => {
     const result = await prepareCodexGlobalRulesCopy(paths.codexHome, { homeDir: paths.homeDir, assertAccountCurrent() {} });
     expect(result.changed).toBe(false);
     expect(await fs.readFile(external, 'utf8')).toBe('protected');
+  });
+
+  it.each([false, true])('recovers an interrupted first import without removing a concurrent edit (edited=%s)', async edited => {
+    const paths = await setupPaths();
+    await fs.mkdir(paths.codexHome, { recursive: true });
+    await writeFile(paths.sourceRulesFile, 'first');
+    const result = await prepareCodexGlobalRulesCopy(paths.codexHome, {
+      homeDir: paths.homeDir,
+      assertAccountCurrent() {
+        if (!existsSync(paths.managedRulesFile) || existsSync(paths.markerFile)) return;
+        if (edited) writeFileSync(paths.managedRulesFile, 'user');
+        throw new Error('cancelled');
+      },
+    });
+    expect(result.status).toBe('error');
+    expect(await exists(paths.markerFile)).toBe(false);
+    expect(await exists(paths.managedRulesFile)).toBe(edited);
+    await writeFile(paths.sourceRulesFile, 'second');
+    await prepareCodexGlobalRulesCopy(paths.codexHome, { homeDir: paths.homeDir, assertAccountCurrent() {} });
+    expect(await fs.readFile(paths.managedRulesFile, 'utf8')).toBe(edited ? 'user' : 'second');
+    expect(await exists(paths.markerFile)).toBe(!edited);
+  });
+
+  it('retires the managed override when the account switches to a linked personal rule', async () => {
+    const paths = await setupPaths();
+    const override = codexGlobalRulesPaths(paths.codexHome, paths.homeDir, undefined, CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME);
+    const opts = { homeDir: paths.homeDir, assertAccountCurrent() {} };
+    await fs.mkdir(paths.codexHome, { recursive: true });
+    await writeFile(override.sourceRulesFile, 'override');
+    await prepareCodexGlobalRulesCopy(paths.codexHome, opts);
+    expect(await fs.readFile(override.managedRulesFile, 'utf8')).toBe('override');
+    const personal = path.join(paths.homeDir, 'personal');
+    await writeFile(personal, 'user');
+    await fs.link(personal, paths.managedRulesFile);
+    await prepareCodexGlobalRulesCopy(paths.codexHome, opts);
+    expect(await fs.readdir(paths.codexHome)).toEqual(['AGENTS.md']);
+    expect(await fs.readFile(personal, 'utf8')).toBe('user');
+    expect((await fs.stat(personal)).nlink).toBe(2);
   });
 
   it('projects AGENTS.override.md alongside AGENTS.md and removes stale managed overrides', async () => {

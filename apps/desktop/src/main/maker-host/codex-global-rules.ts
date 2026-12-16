@@ -123,12 +123,24 @@ async function writeManagedRules(
   content: Buffer,
   previousStamp?: string,
 ): Promise<void> {
-  const mode = (await fsp.stat(paths.sourceRulesFile)).mode & 0o777;
+  const mode = Number((await fsp.stat(paths.sourceRulesFile, { bigint: true })).mode & 0o777n);
   paths.assertAccountCurrent?.();
   const flags = paths.assertAccountCurrent ? (previousStamp ? 'r+' : 'wx') : 'w';
   const file = await fsp.open(paths.managedRulesFile, flags, mode);
   try {
-    if (paths.assertAccountCurrent && previousStamp) {
+    if (paths.assertAccountCurrent && !previousStamp) {
+      const created = await file.stat({ bigint: true });
+      try {
+        paths.assertAccountCurrent();
+        await fsp.writeFile(paths.markerFile, '', { flag: 'wx' });
+      } catch (error) {
+        const current = await statFile(paths.managedRulesFile, false);
+        if (created.ino !== 0n && created.size === 0n && current.isFile && !current.shared && current.stamp === fileStamp(created))
+          await fsp.unlink(paths.managedRulesFile);
+        throw error;
+      }
+      paths.assertAccountCurrent();
+    } else if (paths.assertAccountCurrent) {
       const opened = await file.stat({ bigint: true });
       const marker = await statFile(paths.markerFile, false);
       paths.assertAccountCurrent();
@@ -221,10 +233,6 @@ async function copyWithMarker(paths: RulesPaths): Promise<CodexGlobalRulesPrepar
   try {
     const source = await fsp.readFile(paths.sourceRulesFile);
     await writeManagedRules(paths, managedRulesContent(source, paths.sourceRulesFile));
-    if (paths.assertAccountCurrent) {
-      paths.assertAccountCurrent();
-      await fsp.writeFile(paths.markerFile, '', { flag: 'wx' });
-    }
     return makeResult(paths, 'copied', true);
   } catch (err) {
     const warning = `cannot copy Codex rules from ${paths.sourceRulesFile} to ${paths.managedRulesFile}: ${
@@ -391,15 +399,15 @@ export async function prepareCodexGlobalRulesCopy(
   if (opts.assertAccountCurrent) {
     [primary, override] = await Promise.all([readRulesTarget(primaryPaths), readRulesTarget(overridePaths)]);
     opts.assertAccountCurrent();
-    if ([primary, override].some(({ markerState, destination }) =>
-      [markerState, destination].some(file => file.reason || (file.exists && (!file.isFile || file.shared))))) {
-      return makeResult(primaryPaths, 'error', false, ['Unsafe Codex account rules target']);
-    }
-    if (primary.destination.exists && !primary.markerState.exists) {
+    const unsafe = ({ markerState, destination }: RulesTarget) =>
+      [markerState, destination].some(file => file.reason || (file.exists && (!file.isFile || file.shared)));
+    if (unsafe(override)) return makeResult(overridePaths, 'error', false, ['Unsafe Codex account override target']);
+    if (primary.destination.exists && !primary.markerState.exists && !primary.markerState.reason) {
       if (override.markerState.exists) return override.destination.exists
         ? removeManagedCopy(overridePaths) : removeMarker(overridePaths);
       return makeResult(primaryPaths, 'user-kept', false);
     }
+    if (unsafe(primary)) return makeResult(primaryPaths, 'error', false, ['Unsafe Codex account rules target']);
     if (override.destination.exists && !override.markerState.exists) return makeResult(overridePaths, 'user-kept', false);
   }
   const [overrideResult, primaryResult] = await Promise.all([
