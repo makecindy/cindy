@@ -1,3 +1,4 @@
+use napi::{Env, JsObject};
 use napi_derive::napi;
 use std::{
     mem::ManuallyDrop,
@@ -920,24 +921,26 @@ fn read_session<T, R>(
     result
 }
 
-#[napi]
-pub struct GpuCapture {
-    session: Arc<Mutex<Option<Session>>>,
-    busy: Arc<Vec<AtomicBool>>,
-    closed: Arc<AtomicBool>,
+struct GpuCapture {
+    session: Mutex<Option<Session>>,
+    busy: [AtomicBool; SLOTS],
+    closed: AtomicBool,
     info: GpuCaptureInfo,
 }
 
-#[napi]
+#[napi(namespace = "GpuCapture", js_name = "open")]
+pub fn open_gpu_capture(env: Env, options: GpuCaptureOptions) -> napi::Result<JsObject> {
+    env.execute_tokio_future(GpuCapture::open(options), GpuCapture::bind)
+}
+
 impl GpuCapture {
-    #[napi(factory)]
-    pub async fn open(options: GpuCaptureOptions) -> napi::Result<Self> {
+    async fn open(options: GpuCaptureOptions) -> napi::Result<Self> {
         tokio::task::spawn_blocking(move || {
             let (session, info) = Session::open(&options)?;
             Ok(Self {
-                session: Arc::new(Mutex::new(Some(session))),
-                busy: Arc::new((0..SLOTS).map(|_| AtomicBool::new(false)).collect()),
-                closed: Arc::new(AtomicBool::new(false)),
+                session: Mutex::new(Some(session)),
+                busy: std::array::from_fn(|_| AtomicBool::new(false)),
+                closed: AtomicBool::new(false),
                 info,
             })
         })
@@ -945,23 +948,49 @@ impl GpuCapture {
         .map_err(|e| failure("join", e))?
     }
 
-    #[napi]
-    pub fn info(&self) -> GpuCaptureInfo {
-        self.info.clone()
+    fn bind(env: &mut Env, capture: Self) -> napi::Result<JsObject> {
+        let mut object = env.create_object()?;
+        let info = capture.info.clone();
+        let capture = Arc::new(capture);
+        let reader = capture.clone();
+        let releaser = capture.clone();
+        object.set_named_property(
+            "info",
+            env.create_function_from_closure("info", move |_| Ok(info.clone()))?,
+        )?;
+        object.set_named_property(
+            "next",
+            env.create_function_from_closure("next", move |ctx| {
+                ctx.env
+                    .spawn_future(reader.clone().next(ctx.get::<u32>(0)?))
+            })?,
+        )?;
+        object.set_named_property(
+            "release",
+            env.create_function_from_closure("release", move |ctx| {
+                releaser.release(ctx.get::<u32>(0)?);
+                Ok(())
+            })?,
+        )?;
+        object.set_named_property(
+            "close",
+            env.create_function_from_closure("close", move |_| {
+                capture.close();
+                Ok(())
+            })?,
+        )?;
+        Ok(object)
     }
 
-    #[napi]
-    pub async fn next(&self, timeout_ms: u32) -> napi::Result<Option<GpuCaptureFrame>> {
-        let session = self.session.clone();
-        let busy = self.busy.clone();
-        let closed = self.closed.clone();
-        let (width, height) = (self.info.width, self.info.height);
+    async fn next(self: Arc<Self>, timeout_ms: u32) -> napi::Result<Option<GpuCaptureFrame>> {
         tokio::task::spawn_blocking(move || {
-            let result = read_session(&session, &closed, |active| active.next(timeout_ms, &busy));
+            let result = read_session(&self.session, &self.closed, |active| {
+                active.next(timeout_ms, &self.busy)
+            });
             result.map(|frame| {
                 frame.map(|frame| GpuCaptureFrame {
-                    width,
-                    height,
+                    width: self.info.width,
+                    height: self.info.height,
                     ..frame
                 })
             })
@@ -970,15 +999,13 @@ impl GpuCapture {
         .map_err(|e| failure("join", e))?
     }
 
-    #[napi]
-    pub fn release(&self, slot: u32) {
+    fn release(&self, slot: u32) {
         if let Some(flag) = self.busy.get(slot as usize) {
             flag.store(false, Ordering::SeqCst);
         }
     }
 
-    #[napi]
-    pub fn close(&self) {
+    fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.session.try_lock() {
             guard.take();
