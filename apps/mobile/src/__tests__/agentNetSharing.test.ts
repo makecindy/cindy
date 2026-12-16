@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { randomBytes } from 'node:crypto';
-import { identityFromSeed, signature, verifyRequestProof, generateIdentity, createPrivateNetwork } from '../../../../packages/agent-net-relay/src/index.js';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { identityFromSeed, issueCertificate, publicBytes, signature, verifyCertificate, verifyRequestProof, generateIdentity, createPrivateNetwork } from '../../../../packages/agent-net-relay/src/index.js';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { RoutedDeviceLinkClient, sharedTaskHostPeer } from '@cindy/device-link';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { SelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 const fake = vi.hoisted(() => ({ storage: new Map<string, string>(), secure: new Map<string, string>(), http: vi.fn(), card: vi.fn(), member: vi.fn(),
   preferences: { ready: true, enabled: true, onlyEncrypted: false }, nativeAvailable: true, allowsLegacy: false,
-  relay: null as { agentNetOnly?: boolean } | null }));
+  relay: null as Partial<SelfHostedRelayRoute> | null, liveEngines: 0, engineLimit: null as number | null }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => fake.storage.get(key) ?? null, setItem: async (key: string, value: string) => { fake.storage.set(key, value); },
 } }));
@@ -20,15 +21,20 @@ vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferenc
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.relay,
   isAgentNetOnlyRoute: (route: { agentNetOnly?: boolean } | null) => route?.agentNetOnly === true }));
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: class {
-  identity: ReturnType<typeof identityFromSeed>; assertCurrent: () => void;
+  identity: ReturnType<typeof identityFromSeed>; assertCurrent: () => void; destroyed = false;
   constructor(options: { context: string; seed: string; deviceId: string }, guard: () => void) { this.identity = identityFromSeed(options.context, options.seed, options.deviceId); this.assertCurrent = guard; }
   static available() { return fake.nativeAvailable; }
-  static async create(options: any, guard: () => void) { guard(); return new this(options, guard); }
+  static async create(options: any, guard: () => void) {
+    guard();
+    if (fake.engineLimit !== null && fake.liveEngines >= fake.engineLimit) throw new Error('AGENT_NET_ENGINE_LIMIT');
+    fake.liveEngines += 1;
+    return new this(options, guard);
+  }
   async sign(text: string) { this.assertCurrent(); return signature(this.identity.signingPrivateKey, text); }
   async random() { this.assertCurrent(); return randomBytes(18).toString('base64url'); }
-  async destroy() {}
+  async destroy() { if (!this.destroyed) { this.destroyed = true; fake.liveEngines = Math.max(0, fake.liveEngines - 1); } }
 } }));
-import { bindMobileAgentNetSharing, joinMobileAgentNetSharedTask, mobileAgentNetSharedTaskTransportBlocker, mobileAgentNetSharedTaskTransportPolicy, requestMobileAgentNetSharedTask,
+import { bindMobileAgentNetSharing, joinMobileAgentNetSharedTask, markMobileAgentNetOrdinaryOwnedTaskClosed, mobileAgentNetSharedTaskTransportBlocker, mobileAgentNetSharedTaskTransportPolicy, requestMobileAgentNetSharedTask,
   setMobileAgentNetPrivateSharingSupport, stopMobileAgentNetSharing } from '@/device-link/agentNetSharing';
 let receipt: NonNullable<ReturnType<typeof parseAgentNetSharingInvitation>>['receipt'];
 const context = { deviceId: 'phone', apiFetch: fake.card };
@@ -45,6 +51,8 @@ beforeEach(() => {
   fake.nativeAvailable = true;
   fake.allowsLegacy = false;
   fake.relay = null;
+  fake.liveEngines = 0;
+  fake.engineLimit = null;
   setMobileAgentNetPrivateSharingSupport('', '', false);
   fake.card.mockImplementation(async () => unitIdentityCard());
   const { bootstrap } = createPrivateNetwork('Fixture', generateIdentity('host'));
@@ -94,6 +102,8 @@ it('lists a paired desktop’s sharing as owned and rejects its own invitation',
   const legacy = vi.fn();
   await expect(requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/' + task.sharedTaskId, { method: 'GET' }, context, legacy))
     .resolves.toMatchObject({ sharedTaskId: task.sharedTaskId, hostDeviceId: task.hostDeviceId, ownerAccountId: 'guest', status: 'active' });
+  await expect(requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/' + task.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_HOST_REQUIRED');
   expect(legacy).not.toHaveBeenCalled();
   await expect(joinMobileAgentNetSharedTask(link(), 'Guest', context)).rejects.toMatchObject({ code: 'SHARED_TASK_SELF_JOIN' });
   expect(fake.http.mock.calls.some(([url]) => String(url).endsWith('/join'))).toBe(false);
@@ -121,15 +131,426 @@ it('uses the latest ordinary owner list source for the same shared-task detail G
   detail = { ...detail, sessionId: 'different-session' };
   await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).rejects.toThrow('AGENT_NET_SHARING_ROUTE_CONFLICT');
   await expect(requestMobileAgentNetSharedTask(detailPath + '/invites', get, context, legacy)).resolves.toBeNull();
-  await expect(requestMobileAgentNetSharedTask(detailPath + '/close', { method: 'POST' }, context, legacy)).resolves.toBeNull();
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/invites', { method: 'POST', body: {} }, context, legacy)).resolves.toBeNull();
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/close', get, context, legacy)).resolves.toBeNull();
   expect(legacy).toHaveBeenCalledTimes(1);
 
   agentNetRows = []; legacyRows = [task];
   await expect(requestMobileAgentNetSharedTask(listPath, get, context, legacy)).resolves.toMatchObject({ sharedTasks: [task] });
   const calls = fake.http.mock.calls.length;
   await expect(requestMobileAgentNetSharedTask(detailPath, get, context, legacy)).resolves.toBeNull();
+  await expect(requestMobileAgentNetSharedTask(detailPath + '/close', { method: 'POST', body: {} }, context, legacy)).resolves.toBeNull();
   expect(fake.http).toHaveBeenCalledTimes(calls);
   expect([...fake.storage.entries()]).toEqual(persisted);
+});
+
+it('routes ordinary owner close POST to the listed Agent-Net origin with member auth and clears only the closed entry', async () => {
+  const base = 'https://friend.example.test';
+  const identity = generateIdentity(context.deviceId), { bootstrap } = createPrivateNetwork('Ordinary network', identity);
+  const memberHeader = vi.fn(() => 'AgentNet unit-member-proof');
+  fake.member.mockReturnValue({
+    api: { base, certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+      header: memberHeader, request: async () => ({ origins: [] }) },
+    signer: { identity, sign: async (payload: string) => signature(identity.signingPrivateKey, payload) },
+  });
+  const listPath = '/api/device-link/shared-tasks';
+  const taskA = { sharedTaskId: 'owned-a', sessionId: 'session-a', hostDeviceId: 'deleted-host', ownerAccountId: 'guest' };
+  const taskB = { sharedTaskId: 'owned-b', sessionId: 'session-b', hostDeviceId: 'other-host', ownerAccountId: 'guest' };
+  const taskC = { sharedTaskId: 'owned-c', sessionId: 'session-c', hostDeviceId: 'retry-host', ownerAccountId: 'guest' };
+  const legacy = vi.fn();
+  let listed = [taskA, taskB];
+  let failCloseOnce = false;
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/api/agent-net/sharing/shared-tasks') return Response.json({ sharedTasks: listed });
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe('{}');
+    const headers = new Headers(init.headers);
+    expect(headers.get('authorization')).toMatch(/^AgentNetIdentity /);
+    expect(headers.get('x-agent-net-authorization')).toBe('AgentNet unit-member-proof');
+    const id = pathname.slice('/api/agent-net/sharing/shared-tasks/'.length, -'/close'.length);
+    if (id === taskC.sharedTaskId && failCloseOnce) {
+      failCloseOnce = false;
+      return Response.json({ error: { code: 'TEMPORARY_FAILURE' } }, { status: 500 });
+    }
+    return Response.json({ sharedTaskId: id, status: 'closed' });
+  });
+
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [taskA, taskB] });
+  const persistedAfterList = [...fake.storage.entries()];
+  fake.allowsLegacy = true;
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + taskA.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .resolves.toEqual({ sharedTaskId: taskA.sharedTaskId, status: 'closed' });
+  expect(memberHeader).toHaveBeenCalledWith('POST', '/api/agent-net/sharing/shared-tasks/' + taskA.sharedTaskId + '/close', '{}');
+  fake.allowsLegacy = false;
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + taskA.sharedTaskId, { method: 'GET' }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_ROUTE_REQUIRED');
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + taskA.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_ROUTE_REQUIRED');
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + taskB.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .resolves.toEqual({ sharedTaskId: taskB.sharedTaskId, status: 'closed' });
+  expect(memberHeader).toHaveBeenCalledWith('POST', '/api/agent-net/sharing/shared-tasks/' + taskB.sharedTaskId + '/close', '{}');
+  expect([...fake.storage.entries()]).toEqual(persistedAfterList);
+
+  listed = [taskC];
+  failCloseOnce = true;
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [taskC] });
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + taskC.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('TEMPORARY_FAILURE');
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + taskC.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .resolves.toEqual({ sharedTaskId: taskC.sharedTaskId, status: 'closed' });
+  expect(legacy).not.toHaveBeenCalled();
+  expect([...fake.storage.entries()]).toEqual(persistedAfterList);
+});
+
+it('guards ordinary owner close against bad responses, identity conflicts, stale lists, and owner switches', async () => {
+  const base = 'https://friend.example.test';
+  const identity = generateIdentity(context.deviceId), { bootstrap } = createPrivateNetwork('Guarded network', identity);
+  fake.member.mockReturnValue({
+    api: { base, certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+      header: () => 'AgentNet unit-member-proof', request: async () => ({ origins: [] }) },
+    signer: { identity, sign: async (payload: string) => signature(identity.signingPrivateKey, payload) },
+  });
+  const listPath = '/api/device-link/shared-tasks';
+  const task = { sharedTaskId: 'owned-task', sessionId: 'session-1', hostDeviceId: 'host-1', ownerAccountId: 'guest' };
+  const closePath = listPath + '/' + task.sharedTaskId + '/close';
+  const detailPath = listPath + '/' + task.sharedTaskId;
+  const legacy = vi.fn();
+
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [task] }));
+  await requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy);
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTaskId: 'other-task', status: 'closed' }));
+  await expect(requestMobileAgentNetSharedTask(closePath, { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_ROUTE_CONFLICT');
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTaskId: task.sharedTaskId, status: 'active' }));
+  await expect(requestMobileAgentNetSharedTask(closePath, { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_ROUTE_CONFLICT');
+
+  const closeStarted = Promise.withResolvers<void>();
+  const delayedClose = Promise.withResolvers<Response>();
+  fake.http.mockImplementationOnce(async () => { closeStarted.resolve(); return delayedClose.promise; });
+  const conflictingClose = requestMobileAgentNetSharedTask(closePath, { method: 'POST', body: {} }, context, legacy);
+  await closeStarted.promise;
+  const rotated = { ...task, sessionId: 'session-2' };
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [rotated] }));
+  await requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy);
+  delayedClose.resolve(Response.json({ sharedTaskId: task.sharedTaskId, status: 'closed' }));
+  await expect(conflictingClose).rejects.toThrow('AGENT_NET_SHARING_ROUTE_CONFLICT');
+  fake.http.mockResolvedValueOnce(Response.json({ ...rotated, status: 'active' }));
+  await expect(requestMobileAgentNetSharedTask(detailPath, { method: 'GET' }, context, legacy))
+    .resolves.toEqual({ ...rotated, status: 'active' });
+
+  const disappearedCloseStarted = Promise.withResolvers<void>();
+  const delayedDisappearedClose = Promise.withResolvers<Response>();
+  fake.http.mockImplementationOnce(async () => { disappearedCloseStarted.resolve(); return delayedDisappearedClose.promise; });
+  const closing = requestMobileAgentNetSharedTask(closePath, { method: 'POST', body: {} }, context, legacy);
+  await disappearedCloseStarted.promise;
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [] }));
+  await requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy);
+  delayedDisappearedClose.resolve(Response.json({ sharedTaskId: task.sharedTaskId, status: 'closed' }));
+  await expect(closing).resolves.toEqual({ sharedTaskId: task.sharedTaskId, status: 'closed' });
+
+  const freshTask = { sharedTaskId: 'fresh-task', sessionId: 'fresh-session', hostDeviceId: 'host-2', ownerAccountId: 'guest' };
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [rotated] }));
+  await requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy);
+  const staleListStarted = Promise.withResolvers<void>();
+  const delayedStaleList = Promise.withResolvers<Response>();
+  fake.http.mockImplementationOnce(async () => { staleListStarted.resolve(); return delayedStaleList.promise; });
+  const staleList = requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy);
+  await staleListStarted.promise;
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTaskId: rotated.sharedTaskId, status: 'closed' }));
+  await expect(requestMobileAgentNetSharedTask(closePath, { method: 'POST', body: {} }, context, legacy))
+    .resolves.toEqual({ sharedTaskId: rotated.sharedTaskId, status: 'closed' });
+  delayedStaleList.resolve(Response.json({ sharedTasks: [rotated, freshTask] }));
+  await expect(staleList).resolves.toMatchObject({ sharedTasks: [freshTask] });
+  await expect(requestMobileAgentNetSharedTask(detailPath, { method: 'GET' }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_ROUTE_REQUIRED');
+  fake.http.mockResolvedValueOnce(Response.json({ ...freshTask, status: 'active' }));
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + freshTask.sharedTaskId, { method: 'GET' }, context, legacy))
+    .resolves.toEqual({ ...freshTask, status: 'active' });
+
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [rotated] }));
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [rotated] });
+  fake.http.mockResolvedValueOnce(Response.json({ ...rotated, status: 'active' }));
+  await expect(requestMobileAgentNetSharedTask(detailPath, { method: 'GET' }, context, legacy))
+    .resolves.toEqual({ ...rotated, status: 'active' });
+
+  const olderStaleStarted = Promise.withResolvers<void>();
+  const delayedOlderStale = Promise.withResolvers<Response>();
+  fake.http.mockImplementationOnce(async () => { olderStaleStarted.resolve(); return delayedOlderStale.promise; });
+  const olderStaleList = requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy);
+  await olderStaleStarted.promise;
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [rotated, freshTask] }));
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [rotated, freshTask] });
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTaskId: rotated.sharedTaskId, status: 'closed' }));
+  await expect(requestMobileAgentNetSharedTask(closePath, { method: 'POST', body: {} }, context, legacy))
+    .resolves.toEqual({ sharedTaskId: rotated.sharedTaskId, status: 'closed' });
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [freshTask] }));
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [freshTask] });
+  delayedOlderStale.resolve(Response.json({ sharedTasks: [rotated, freshTask] }));
+  await expect(olderStaleList).resolves.toMatchObject({ sharedTasks: [freshTask] });
+  await expect(requestMobileAgentNetSharedTask(detailPath, { method: 'GET' }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_ROUTE_REQUIRED');
+
+  fake.http.mockResolvedValueOnce(Response.json({ sharedTasks: [rotated] }));
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [rotated] });
+
+  const ownerCloseStarted = Promise.withResolvers<void>();
+  const delayedOwnerClose = Promise.withResolvers<Response>();
+  fake.http.mockImplementationOnce(async () => { ownerCloseStarted.resolve(); return delayedOwnerClose.promise; });
+  const ownerPending = requestMobileAgentNetSharedTask(closePath, { method: 'POST', body: {} }, context, legacy);
+  await ownerCloseStarted.promise;
+  setMobileAuthOwner('different');
+  delayedOwnerClose.resolve(Response.json({ sharedTaskId: rotated.sharedTaskId, status: 'closed' }));
+  await expect(ownerPending).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
+  expect(legacy).not.toHaveBeenCalled();
+});
+
+function verifyCertifiedCloseRequest(
+  url: string,
+  init: RequestInit,
+  expected: { networkId: string; rootPublicKey: string; accountId: string; deviceId: string },
+): Response {
+  const headers = new Headers(init.headers);
+  const memberHeader = headers.get('x-agent-net-authorization');
+  if (!memberHeader?.startsWith('AgentNet ')) {
+    return Response.json({ error: { code: 'MEMBER_PROOF_REQUIRED' } }, { status: 401 });
+  }
+  const parsed = JSON.parse(Buffer.from(memberHeader.slice('AgentNet '.length), 'base64url').toString('utf8')) as {
+    certificate?: unknown;
+    proof?: unknown;
+  };
+  if (
+    !verifyCertificate(expected.rootPublicKey, parsed.certificate)
+    || parsed.certificate.networkId !== expected.networkId
+    || parsed.certificate.subject !== expected.accountId
+    || parsed.certificate.deviceId !== expected.deviceId
+    || !verifyRequestProof(parsed.certificate.signingKey, parsed.proof, String(init.method ?? 'POST'), new URL(url).pathname, String(init.body ?? ''), Date.now())
+  ) {
+    return Response.json({ error: { code: 'PERMISSION_DENIED' } }, { status: 403 });
+  }
+  const id = new URL(url).pathname.slice('/api/agent-net/sharing/shared-tasks/'.length, -'/close'.length);
+  return Response.json({ sharedTaskId: id, status: 'closed' });
+}
+
+it('uses stored official membership to pass certified close on another origin without leaking the active network proof', async () => {
+  const officialBase = 'https://friend.example.test';
+  const officialRootKey = generateKeyPairSync('ed25519').privateKey;
+  const officialRootPublicKey = publicBytes(officialRootKey);
+  const officialNetworkId = 'account:guest';
+  const officialSeed = randomBytes(32).toString('base64url');
+  const owner = getMobileAuthOwner();
+  const slot = createHash('sha256')
+    .update(JSON.stringify(['cindy-agent-net/mobile-official-vault/2', owner.accountKey, officialBase]))
+    .digest('hex');
+  const officialIdentity = identityFromSeed(slot, officialSeed, context.deviceId);
+  const officialCert = issueCertificate(officialRootKey, {
+    networkId: officialNetworkId,
+    subject: 'guest',
+    identity: officialIdentity,
+    role: 'member',
+  });
+  fake.secure.set(
+    'cindy.agent-net.official.v2.' + slot,
+    JSON.stringify({ version: 2, seed: officialSeed, rootPublicKey: officialRootPublicKey, certificate: officialCert }),
+  );
+  receipt = { ...receipt, networkId: officialNetworkId, rootPublicKey: officialRootPublicKey };
+  fake.http.mockResolvedValueOnce(admitted());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+
+  const otherIdentity = generateIdentity(context.deviceId), { bootstrap } = createPrivateNetwork('Other network', otherIdentity);
+  const otherHeader = vi.fn(() => 'AgentNet other-network-proof');
+  fake.member.mockReturnValue({
+    api: { base: 'https://other.example.test', certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+      header: otherHeader, request: async () => ({ origins: [] }) },
+    signer: { identity: otherIdentity, sign: async (payload: string) => signature(otherIdentity.signingPrivateKey, payload) },
+  });
+  const listPath = '/api/device-link/shared-tasks';
+  const task = { sharedTaskId: 'origin-task', sessionId: 'session', hostDeviceId: 'host', ownerAccountId: 'guest' };
+  const legacy = vi.fn();
+  let closeAttempts = 0;
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/api/agent-net/sharing/shared-tasks') {
+      return Response.json({ sharedTasks: parsed.origin === officialBase ? [task] : [] });
+    }
+    expect(url).toBe(officialBase + '/api/agent-net/sharing/shared-tasks/origin-task/close');
+    closeAttempts += 1;
+    return verifyCertifiedCloseRequest(url, init, {
+      networkId: officialNetworkId,
+      rootPublicKey: officialRootPublicKey,
+      accountId: 'guest',
+      deviceId: context.deviceId,
+    });
+  });
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [task] });
+  otherHeader.mockClear();
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + task.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .resolves.toEqual({ sharedTaskId: task.sharedTaskId, status: 'closed' });
+  expect(closeAttempts).toBe(1);
+  expect(otherHeader).not.toHaveBeenCalled();
+  expect(legacy).not.toHaveBeenCalled();
+});
+
+it('uses stored self-hosted membership to pass certified close when runtime identity is inactive', async () => {
+  const relayBase = 'https://friend.example.test';
+  const relayId = 'home-relay';
+  const relaySeed = randomBytes(32).toString('base64url');
+  const relayIdentity = identityFromSeed(relayId, relaySeed, context.deviceId);
+  const relayRootKey = generateKeyPairSync('ed25519').privateKey;
+  const relayRootPublicKey = publicBytes(relayRootKey);
+  const relayNetworkId = 'private:' + relayId;
+  const relayCert = issueCertificate(relayRootKey, {
+    networkId: relayNetworkId,
+    subject: 'guest',
+    identity: relayIdentity,
+    role: 'member',
+  });
+  fake.relay = {
+    relayId,
+    name: 'Home',
+    baseUrl: relayBase,
+    credential: null,
+    agentNetOnly: true,
+    signing: {
+      deviceId: context.deviceId,
+      ownerPublicKey: relayRootPublicKey,
+      seed: relaySeed,
+      agentNet: { version: 2, networkId: relayNetworkId, rootPublicKey: relayRootPublicKey, certificate: relayCert },
+    },
+  };
+  receipt = { ...receipt, networkId: relayNetworkId, rootPublicKey: relayRootPublicKey };
+  fake.http.mockResolvedValueOnce(admitted());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const listPath = '/api/device-link/shared-tasks';
+  const task = { sharedTaskId: 'self-hosted-task', sessionId: 'session', hostDeviceId: 'host', ownerAccountId: 'guest' };
+  const legacy = vi.fn();
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/api/agent-net/sharing/shared-tasks') {
+      return Response.json({ sharedTasks: [task] });
+    }
+    expect(url).toBe(relayBase + '/api/agent-net/sharing/shared-tasks/self-hosted-task/close');
+    return verifyCertifiedCloseRequest(url, init, {
+      networkId: relayNetworkId,
+      rootPublicKey: relayRootPublicKey,
+      accountId: 'guest',
+      deviceId: context.deviceId,
+    });
+  });
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [task] });
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + task.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .resolves.toEqual({ sharedTaskId: task.sharedTaskId, status: 'closed' });
+  expect(legacy).not.toHaveBeenCalled();
+});
+
+it('requires host close for another origin without local membership and suppresses stale lists after host close', async () => {
+  fake.http.mockResolvedValueOnce(admitted());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const otherIdentity = generateIdentity(context.deviceId), { bootstrap } = createPrivateNetwork('Other network', otherIdentity);
+  const otherHeader = vi.fn(() => 'AgentNet other-network-proof');
+  fake.member.mockReturnValue({
+    api: { base: 'https://other.example.test', certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+      header: otherHeader, request: async () => ({ origins: [] }) },
+    signer: { identity: otherIdentity, sign: async (payload: string) => signature(otherIdentity.signingPrivateKey, payload) },
+  });
+  const listPath = '/api/device-link/shared-tasks';
+  const task = { sharedTaskId: 'origin-task', sessionId: 'session', hostDeviceId: 'host', ownerAccountId: 'guest' };
+  const legacy = vi.fn();
+  const staleListStarted = Promise.withResolvers<void>();
+  const delayedStaleList = Promise.withResolvers<Response>();
+  let listCount = 0;
+  let closeHttpCalls = 0;
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/api/agent-net/sharing/shared-tasks') {
+      if (parsed.origin !== 'https://friend.example.test') return Response.json({ sharedTasks: [] });
+      listCount += 1;
+      if (listCount === 2) {
+        staleListStarted.resolve();
+        return delayedStaleList.promise;
+      }
+      return Response.json({ sharedTasks: [task] });
+    }
+    if (parsed.pathname === '/api/agent-net/sharing/shared-tasks/origin-task') {
+      return Response.json({ ...task, status: 'active' });
+    }
+    closeHttpCalls += 1;
+    return verifyCertifiedCloseRequest(url, init, {
+      networkId: receipt.networkId,
+      rootPublicKey: receipt.rootPublicKey,
+      accountId: 'guest',
+      deviceId: context.deviceId,
+    });
+  });
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [task] });
+  otherHeader.mockClear();
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + task.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_HOST_REQUIRED');
+  expect(closeHttpCalls).toBe(0);
+  expect(otherHeader).not.toHaveBeenCalled();
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + task.sharedTaskId, { method: 'GET' }, context, legacy))
+    .resolves.toEqual({ ...task, status: 'active' });
+
+  const staleList = requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy);
+  await staleListStarted.promise;
+  markMobileAgentNetOrdinaryOwnedTaskClosed(task);
+  delayedStaleList.resolve(Response.json({ sharedTasks: [task] }));
+  await expect(staleList).resolves.toMatchObject({ sharedTasks: [] });
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + task.sharedTaskId, { method: 'GET' }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_ROUTE_REQUIRED');
+  expect(legacy).not.toHaveBeenCalled();
+});
+
+it('falls back to host close when a stored official credential is revoked by the origin server', async () => {
+  const officialBase = 'https://friend.example.test';
+  const officialRootKey = generateKeyPairSync('ed25519').privateKey;
+  const officialRootPublicKey = publicBytes(officialRootKey);
+  const officialNetworkId = 'account:guest';
+  const officialSeed = randomBytes(32).toString('base64url');
+  const owner = getMobileAuthOwner();
+  const slot = createHash('sha256')
+    .update(JSON.stringify(['cindy-agent-net/mobile-official-vault/2', owner.accountKey, officialBase]))
+    .digest('hex');
+  const officialIdentity = identityFromSeed(slot, officialSeed, context.deviceId);
+  const officialCert = issueCertificate(officialRootKey, {
+    networkId: officialNetworkId,
+    subject: 'guest',
+    identity: officialIdentity,
+    role: 'member',
+  });
+  fake.secure.set(
+    'cindy.agent-net.official.v2.' + slot,
+    JSON.stringify({ version: 2, seed: officialSeed, rootPublicKey: officialRootPublicKey, certificate: officialCert }),
+  );
+  receipt = { ...receipt, networkId: officialNetworkId, rootPublicKey: officialRootPublicKey };
+  fake.http.mockResolvedValueOnce(admitted());
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const listPath = '/api/device-link/shared-tasks';
+  const task = { sharedTaskId: 'revoked-origin-task', sessionId: 'session', hostDeviceId: 'host', ownerAccountId: 'guest' };
+  const legacy = vi.fn();
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/api/agent-net/sharing/shared-tasks') {
+      return Response.json({ sharedTasks: [task] });
+    }
+    expect(new Headers(init.headers).get('x-agent-net-authorization')).toMatch(/^AgentNet /);
+    return Response.json({ error: { code: 'DEVICE_REVOKED' } }, { status: 401 });
+  });
+  await expect(requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy))
+    .resolves.toMatchObject({ sharedTasks: [task] });
+  await expect(requestMobileAgentNetSharedTask(listPath + '/' + task.sharedTaskId + '/close', { method: 'POST', body: {} }, context, legacy))
+    .rejects.toThrow('AGENT_NET_SHARING_HOST_REQUIRED');
+  expect(legacy).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -256,4 +677,74 @@ it('reports transport channel blockers for Agent-Net and legacy shared tasks', a
   expect(mobileAgentNetSharedTaskTransportPolicy()).toEqual({ relayEnforcesAgentNet: true, onlyEncrypted: false });
   fake.preferences = { ready: true, enabled: true, onlyEncrypted: true };
   expect(mobileAgentNetSharedTaskTransportBlocker('legacy-task')).toBe('relay-blocks-legacy');
+});
+
+it('releases stored-origin close native engines so closing across 8 remembered origins stays within the 16-engine cap', async () => {
+  fake.engineLimit = 16;
+  const owner = getMobileAuthOwner();
+  const originsByServer = new Map<string, { rootPublicKey: string; networkId: string; task: { sharedTaskId: string; sessionId: string; hostDeviceId: string; ownerAccountId: string } }>();
+  const savedOrigins: Array<{ server: string; networkId: string; rootPublicKey: string; region: 'global' }> = [];
+
+  for (let i = 0; i < 8; i++) {
+    const server = `https://origin-${i}.example.test`;
+    const rootKey = generateKeyPairSync('ed25519').privateKey;
+    const rootPublicKey = publicBytes(rootKey);
+    const networkId = `account:guest-${i}`;
+    const seed = randomBytes(32).toString('base64url');
+    const slot = createHash('sha256')
+      .update(JSON.stringify(['cindy-agent-net/mobile-official-vault/2', owner.accountKey, server]))
+      .digest('hex');
+    const identity = identityFromSeed(slot, seed, context.deviceId);
+    const cert = issueCertificate(rootKey, { networkId, subject: 'guest', identity, role: 'member' });
+    fake.secure.set(
+      'cindy.agent-net.official.v2.' + slot,
+      JSON.stringify({ version: 2, seed, rootPublicKey, certificate: cert }),
+    );
+    savedOrigins.push({ server, networkId, rootPublicKey, region: 'global' });
+    originsByServer.set(server, {
+      rootPublicKey,
+      networkId,
+      task: { sharedTaskId: `origin-task-${i}`, sessionId: `session-${i}`, hostDeviceId: `host-${i}`, ownerAccountId: 'guest' },
+    });
+  }
+
+  const suffix = createHash('sha256').update(JSON.stringify([owner.accountKey, context.deviceId])).digest('hex');
+  fake.storage.set('cindy.agent-net.sharing.v2.' + suffix, JSON.stringify({ version: 2, routes: [], origins: savedOrigins }));
+
+  const closedIds: string[] = [];
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    const parsed = new URL(url);
+    const entry = originsByServer.get(parsed.origin);
+    expect(entry).toBeDefined();
+    if (parsed.pathname === '/api/agent-net/sharing/shared-tasks') {
+      return Response.json({ sharedTasks: [entry!.task] });
+    }
+    const verified = verifyCertifiedCloseRequest(url, init, {
+      networkId: entry!.networkId,
+      rootPublicKey: entry!.rootPublicKey,
+      accountId: 'guest',
+      deviceId: context.deviceId,
+    });
+    expect(verified.status).toBe(200);
+    closedIds.push(entry!.task.sharedTaskId);
+    return verified;
+  });
+
+  const listPath = '/api/device-link/shared-tasks';
+  const legacy = vi.fn();
+  const listed = await requestMobileAgentNetSharedTask(listPath, { method: 'GET' }, context, legacy) as { sharedTasks: Array<{ sharedTaskId: string }> };
+  expect(listed.sharedTasks).toHaveLength(8);
+  const enginesAfterList = fake.liveEngines;
+  expect(enginesAfterList).toBe(8);
+
+  for (let i = 0; i < 8; i++) {
+    await expect(
+      requestMobileAgentNetSharedTask(`${listPath}/origin-task-${i}/close`, { method: 'POST', body: {} }, context, legacy),
+    ).resolves.toEqual({ sharedTaskId: `origin-task-${i}`, status: 'closed' });
+    expect(fake.liveEngines).toBe(enginesAfterList);
+  }
+  expect(closedIds).toHaveLength(8);
+  expect(legacy).not.toHaveBeenCalled();
+  stopMobileAgentNetSharing();
+  expect(fake.liveEngines).toBe(0);
 });
