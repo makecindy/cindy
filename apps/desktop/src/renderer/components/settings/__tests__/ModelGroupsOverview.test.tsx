@@ -1910,4 +1910,116 @@ describe('ModelGroupsOverview exhausted share and remote account edges', () => {
       bounds.mockRestore();
     }
   });
+
+  it('dashes exhausted shared OpenAI accounts for standard models while keeping separate-bucket models solid without scoped windows', async () => {
+    const MULTI_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const SINGLE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const MULTI = `share:${MULTI_ID}`;
+    const SINGLE = `share:${SINGLE_ID}`;
+    const now = Date.now();
+    const resetAt = now + 2 * 3_600_000;
+    const providerShare = {
+      command: vi.fn(async ({ shareId }: { shareId: string }) => ({
+        status: { quota: 'ready' },
+        quota: shareId === MULTI_ID
+          ? {
+              group: true,
+              partial: false,
+              accounts: [
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+                },
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 66, resetsAt: resetAt, windowMinutes: 10_080 }],
+                },
+              ],
+            }
+          : {
+              group: false,
+              partial: false,
+              accounts: [{
+                state: 'ready' as const,
+                updatedAt: now - 1_000,
+                balance: null,
+                windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+              }],
+            },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [
+        {
+          id: 'r:win-gpt',
+          name: 'win-gpt',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: MULTI },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: MULTI },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.1-sol', agentDeviceId: SINGLE },
+          ],
+        },
+        {
+          id: 'src:gpt-6.2-sol',
+          name: 'GPT-6.2-Sol',
+          strategy: 'expiring',
+          parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-6.2-sol' },
+          candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: MULTI }],
+        },
+      ],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        auto: true,
+        sources: [{ providerId: 'openai', agentDeviceId: MULTI }],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const acc0Id = `account:${MULTI}\u0000openai\u0000#0`;
+      const acc1Id = `account:${MULTI}\u0000openai\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, acc1Id)).not.toBeNull());
+
+      const userRoute = findNode(view.container, 'route:r:win-gpt')!;
+      const providerRoute = findNode(view.container, 'route:auto:openai')!;
+      const acc0 = findNode(view.container, acc0Id)!;
+      const acc1 = findNode(view.container, acc1Id)!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      const solSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.includes('gpt-6.2-sol'))!;
+      const sparkSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.includes('gpt-5.3-codex-spark'))!;
+      const singleSolSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.includes('gpt-6.1-sol'))!;
+      const providerSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.startsWith('source:provider\u0000'))!;
+
+      await waitFor(() => {
+        expect(lineTo(view.container, solSource, acc0)?.getAttribute('stroke-dasharray')).toBe('3 3');
+        expect(lineTo(view.container, providerSource, acc0)?.getAttribute('stroke-dasharray')).toBe('3 3');
+        expect(lineTo(view.container, userRoute, singleSolSource)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      });
+
+      expect(lineTo(view.container, userRoute, solSource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, solSource, acc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, providerRoute, providerSource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, providerSource, acc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, sparkSource, acc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, sparkSource, acc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(singleSolSource.className).toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
 });

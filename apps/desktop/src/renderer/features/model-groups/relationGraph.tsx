@@ -12,6 +12,12 @@ import type { TFunction } from 'i18next';
 import { Monitor, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import {
+  GENERIC_BUCKET_KEYS,
+  isCodexBucketStale,
+  matchCodexBucketEntryForModel,
+  type BucketSnapshotLike,
+} from '@cindy/maker-shared/codex-usage-buckets';
 import { earliestExpiringPerAccount, windowsRemainingPercent, type PluginWindowMatchOptions } from '@cindy/maker-shared/mixed-balance';
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { modelBrand } from '@cindy/model-providers/model-brand';
@@ -84,6 +90,8 @@ import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '..
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountView, type SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 
 const log = createLogger('relationGraph');
+const CODEX_SEPARATE_BUCKET_MODEL_RE = /(?:^|[-/\s_])codex[-\s_]?spark(?:$|[-/\s_])/i;
+const GENERIC_CODEX_BUCKET_LABELS = new Set(['codex', 'openai', 'chatgpt']);
 
 export type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId' | 'merged'>;
 export type CandidateNames = ReturnType<typeof useModelGroupCandidateNames>;
@@ -857,6 +865,30 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const probeModel = (candidate.model || scopedModel?.id || '').replace(/^chatgpt\//i, '');
       return Boolean(probeModel && modelBrand({ id: probeModel })?.key === 'openai');
     };
+    const observedSeparateCodexBuckets: Record<string, BucketSnapshotLike> = {};
+    let observedSeparateBucketCount = 0;
+    for (const pool of [...pools.values(), ...remotePools.values()]) {
+      for (const account of pool.accounts) {
+        for (const [key, bucket] of Object.entries(account.usage?.codex?.buckets ?? {})) {
+          if (GENERIC_BUCKET_KEYS.has(key) || isCodexBucketStale(bucket, now)) continue;
+          const normalizedName = (bucket.limitName ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (!normalizedName || GENERIC_CODEX_BUCKET_LABELS.has(normalizedName)) continue;
+          observedSeparateCodexBuckets[`b${observedSeparateBucketCount++}`] = bucket;
+        }
+      }
+    }
+    const isSeparateCodexBucketModel = (model: PluginQuotaModelRef): boolean => {
+      const strippedId = (model.id?.trim() ?? '').replace(/^(?:chatgpt|openai)\//i, '');
+      const displayName = model.displayName?.trim() ?? '';
+      if (CODEX_SEPARATE_BUCKET_MODEL_RE.test(strippedId) || CODEX_SEPARATE_BUCKET_MODEL_RE.test(displayName)) {
+        return true;
+      }
+      if (observedSeparateBucketCount === 0) return false;
+      return Boolean(
+        (strippedId && matchCodexBucketEntryForModel(observedSeparateCodexBuckets, strippedId, now))
+        || (displayName && matchCodexBucketEntryForModel(observedSeparateCodexBuckets, displayName, now)),
+      );
+    };
     const shareAccountExhaustedResetMs = (
       account: ShareQuotaView['accounts'][number],
       scope?: EdgeQuotaScope,
@@ -867,7 +899,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const evaluateModels = (list: readonly PluginQuotaModelRef[]) => {
         const perModel = list.map((model) => {
           const poolWindows = readShareQuota(account, [model]).poolWindows;
-          return requireModelScoped
+          return requireModelScoped && isSeparateCodexBucketModel(model)
             ? poolWindows.filter((window) => Array.isArray(window.models)
               || window.kind === 'scoped'
               || Boolean(window.label?.trim()))
