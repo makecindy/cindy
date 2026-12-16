@@ -3950,8 +3950,8 @@ describe('codex proxy host', () => {
       webSocketTransforms: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => { outbound: Transform };
     };
     const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
-    const send = async (input: unknown[], previous_response_id?: string): Promise<Buffer> => {
-      const payload = Buffer.from(JSON.stringify({ ...(previous_response_id ? { previous_response_id } : {}), type: 'response.create', model: 'gpt-5.4', input }));
+    const send = async (input: unknown[], previous_response_id?: string, tools?: unknown[]): Promise<Buffer> => {
+      const payload = Buffer.from(JSON.stringify({ ...(previous_response_id ? { previous_response_id } : {}), type: 'response.create', model: 'gpt-5.4', input, tools }));
       const header = Buffer.alloc(14);
       header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
       const { outbound } = proxyOpts.webSocketTransforms({ url: '/backend-api/codex/responses', headers: {} });
@@ -3973,6 +3973,12 @@ describe('codex proxy host', () => {
     expect(replay[0].call_id.length).toBeLessThanOrEqual(64);
     expect(replay[1].call_id).toBe(replay[0].call_id);
     expect(JSON.parse((await send([exchange[1]], 'previous')).toString()).input).toEqual([exchange[1]]);
+
+    const exec = { type: 'custom', name: 'exec', description: 'x'.repeat(1_177_756) };
+    const forwarded = JSON.parse((await send(exchange, undefined, [exec])).toString());
+    expect(forwarded.tools[0].description).toContain('ALL_TOOLS');
+    expect(forwarded.tools[0].description.length).toBeLessThan(1_048_576);
+    expect(forwarded.input).toEqual(replay);
 
     const ordinary = await send([image, image]);
     expect(JSON.parse(ordinary.toString()).input).toEqual([image, image]);
@@ -4639,7 +4645,7 @@ describe('codex proxy host', () => {
     expect(disconnect).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 
-  it('keeps the parent websocket while observing every subagent over HTTP', async () => {
+  it('keeps the parent websocket while routed and unregistered children use HTTP', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
