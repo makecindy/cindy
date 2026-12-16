@@ -34,6 +34,7 @@ import {
   resolveLinuxGnomeCaptureBinary,
   type LinuxNativeDisplay,
 } from './linuxPlatform.js';
+import { WindowsHostMute } from './windowsMute.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
 import {
   buildWindowsVideoSource,
@@ -289,6 +290,9 @@ export function createDefaultPlatformAdapter(
 
   return {
     platform,
+    ...(platform === 'win32'
+      ? { hostMute: new WindowsHostMute(() => nativeInput.getBinaryPath()) }
+      : {}),
     canCapture: async () => {
       if (platform === 'darwin') {
         const binary = resolveMacCapture();
