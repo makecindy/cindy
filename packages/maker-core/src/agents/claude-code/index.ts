@@ -579,7 +579,7 @@ type ClaudeSdkContentBlock =
 
 interface ClaudeInputImageResizer {
   process(absPath: string): Promise<string>;
-  validateBuffer(data: Buffer): Promise<boolean>;
+  validateBuffer(data: Buffer): Promise<boolean | null>;
 }
 
 const CLAUDE_INLINE_IMAGE_MAX_ENCODED_BYTES = 5 * 1024 * 1024;
@@ -614,7 +614,7 @@ function detectClaudeImageMediaType(data: Buffer): ClaudeImageMediaType | null {
 
 async function toClaudeImageBlock(
   imagePath: string,
-  validateBuffer: (data: Buffer) => Promise<boolean>,
+  validateBuffer: (data: Buffer) => Promise<boolean | null>,
 ): Promise<ClaudeSdkContentBlock | null | 'invalid-image'> {
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
@@ -633,7 +633,9 @@ async function toClaudeImageBlock(
       || base64EncodedByteLength(data.length) > CLAUDE_INLINE_IMAGE_MAX_ENCODED_BYTES
     ) return null;
     const mediaType = detectClaudeImageMediaType(data);
-    if (!(await validateBuffer(data))) return 'invalid-image';
+    const valid = await validateBuffer(data);
+    if (valid === false) return 'invalid-image';
+    if (valid === null) return null;
     if (!mediaType) return null;
     const encodedData = data.toString('base64');
     return {
