@@ -5702,34 +5702,45 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     displayUri: string,
     mimeType?: string,
     sizeBytes?: number,
+    signal?: AbortSignal,
   ) => {
+    const visit = messageAuthorityRef.current;
+    const active = () => !signal?.aborted && visit === messageAuthorityRef.current
+      && navigation.isFocused() && isMobileAuthOwnerCurrent(outboxOwner);
+    if (!visit || !active()) return;
     try {
       const effectiveMime = mimeType ?? imageMimeFromUrl(displayUri) ?? undefined;
       let localUri = displayUri.startsWith('file://') ? displayUri : null;
       const diskCache = localUri ? null : await sharedRemoteMediaDiskCache().catch(() => null);
       if (!localUri && diskCache) {
-        const cached = await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null);
+        if (!active()) return;
+        const source = diskCacheSourceOf(media.url);
+        const cached = await diskCache.lookup(source).catch(() => null);
+        if (!active()) return;
         if (cached) {
           localUri = cached.uri;
         } else if (displayUri.startsWith('http')) {
           if (media.previewable) {
-            localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
+            localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg', undefined, signal);
           } else {
-            await diskCache.store(diskCacheSourceOf(media.url), displayUri, effectiveMime ?? 'image/jpeg', sizeBytes);
-            localUri = (await diskCache.lookup(diskCacheSourceOf(media.url)).catch(() => null))?.uri ?? null;
-            if (!localUri) {
-              localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg');
+            await diskCache.store(source, displayUri, effectiveMime ?? 'image/jpeg', sizeBytes);
+            if (!active()) return;
+            localUri = (await diskCache.lookup(source).catch(() => null))?.uri ?? null;
+            if (!localUri && active()) {
+              localUri = await downloadRemoteMediaShareTemp(displayUri, effectiveMime ?? 'image/jpeg', undefined, signal);
             }
           }
         }
       }
+      if (!active()) return;
       if (!localUri) throw new Error(t('session.screen.shareNoLocalImage'));
       const sharing = await import('expo-sharing');
+      if (!active()) return;
       await sharing.shareAsync(localUri, effectiveMime ? { mimeType: effectiveMime } : undefined);
     } catch {
-      Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareUnsupported'));
+      if (active()) Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareUnsupported'));
     }
-  }, [diskCacheSourceOf, t]);
+  }, [diskCacheSourceOf, navigation, outboxOwner, t]);
 
   const releaseRemoteMediaQueue = useCallback(() => {
     remoteMediaQueueRef.current?.releaseAll();

@@ -149,7 +149,9 @@ export interface ImageLightboxProps {
     displayUri: string,
     mimeType?: string,
     sizeBytes?: number,
+    signal?: AbortSignal,
   ) => void | Promise<void>;
+  shareScope?: string;
   extraActions?: readonly ImageLightboxAction[];
   showFileHeader?: boolean;
   annotation?: ImageLightboxAnnotationConfig;
@@ -165,6 +167,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   resolveOpaqueSource = false,
   onReleaseRemoteMedia,
   onShareImage,
+  shareScope,
   extraActions,
   annotation,
   autoAnnotate = false,
@@ -236,8 +239,18 @@ export const ImageLightbox = memo(function ImageLightbox({
   const submittingRef = useRef(false);
   const sharingRef = useRef(false);
   const [sharing, setSharing] = useState(false);
+  const navigation = useNavigation<{
+    setOptions: (options: { statusBarHidden: boolean }) => void;
+    isFocused(): boolean;
+    addListener(event: 'blur', listener: () => void): () => void;
+  }>();
+  const cancelShare = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => cancelShare.current?.(), [activePageKey, activePageUrl, shareScope]);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  onCloseRef.current = () => {
+    cancelShare.current?.();
+    onClose();
+  };
   useEffect(() => {
     if (images.length === 0) onCloseRef.current();
   }, [images.length]);
@@ -566,6 +579,24 @@ export const ImageLightbox = memo(function ImageLightbox({
 
   const handleShare = useCallback(() => {
     if (!activeImage || !activeUri || !activeActionsReady || !onShareImage || sharingRef.current || submittingRef.current) return;
+    if (shareScope !== undefined && !navigation.isFocused()) return;
+    const controller = shareScope === undefined ? null : new AbortController();
+    let unsubscribe: (() => void) | undefined;
+    const finish = () => {
+      if (controller && cancelShare.current !== cancel) return;
+      cancelShare.current = null;
+      unsubscribe?.();
+      sharingRef.current = false;
+      setSharing(false);
+    };
+    const cancel = () => {
+      controller?.abort();
+      finish();
+    };
+    if (controller) {
+      cancelShare.current = cancel;
+      unsubscribe = navigation.addListener('blur', cancel);
+    }
     const state = resolveMap[activeImage.url];
     const mimeType = (state?.status === 'ready' ? state.media.mimeType : undefined)
       ?? activeImage.payload.media.mimeType;
@@ -573,16 +604,16 @@ export const ImageLightbox = memo(function ImageLightbox({
     sharingRef.current = true;
     setSharing(true);
     void Promise.resolve()
-      .then(() =>
-        onShareImage(activeImage.payload.media, activeUri, mimeType, sizeBytes),
-      )
+      .then(() => {
+        if (!controller) return onShareImage(activeImage.payload.media, activeUri, mimeType, sizeBytes);
+        if (!controller.signal.aborted) {
+          return onShareImage(activeImage.payload.media, activeUri, mimeType, sizeBytes, controller.signal);
+        }
+      })
       .catch(() => {
       })
-      .finally(() => {
-        sharingRef.current = false;
-        setSharing(false);
-      });
-  }, [activeImage, activeUri, activeActionsReady, onShareImage, resolveMap]);
+      .finally(finish);
+  }, [activeImage, activeUri, activeActionsReady, navigation, onShareImage, resolveMap, shareScope]);
 
   const activeMimeType = ((activeResolveState?.status === 'ready'
     ? activeResolveState.media.mimeType
@@ -711,9 +742,6 @@ export const ImageLightbox = memo(function ImageLightbox({
   requestCloseRef.current = requestCloseImpl;
   const handleRequestClose = useCallback(() => requestCloseRef.current(), []);
 
-  const navigation = useNavigation<{
-    setOptions: (options: { statusBarHidden: boolean }) => void;
-  }>();
   useEffect(() => {
     if (Platform.OS !== 'ios') return;
     navigation.setOptions({ statusBarHidden: true });

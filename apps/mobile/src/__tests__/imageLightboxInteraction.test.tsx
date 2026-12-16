@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import ts from "typescript";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +47,17 @@ const runtime = vi.hoisted(() => ({
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
+  navigation: {
+    setOptions: () => undefined,
+    focused: true,
+    isFocused: (): boolean => runtime.navigation.focused,
+    blur: new Set<() => void>(),
+    addListener(event: string, listener: () => void): () => void {
+      if (event !== "blur") throw new Error(event);
+      runtime.navigation.blur.add(listener);
+      return () => { runtime.navigation.blur.delete(listener); };
+    },
+  },
   savePreviewImage: vi.fn(),
   scrollToOffset: vi.fn(),
   renderPageIndex: 0,
@@ -65,7 +79,7 @@ vi.mock("@/session/SheetModal", () => ({
 }));
 
 vi.mock("expo-router", () => ({
-  useNavigation: () => ({ setOptions: () => undefined }),
+  useNavigation: () => runtime.navigation,
 }));
 vi.mock('@/session/VideoDownloadButton', () => ({ VideoDownloadButton: (props: any) => {
   runtime.nodes.set('message.videoDownload', props); return null;
@@ -1284,6 +1298,125 @@ function visual() {
 const press = (id: string) =>
   act(() => runtime.nodes.get(id).onPress({ stopPropagation: vi.fn() }));
 const doubleTapAtCorner = () => fire(doubleTap(), "onEnd", { x: 330, y: 650 });
+
+describe("sharing an ordinary conversation image", () => {
+  const source = ts.createSourceFile("session.tsx", readFileSync(
+    resolve(process.cwd(), "app/sessions/[sessionId].tsx"), "utf8",
+  ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  function findShare(node: ts.Node): ts.Expression | undefined {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === "shareLightboxImage"
+      && node.initializer && ts.isCallExpression(node.initializer)) return node.initializer.arguments[0];
+    return ts.forEachChild(node, findShare);
+  }
+  const expression = findShare(source);
+  if (!expression) throw new Error("Missing session image share callback");
+  const code = ts.transpileModule(`const share = ${expression.getText(source)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const button = "message.imageLightboxShareButton";
+
+  function start() {
+    const shareAsync = vi.fn();
+    const alert = vi.fn();
+    const download = vi.fn<(...args: unknown[]) => Promise<string | null>>();
+    const visit = { current: {} };
+    const returnToTask = () => {
+      runtime.navigation.focused = false;
+      act(() => { for (const listener of [...runtime.navigation.blur]) listener(); });
+      runtime.navigation.focused = true;
+    };
+    const bindings = {
+      messageAuthorityRef: visit,
+      navigation: runtime.navigation,
+      outboxOwner: {},
+      isMobileAuthOwnerCurrent: () => true,
+      imageMimeFromUrl: () => "image/png",
+      sharedRemoteMediaDiskCache: async () => ({ lookup: async () => null }),
+      diskCacheSourceOf: (url: string) => url,
+      downloadRemoteMediaShareTemp: download,
+      require: (name: string) => {
+        if (name !== "expo-sharing") throw new Error(name);
+        return { shareAsync };
+      },
+      t: (key: string) => key,
+      Alert: { alert },
+    };
+    const onShareImage = new Function(...Object.keys(bindings), code + "\nreturn share;")(...Object.values(bindings));
+    const view = mount({ shareScope: "task", onShareImage });
+    const tap = async () => {
+      let finish!: (uri: string | null) => void;
+      download.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await act(async () => { press(button); });
+      expect(finish).toBeTypeOf("function");
+      return async (uri: string | null) => { await act(async () => finish(uri)); };
+    };
+    return { ...view, tap, download, alert, shareAsync, visit, returnToTask };
+  }
+
+  it.each(["Android Back", "unmount", "blur and refocus", "task switch"] as const)(
+    "does not open a pending share after %s", async reason => {
+      const { tap, props, render, shareAsync, alert, download, returnToTask } = start();
+      const finish = await tap();
+      if (reason === "Android Back") {
+        act(() => runtime.nodes.get("Modal").onRequestClose());
+        expect(props.onClose).toHaveBeenCalledOnce();
+      } else if (reason === "unmount") {
+        act(() => root.render(null));
+      } else if (reason === "task switch") {
+        props.shareScope = "other";
+        render();
+        props.shareScope = "task";
+        render();
+      } else {
+        returnToTask();
+      }
+      await finish("file:///test/previous.png");
+      expect(shareAsync).not.toHaveBeenCalled();
+      expect(alert).not.toHaveBeenCalled();
+      expect(download.mock.calls[0]?.[3]).toMatchObject({ aborted: true });
+    },
+  );
+
+  it.each(["reopen", "refocus"])("keeps the new share locked after %s when the old one fails", async action => {
+    const { tap, alert, shareAsync, render, returnToTask } = start();
+    const finishOld = await tap();
+    if (action === "reopen") {
+      act(() => root.render(null));
+      render();
+    } else {
+      returnToTask();
+    }
+    const finishNew = await tap();
+    await finishOld(null);
+    expect(alert).not.toHaveBeenCalled();
+    expect(runtime.nodes.get(button).disabled).toBe(true);
+    await finishNew("file:///test/current.png");
+    expect(shareAsync.mock.calls).toEqual([["file:///test/current.png", { mimeType: "image/png" }]]);
+  });
+
+  it("does not hand a previous task visit to the system even if the same route is focused again", async () => {
+    const { tap, visit, shareAsync } = start();
+    const finish = await tap();
+    visit.current = {};
+    await finish("file:///test/previous.png");
+    expect(shareAsync).not.toHaveBeenCalled();
+  });
+
+  it("keeps the current preview through a resize and reports its own failures", async () => {
+    const { tap, shareAsync, alert, props, render } = start();
+    const finish = await tap();
+    runtime.dimensions = { width: 1024, height: 600 };
+    props.images = [...props.images];
+    render();
+    await finish("file:///test/current.png");
+    expect(shareAsync.mock.calls).toEqual([["file:///test/current.png", { mimeType: "image/png" }]]);
+    const fail = await tap();
+    await fail(null);
+    expect(alert).toHaveBeenCalledWith("session.screen.shareFailedTitle", "session.screen.shareUnsupported");
+    expect(runtime.nodes.get(button).disabled).toBe(false);
+    expect(runtime.navigation.blur.size).toBe(0);
+  });
+});
 
 describe("image viewer gesture lifecycle", () => {
   it.each(["before", "after"])(
