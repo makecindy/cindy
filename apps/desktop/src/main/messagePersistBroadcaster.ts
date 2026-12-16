@@ -8,6 +8,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { readAcpUsageLimitAttribution } from '../shared/usageLimitRecovery.js';
 
 import {
   isAskUserDecisionCancelled,
@@ -98,7 +99,7 @@ export interface MessagePersistencePorts {
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'actionRequired'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -3129,6 +3130,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
     if (toolLoop) content.toolLoop = toolLoop satisfies ToolLoopErrorDetails;
     if (outputLimit) content.outputLimit = outputLimit satisfies OutputLimitDetails;
+    if (data?.reason === 'acp-usage-limit') {
+      return { ...content, ...readAcpUsageLimitAttribution(data) };
+    }
     const providerIdAtError = getSessionProvider(sessionId);
     if (providerIdAtError) content.providerId = providerIdAtError;
     return content;

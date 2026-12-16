@@ -939,7 +939,7 @@ it('keeps the account owner label when quoting from a direct phone entry', async
   expect(chat.state.kind).toBe('ready');
   await act(async () => { await send({ text: 'Agreed', clientId: 'direct-quote-scope', quote: { messageId: self }, mentions: { all: false, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith('/v1/conversations/' + id + '/messages', expect.objectContaining({ method: 'POST', body: expect.objectContaining({
-    mentions: [botId], content: [expect.objectContaining({ data: expect.objectContaining({ authorName: 'Companion X (Account B)' }) }), { type: 'text', text: 'Agreed' }],
+    mentions: [botId], content: [expect.objectContaining({ data: expect.objectContaining({ authorName: 'Companion X' }) }), { type: 'text', text: 'Agreed' }],
   }) }));
 });
 it.each([

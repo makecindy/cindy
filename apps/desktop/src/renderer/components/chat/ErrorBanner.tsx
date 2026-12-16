@@ -15,7 +15,7 @@ import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
-import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
+import { buildChatErrorExplain, formatUsageLimitResetAt, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
@@ -128,6 +128,7 @@ interface ErrorBannerProps {
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
@@ -186,6 +187,7 @@ export function ErrorBanner({
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderName,
   silentEncryptedRetryEnabled = false,
   onForkStripEncrypted,
   forkStripEncryptedRunning = false,
@@ -274,12 +276,13 @@ export function ErrorBanner({
   const isOversizedHistoryError =
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
   const isSshRemoteSession = Boolean(remoteHostId);
+  const isAcpUsageLimit = errorReason === 'acp-usage-limit';
   const normalizedProviderId = providerId?.trim() || null;
   const explicitErrorSourceProviderId = errorSourceProviderId?.trim() || null;
   const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
   const isQuotaExhausted =
-    !isProviderSafetyRefusal && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
+    !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
@@ -425,17 +428,7 @@ export function ErrorBanner({
     codexResetProviderId,
   );
   const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, codexResetProviderId);
-  const usageLimitResetDate =
-    usageLimitRecovery?.resetAtMs && Number.isFinite(usageLimitRecovery.resetAtMs)
-      ? new Date(usageLimitRecovery.resetAtMs)
-      : null;
-  const usageLimitResetAt =
-    usageLimitResetDate && Number.isFinite(usageLimitResetDate.getTime())
-      ? new Intl.DateTimeFormat(i18n?.resolvedLanguage ?? i18n?.language, {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        }).format(usageLimitResetDate)
-      : null;
+  const usageLimitResetAt = formatUsageLimitResetAt(usageLimitRecovery?.resetAtMs, i18n?.resolvedLanguage ?? i18n?.language);
   const isOrganizationCodexPlan = ['business', 'enterprise', 'team'].includes(
     usageLimitRecovery?.planType?.toLowerCase() ?? '',
   );
@@ -450,7 +443,7 @@ export function ErrorBanner({
   })();
   const isAccountUsageLimit =
     !isProviderSafetyRefusal &&
-    (errorReason === 'acp-usage-limit' || isAccountUsageLimitReachedText(error));
+    (isAcpUsageLimit || isAccountUsageLimitReachedText(error));
   const isReconnectStalled = errorReason === 'codex_reconnect_stalled';
   const isSilentStopExhausted = errorReason === 'silent-stop-exhausted';
   const isClaudeGatewayOpusPlanMismatch = errorReason === CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON;
@@ -574,6 +567,7 @@ export function ErrorBanner({
     : authProviderId;
   const externalProviderName = resolveExternalErrorProviderName({
     providerId: externalErrorProviderId,
+    providerName: errorSourceProviderName,
     providers: errorProviders,
   });
   const quotaSourceProviderId = errorSourceProviderId?.trim() || null;
