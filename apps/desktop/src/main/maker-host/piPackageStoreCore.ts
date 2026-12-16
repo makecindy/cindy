@@ -2444,24 +2444,24 @@ async function inspectAllPackagesServed(
     if (!joined.superseded && !joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
   const walkSeq = ++inspectionWalkSeq;
+  const capturedAt = Date.now();
   const pending = inspectAllPackagesUncached({
     startupTiming,
     identityAtStart,
     bypassListCoalesce,
   }).then(async (value) => {
-    const computedAt = Date.now();
     const incomplete = value.some((pkg) => isTransientInspectionWarning(pkg.view.warning));
     const identityUnchanged = await inspectionIdentity() === identityAtStart;
     const settledSeqBefore = inspectionSettledSeq;
     inspectionSettledSeq = Math.max(inspectionSettledSeq, walkSeq);
     const superseded = walkSeq < settledSeqBefore;
     if (!superseded && !incomplete && identityUnchanged) {
-      inspectionCache = { identity: identityAtStart, computedAt, value };
-      return { inspected: value, computedAt };
+      inspectionCache = { identity: identityAtStart, computedAt: capturedAt, value };
+      return { inspected: value, computedAt: capturedAt };
     }
     return {
       inspected: value,
-      computedAt,
+      computedAt: capturedAt,
       ...(superseded
         ? { superseded: true }
         : identityUnchanged ? { incomplete: true } : { identityMismatch: true }),
@@ -2484,11 +2484,11 @@ async function inspectAllPackagesFreshUnderMutationLock(
   options: {
     startupTiming?: PiPackageStartupTiming;
   } = {},
-): Promise<InspectedPackage[]> {
+): Promise<ServedInspection> {
   const staleInspection = inspectionPromise;
   if (staleInspection) await staleInspection.catch(() => undefined);
   invalidateInspectionCache();
-  return inspectAllPackages(options.startupTiming, { bypassListCoalesce: true });
+  return inspectAllPackagesServed(options.startupTiming, { bypassListCoalesce: true });
 }
 
 async function projectNativePackageViews(
@@ -2714,7 +2714,7 @@ async function resolveManagedPiPackageResources(
   try {
     const resolveResources = async (forceFresh = false): Promise<PiManagedPackageResources> => {
       const served: ServedInspection = forceFresh
-        ? { inspected: await inspectAllPackagesFreshUnderMutationLock({ startupTiming }), computedAt: Date.now() }
+        ? await inspectAllPackagesFreshUnderMutationLock({ startupTiming })
         : await inspectAllPackagesServed(
             startupTiming,
             {

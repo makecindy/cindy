@@ -881,6 +881,46 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
+  it('does not let a short-window caller join a long palette scan whose capture is already stale', async () => {
+    const first = await createSkillOnlyPackage('npm:stale-capture-first');
+    const second = await createSkillOnlyPackage('npm:stale-capture-second');
+    const store = await import('../pi-package-store.js');
+    const firstRoot = await fs.realpath(first.root);
+    const secondRoot = await fs.realpath(second.root);
+    runtime.listOutcomes.push(
+      { stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n`, exitCode: 0 },
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n  ${second.source}\n    ${secondRoot}\n`,
+        exitCode: 0,
+      },
+    );
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    runtime.holdListCommand = true;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const palette = store.resolveManagedPiPackageResources({ palettePreview: true });
+    let closeFirst: ((code: number) => void) | undefined;
+    let shortWindow: Promise<Awaited<ReturnType<typeof store.resolveManagedPiPackageResources>>> | undefined;
+    try {
+      await vi.waitFor(() => expect(listSpawns()).toBe(1));
+      closeFirst = runtime.pendingClose ?? undefined;
+      now += 31_000;
+      shortWindow = store.resolveManagedPiPackageResources();
+      runtime.holdListCommand = false;
+      closeFirst?.(0);
+      closeFirst = undefined;
+      const [paletteResult, shortResult] = await Promise.all([palette, shortWindow]);
+      expect(listSpawns()).toBe(2);
+      expect(paletteResult.skills).toHaveLength(1);
+      expect(shortResult.skills).toHaveLength(2);
+    } finally {
+      runtime.holdListCommand = false;
+      closeFirst?.(0);
+      clock.mockRestore();
+      await Promise.allSettled([palette, ...(shortWindow ? [shortWindow] : [])]);
+    }
+  });
+
   it('does not let an older walk overwrite a cache entry a newer walk already settled', async () => {
     const olderPkg = await createSkillOnlyPackage('npm:superseded-walk-older');
     const newerPkg = await createSkillOnlyPackage('npm:superseded-walk-newer');
