@@ -713,6 +713,53 @@ it('copies a kept row with the attachment prefix of the current UI language', as
   }
 });
 
+it.each(['dragging', 'reading', 'tiny drag', 'back at end', 'still'])(
+  'respects the reader when a local send appears after the tap (%s)', async (gesture) => {
+    const { createRoot } = await import('react-dom/client');
+    const { noteLocalSend } = await import('@/session/localSendMotion');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(document.createElement('div'));
+    const id = 'delayed-send-' + gesture;
+    const earlier = [msg('first', 'user', 'Question'), msg('last', 'assistant', 'Answer')];
+    const initial = buildMobileMessageRenderItems(earlier, { isSessionStreaming: false });
+    const next = buildMobileMessageRenderItems([...earlier, msg(id, 'user', 'Next')], { isSessionStreaming: false });
+    const press = { itemKey: next.at(-1)!.key, stage: 'send' } as const;
+    const saved = { ...press, stage: 'saved' } as const;
+    const render = (items: typeof initial, key: typeof press | typeof saved | number) => act(async () => {
+      root.render(<MessageRenderer items={items} followLatestRequestKey={key} />);
+    });
+    const scroll = (y: number) => ({ nativeEvent: {
+      contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y },
+    } });
+    const drag = async (from: number, to: number) => {
+      await act(async () => viewportHarness.list.onScrollBeginDrag(scroll(from)));
+      await act(async () => viewportHarness.list.onScroll(scroll(to)));
+      if (gesture !== 'dragging') await act(async () => viewportHarness.list.onScrollEndDrag(scroll(to)));
+    };
+    const { scrollToEnd } = viewportHarness;
+    try {
+      await render(initial, 0);
+      scrollToEnd.mockClear();
+      await render(initial, press);
+      expect(scrollToEnd).toHaveBeenCalled();
+      noteLocalSend(id);
+      await act(async () => viewportHarness.list.onScroll(scroll(1200)));
+      if (gesture !== 'still') await drag(1200, gesture === 'tiny drag' ? 1199 : 620);
+      if (gesture === 'back at end') await drag(620, 1200);
+      scrollToEnd.mockClear();
+      await render(next, press);
+      await render(next, saved);
+      if (gesture === 'reading' || gesture === 'dragging') expect(scrollToEnd).not.toHaveBeenCalled();
+      else expect(scrollToEnd).toHaveBeenCalled();
+      scrollToEnd.mockClear();
+      await render(next, 2);
+      expect(scrollToEnd).toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
+
 it.each([
   'before mount', 'after mount', 'empty', 'read failed', 'user drag', 'follow latest', 'newer tail', 'message link',
   'task switch', 'account switch', 'cleared', 'preloaded', 'row arrives later', 'late row after drag',

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
+import { pendingSendItemKey } from '@/session/pendingSendItems';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
@@ -25,8 +26,10 @@ import {
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
 
-function callback(path: string, name: string) {
-  const source = ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function callback(path: string | ts.SourceFile, name: string) {
+  const source = typeof path === 'string'
+    ? ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    : path;
   let body = '';
   function visit(node: ts.Node) {
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer && ts.isCallExpression(node.initializer)) {
@@ -404,6 +407,21 @@ describe('existing task /goal send boundary', () => {
     await h.run();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce();
     expect(stored).toEqual(draft);
+  });
+
+  it('treats the local write as a follow-up to Send, not another Send tap', async () => {
+    const h = existingHarness();
+    const steps: unknown[] = [];
+    const request = callback(sessionSource, 'requestMessageListFollowLatest')({
+      pendingSendItemKey,
+      setMessageListFollowLatestRequestKey: (key: unknown) => steps.push(key),
+    });
+    h.bindings.composerDocumentRef.current = textComposerDocument('ordinary message');
+    Object.assign(h.bindings, { requestMessageListFollowLatest: request });
+    h.bindings.mobileDurableOutbox.add.mockImplementationOnce(async () => { steps.push('write'); });
+    await h.run();
+    const itemKey = pendingSendItemKey('ordinary-message');
+    expect(steps).toEqual([{ itemKey, stage: 'send' }, 'write', { itemKey, stage: 'saved' }]);
   });
 
   it('does not dismiss the keyboard again when the outbox write completes', async () => {
