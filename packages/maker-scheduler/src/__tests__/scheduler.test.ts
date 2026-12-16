@@ -223,6 +223,65 @@ it('preserves interrupted runs on app exit instead of recording a provider-close
   expect(h.storage.runs.get(runId)?.status).toBe('interrupted');
 });
 
+it.each(['automatic', 'manual', 'event'])(
+  'records a timeout after a transient terminal write failure (%s)',
+  async (source) => {
+    const h = makeHarness({ runnerImpl: async () => { throw new Error('execution timed out'); } });
+    await h.scheduler.start();
+    try {
+      const schedule = await h.scheduler.create(source === 'event' ? { ...baseInput, webhookTrigger: {} } : baseInput);
+      const events: Array<{ runId: string; error: string }> = [];
+      h.scheduler.on('failed', (event) => events.push(event));
+      const update = h.storage.updateRun.bind(h.storage);
+      let failedWrites = 0;
+      vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+        if (patch.status === 'failed' && failedWrites++ === 0) throw new Error('temporary storage failure');
+        return update(id, patch);
+      });
+      if (source === 'automatic') {
+        h.clock.setTo(schedule.nextFireAt!);
+        await h.scheduler.tick();
+      } else if (source === 'event') {
+        await h.scheduler.dispatchEvent(schedule.id, {
+          kind: 'webhook',
+          webhook: { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        });
+      } else {
+        await h.scheduler.runNow(schedule.id);
+      }
+      const runs = await h.storage.listRuns(schedule.id);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ status: 'failed', errorMsg: 'execution timed out' });
+      expect(events).toEqual([expect.objectContaining({ runId: runs[0]!.id, error: 'execution timed out' })]);
+      expect(failedWrites).toBe(2);
+    } finally {
+      await h.scheduler.stop();
+    }
+  },
+);
+
+it('reports the execution failure when terminal persistence remains unavailable', async () => {
+  const h = makeHarness({ runnerImpl: async () => { throw new Error('process exited unexpectedly'); } });
+  await h.scheduler.start();
+  try {
+    const schedule = await h.scheduler.create(baseInput);
+    const events: Array<{ runId: string; error: string }> = [];
+    h.scheduler.on('failed', (event) => events.push(event));
+    const update = h.storage.updateRun.bind(h.storage);
+    vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+      if (patch.status === 'failed') throw new Error('storage unavailable');
+      return update(id, patch);
+    });
+    await expect(h.scheduler.runNow(schedule.id)).rejects.toThrow('storage unavailable');
+    const runs = await h.storage.listRuns(schedule.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.status).toBe('running');
+    expect(events).toEqual([expect.objectContaining({ runId: runs[0]!.id, error: 'process exited unexpectedly' })]);
+  } finally {
+    await h.scheduler.stop();
+  }
+});
+
 it.each([false, true])('drops an old tick after stop (restarted=%s)', async (restarted) => {
   const h = makeHarness();
   await h.scheduler.start();
@@ -742,6 +801,7 @@ function makeHarness(opts?: {
   runStallMs?: number;
   runStallAbortGraceMs?: number;
   suspendGapMs?: number;
+  didSystemSuspendSince?: (sinceMs: number) => boolean | undefined;
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
   canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
@@ -778,6 +838,7 @@ function makeHarness(opts?: {
     runStallMs: opts?.runStallMs,
     runStallAbortGraceMs: opts?.runStallAbortGraceMs,
     suspendGapMs: opts?.suspendGapMs ?? 0,
+    didSystemSuspendSince: opts?.didSystemSuspendSince,
     preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
     canTick: opts?.canTick,
@@ -4419,14 +4480,14 @@ describe('Scheduler', () => {
       expect((await h.storage.listRuns(sch.id))[0]).toMatchObject({ status: 'running', triggerSource: 'webhook' });
       expect(h.runner.fire).not.toHaveBeenCalled();
     });
-    await h.scheduler.runNow(sch.id, { deferToCaller: true, webhook, onRunCreated });
+    await h.scheduler.dispatchEvent(sch.id, { kind: 'webhook', webhook, onRunCreated });
     expect(onRunCreated).toHaveBeenCalledOnce();
     expect(h.runner.fire.mock.calls[0]![1].webhook).toEqual(webhook);
     expect((await h.storage.listRuns(sch.id))[0]?.triggerSource).toBe('webhook');
 
     const before = (await h.storage.get(sch.id))?.nextFireAt;
     h.runner.fire.mockResolvedValueOnce({ sessionId: '', deferred: true, deferRetryMs: 1 });
-    const result = await h.scheduler.runNow(sch.id, { deferToCaller: true, webhook });
+    const result = await h.scheduler.dispatchEvent(sch.id, { kind: 'webhook', webhook });
     expect(result.deferred).toBe(true);
     expect((await h.storage.get(sch.id))?.nextFireAt).toBe(before);
     expect(await h.storage.listRuns(sch.id)).toHaveLength(1);
@@ -4437,7 +4498,7 @@ describe('Scheduler', () => {
     const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
     const onRunCreated = vi.fn(async () => { throw new Error('handoff failed'); });
     if (phase === 'insert') vi.spyOn(h.storage, 'insertRun').mockRejectedValueOnce(new Error('insert failed'));
-    await expect(h.scheduler.runNow(sch.id, { webhook, onRunCreated })).rejects.toThrow(`${phase} failed`);
+    await expect(h.scheduler.dispatchEvent(sch.id, { kind: 'webhook', webhook, onRunCreated })).rejects.toThrow(`${phase} failed`);
     expect(onRunCreated).toHaveBeenCalledTimes(phase === 'insert' ? 0 : 1);
     expect(h.runner.fire).not.toHaveBeenCalled();
     expect(await h.storage.listRuns(sch.id)).toHaveLength(0);
@@ -4452,8 +4513,8 @@ describe('Scheduler', () => {
     const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
     let finish!: () => void;
     gated.runner.fire.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ sessionId: '' }); }));
-    const running = gated.scheduler.runNow(a.id, { webhook, deferToCaller: true });
-    const blocked = await gated.scheduler.runNow(b.id, { webhook, deferToCaller: true });
+    const running = gated.scheduler.dispatchEvent(a.id, { kind: 'webhook', webhook });
+    const blocked = await gated.scheduler.dispatchEvent(b.id, { kind: 'webhook', webhook });
     expect(blocked.deferred).toBe(true);
     expect(await gated.storage.listRuns(b.id)).toHaveLength(0);
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
@@ -4461,7 +4522,7 @@ describe('Scheduler', () => {
     expect(gated.runner.fire).toHaveBeenCalledTimes(2);
     finish();
     await running;
-    await gated.scheduler.runNow(b.id, { webhook, deferToCaller: true });
+    await gated.scheduler.dispatchEvent(b.id, { kind: 'webhook', webhook });
     expect(gated.runner.fire).toHaveBeenCalledTimes(3);
     await gated.scheduler.stop();
   });
@@ -4982,6 +5043,32 @@ describe('Scheduler', () => {
     }
   });
 
+  it.each(['success', 'skipped', 'failed'] as const)('keeps the sleep note with the original %s outcome', async status => {
+    const output = '[QUEUE_WAIT_TIMEOUT] Original output';
+    const runnerImpl = vi.fn(async (_schedule: Schedule, ctx: FireContext) => {
+      expect((await local.storage.listRuns(_schedule.id))[0]).toMatchObject({ status: 'running', resultText: expect.stringContaining('Catch-up after sleep.') });
+      expect(ctx.sleepCatchUpPlannedAt).toBe(local.clock.now() - 180_000);
+      if (status === 'failed') throw new Error('pre-run hook timed out after 180000ms');
+      return { sessionId: '', resultText: output, skipped: status === 'skipped' };
+    });
+    const local = makeHarness({ canTick: due => due ? 'sleep-catch-up' : true, runnerImpl });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const plannedAt = schedule.nextFireAt!;
+      local.clock.setTo(plannedAt + 180_000);
+      await local.scheduler.tick();
+      expect(runnerImpl).toHaveBeenCalledOnce();
+      const [run] = await local.storage.listRuns(schedule.id);
+      const note = `Catch-up after sleep. Originally scheduled for ${new Date(plannedAt).toISOString().slice(0, 19).replace('T', ' ')} UTC.`;
+      expect(run.status).toBe(status);
+      expect(run.resultText).toBe(status === 'failed' ? note : output + '\n\n' + note);
+      expect(run.errorMsg).toBe(status === 'failed' ? 'pre-run hook timed out after 180000ms' : undefined);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('holds missed automatic ticks and coalesces recurring occurrences into one run on wake', async () => {
     let held = true;
     const local = makeHarness({ canTick: () => !held });
@@ -5006,7 +5093,7 @@ describe('Scheduler', () => {
 
   it('catches up one unexpired one-shot after an automatic hold and still honors an explicit deadline', async () => {
     let held = true;
-    const local = makeHarness({ canTick: () => !held });
+    const local = makeHarness({ canTick: due => held ? false : due ? 'sleep-catch-up' : true });
     await local.scheduler.start();
     try {
       const once = { ...baseInput, recurring: false, intervalMs: 60_000 };
@@ -5020,6 +5107,11 @@ describe('Scheduler', () => {
       await local.scheduler.tick();
       await local.scheduler.tick();
       expect(local.fireCalls.map(call => call.schedule.id)).toEqual([missed.id]);
+      expect(local.fireCalls[0].ctx.sleepCatchUpPlannedAt).toBe(missed.nextFireAt);
+      expect(await local.storage.listRuns(missed.id)).toMatchObject([{
+        status: 'success',
+        resultText: `Catch-up after sleep. Originally scheduled for ${new Date(missed.nextFireAt!).toISOString().slice(0, 19).replace('T', ' ')} UTC.`,
+      }]);
       expect(await local.storage.get(missed.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
       expect(await local.storage.get(expired.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
       expect(await local.storage.listRuns(expired.id)).toHaveLength(0);
@@ -8373,6 +8465,133 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     }
   });
 
+  it('无系统休眠的大时钟跳变记为 event-loop-stall 告警并仍吸收进卡死计时', async () => {
+    vi.useFakeTimers();
+    try {
+      let sawAbort = false;
+      const logger: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        suspendGapMs: 30_000,
+        didSystemSuspendSince: () => false,
+        logger,
+        runnerImpl: (_s, ctx) =>
+          new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => { sawAbort = true; });
+          }),
+      });
+      await h.scheduler.create({ ...baseInput, intervalMs: 24 * 3_600_000 });
+      h.clock.advance(24 * 3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+
+      h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(60_000);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+
+      expect(sawAbort).toBe(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        'scheduler: absorbed event-loop stall gap into stall accounting',
+        expect.objectContaining({ cause: 'event-loop-stall', shiftedRuns: 1 }),
+      );
+      expect(logger.info).not.toHaveBeenCalledWith(
+        'scheduler: absorbed system-suspend gap into stall accounting',
+        expect.anything(),
+      );
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      signal: '宿主未接入休眠观测',
+      didSystemSuspendSince: undefined,
+      level: 'info',
+      message: 'scheduler: absorbed unobserved gap into stall accounting',
+      cause: 'unobserved',
+    },
+    {
+      signal: '休眠观测返回未知',
+      didSystemSuspendSince: () => undefined,
+      level: 'info',
+      message: 'scheduler: absorbed unobserved gap into stall accounting',
+      cause: 'unobserved',
+    },
+    {
+      signal: '已确认系统休眠',
+      didSystemSuspendSince: () => true,
+      level: 'info',
+      message: 'scheduler: absorbed system-suspend gap into stall accounting',
+      cause: 'system-suspend',
+    },
+    {
+      signal: '已确认未休眠',
+      didSystemSuspendSince: () => false,
+      level: 'warn',
+      message: 'scheduler: absorbed event-loop stall gap into stall accounting',
+      cause: 'event-loop-stall',
+    },
+  ] as const)('$signal 的心跳大间隔只记为 $cause,吸收量和卡死判定不随信号变化', async ({ didSystemSuspendSince, level, message, cause }) => {
+    vi.useFakeTimers();
+    try {
+      let sawAbort = false;
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+      const probe = didSystemSuspendSince ? vi.fn(didSystemSuspendSince) : undefined;
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        suspendGapMs: 30_000,
+        didSystemSuspendSince: probe,
+        logger,
+        runnerImpl: (_s, ctx) =>
+          new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => { sawAbort = true; });
+          }),
+      });
+      await h.scheduler.create({ ...baseInput, intervalMs: 24 * 3_600_000 });
+      h.clock.advance(24 * 3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+
+      h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      const lastHeartbeatAt = h.clock.now();
+      h.clock.advance(49 * 60_000);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+
+      const gapLogs = (['info', 'warn'] as const).flatMap(logLevel =>
+        logger[logLevel].mock.calls
+          .filter(([text]) => /absorbed .* gap into stall accounting/.test(String(text)))
+          .map(([text, meta]) => ({ level: logLevel, message: text, meta })));
+      expect(gapLogs).toEqual([{
+        level,
+        message,
+        meta: expect.objectContaining({
+          cause,
+          gapMs: 49 * 60_000 - RUN_HEARTBEAT_INTERVAL_MS,
+          shiftedRuns: 1,
+        }),
+      }]);
+      if (probe) expect(probe.mock.calls).toEqual([[lastHeartbeatAt]]);
+      expect(sawAbort).toBe(false);
+
+      let heartbeatsUntilAbort = 0;
+      while (!sawAbort && heartbeatsUntilAbort < 20) {
+        h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
+        await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+        heartbeatsUntilAbort += 1;
+      }
+      expect(heartbeatsUntilAbort).toBe(2);
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('终态落库抛错不吞掉排期恢复', async () => {
     vi.useFakeTimers();
     try {
@@ -9928,7 +10147,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     { pool: 'agent', duplicates: false },
     { pool: 'precheck', duplicates: true },
     { pool: 'agent', duplicates: true },
-  ])('atomically admits automatic runNow arrivals in the $pool pool (duplicates=$duplicates)', async ({ pool, duplicates }) => {
+  ])('atomically admits automatic event arrivals in the $pool pool (duplicates=$duplicates)', async ({ pool, duplicates }) => {
     const cap = 2;
     const total = 6;
     const expectedStarts = duplicates ? 1 : cap;
@@ -9956,9 +10175,9 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     });
     const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
     const watch = { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' } as const;
-    const runs = schedules.map((schedule, index) => h.scheduler.runNow(schedule.id, index % 2 === 0
-      ? { webhook, deferToCaller: true }
-      : { trigger: watch, deferToCaller: true }));
+    const runs = schedules.map((schedule, index) => h.scheduler.dispatchEvent(schedule.id, index % 2 === 0
+      ? { kind: 'webhook', webhook }
+      : { kind: 'watch', trigger: watch, expectedSchedule: schedule }));
     try {
       expect(reads).toHaveBeenCalledTimes(total);
       readGate.resolve();
@@ -9975,6 +10194,86 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       readGate.resolve();
       runGate.resolve();
       await Promise.all(runs);
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { pool: 'agent', first: 'timed' },
+    { pool: 'precheck', first: 'timed' },
+    { pool: 'agent', first: 'event' },
+    { pool: 'precheck', first: 'event' },
+  ])('shares $pool admission between timed and external runs before persistence ($first first)', async ({ pool, first }) => {
+    const h = makeHarness({ maxConcurrentRuns: 1, maxConcurrentPrechecks: 1 });
+    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
+    const a = await h.scheduler.create(input);
+    const b = await h.scheduler.create(input);
+    h.clock.setTo(a.nextFireAt! + 1);
+    const insertStarted = Promise.withResolvers<void>();
+    const insertGate = Promise.withResolvers<void>();
+    const insertRun = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementationOnce(async (run) => {
+      insertStarted.resolve();
+      await insertGate.promise;
+      return insertRun(run);
+    });
+    const webhook = { events: [{ deliveryId: 'mixed', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const dispatch = (id: string) => h.scheduler.dispatchEvent(id, { kind: 'webhook', webhook });
+    const pending = first === 'timed' ? h.scheduler.tick() : dispatch(a.id);
+    try {
+      await insertStarted.promise;
+      const snapshot = h.scheduler.getRuntimeSnapshot();
+      expect(snapshot.slotsInUse).toBe(pool === 'agent' ? 1 : 0);
+      expect(snapshot.prechecksInUse).toBe(pool === 'precheck' ? 1 : 0);
+      expect(await dispatch(a.id)).toMatchObject({ deferred: true });
+      expect(await dispatch(b.id)).toMatchObject({ deferred: true });
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+      expect(h.storage.runs.size).toBe(0);
+      insertGate.resolve();
+      await pending;
+      expect(h.runner.fire).toHaveBeenCalledTimes(1);
+      expect(await h.storage.listRuns(a.id)).toHaveLength(1);
+      expect(await h.storage.listRuns(b.id)).toHaveLength(0);
+      await h.scheduler.tick();
+      if (first === 'event') {
+        expect(await h.storage.listRuns(a.id)).toHaveLength(2);
+        await h.scheduler.tick();
+      }
+      expect(await h.storage.listRuns(b.id)).toHaveLength(1);
+    } finally {
+      insertGate.resolve();
+      await pending;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timed', 'event'] as const)('rejects cross-source duplicate admission with spare slots (%s first)', async (first) => {
+    const h = makeHarness({ maxConcurrentRuns: 2 });
+    const schedule = await h.scheduler.create(baseInput);
+    h.clock.setTo(schedule.nextFireAt! + 1);
+    const gate = Promise.withResolvers<void>();
+    const insert = h.storage.insertRun.bind(h.storage);
+    const spy = vi.spyOn(h.storage, 'insertRun').mockImplementationOnce(async (run) => {
+      await gate.promise;
+      return insert(run);
+    });
+    const webhook = { events: [{ deliveryId: 'duplicate', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const dispatch = () => h.scheduler.dispatchEvent(schedule.id, { kind: 'webhook', webhook });
+    const pending = first === 'timed' ? h.scheduler.tick() : dispatch();
+    try {
+      await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+      expect(h.scheduler.hasFreeSlot()).toBe(true);
+      if (first === 'timed') expect(await dispatch()).toMatchObject({ deferred: true });
+      else await h.scheduler.tick();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(h.runner.fire).not.toHaveBeenCalled();
+      gate.resolve();
+      await pending;
+      expect(await h.storage.listRuns(schedule.id)).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await pending;
       await h.scheduler.stop();
     }
   });
@@ -11161,6 +11460,346 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       expect(recovered.nextFireAt! - clock.now()).toBe(5 * 60_000);
     } finally {
       await s2.stop();
+    }
+  });
+
+  it('auto-pauses an active schedule after two consecutive permission-blocked runs and resets on clean run or resume', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const forcedNotifications: Array<{ scheduleId: string; runId: string; errorMsg: string; autoPaused?: boolean }> = [];
+    let blockedTools: string[] | null = ['Shell'];
+
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () =>
+          blockedTools
+            ? { sessionId: 'sess-1', permissionBlocked: { count: blockedTools.length, tools: blockedTools } }
+            : { sessionId: 'sess-1' },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+      notifyForcedFailure: (input) => {
+        forcedNotifications.push(input);
+      },
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(0);
+
+      blockedTools = null;
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+
+      blockedTools = ['mcp__cindy__ghost_call'];
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(0);
+
+      blockedTools = ['Shell'];
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+      expect(forcedNotifications).toHaveLength(1);
+      expect(forcedNotifications[0]!.scheduleId).toBe(sch.id);
+      expect(forcedNotifications[0]!.errorMsg).toContain('Auto-paused');
+      expect(forcedNotifications[0]!.autoPaused).toBe(true);
+      expect(forcedNotifications[0]!.errorMsg).toContain('mcp__cindy__ghost_call');
+      expect(forcedNotifications[0]!.errorMsg).toContain('Shell');
+
+      const runsBeforePausedTick = (await storage.listRuns(sch.id)).length;
+      clock.advance(10 * 60_000);
+      await scheduler.tick();
+      expect((await storage.listRuns(sch.id)).length).toBe(runsBeforePausedTick);
+
+      await scheduler.resume(sch.id);
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(1);
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('resets the permission-block streak when a failed run intervenes', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'blocked' | 'failed' = 'blocked';
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          if (mode === 'failed') throw new Error('boom');
+          return { sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+      for (const next of ['blocked', 'failed', 'blocked'] as const) {
+        mode = next;
+        clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+        await scheduler.tick();
+      }
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      mode = 'blocked';
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('does not keep a silentWhenIdle run silent when it was blocked on unattended permission', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => ({ sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } }),
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000, silentWhenIdle: true });
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      const [run] = await storage.listRuns(sch.id);
+      expect(run!.status).toBe('success');
+      expect(run!.readAt).toBeUndefined();
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('runNow with returnOnAccept returns runId after durable acceptance and finishes detached in runInBackground', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const fireEntered = Promise.withResolvers<void>();
+    const releaseFire = Promise.withResolvers<void>();
+    const backgroundRuns: number[] = [];
+    let inBackground = false;
+    let runnerObservedBackground = false;
+    const events: string[] = [];
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          runnerObservedBackground = inBackground;
+          fireEntered.resolve();
+          await releaseFire.promise;
+          return { sessionId: 'sess-detached', resultText: 'completed' };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+      runInBackground: <T,>(work: () => T): T => {
+        backgroundRuns.push(1);
+        const previous = inBackground;
+        inBackground = true;
+        try {
+          return work();
+        } finally {
+          inBackground = previous;
+        }
+      },
+    });
+    scheduler.on('fired', () => events.push('fired'));
+    scheduler.on('completed', () => events.push('completed'));
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, manual: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      expect(accepted.runId).toBeTruthy();
+      expect(events).toEqual(['fired']);
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+      expect((await storage.listRuns(sch.id))[0]?.status).toBe('running');
+      expect((await storage.get(sch.id))?.lastFiredAt).toBe(startMs);
+
+      await fireEntered.promise;
+      expect(runnerObservedBackground).toBe(true);
+      expect(backgroundRuns.length).toBeGreaterThan(0);
+
+      releaseFire.resolve();
+      await vi.waitFor(async () => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        const [run] = await storage.listRuns(sch.id);
+        expect(run?.status).toBe('success');
+        expect(run?.resultText).toBe('completed');
+      });
+      expect(events).toEqual(['fired', 'completed']);
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('runNow with returnOnAccept still rejects pre-acceptance errors and cleans up detached failures', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const releaseFailure = Promise.withResolvers<void>();
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          await releaseFailure.promise;
+          throw new Error('detached runner exploded');
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      await expect(scheduler.runNow('missing-id', { returnOnAccept: true })).rejects.toThrow('Schedule not found');
+
+      const sch = await scheduler.create({ ...baseInput, manual: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+
+      releaseFailure.resolve();
+      await vi.waitFor(async () => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        const [run] = await storage.listRuns(sch.id);
+        expect(run?.id).toBe(accepted.runId);
+        expect(run?.status).toBe('failed');
+        expect(run?.errorMsg).toBe('detached runner exploded');
+      });
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('pause immediately after returnOnAccept aborts the detached run and releases inflight tracking', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const fireEntered = Promise.withResolvers<void>();
+    let aborted = false;
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          fireEntered.resolve();
+          await new Promise<void>((resolve) => {
+            if (ctx.signal.aborted) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            ctx.signal.addEventListener('abort', () => {
+              aborted = true;
+              resolve();
+            }, { once: true });
+          });
+          return { sessionId: '' };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, manual: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      await fireEntered.promise;
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+
+      const paused = await scheduler.pause(sch.id);
+      expect(paused.status).toBe('paused');
+      expect(aborted).toBe(true);
+      await vi.waitFor(async () => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        expect(scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([]);
+        const [run] = await storage.listRuns(sch.id);
+        expect(run?.id).toBe(accepted.runId);
+        expect(run?.status).toBe('aborted');
+      });
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('logs and cleans up inflight and silence state if detached terminal persistence throws', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const originalUpdateRun = storage.updateRun.bind(storage);
+    storage.updateRun = async () => {
+      throw new Error('terminal write failed');
+    };
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const releaseFire = Promise.withResolvers<void>();
+    const warnings: Array<{ message: string; meta: unknown }> = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          await releaseFire.promise;
+          return { sessionId: 'sess-silent', resultText: 'done' };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+      logger: {
+        info: () => undefined,
+        warn: (message, meta) => { warnings.push({ message, meta }); },
+        error: () => undefined,
+      },
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, manual: true, silentWhenIdle: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      expect(scheduler.isRunSilenced(accepted.runId)).toBe(true);
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+
+      releaseFire.resolve();
+      await vi.waitFor(() => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        expect(scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([]);
+        expect(scheduler.isRunSilenced(accepted.runId)).toBe(false);
+        expect(warnings.some((entry) => entry.message === 'schedule detached runNow failed')).toBe(true);
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      storage.updateRun = originalUpdateRun;
+      process.off('unhandledRejection', onUnhandled);
+      await scheduler.stop();
     }
   });
 });

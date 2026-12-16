@@ -116,6 +116,14 @@ test('client image handover ingests exact bytes into the active ledger and check
   });
   const cached = await forward('xdt-file://local/?path=' + encodeURIComponent(local)) as { url: string };
   assert.deepEqual(cached, { url: 'cindy-media://blobs/' + hash + '.jpg', name, ext: '.jpeg', mimeType: 'image/jpeg', size: bytes.length });
+  const spaceDir = path.join(root, 'Application Support');
+  await fs.mkdir(spaceDir, { recursive: true });
+  await fs.writeFile(path.join(spaceDir, name), bytes);
+  const encodedLocal = path.join(root, 'Application%20Support', name);
+  assert.deepEqual(
+    await forward('xdt-file://local/?path=' + encodeURIComponent(encodedLocal)),
+    { url: 'cindy-media://blobs/' + hash + '.jpg', name, ext: '.jpeg', mimeType: 'image/jpeg', size: bytes.length },
+  );
   assert.ok(JSON.stringify(wire[0]).length < 512);
   assert.deepEqual(db.prepare('SELECT hash, bytes, is_cache FROM media_blobs').all(), [{ hash, bytes: bytes.length, is_cache: 0 }]);
   assert.deepEqual(await forward('cindy-remote-media://fixture/image'), { ...cached, name: 'image-0.png', ext: '.jpg' });

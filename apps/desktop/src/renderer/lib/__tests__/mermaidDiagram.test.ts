@@ -4,6 +4,10 @@ import { renderMermaidDiagram } from '../mermaidDiagram';
 
 const mermaid = vi.hoisted(() => ({
   initialize: vi.fn(),
+  mermaidAPI: {
+    getConfig: vi.fn(() => ({})),
+    getDiagramFromText: vi.fn(),
+  },
   parse: vi.fn(),
   render: vi.fn(),
 }));
@@ -35,4 +39,23 @@ it('skips cancelled diagrams during parsing and in the queue without blocking th
     'graph TD; C',
   ]);
   expect(mermaid.render.mock.calls.map(([, source]) => source)).toEqual(['graph TD; C']);
+});
+
+it('renders the original diagram if Mermaid rejects the database card layout', async () => {
+  const source = 'flowchart TD\n  D[(Storage)]';
+  mermaid.parse.mockResolvedValue({ diagramType: 'flowchart-v2', config: {} });
+  mermaid.mermaidAPI.getDiagramFromText.mockResolvedValue({
+    db: { getVertices: () => new Map([['D', { id: 'D', type: 'cylinder' }]]) },
+  });
+  mermaid.render
+    .mockClear()
+    .mockRejectedValueOnce(new Error('layout rejected'))
+    .mockResolvedValueOnce({ svg: '<svg />' });
+
+  await expect(renderMermaidDiagram('storage', source, false, () => false)).resolves.toBe(
+    '<svg />',
+  );
+  expect(mermaid.render).toHaveBeenCalledTimes(2);
+  expect(mermaid.render.mock.calls[0][1]).not.toEqual(source);
+  expect(mermaid.render.mock.calls[1][1]).toEqual(source);
 });

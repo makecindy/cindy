@@ -151,6 +151,12 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
       allowCarRouteFallback:(BOOL)allowCarRouteFallback
                       error:(NSError **)error {
   if (!voiceProcessing) {
+    if (self.dictationStartCueEnabled) {
+      NSError *cueGraphError = nil;
+      if ([self startEngineWithSampleRate:sampleRate fullDuplex:NO enableVoiceProcessing:NO
+                        playbackSampleRate:playbackSampleRate error:&cueGraphError]) return YES;
+      self.dictationStartCueEnabled = NO;
+    }
     return [self startEngineWithSampleRate:sampleRate
                                 fullDuplex:NO
                      enableVoiceProcessing:NO
@@ -230,16 +236,16 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     [_engine attachNode:_sink];
     [_engine connect:input to:_sink format:format];
 
-    if (fullDuplex) {
+    if (fullDuplex || self.dictationStartCueEnabled) {
       _playbackFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
                                                          sampleRate:_playbackRate
                                                            channels:1
                                                         interleaved:NO];
-      _player = [AVAudioPlayerNode new];
+      if (fullDuplex) _player = [AVAudioPlayerNode new];
       _cuePlayer = [AVAudioPlayerNode new];
-      [_engine attachNode:_player];
+      if (_player) [_engine attachNode:_player];
       [_engine attachNode:_cuePlayer];
-      [_engine connect:_player to:_engine.mainMixerNode format:_playbackFormat];
+      if (_player) [_engine connect:_player to:_engine.mainMixerNode format:_playbackFormat];
       [_engine connect:_cuePlayer to:_engine.mainMixerNode format:_playbackFormat];
     }
 
@@ -403,14 +409,14 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   return @{ @"itemId": [NSNull null], @"playedMs": @(0) };
 }
 
-- (void)playCueKind:(NSString *)kind {
-  if (!_cuePlayer || !_playbackFormat || !_engine.isRunning || _cuePlayer.engine != _engine) return;
+- (BOOL)scheduleCueKind:(NSString *)kind {
+  if (!_cuePlayer || !_playbackFormat || !_engine.isRunning || _cuePlayer.engine != _engine) return NO;
   const BOOL isDisconnect = [kind isEqualToString:@"disconnect"];
   const double totalSec = isDisconnect ? 0.36 : 0.16;
   const NSUInteger totalFrames = (NSUInteger)ceil(totalSec * _playbackRate);
   AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat
                                                            frameCapacity:(AVAudioFrameCount)totalFrames];
-  if (!buffer) return;
+  if (!buffer) return NO;
   buffer.frameLength = (AVAudioFrameCount)totalFrames;
   float *samples = buffer.floatChannelData[0];
   memset(samples, 0, totalFrames * sizeof(float));
@@ -424,9 +430,19 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     [_cuePlayer stop];
     [_cuePlayer scheduleBuffer:buffer completionHandler:nil];
     [_cuePlayer play];
+    return YES;
   } @catch (NSException *exception) {
     (void)exception;
+    return NO;
   }
+}
+
+- (BOOL)playDictationStartCue {
+  return self.dictationStartCueEnabled && [self scheduleCueKind:@"connected"];
+}
+
+- (void)playCueKind:(NSString *)kind {
+  [self scheduleCueKind:kind];
 }
 
 - (NSDictionary *)takePending {

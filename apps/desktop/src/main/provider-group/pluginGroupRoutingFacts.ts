@@ -1,3 +1,4 @@
+import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineModelDisabled, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
@@ -50,8 +51,11 @@ export function pluginGroupUsageState(facts: PluginGroupQuotaFacts | undefined, 
   if (!ready.length) return { ...unknown, available: false };
   const states = ready.map(account => {
     const usage = account.usage;
+    const allWindows = usage?.windows ?? [];
+    const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
     const live = usage && usage.updatedAt >= now - PROVIDER_GROUP_USAGE_MAX_AGE_MS
-      ? (usage.windows ?? []).filter(window => (!window.models || (!!model && window.models.includes(model)))
+      ? allWindows.filter(window => (!window.models
+        || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)))
         && (window.resetsAt === undefined || window.resetsAt > now)) : [];
     const full = live.filter(window => window.remainingPercent <= 0);
     const timed = live.flatMap(window => window.windowMinutes ? [{

@@ -234,8 +234,14 @@ export function useSessionGroupArchive({
         }
 
         const succeededCount = candidates.length - failed.length;
-        if (!deviceId) await refreshSessions();
-        if (!deviceId) emitRefresh();
+        if (!deviceId) {
+          try {
+            await refreshSessions();
+          } catch (err) {
+            log.error('[unarchive all] refresh sessions failed', err);
+          }
+          emitRefresh();
+        }
 
         if (failed.length === 0) {
           toast.success(t('ccAgent.sidebar.unarchiveAll.unarchived', { count: succeededCount }));
@@ -427,7 +433,13 @@ export function useSessionGroupArchive({
         }
       }
 
-      if (!deviceId) await refreshSessions();
+      if (!deviceId) {
+        try {
+          await refreshSessions();
+        } catch (err) {
+          log.error('[archive all] refresh sessions failed', err);
+        }
+      }
 
       if (
         viewedSessionId &&

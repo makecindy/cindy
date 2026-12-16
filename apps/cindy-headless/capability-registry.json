@@ -16,7 +16,7 @@
     "mcpProviders": { "type": "array", "control": "profile", "credentialSafe": true },
     "subagents": { "type": "object", "control": "profile-route", "properties": { "enabled": "boolean", "strategy": ["native", "disabled"], "modelSource": ["same-as-parent", "explicit-route"] } },
     "contextLimit": { "type": "integer", "control": "model-route", "enforcement": "client-request", "minimum": 1 },
-    "effort": { "type": "enum", "control": "model-route", "values": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
+    "effort": { "type": "enum", "control": "model-route", "values": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] },
     "maxOutputTokens": { "type": "integer", "control": "model-route", "enforcement": "client-request", "minimum": 1 },
     "compatibilityProxy": { "type": "object", "control": "route-profile", "credentialSafe": true },
     "containerSandbox": { "type": "boolean", "control": "execution", "default": true, "requiredForFormalRun": true, "userEditable": false },

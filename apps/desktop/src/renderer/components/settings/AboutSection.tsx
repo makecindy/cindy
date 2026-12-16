@@ -285,14 +285,20 @@ function AgentVersionRow({
     if (!targetVersion) return;
     preparingRef.current = true;
     setPreparing(true);
+    let appliedWithoutRelaunch = false;
     try {
-      await window.electronAPI.prepareHarnessUpdate(kind, targetVersion);
+      const prepared = await window.electronAPI.prepareHarnessUpdate(kind, targetVersion);
+      appliedWithoutRelaunch = prepared?.applied === true;
     } catch {
       toast.error(t('settings.about.harnessUpdateFailed'));
       return;
     } finally {
       preparingRef.current = false;
       if (active.current) setPreparing(false);
+    }
+    if (appliedWithoutRelaunch) {
+      if (active.current) onCheck();
+      return;
     }
     if (!canUpdate() || stateRef.current.latestVersion !== targetVersion) return;
     const confirmed = await confirm({

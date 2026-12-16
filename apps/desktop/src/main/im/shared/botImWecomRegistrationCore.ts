@@ -7,6 +7,7 @@ import {
 } from './botImWecomRegistration';
 
 export interface WecomRegistrationPorts {
+  isCommittedOwner?(): boolean;
   readBotStatus(botId: string): Promise<string | null>;
   ownerKey(): string | null;
   isOwnerBoundaryPending(): boolean;
@@ -32,9 +33,11 @@ export function createWecomRegistration(ports: WecomRegistrationPorts) {
     const owner = ports.ownerKey();
     if (!owner || ports.isOwnerBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
     ports.assertWritable();
-    const { addConnection, removeConnection } = ports;
+    const { addConnection, removeConnection, isCommittedOwner, readBotStatus } = ports;
+    let committed = false;
     const stillOwner = () => {
       try {
+        if (committed && isCommittedOwner) return isCommittedOwner();
         if (ports.isOwnerBoundaryPending() || ports.ownerKey() !== owner) return false;
         ports.assertWritable();
         return true;
@@ -42,14 +45,16 @@ export function createWecomRegistration(ports: WecomRegistrationPorts) {
         return false;
       }
     };
-    const status = await ports.readBotStatus(botId);
-    ports.assertWritable();
-    if (!stillOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
-    if (status === null) throwIpcError('NOT_FOUND', 'BOT_NOT_FOUND');
-    if (status !== 'active') throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE: ' + status);
     const run: { owner: string; runId?: number } = { owner };
     current = run;
     const result = await startWecomConnectionRegistration({
+      async validate() {
+        const status = await readBotStatus(botId);
+        ports.assertWritable();
+        if (!stillOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+        if (status === null) throwIpcError('NOT_FOUND', 'BOT_NOT_FOUND');
+        if (status !== 'active') throwIpcError('PRECONDITION_FAILED', 'BOT_INACTIVE: ' + status);
+      },
       request: ports.request,
       poll: ports.poll,
       isCurrent: stillOwner,
@@ -60,6 +65,7 @@ export function createWecomRegistration(ports: WecomRegistrationPorts) {
           { botId, channel: 'wecom', wecomBotId: success.botId, secret: success.secret },
           { shouldProceed: isCurrent },
         );
+        committed = true;
         if (isCurrent()) return;
         if (!stillOwner()) throw new Error('CANCELLED');
         await removeConnection(connection.id).catch((error: unknown) => {
@@ -67,13 +73,12 @@ export function createWecomRegistration(ports: WecomRegistrationPorts) {
         });
         throw new Error('CANCELLED');
       },
-    });
+    }, id => { run.runId = id; });
     if (!result.ok) {
       if (current === run) current = null;
       if (result.error === 'CANCELLED') throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
       throwIpcError('INTERNAL', result.error ?? 'WECOM_REGISTRATION_BEGIN_FAILED');
     }
-    run.runId = result.runId;
     return result;
   }
 
@@ -83,7 +88,7 @@ export function createWecomRegistration(ports: WecomRegistrationPorts) {
     if (!run || run.owner !== ports.ownerKey()) return { ok: true };
     if (typeof runId === 'number' && run.runId !== runId) return { ok: true };
     current = null;
-    cancelWecomConnectionRegistration(typeof runId === 'number' ? runId : run.runId);
+    if (run.runId !== undefined) cancelWecomConnectionRegistration(run.runId);
     return { ok: true };
   }
 

@@ -24,6 +24,34 @@ import {
 } from '../classification.js';
 
 describe('isModelSelectableForNewRoute', () => {
+  it.each([
+    'bge-m3', 'BAAI/BGE-M3', 'org/BAAI/bge-m3', 'qwen3.7-text-embedding',
+    'qwen3.7-text-embedding-flash', 'Qwen/Qwen3-Embedding-8B', 'cohere/embed-english-v3.0',
+    'voyage/voyage-4', 'jina-embeddings-v3', 'org/JinaAI/JINA-Embeddings-v3',
+    'google/embeddinggemma-300m', 'EmbeddingGemma:300m', 'local/embeddings',
+  ])('keeps %s out of chat even in a custom provider group without mode', (id) => {
+    const model = { id, group: 'custom:mine' };
+    expect(classifyModel(model)).toBe('embedding');
+    expect(isChatEligible({ id })).toBe(false);
+    expect(isAgentSelectableModel(model, { userProvider: true })).toBe(false);
+    expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(false);
+  });
+
+  it.each(['chat', 'responses'])('honors explicit %s over an embedding id', (mode) => {
+    const model = { id: 'BAAI/bge-m3', group: 'custom:mine', mode };
+    expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(true);
+    expect(isModelSelectableForNewRoute({ ...model, disabled: true }, { userProvider: true })).toBe(false);
+  });
+
+  it.each([
+    'bge-m3-chat', 'embedding-team/chat', 'myembeddingbot', 'gpt-4o-audio-preview',
+    'embeddings/chat', 'myembeddingsbot', 'embeddinggemmabot',
+  ])(
+    'preserves custom chat aliases such as %s', (id) => {
+      expect(isAgentSelectableModel({ id, group: 'custom:mine' }, { userProvider: true })).toBe(true);
+    },
+  );
+
   it('只允许未停用、未 retired 的 agent 对话模型进入新路由', () => {
     expect(isModelSelectableForNewRoute({ id: 'claude-opus-5' })).toBe(true);
     expect(isModelSelectableForNewRoute({ id: 'claude-opus-5', disabled: true })).toBe(false);
@@ -126,6 +154,23 @@ describe('categorize', () => {
     expect(categorize('voyage/voyage-code-3')).toBe('embedding');
     expect(categorize('voyage/voyage-4-large')).toBe('embedding');
     expect(categorize('voyage/voyage-4')).toBe('embedding');
+  });
+
+  it('第三方目录未标明能力时，向量模型不能进入聊天选择器或新路由', () => {
+    for (const id of ['bge-m3', 'BAAI/BGE-M3', 'qwen3.7-text-embedding', 'qwen3.7-text-embedding-flash']) {
+      expect(categorize(id)).toBe('embedding');
+      expect(isAgentSelectableModel({ id, group: 'custom:relay' }, { userProvider: true })).toBe(false);
+      expect(isModelSelectableForNewRoute({ id, group: 'custom:relay' }, { userProvider: true })).toBe(false);
+    }
+    expect(isAgentSelectableModel({ id: 'relay-new-chat-model', group: 'custom:relay' }, { userProvider: true })).toBe(true);
+  });
+
+  it('明确声明的聊天能力优先于第三方模型名称', () => {
+    for (const mode of ['chat', 'responses']) {
+      const model = { id: 'relay/bge-m3', group: 'custom:relay', mode };
+      expect(isAgentSelectableModel(model, { userProvider: true })).toBe(true);
+      expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(true);
+    }
   });
 
   it('embed-*(Cohere,id 里没有 "embedding" 字样)同样归 embedding、不可聊天(2026-07 review 第 17 轮)', () => {

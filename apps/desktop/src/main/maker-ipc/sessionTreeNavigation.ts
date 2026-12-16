@@ -2,7 +2,10 @@ import { createId } from '@paralleldrive/cuid2';
 import type { NavigateSessionTreeResult } from '@cindy/maker-core';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore';
+import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate';
+
+const log = createLogger('maker-ipc/session-tree');
 
 export function assertSessionTreeOwner(
   owner: CurrentDbClientSnapshot | null,
@@ -47,13 +50,42 @@ export async function navigateAndRehydrateSessionTree(
     : await owner.client.tx('session.treeRehydrate', args);
   assertWritable?.(true);
   assertSessionTreeOwner(owner);
-  await recomputePrRefsForSession(sessionId, {
-    dbClient: owner.client,
-    isCurrent: () => {
-      assertWritable?.(true);
-      return getCurrentDbClientSnapshot() === owner;
-    },
-  });
+  if (assertWritable) {
+    const check: (committed: boolean, derivedWrite: boolean) => void = assertWritable;
+    let writeRejected = false;
+    const guard = () => {
+      try {
+        assertSessionTreeOwner(owner);
+        check(true, true);
+      } catch (err) {
+        writeRejected = true;
+        throw err;
+      }
+    };
+    await recomputePrRefsForSession(sessionId, {
+      dbClient: owner.client,
+      isCurrent: () => { guard(); return true; },
+      commit: query => {
+        const { sql, params } = query.toSQL();
+        guard();
+        return owner.client.exec(sql, params, guard);
+      },
+    }).catch(err => {
+      assertSessionTreeOwner(owner);
+      assertWritable(true);
+      if (!writeRejected) {
+        log.warn('recompute pr refs failed', {
+          sessionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
+    assertWritable(true);
+  } else {
+    await recomputePrRefsForSession(sessionId, {
+      dbClient: owner.client, isCurrent: () => getCurrentDbClientSnapshot() === owner,
+    });
+  }
   assertSessionTreeOwner(owner);
   return { result, hiddenClientIds, now };
 }

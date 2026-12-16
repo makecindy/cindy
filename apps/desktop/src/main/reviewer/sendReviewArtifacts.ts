@@ -13,7 +13,7 @@ import { materializeReviewArtifactSnapshots } from './reviewArtifactSnapshot.js'
 export async function reviewTransferDirectory(path: string) {
   const canonical = await realpath(path);
   const info = await stat(canonical, { bigint: true });
-  requireArtifact(info.isDirectory() && info.ino > 0n);
+  requireArtifact(info.isDirectory() && info.ino !== 0n);
   return { path: canonical, dev: info.dev, ino: info.ino };
 }
 export async function verifyReviewTransferDirectory(path: string, expected: Awaited<ReturnType<typeof reviewTransferDirectory>>) {

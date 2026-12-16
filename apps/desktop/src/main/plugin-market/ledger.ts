@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { GhostInstallReceiptStore } from '../cindy-brain/ghostInstallReceipt.js';
+import { LEGACY_SIMULATOR_ID, isSimulatorMigrationTarget, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -84,7 +87,17 @@ function sameInstallationRecord(current: PluginMarketInstallationRecord, expecte
   return canonicalJson(withoutRemoteOperationBinding(current)) === canonicalJson(withoutRemoteOperationBinding(expected));
 }
 
+function canReplaceSimulator(old: PluginMarketInstallationRecord, next: PluginMarketInstallationRecord, target?: PluginMarketInstallationRecord) {
+  return old.installed && old.ghostId === LEGACY_SIMULATOR_ID && old.namespace == null && old.scope === 'public' &&
+    isSimulatorMigrationTarget(next) && next.namespace === null && SERVER_SOURCES.has(old.source) &&
+    old.pluginId === next.pluginId && !target?.installed;
+}
+
+const publicationLock = new AsyncLocalStorage<{ file: string; change: MarketRouteChange; held: boolean }>();
+
 export interface MarketRouteChange {
+  simulatorSourceDigest?: string;
+  legacyOrganization?: true;
   previous: string | null;
   next: PluginMarketInstallationRecord | null;
 }
@@ -94,9 +107,16 @@ export function validMarketRouteChange(value: unknown, id: string, sha: string):
   const { previous, next } = value as MarketRouteChange;
   const target = parsePluginInstallRelId(id);
   if (!target || !(previous === null || (typeof previous === 'string' && /^[a-f0-9]{64}$/.test(previous)))) return false;
+  const digest = (value as MarketRouteChange).simulatorSourceDigest;
+  if (digest !== undefined && (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) ||
+      !next || !isSimulatorMigrationTarget(next) || next.source !== 'market' || next.namespace !== null || next.organizationId !== null)) return false;
+  const legacy = (value as MarketRouteChange).legacyOrganization;
+  if (legacy !== undefined && (legacy !== true || previous === null || !next || id !== next.ghostId ||
+      !next.organizationId || next.scope !== 'organization' || !isValidPluginNamespace(next.namespace) ||
+      next.source !== 'market')) return false;
   if (next === null) return previous !== null;
   return validRecord(next) && next.installed && next.ghostId === target.ghostId &&
-    (next.namespace ?? null) === target.namespace && Boolean(next.rawManifestSha256) &&
+    (legacy === true || (next.namespace ?? null) === target.namespace) && Boolean(next.rawManifestSha256) &&
     (next.source === 'market' ? sha === next.sha256 :
       ((next.source === 'git-market' || next.source === 'local-market') && next.sha256 === 'custom-unverified'));
 }
@@ -695,18 +715,67 @@ export class PluginMarketLedger {
     if (!published) throwIpcError('PRECONDITION_FAILED', 'The market uninstall did not commit');
   }
 
-  settleReplacedRoute(relId: string, change: MarketRouteChange, revision: string, userId: string | null, check: () => void): void {
-    const target = parsePluginInstallRelId(relId);
-    if (!target) throw new Error('Invalid market installation target');
-    check();
-    using lock = acquireLedgerWriteLock(this.filePath());
+  async withMarketPublication<T>(change: MarketRouteChange, check: () => void, publish: () => Promise<T>): Promise<T> {
+    using lock = await acquireLedgerWriteLockAsync(this.filePath(), check);
     check();
     this.recoverPendingWrite();
+    check();
+    const scope = { file: this.filePath(), change, held: true };
+    try { return await publicationLock.run(scope, publish); }
+    finally { scope.held = false; }
+  }
+
+  settleReplacedRoute(relId: string, change: MarketRouteChange, revision: string, userId: string | null, check: () => void): void {
+    const target = change.legacyOrganization && change.next ? change.next : parsePluginInstallRelId(relId);
+    if (!target) throw new Error('Invalid market installation target');
+    check();
+    const scoped = publicationLock.getStore();
+    using lock = scoped?.held && scoped.file === this.filePath() && scoped.change === change
+      ? null : acquireLedgerWriteLock(this.filePath());
+    check();
+    this.recoverPendingWrite();
+    if (change.legacyOrganization) {
+      const record = change.next;
+      const receipts = new GhostInstallReceiptStore(() => path.resolve(this.filePath(), '../../ghost-install-state'));
+      const approval = receipts.readForRecovery(relId);
+      if (!record || !validMarketRouteChange(change, relId, record.sha256) || approval.state !== 'approved' ||
+          approval.receipt.revision !== revision || approval.receipt.namespace !== record.namespace ||
+          approval.receipt.packageSha256 !== record.sha256) throw new Error('Organization delivery receipt changed');
+    }
     this.installationForLocalUninstall(target);
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(target)];
     const next = change.next?.sourceIdBinding ? { ...change.next,
       sourceIdBinding: { ...change.next.sourceIdBinding, approval: 'approved:' + revision } } : change.next;
+    if (change.simulatorSourceDigest !== undefined) {
+      if (!next || !validMarketRouteChange(change, relId, next.sha256)) throw new Error('Invalid simulator migration');
+      const ownerRoot = path.dirname(path.dirname(this.filePath()));
+      const receipts = new GhostInstallReceiptStore(() => path.join(ownerRoot, 'ghost-install-state'));
+      const approval = receipts.readForRecovery(relId);
+      const marker = receipts.readPendingMutationSync(relId);
+      if (approval.state !== 'approved' || marker.state !== 'valid' || marker.mutation.kind !== 'update')
+        throw new Error('Simulator migration approval unavailable');
+      const receipt = approval.receipt;
+      const oldId = receipt.simulatorPreviousRelId;
+      const release = receipt.simulatorMarketRelease;
+      if (!oldId || !validSimulatorMigration(oldId, next.ghostId, next.namespace) ||
+          marker.mutation.simulatorPreviousRelId !== oldId || marker.mutation.receiptRevision !== revision ||
+          receipt.revision !== revision || receipt.packageSha256 !== next.sha256 ||
+          release?.pluginId !== next.pluginId || release.releaseId !== next.releaseId ||
+          fs.lstatSync(path.join(ownerRoot, 'cindy-brain', oldId), { bigint: true, throwIfNoEntry: false }))
+        throw new Error('Simulator migration commit evidence changed');
+      const old = this.installationForLocalUninstall({ ghostId: LEGACY_SIMULATOR_ID, namespace: null });
+      if (!old && !data.installations[LEGACY_SIMULATOR_ID] && current && marketRouteDigest(current) === marketRouteDigest(next)) return;
+      if (!old || !canReplaceSimulator(old, next, current) || old.organizationId !== null ||
+          old.sha256 !== release.previousPackageSha256 || marketRouteDigest(old) !== change.simulatorSourceDigest ||
+          (current ? marketRouteDigest(current) : null) !== change.previous)
+        throwIpcError('PRECONDITION_FAILED', 'Simulator market installation changed');
+      check();
+      this.replaceRecord(data, old, next);
+      if (userId) removeDefaultInstallOptOut(data, userId, next.pluginId);
+      this.write(data);
+      return;
+    }
     if (next ? current && marketRouteDigest(current) === marketRouteDigest(next) : !current?.installed) return;
     if ((current ? marketRouteDigest(current) : null) !== change.previous)
       throwIpcError('PRECONDITION_FAILED', 'Market installation changed');
@@ -853,11 +922,7 @@ export class PluginMarketLedger {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     const target = data.installations[pluginLedgerRecordKey(next)];
-    if (!current || !sameInstallationRecord(current, expected) || !current.installed ||
-        current.ghostId !== 'baguette-simulator' || next.ghostId !== 'cindy-simulator' ||
-        current.scope !== 'public' || next.scope !== 'public' || current.namespace != null || next.namespace !== null ||
-        current.pluginId !== next.pluginId || (current.source !== 'market' && current.source !== 'legacy-adopted') ||
-        (target && target.installed)) return false;
+    if (!current || !sameInstallationRecord(current, expected) || !canReplaceSimulator(current, next, target)) return false;
     this.replaceRecord(data, current, withoutRemoteOperationBinding(next));
     this.write(data);
     return true;

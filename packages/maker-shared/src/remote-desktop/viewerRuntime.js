@@ -1701,17 +1701,33 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     flush();
   }
   function clipboardShortcut(e, code) {
+    if (!config.desktop || e.altKey) return false;
+    const shiftInsertPaste =
+      clipboardModifier === "control" &&
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      code === "Insert";
+    const ctrlInsertCopy =
+      clipboardModifier === "control" &&
+      e.ctrlKey &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      code === "Insert";
     const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
-    if (!config.desktop || e.altKey || !chord) return false;
-    if (code === "KeyV" && pasteOnHost) {
+    const isPaste = (chord && code === "KeyV") || shiftInsertPaste;
+    const isCopy =
+      (chord && (code === "KeyC" || code === "KeyX")) || ctrlInsertCopy;
+    if (!isPaste && !isCopy) return false;
+    if (isPaste && pasteOnHost) {
       if (!e.repeat) queueHostPaste();
       return true;
     }
     if (e.repeat) return false;
-    if (code === "KeyV") {
+    if (isPaste) {
       inputGateUntil = performance.now() + 1200;
       post({ type: "clipboardIntent", action: "paste" });
-    } else if (code === "KeyC" || code === "KeyX")
+    } else if (isCopy)
       post({ type: "clipboardIntent", action: "copy" });
     return false;
   }
@@ -1823,6 +1839,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const context = canvas.getContext("2d");
       if (context) {
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        image.onload = null;
         image.src = canvas.toDataURL("image/jpeg", 0.7);
       }
     } catch {
@@ -1961,7 +1978,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     closeRtc();
     post({ type: "fallback", attemptId: failedAttempt, reason });
     const capturePending = reason === "capture-pending";
-    if (canRetry && epoch && (capturePending || retries < net.retryMs.length)) {
+    const maxRetries =
+      reason === "connect-timeout" && !lastAttemptHadTurn
+        ? Math.min(1, net.retryMs.length)
+        : net.retryMs.length;
+    if (canRetry && epoch && (capturePending || retries < maxRetries)) {
       const delay = capturePending
         ? net.retryMs[net.retryMs.length - 1]
         : net.retryMs[retries++];
@@ -2112,7 +2133,20 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
     return /^fe[89ab][0-9a-f]:/.test(address);
   }
+  let lastAttemptHadTurn = true;
+  function serversIncludeTurn(servers) {
+    if (!Array.isArray(servers)) return false;
+    return servers.some((entry) => {
+      const urls = Array.isArray(entry?.urls)
+        ? entry.urls
+        : typeof entry?.urls === "string"
+          ? [entry.urls]
+          : [];
+      return urls.some((u) => typeof u === "string" && /^turns?:/.test(u));
+    });
+  }
   async function startRtc(g, servers, transportPolicy) {
+    lastAttemptHadTurn = serversIncludeTurn(servers);
     try {
       const rtc = new RTCPeerConnection({
         iceServers: servers,
@@ -2149,6 +2183,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (typeof e.data !== "string" || e.data.length > 80000) return;
           const message = JSON.parse(e.data);
           if (message.type === "cursor") receiveCursor(message.cursor);
+          if (message.type === "windowDisplay")
+            post({ type: "windowDisplay", id: message.id, serial: message.serial });
           if (
             message.type === "reply" &&
             typeof message.id === "string" &&
@@ -2628,6 +2664,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "init":
+        image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
         desktopScale = null;
@@ -2701,12 +2738,20 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if ("cursor" in message) receiveCursor(message.cursor);
         else resetCursor();
         const frameEpoch = epoch;
-        image.onload = () => {
-          if (epoch === frameEpoch) {
-            scheduleBackgroundDraw();
+        const loaded = () => {
+          if (epoch !== frameEpoch || image.onload !== loaded) return;
+          scheduleBackgroundDraw();
+          const displayRevision = message.displayRevision;
+          if (displayRevision === undefined) {
             post({ type: "framePresented" });
+            return;
           }
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (epoch === frameEpoch && image.onload === loaded && !nativeVideoActive)
+              post({ type: "framePresented", displayRevision });
+          }));
         };
+        image.onload = loaded;
         image.src = "data:image/jpeg;base64," + message.jpeg;
         break;
       }
@@ -2821,6 +2866,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           sending = false;
         break;
       case "stop":
+        image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
         showKeyboard(false);

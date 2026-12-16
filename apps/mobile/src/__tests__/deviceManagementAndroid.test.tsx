@@ -90,6 +90,7 @@ vi.mock("lucide-react-native", () => {
     Building2: icon("Building2"),
     CheckCircle2: icon("CheckCircle2"),
     ChevronDown: icon("ChevronDown"),
+    ChevronRight: icon("ChevronRight"),
     ChevronUp: icon("ChevronUp"),
     Cloud: icon("Cloud"),
     Cpu: icon("Cpu"),
@@ -103,6 +104,7 @@ vi.mock("lucide-react-native", () => {
     Monitor: icon("Monitor"),
     Pencil: icon("Pencil"),
     Plug: icon("Plug"),
+    Power: icon("Power"),
     RefreshCw: icon("RefreshCw"),
     Rocket: icon("Rocket"),
     Server: icon("Server"),
@@ -113,6 +115,7 @@ vi.mock("lucide-react-native", () => {
     Terminal: icon("Terminal"),
     Trash2: icon("Trash2"),
     Wrench: icon("Wrench"),
+    X: icon("X"),
   };
 });
 vi.mock("react-native-svg", () => ({
@@ -272,6 +275,12 @@ vi.mock("@/device-link/useDeviceManagement", () => ({
   useDeviceManagement: () => ({ devices: captured.devices }),
 }));
 vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => captured.revoked }));
+vi.mock("@/device-link/agentNetRuntime", () => ({
+  isMobileAgentNetActive: () => false,
+  isMobileAgentNetDirectoryPending: () => false,
+  mobileAgentNetShouldUseLegacyPeer: () => false,
+  subscribeMobileAgentNetDirectory: () => () => {},
+}));
 vi.mock("@/session/useRemoteCompanionQuery", () => ({
   useRemoteCompanionQuery: (...args: unknown[]) => {
     captured.readDeviceSettings(...args);
@@ -579,17 +588,24 @@ describe("Android device management follows iOS interactions", () => {
     expect(label(cloud)).toContain('connection.relay, devices.management.transport.turn, 221 ms, devices.management.signal.slow');
     expect(label('pending')).toContain('connection.pending, devices.management.signal.unavailable');
     expect(label('off')).toContain('connection.offline, devices.management.signal.unavailable');
-    expect(html).toContain('221 ms');
-    expect(html).toContain('devices.management.signal.rttUnavailable');
-    if (List === IOSDeviceManagementList) {
+    if (List === DeviceManagementList) {
+      const contents = captured.texts.map((text) => text.children);
+      expect(contents).toContain('Mac mac');
+      expect(contents).toContain('devices.management.platform.macos · Online · now');
+      expect(contents).not.toContain('devices.management.connection.relay');
+      expect(contents).not.toContain('devices.management.transport.turn');
+      expect(contents).not.toContain('221 ms');
+      expect(contents).not.toContain('devices.management.signal.slow');
+      expect(contents).not.toContain('devices.management.signal.rttUnavailable');
+    } else {
       const page = new DOMParser().parseFromString(html, 'text/html');
       const nativeText = Array.from(page.querySelectorAll('[data-swiftui-text]'), element => element.textContent);
       expect(nativeText).toContain('Mac mac');
       expect(nativeText).toContain('devices.management.platform.macos · Online · now');
-      expect(nativeText).toContain('devices.management.connection.relay');
-      expect(nativeText).toContain('devices.management.transport.turn');
-      expect(nativeText).toContain('221 ms');
-      expect(nativeText).toContain('devices.management.signal.slow');
+      expect(nativeText).not.toContain('devices.management.connection.relay');
+      expect(nativeText).not.toContain('devices.management.transport.turn');
+      expect(nativeText).not.toContain('221 ms');
+      expect(nativeText).not.toContain('devices.management.signal.slow');
       expect(Array.from(page.querySelectorAll('[data-rn-host]'), host => host.textContent)).not.toContainEqual(expect.stringMatching(/Online|221 ms/));
     }
   });
@@ -650,6 +666,45 @@ describe("Android device management follows iOS interactions", () => {
     );
     const row = captured.listItems.find(item => item.testID === 'deviceInformation.field.officialTelegram');
     expect(row).toBeDefined();
+  });
+
+  it('keeps connection diagnostics visible in device details when online and hides them when offline', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const previousDevices = captured.devices;
+    try {
+      captured.readConnections.mockReturnValue(new Map([
+        ['target', { path: 'direct', transport: 'udp', rttMs: 18 }],
+      ]));
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(createElement(DeviceInformationScreen));
+        });
+        const connectionRow = container.querySelector('[data-testid="deviceInformation.field.connection"]');
+        expect(connectionRow?.textContent).toContain(
+          'devices.management.connection.direct · devices.management.transport.udp · 18 ms · devices.management.signal.excellent',
+        );
+      } finally {
+        act(() => root.unmount());
+      }
+
+      captured.devices = previousDevices.map((item) => ({ ...item, online: false }));
+      const offlineContainer = document.createElement('div');
+      const offlineRoot = createRoot(offlineContainer);
+      try {
+        await act(async () => {
+          offlineRoot.render(createElement(DeviceInformationScreen));
+        });
+        expect(offlineContainer.querySelector('[data-testid="deviceInformation.field.connection"]')).toBeNull();
+      } finally {
+        act(() => offlineRoot.unmount());
+      }
+    } finally {
+      captured.devices = previousDevices;
+      captured.readConnections.mockReturnValue(new Map());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('links a computer that can be opened to the providers it shares', () => {
@@ -742,9 +797,9 @@ describe("Android device management follows iOS interactions", () => {
     expect(html).not.toContain('35%');
     expect(html).not.toContain('20 GB');
     expect(html).not.toContain('200 GB');
-    expect(html).toContain('devices.management.liveStatus.cpuLabel 92%');
-    expect(html).toContain('18 ms');
-    expect(html).toContain('156 ms');
+    expect(html).not.toContain('devices.management.liveStatus.cpuLabel 92%');
+    expect(html).not.toContain('18 ms');
+    expect(html).not.toContain('156 ms');
     const buttons = List === DeviceManagementList ? captured.pressables : captured.listItems;
     const badge = buttons.find((p) => p.testID === 'deviceManagement.updateBadge.mac');
     expect(badge).toBeDefined();
@@ -760,32 +815,48 @@ describe("Android device management follows iOS interactions", () => {
     });
   });
 
-  it('lets iOS rows request a remote update from the version capsule and show pending progress', () => {
-    const onRequestPeerUpdate = vi.fn();
-    const onOpen = vi.fn();
-    const target = { ...updatable('mac'), platform: 'darwin' };
-    const available = {
-      kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
-    };
-    const props = {
-      busy: false, onDelete: vi.fn(), onOpen, onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
-      onRequestPeerUpdate, peerUpdates: new Map([['mac', available]]), rows: [row(target, 'Online', 'just now')],
-    };
-    expect(renderToStaticMarkup(createElement(IOSDeviceManagementList, props))).toContain('2.4.0');
-    const capsule = captured.listItems.find((item) => item.testID === 'deviceManagement.updateBadge.mac');
-    (capsule?.onPress as () => void)();
-    expect(onRequestPeerUpdate).toHaveBeenCalledWith({
-      deviceId: 'mac', deviceName: 'Mac mac', currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin',
-    });
-    expect(onOpen).not.toHaveBeenCalled();
+  it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
+    'lets %s rows request a remote update from the inline version capsule and swap the chevron for pending progress',
+    (platform, List) => {
+      const onRequestPeerUpdate = vi.fn();
+      const onOpen = vi.fn();
+      const target = { ...updatable('mac'), platform: 'darwin' };
+      const other = { ...device('plain', true), platform: 'linux' };
+      const available = {
+        kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
+      };
+      const props = {
+        busy: false, onDelete: vi.fn(), onOpen, onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+        onRequestPeerUpdate, peerUpdates: new Map([['mac', available]]),
+        rows: [row(target, 'Online', 'just now'), row(other, 'Online', 'just now')],
+      };
+      expect(renderToStaticMarkup(createElement(List, props))).toContain('2.4.0');
+      const items = platform === 'android' ? captured.pressables : captured.listItems;
+      const capsule = items.find((item) => item.testID === 'deviceManagement.updateBadge.mac');
+      (capsule?.onPress as () => void)();
+      expect(onRequestPeerUpdate).toHaveBeenCalledWith({
+        deviceId: 'mac', deviceName: 'Mac mac', currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin',
+      });
+      expect(onOpen).not.toHaveBeenCalled();
+      if (platform === 'android') {
+        expect(captured.icons.filter((icon) => icon.name === 'ChevronRight')).toHaveLength(1);
+        expect(captured.icons.find((icon) => icon.name === 'ArrowUpCircle')?.props.color).toBe(lightColors.textPrimary);
+      }
 
-    captured.listItems.length = 0;
-    const pending = renderToStaticMarkup(
-      createElement(IOSDeviceManagementList, { ...props, peerUpdateSubmittingDeviceId: 'mac' }),
-    );
-    expect(pending).toContain('devices.management.peerUpdate.updatingShort');
-    expect(captured.listItems.some((item) => item.testID === 'deviceManagement.updateBadge.mac')).toBe(false);
-  });
+      captured.icons.length = 0;
+      captured.pressables.length = 0;
+      captured.listItems.length = 0;
+      const pending = renderToStaticMarkup(
+        createElement(List, { ...props, peerUpdateSubmittingDeviceId: 'mac' }),
+      );
+      expect(pending).toContain('devices.management.peerUpdate.updatingShort');
+      const pendingItems = platform === 'android' ? captured.pressables : captured.listItems;
+      expect(pendingItems.some((item) => item.testID === 'deviceManagement.updateBadge.mac')).toBe(false);
+      if (platform === 'android') {
+        expect(captured.icons.filter((icon) => icon.name === 'ChevronRight')).toHaveLength(1);
+      }
+    },
+  );
 
   it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
     '%s ignores cached live status and update entries for offline, uncontrollable or no-longer-updatable rows',

@@ -299,8 +299,25 @@ test('Host creates one receipt and discards an unclaimed checkout by the origina
   const f = await fixture(t);
   const entry = findHostIpcEntry('worktree:create')!;
   const request = creation(f.repo);
-  const created = await f.proxy.invoke(entry, [request]) as { ok: true; meta: { path: string; generation: string } };
+  const hook = path.join(f.repo, '.git', 'hooks', 'post-checkout');
+  const trace = path.join(f.root, 'ordinary-checkout.trace');
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const create = async (params: typeof request) => {
+    const previousTrace = process.env.GIT_TRACE;
+    process.env.GIT_TRACE = trace;
+    try {
+      return await f.proxy.invoke(entry, [params]);
+    } finally {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE;
+      else process.env.GIT_TRACE = previousTrace;
+    }
+  };
+  const created = await create(request) as { ok: true; meta: { path: string; generation: string } };
   assert.equal(created.ok, true, f.explain(created));
+  const commands = fs.readFileSync(trace, 'utf8');
+  assert.match(commands, /built-in: git checkout /);
+  assert.match(commands, /run_command: .*post-checkout/);
+  assert.doesNotMatch(commands, /--list-cmds=builtins|built-in: git hook run/);
   assert.equal(created.meta.path, path.join(f.repo, '.cindy-worktrees', request.name));
   assert.ok(fs.existsSync(path.join(created.meta.path, '.git')));
   assert.deepEqual(await f.proxy.invoke(entry, [request]), created);

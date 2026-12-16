@@ -100,7 +100,11 @@
     "removeTitle": "移除標題",
     "managersOnlyTopicNotice": "目前僅群主和管理員可發起新話題，你可以開啟既有話題參與討論。",
     "newTopic": "新增話題",
-    "closeNewTopic": "收合發文框"
+    "closeNewTopic": "收合發文框",
+    "slowmodeActive": "慢速模式：每 {{duration}} 1 則",
+    "slowmodeTopicActive": "慢速模式：每 {{duration}} 可發 1 個新話題",
+    "slowmodeCooldown": "慢速模式 · 還需 {{duration}} 可發言",
+    "slowmodeTopicCooldown": "慢速模式 · 還需 {{duration}} 可發新話題"
   },
   "timeline": {
     "newMessages_one": "{{count}} 則新訊息",
@@ -378,6 +382,8 @@
     "allowMemberMentionAllHint": "開啟後，所有成員都可 @所有人；關閉時僅群主和管理員可用。僅群主和管理員可變更。",
     "allowMentionAllBots": "允許 @所有夥伴",
     "allowMentionAllBotsHint": "僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。",
+    "botReplyInThread": "機器人在話題中回覆",
+    "botReplyInThreadHint": "開啟後，群組 Cindy 和夥伴會在原訊息下回覆。既有話題內的對話不變。",
     "topicModeSection": "話題模式",
     "topicMode": "話題模式",
     "topicModeHint": "開啟後，群組首頁按新話題排列，回覆留在各自話題內，不支援將話題回覆同步到群組首頁。",
@@ -387,7 +393,18 @@
     "topicPostPermission": "誰可以發起新話題",
     "topicPostPermissionAll": "所有成員",
     "topicPostPermissionManagers": "僅群主和管理員",
-    "replyModeTopicAllNote": "話題模式下，自動回覆僅對群組首頁新話題生效；話題內回覆需 @ 提及或引用對應夥伴。"
+    "replyModeTopicAllNote": "話題模式下，自動回覆僅對群組首頁新話題生效；話題內回覆需 @ 提及或引用對應夥伴。",
+    "slowmodeSection": "慢速模式",
+    "slowmodeOff": "關閉",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分鐘",
+    "slowmodeHours": "{{count}} 小時",
+    "messageSlowmode": "發言間隔",
+    "messageSlowmodeHint": "限制一般成員連續發言的最小間隔；群主、管理員與夥伴不受限制。",
+    "topicPostSlowmode": "發新話題間隔",
+    "topicPostSlowmodeHint": "限制一般成員發新話題與話題內回覆的最小間隔；群主、管理員與夥伴不受限制。",
+    "topicReplySlowmode": "話題內回覆間隔",
+    "topicReplySlowmodeHint": "限制一般成員在話題內連續回覆的最小間隔；群主、管理員與夥伴不受限制。"
   },
   "errors": {
     "memberLimit": "一個群聊需要 2–6 位夥伴",
@@ -421,7 +438,10 @@
     "topicPostForbidden": "目前僅群主和管理員可以發起新話題。",
     "threadShareForbidden": "話題模式下不支援將話題回覆同步到群組首頁。",
     "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
-    "messageDeleteForbidden": "你沒有權限刪除這則訊息。"
+    "messageDeleteForbidden": "你沒有權限刪除這則訊息。",
+    "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再發送。",
+    "topicLocked": "此話題已鎖定，無法繼續回覆。",
+    "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -552,11 +572,19 @@
     "deleteMessageBody": "刪除後無法復原，群組內所有成員都不會再看到這則訊息。",
     "deleteTopicTitle": "刪除這個話題？",
     "deleteTopicMessage": "原話題將被刪除且無法復原，既有回覆將保留為唯讀紀錄。",
-    "deleteMessageConfirm": "刪除"
+    "deleteMessageConfirm": "刪除",
+    "lockTopic": "鎖定話題",
+    "unlockTopic": "解鎖話題",
+    "lockTopicFailed": "更新話題鎖定狀態失敗。",
+    "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
+    "chatModeSwitchedToStandard": "從這裡恢復一般對話",
+    "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
+    "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話"
   },
   "mask": {
     "toolAccess": "工具權限",
     "catchup": {
+      "mentionedYou": "提到你",
       "title": "@ 我的訊息",
       "me": "我",
       "markAll": "全部標為已讀",
@@ -817,6 +845,8 @@
   "topicCard": {
     "replyTopic": "回覆話題",
     "expand": "展開",
-    "collapse": "收合"
+    "collapse": "收合",
+    "lockedBadge": "已鎖定",
+    "viewTopic": "查看話題"
   }
 }

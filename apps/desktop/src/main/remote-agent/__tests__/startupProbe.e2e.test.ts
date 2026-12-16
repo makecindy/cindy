@@ -161,7 +161,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
       { optimized: true, delayMs: 0, batched: true },
     ]) {
       const batchSpy = vi.spyOn(batchModule, 'createExecServerStartupBatch').mockImplementation(deps =>
-        batched ? originalBatch(deps) : { request: () => false, response: () => false, finish() {} });
+        batched ? originalBatch(deps) : { request: () => false, response: () => false, finish() {}, beginWindow() {} });
       bodies.length = 0;
       pluginCalls = 0;
       let shortcutHits = 0;
@@ -273,7 +273,7 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     try {
       for (const [index, batched] of [false, true, false, true].entries()) {
         const batchSpy = vi.spyOn(batchModule, 'createExecServerStartupBatch').mockImplementation(deps =>
-          batched ? originalBatch(deps) : { request: () => false, response: () => false, finish() {} });
+          batched ? originalBatch(deps) : { request: () => false, response: () => false, finish() {}, beginWindow() {} });
         const agent = new CodexAgent(codexDeps(path.join(root, `batch-home-${index}`)));
         let startupStats: StartupExecServerStats | undefined;
         const host = createRemoteAgentHost({

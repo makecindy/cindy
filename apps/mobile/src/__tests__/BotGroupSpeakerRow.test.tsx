@@ -51,7 +51,7 @@ vi.mock('@/session/remoteSessionStore', async (importOriginal) => {
     ...actual.remoteSessionStore,
     subscribe: () => () => {},
     getSessionLiveActivity: (sessionId: string) => h.live[sessionId] ?? null,
-    setPendingInteractions: h.setPending,
+    setPendingInteractions: h.setPending.mockImplementation(actual.remoteSessionStore.setPendingInteractions),
   },
   useSessionPendingInteractions: (sessionId: string) => h.pending[sessionId] ?? [],
 }; });
@@ -102,6 +102,22 @@ it('follows the speaking lane while focused and seeds its pending prompts', asyn
   await act(async () => root.unmount());
   expect(h.unsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^bot-group-speaker:s1:focus:/), 'mac', ['session:s1']);
   root = createRoot(node);
+});
+
+it('keeps a new speaker question and does not restore another one dismissed during the read', async () => {
+  const first = { request: { kind: 'ask_user_question', requestId: 'first' } };
+  const second = { request: { kind: 'ask_user_question', requestId: 'second' } };
+  const read = Promise.withResolvers<typeof first[]>();
+  h.invoke.mockReturnValueOnce(read.promise);
+  await render({});
+  expect(h.invoke).toHaveBeenCalledOnce();
+  for (const item of [first, second]) {
+    remoteSessionStore.applyRemotePush('mac', 'maker:interaction-request', { sessionId: 's1', ...item });
+  }
+  remoteSessionStore.applyRemotePush('mac', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'first' });
+  await act(async () => read.resolve([first]));
+  expect(h.setPending).toHaveBeenCalledOnce();
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([second]);
 });
 
 it('uses the live phase, and plain copy while planning or before a step reports one', async () => {

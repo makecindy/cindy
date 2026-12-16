@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioAttachmentPlayer } from '@/session/AudioAttachmentPlayer';
 import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import type { AudioPlaybackControls } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 
@@ -264,5 +265,60 @@ describe('full-screen audio attachment controls', () => {
     runtime.mode = 'dark';
     await renderPreview();
     expect(runtime.statusBar).toHaveBeenLastCalledWith({ barStyle: 'light-content' });
+  });
+
+  it.each([
+    { os: 'ios', name: 'Remote.pdf', mimeType: 'application/pdf' },
+    { os: 'android', name: 'Remote.mp4', mimeType: 'video/mp4' },
+  ])('keeps the timeline covered while $name is mounted on $os', async ({ os, name, mimeType }) => {
+    runtime.os = os;
+    const resolve = vi.fn(async () => ({ url: 'file:///fixture/' + name, mimeType }));
+    expect(hasActiveNativeModal()).toBe(false);
+    act(() => root.render(<RemoteAttachmentPreview name={name} resolve={resolve} onClose={vi.fn()} />));
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(true);
+    await act(async () => {});
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => root.render(null));
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
+  it('uses resolveForShare to export original .webm bytes instead of transcoded MP4 playback bytes', async () => {
+    runtime.os = 'ios';
+    const releaseOriginal = vi.fn();
+    const resolve = vi.fn(async () => ({
+      url: 'https://cdn.example/compat.mp4',
+      mimeType: 'video/mp4',
+      size: 50_000,
+    }));
+    const resolveForShare = vi.fn(async () => ({
+      url: 'https://cdn.example/original.webm',
+      mimeType: 'video/webm',
+      size: 40_000,
+      protectLocalFile: () => releaseOriginal,
+    }));
+    runtime.shareCopy.mockResolvedValue('file:///tmp/clip.webm');
+
+    await act(async () =>
+      root.render(
+        <RemoteAttachmentPreview
+          name="clip.webm"
+          resolve={resolve}
+          resolveForShare={resolveForShare}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+    await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
+
+    expect(resolveForShare).toHaveBeenCalledTimes(1);
+    expect(runtime.shareCopy).toHaveBeenCalledWith(
+      'https://cdn.example/original.webm',
+      'video/webm',
+      'clip.webm',
+      expect.any(AbortSignal),
+    );
+    expect(runtime.share).toHaveBeenCalledWith('file:///tmp/clip.webm', { mimeType: 'video/webm' });
+    expect(releaseOriginal).toHaveBeenCalledTimes(1);
   });
 });

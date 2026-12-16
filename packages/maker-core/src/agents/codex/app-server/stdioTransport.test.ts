@@ -1,14 +1,14 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
-  createInterface: vi.fn(),
 }));
 
 vi.mock('../spawn-owned-codex.js', () => ({ spawnOwnedCodex: mocks.spawn }));
-vi.mock('node:readline', () => ({ createInterface: mocks.createInterface }));
 
+import { AppServerClient } from './client.js';
 import { createStdioTransport } from './stdioTransport.js';
 import { AppServerHost, CodexNativeInitializationStoppedError } from './host.js';
 import type { Logger } from '../../../interfaces/logger.js';
@@ -22,7 +22,7 @@ function makeEmitterStream() {
 function makeChild(pid = 4321) {
   const child = new EventEmitter() as EventEmitter & {
     pid: number;
-    stdout: ReturnType<typeof makeEmitterStream>;
+    stdout: PassThrough;
     stderr: ReturnType<typeof makeEmitterStream>;
     stdin: EventEmitter & {
       writable: boolean;
@@ -35,7 +35,7 @@ function makeChild(pid = 4321) {
     kill: ReturnType<typeof vi.fn>;
   };
   child.pid = pid;
-  child.stdout = makeEmitterStream();
+  child.stdout = new PassThrough();
   child.stderr = makeEmitterStream();
   child.stdin = Object.assign(new EventEmitter(), {
     writable: true,
@@ -54,15 +54,84 @@ function makeChild(pid = 4321) {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  const readline = new EventEmitter() as EventEmitter & { close: ReturnType<typeof vi.fn> };
-  readline.close = vi.fn();
-  mocks.createInterface.mockReset().mockReturnValue(readline);
   mocks.spawn.mockReset();
 });
 
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+describe('Codex app-server stdout framing', () => {
+  function setup() {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const transport = createStdioTransport({ binaryPath: 'codex' });
+    return { child, transport };
+  }
+
+  it('delivers the same ordered frames at every UTF-8 split, including before subscription', () => {
+    const lines = ['{"text":"\u2028\u2028\u2029\u{1f642}"}', '', '{"id":2}'];
+    const bytes = Buffer.from(lines.join('\r\n') + '\n');
+    for (let cut = 0; cut <= bytes.length; cut++) {
+      const { child, transport } = setup();
+      child.stdout.write(bytes.subarray(0, cut));
+      const received: string[] = [];
+      transport.onLine(line => received.push(line));
+      child.stdout.write(bytes.subarray(cut));
+      expect(received).toEqual(lines);
+      child.emit('exit', 0, null);
+      child.emit('close', 0, null);
+    }
+  });
+
+  it('drains the final unterminated frame once at EOF after exit', async () => {
+    const { child, transport } = setup();
+    const received: string[] = [];
+    transport.onLine(line => received.push(line));
+    transport.onClose(() => received.push('closed'));
+    child.stdout.write('first\nla');
+    child.emit('exit', 0, null);
+    const ended = once(child.stdout, 'end');
+    child.stdout.end('st');
+    await ended;
+    expect(received).toEqual(['first', 'last']);
+    child.emit('close', 0, null);
+    expect(received).toEqual(['first', 'last', 'closed']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('resumes byte by byte without losing Unicode or exposing malformed frames', async () => {
+    const { child, transport } = setup();
+    const warn = vi.fn();
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn, error() {}, fatal() {}, child: () => logger };
+    const client = new AppServerClient({ createTransport: () => transport, logger, maxLineBytes: 128 });
+    client.start();
+    const resume = client.request('thread/resume', {}, { timeoutMs: 100 });
+    const result = { thread: { text: 'a\u2028\u2028b\u2029\u{1f642}\u2029' } };
+    const frame = JSON.stringify({ id: 1, result });
+    const onLine = vi.fn();
+    transport.onLine(onLine);
+    for (const byte of Buffer.from(frame + '\r\n')) child.stdout.write(Buffer.of(byte));
+    expect(onLine).toHaveBeenCalledExactlyOnceWith(frame);
+    await expect(resume).resolves.toEqual(result);
+    expect(warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const oversized = client.request('thread/resume');
+    const next = client.request('model/list');
+    const invalid = 'private-marker';
+    child.stdout.write(invalid + '\n');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('invalid JSON line', { length: invalid.length });
+    const unknown = JSON.stringify({ text: invalid });
+    child.stdout.write(unknown + '\n');
+    expect(warn).toHaveBeenLastCalledWith('unrecognized incoming message', { length: unknown.length });
+    child.stdout.write(JSON.stringify({ id: 2, result: '\u2028'.repeat(150) }) + '\n{"id":3,"result":[]}\n');
+    await expect(oversized).rejects.toMatchObject({ name: 'AppServerMessageTooLargeError' });
+    await expect(next).resolves.toEqual([]);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  });
 });
 
 describe('createStdioTransport process observer', () => {
@@ -95,7 +164,7 @@ describe('createStdioTransport process observer', () => {
     child.emit('exit', 1, null);
     expect(disposed).toHaveBeenCalledOnce();
     expect(closed).not.toHaveBeenCalled();
-    expect(mocks.createInterface.mock.results[0]!.value.close).not.toHaveBeenCalled();
+    expect(child.stdout.readableFlowing).toBe(true);
     child.stderr.emit('data', home + '\r');
     child.emit('close', 1, null);
     expect(stderr).toHaveBeenLastCalledWith(`Error: failed to initialize sqlite state runtime under ${home}: failed to initialize state runtime at ${home}`);
@@ -179,16 +248,15 @@ describe('createStdioTransport process observer', () => {
     expect(child.kill).not.toHaveBeenCalled();
     expect(dispose).not.toHaveBeenCalled();
     expect(settled).not.toHaveBeenCalled();
-    const readline = mocks.createInterface.mock.results[0]!.value;
-    expect(readline.close).not.toHaveBeenCalled();
-    readline.emit('line', 'late response');
+    expect(child.stdout.readableFlowing).toBe(true);
+    child.stdout.write('late response\n');
     expect(onLine).not.toHaveBeenCalled();
     await expect(transport.writeLine('new request')).rejects.toThrow('after close');
     child.emit('exit', 0, null);
     await closing;
     expect(onClose).toHaveBeenCalledOnce();
     expect(dispose).toHaveBeenCalledOnce();
-    expect(readline.close).toHaveBeenCalledOnce();
+    expect(child.stdout.listenerCount('data')).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -221,12 +289,7 @@ describe('production stdio initialization recovery', () => {
   it.each(['recover', 'exhaust', 'timeout'])('keeps drain classification and the three-process budget on %s', async (scenario) => {
     const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
     const children: ReturnType<typeof makeChild>[] = [];
-    const readers: EventEmitter[] = [];
     const requests: string[][] = [];
-    mocks.createInterface.mockImplementation(() => {
-      const reader = Object.assign(new EventEmitter(), { close: vi.fn() });
-      readers.push(reader); return reader;
-    });
     mocks.spawn.mockImplementation(() => {
       const child = makeChild(4321 + children.length);
       const index = children.length;
@@ -237,7 +300,7 @@ describe('production stdio initialization recovery', () => {
         if (rpc.method) requests[index].push(rpc.method);
         queueMicrotask(() => {
           if (index === 2 && scenario === 'recover') {
-            if (rpc.id != null) readers[index].emit('line', JSON.stringify({ id: rpc.id, result: {} }));
+            if (rpc.id != null) child.stdout.write(JSON.stringify({ id: rpc.id, result: {} }) + '\n');
           } else if (rpc.method === 'initialize') {
             child.stderr.emit('data', 'Error: failed to initialize sqlite state runtime under /x: failed to initialize state runtime at ');
             child.emit('exit', 1, null);

@@ -6,9 +6,13 @@ import { createRefocusReset, forwardNavigationLock, navigationTargetKey } from '
 
 type Router = ReturnType<typeof useRouter>;
 type Href = Parameters<Router['push']>[0];
-export type GuardedNavigationAction = (href: Href, navigation: ReturnType<typeof useActionNavigation>) => void;
+export type GuardedNavigationAction = (
+  href: Href,
+  navigation: ReturnType<typeof useActionNavigation>,
+  onAccepted?: () => void,
+) => void;
 
-export function useGuardedPush(navigate?: GuardedNavigationAction): (href: Href) => void {
+export function useGuardedPush(navigate?: GuardedNavigationAction): (href: Href, onAccepted?: () => void) => void {
   const router = useRouter();
   const navigation = useActionNavigation();
   useEffect(() => {
@@ -23,11 +27,14 @@ export function useGuardedPush(navigate?: GuardedNavigationAction): (href: Href)
   useFocusEffect(useCallback(() => {
     onFocus();
   }, [onFocus]));
-  return useCallback((href: Href) => {
+  return useCallback((href: Href, onAccepted?: () => void) => {
     if (navigation.isFocused() === false) return;
     if (!forwardNavigationLock.shouldAllow(navigationTargetKey(href))) return;
-    if (navigate) navigate(href, navigation);
-    else router.push(href);
+    if (navigate) navigate(href, navigation, onAccepted);
+    else {
+      router.push(href);
+      onAccepted?.();
+    }
   }, [navigation, router, navigate]);
 }
 

@@ -280,20 +280,21 @@ export async function writeBotProfileFolder(
   userDataDir: string,
   botId: string,
   patch: BotProfileFolderPatch,
+  assertWritable?: () => void,
 ): Promise<void> {
   const at = (relative: string) => resolveInside(userDataDir, botId, relative);
   const writes: Array<Promise<void>> = [];
   if (patch.identitySource !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.soul), patch.identitySource));
+    writes.push(writeTextAtomic(at(SLOT.soul), patch.identitySource, assertWritable));
   }
   if (patch.userContextSource !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.userContext), patch.userContextSource));
+    writes.push(writeTextAtomic(at(SLOT.userContext), patch.userContextSource, assertWritable));
   }
   if (patch.systemPromptOverride !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.systemPrompt), patch.systemPromptOverride));
+    writes.push(writeTextAtomic(at(SLOT.systemPrompt), patch.systemPromptOverride, assertWritable));
   }
   if (patch.config !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(patch.config), null, 2)}\n`));
+    writes.push(writeTextAtomic(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(patch.config), null, 2)}\n`, assertWritable));
   }
   await Promise.all(writes);
 }
