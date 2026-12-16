@@ -538,6 +538,7 @@ import {
   filterSlashCommands,
   mergeSlashCommands,
 } from '@/session/composerPalette';
+import { ComposerPaletteSourceBounds, ComposerPaletteSourceLabel } from '@/session/ComposerPaletteSourceBounds';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { useComposerDock } from '@/session/composerMorph';
@@ -16018,6 +16019,7 @@ function SessionComposerPalette({
               loading={slashPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               scrollable
+              preserveCommandWidth
               testID="session.slashPalette"
             >
               {visibleSlashCommands.map((command) => (
@@ -17386,7 +17388,7 @@ function ComposerPaletteRow({
       testID={testID}
     >
       <Text style={styles.palettePrimary} numberOfLines={1}>{primary}</Text>
-      <Text style={styles.paletteSecondary} numberOfLines={1}>{secondary}</Text>
+      <ComposerPaletteSourceLabel style={styles.paletteSecondary}>{secondary}</ComposerPaletteSourceLabel>
     </RouteActionButton>
   );
 }
@@ -17398,6 +17400,7 @@ function ComposerPaletteFrame({
   loading,
   maxHeight,
   scrollable = false,
+  preserveCommandWidth = false,
   testID,
 }: {
   children: ReactNode;
@@ -17406,14 +17409,15 @@ function ComposerPaletteFrame({
   loading: boolean;
   maxHeight: number;
   scrollable?: boolean;
+  preserveCommandWidth?: boolean;
   testID: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const hasRows = Array.isArray(children) ? children.length > 0 : !!children;
-  return (
-    <View style={[styles.palettePanel, { maxHeight }]} testID={testID}>
+  return <ComposerPaletteSourceBounds enabled={preserveCommandWidth} render={(onLayout) => (
+    <View onLayout={onLayout} style={[styles.palettePanel, { maxHeight }]} testID={testID}>
       {loading ? (
         <View style={styles.paletteStatusRow}>
           <ActivityIndicator color={colors.textSecondary} />
@@ -17431,7 +17435,7 @@ function ComposerPaletteFrame({
         <Text style={styles.paletteStatusText}>{emptyText}</Text>
       )}
     </View>
-  );
+  )} />;
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
