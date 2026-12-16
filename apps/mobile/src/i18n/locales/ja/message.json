@@ -398,6 +398,7 @@
     "annotateImageUnavailable": "画像に注釈（現在利用不可）"
   },
   "queue": {
+    "savingLocally": "保存中…",
     "continueSystemInstruction": "未完了のタスクを続行(システム指令)",
     "systemInstruction": "システム指令",
     "withSource": "{{source}}：{{message}}",
