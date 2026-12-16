@@ -623,6 +623,67 @@ describe("remote desktop viewport", () => {
     v.flush();
     expect(v.messages.filter((m) => m.type === 'input')).toHaveLength(3);
   });
+  it('keeps view-only release on the live video channel without relaying or replaying input', () => {
+    const v = viewer(true);
+    v.send({ type: 'init', epoch: 'one', width: 1920, height: 1080 });
+    v.playVideo();
+    v.send({ type: 'control', enabled: true });
+    const down = { kind: 'button', button: 0, x: 0.35, y: 0.55, down: true };
+    v.send({ type: 'events', events: [down] });
+    v.send({ type: 'control', enabled: false, release: true });
+    v.send({ type: 'control', enabled: false, release: true });
+    v.send({ type: 'events', events: [{ kind: 'text', text: 'ignored' }] });
+    v.flush();
+    const batches = v.dataChannel.send.mock.calls.map(([data]) => JSON.parse(data));
+    expect(batches.map(batch => batch.events)).toEqual([[down], [{ kind: 'release' }]]);
+    expect(batches[1].sequence).toBeGreaterThan(batches[0].sequence);
+    expect(v.messages.filter(m => m.type === 'input')).toEqual([]);
+  });
+  it('discards queued input but preserves a congested release across a quick return from view only', () => {
+    const v = viewer(true);
+    v.send({ type: 'init', epoch: 'one', width: 1920, height: 1080 });
+    v.playVideo();
+    v.send({ type: 'control', enabled: true });
+    v.dataChannel.bufferedAmount = 16384;
+    v.send({ type: 'events', events: [{ kind: 'text', text: 'stale' }] });
+    v.send({ type: 'control', enabled: false, release: true });
+    expect(v.dataChannel.send).not.toHaveBeenCalled();
+    expect(v.messages.filter(m => m.type === 'input')).toEqual([]);
+    v.send({ type: 'control', enabled: false, release: true });
+    v.send({ type: 'control', enabled: true });
+    v.send({ type: 'control', enabled: true });
+    v.dataChannel.bufferedAmount = 0;
+    v.flush();
+    expect(v.dataChannel.send).toHaveBeenCalledOnce();
+    expect(JSON.parse(v.dataChannel.send.mock.calls[0][0]).events).toEqual([{ kind: 'release' }]);
+  });
+  it.each(['stop', 'init'])('does not carry a blocked view-only release across %s', type => {
+    const v = viewer(true);
+    v.send({ type: 'init', epoch: 'one', width: 1920, height: 1080 });
+    v.playVideo();
+    v.send({ type: 'control', enabled: true });
+    v.dataChannel.bufferedAmount = 16384;
+    v.send({ type: 'control', enabled: false, release: true });
+    v.send({ type, epoch: 'two', width: 1920, height: 1080 });
+    v.dataChannel.bufferedAmount = 0;
+    v.flush();
+    expect(v.dataChannel.send).not.toHaveBeenCalled();
+    expect(v.messages.filter(m => m.type === 'input')).toEqual([]);
+  });
+  it.each([false, true])('forwards a single ordinary release without WebRTC, native media=%s', native => {
+    const v = viewer(false, true, native);
+    v.send({ type: 'init', epoch: 'one', width: 1920, height: 1080 });
+    v.send({ type: 'control', enabled: true });
+    v.send({ type: 'events', events: [{ kind: 'text', text: 'in flight' }] });
+    v.send({ type: 'control', enabled: false, release: true });
+    v.flush();
+    const inputs = v.messages.filter(m => m.type === 'input');
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).toEqual({
+      type: 'input', epoch: 'one', sequence: expect.any(Number), events: [{ kind: 'release' }],
+    });
+    expect(inputs[1].sequence).toBeGreaterThan(inputs[0].sequence);
+  });
   it('does not overtake congested data-channel input through the relay', () => {
     const v = viewer(true);
     v.send({ type: 'init', epoch: 'one', width: 1920, height: 1080 });
