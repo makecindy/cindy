@@ -124,6 +124,62 @@ function withinShares(counts: readonly number[], bounds: readonly { min: number;
   return bounds.every(({ min, max }, index) => counts[index] >= min && counts[index] <= max);
 }
 
+function recentlyAligned(task: AlignmentTask, now: number): boolean {
+  return task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+}
+
+function compareAlignmentTasks(a: AlignmentTask, b: AlignmentTask, now: number): number {
+  return Number(a.running) - Number(b.running)
+    || Number(recentlyAligned(a, now)) - Number(recentlyAligned(b, now))
+    || Number(b.cacheExpired) - Number(a.cacheExpired)
+    || a.contextTokens - b.contextTokens;
+}
+
+function planOlderRetiringMoves(
+  sources: readonly AlignmentSource[],
+  tasks: readonly AlignmentTask[],
+  strategy: string,
+  sourceIndex: ReadonlyMap<string, number>,
+  now: number,
+) {
+  const moves: AlignmentPlan['moves'] = [];
+  const blocked = new Set<AlignmentBlock>();
+  const weights = alignmentWeights(sources, strategy === 'rotate' ? 'rotate' : 'weighted');
+  const assigned = sources.map(() => 0);
+  for (const task of tasks) {
+    const from = task.source === null ? undefined : sourceIndex.get(task.source);
+    if (from !== undefined && weights[from] > 0) assigned[from]++;
+  }
+  for (const task of [...tasks].sort((a, b) => compareAlignmentTasks(a, b, now) || a.id.localeCompare(b.id))) {
+    const from = task.source === null ? undefined : sourceIndex.get(task.source);
+    if (from !== undefined && !sources[from].retiring) continue;
+    if (task.pending) {
+      blocked.add('pending');
+      continue;
+    }
+    if (from === undefined || (strategy !== 'weighted' && strategy !== 'rotate')) {
+      blocked.add('unavailable');
+      continue;
+    }
+    let best: { index: number; target: AlignmentTask['targets'][number] } | undefined;
+    for (const target of task.targets) {
+      const index = sourceIndex.get(target.source);
+      if (index === undefined || !weights[index]) continue;
+      if (!best || (assigned[index] + 1) * weights[best.index] < (assigned[best.index] + 1) * weights[index]
+        || (index === best.index && target.accountOnly && !best.target.accountOnly)) best = { index, target };
+    }
+    if (best) {
+      assigned[best.index]++;
+      moves.push({ sessionId: task.id, from: sources[from].key, to: best.target.source, targetKey: best.target.key });
+    } else {
+      const reasons = task.blocked.filter(({ source }) => weights[sourceIndex.get(source) ?? -1] > 0);
+      for (const { reason } of reasons) blocked.add(reason);
+      if (!reasons.length) blocked.add('unavailable');
+    }
+  }
+  return { moves, blocked };
+}
+
 export function planModelGroupAlignment(
   sources: readonly AlignmentSource[],
   tasks: readonly AlignmentTask[],
@@ -132,8 +188,10 @@ export function planModelGroupAlignment(
   activityWindow: ModelGroupAlignmentActivityWindow = '1',
 ): AlignmentPlan {
   const retiring = new Set(sources.filter(source => source.retiring).map(source => source.key));
-  const recent = tasks.filter(task => task.retiring || (task.source !== null && retiring.has(task.source))
-    || task.activeAt > now - Number(activityWindow) * MODEL_GROUP_ALIGNMENT_WINDOW_MS);
+  const since = now - Number(activityWindow) * MODEL_GROUP_ALIGNMENT_WINDOW_MS;
+  const recent = tasks.filter(task => task.activeAt > since);
+  const olderRetiring = tasks.filter(task => task.activeAt <= since
+    && (task.retiring || (task.source !== null && retiring.has(task.source))));
   const sourceIndex = new Map(sources.map((source, index) => [source.key, index]));
   const actual = sources.map(() => 0);
   let unassigned = 0;
@@ -152,7 +210,6 @@ export function planModelGroupAlignment(
 
   if (bounds && !aligned) {
     const candidates = recent.filter(task => task.source !== null && sourceIndex.has(task.source));
-    const recentlyAligned = (task: AlignmentTask) => task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS;
     const edgeOptions = candidates.flatMap(task => {
       const from = sourceIndex.get(task.source!)!;
       if (task.pending) {
@@ -167,10 +224,7 @@ export function planModelGroupAlignment(
         const to = sourceIndex.get(target.source);
         return to !== undefined && to !== from && bounds[to].max > 0 ? [{ task, from, to, target }] : [];
       });
-    }).sort((a, b) => Number(a.task.running) - Number(b.task.running)
-      || Number(recentlyAligned(a.task)) - Number(recentlyAligned(b.task))
-      || Number(b.task.cacheExpired) - Number(a.task.cacheExpired)
-      || a.task.contextTokens - b.task.contextTokens || Number(b.target.accountOnly) - Number(a.target.accountOnly)
+    }).sort((a, b) => compareAlignmentTasks(a.task, b.task, now) || Number(b.target.accountOnly) - Number(a.target.accountOnly)
       || a.task.id.localeCompare(b.task.id) || a.to - b.to);
 
     const taskNode = new Map(candidates.map((task, index) => [task.id, sources.length + index]));
@@ -199,7 +253,7 @@ export function planModelGroupAlignment(
     const choices = edgeOptions.map((option, rank) => ({
       ...option,
       edge: addFlowEdge(graph, taskNode.get(option.task.id)!, option.to, 1, moveCost + (option.task.running ? runningMovePenalty : 0n)
-        + (recentlyAligned(option.task) ? recentMovePenalty : 0n) + BigInt(rank)),
+        + (recentlyAligned(option.task, now) ? recentMovePenalty : 0n) + BigInt(rank)),
     }));
     while (improveFlow(graph, start, end)) {}
     for (const { task, from, to, target, edge } of choices) {
@@ -214,12 +268,14 @@ export function planModelGroupAlignment(
   const targets = bounds ? (infeasible && (strategy === 'weighted' || strategy === 'rotate')
     ? alignmentTargets(sources, assigned, strategy) : projected) : null;
   if (infeasible && !blocked.size) blocked.add('unavailable');
+  const older = planOlderRetiringMoves(sources, olderRetiring, strategy, sourceIndex, now);
+  const needsOlderMoves = older.moves.length > 0 || older.blocked.size > 0;
   return {
-    total: recent.length,
+    total: recent.length + olderRetiring.length,
     unassigned,
     sources: sources.map((source, index) => ({ key: source.key, actual: actual[index], target: targets?.[index] ?? null, projected: projected[index] })),
-    aligned,
-    moves,
-    blocked: infeasible ? [...blocked] : [],
+    aligned: needsOlderMoves ? false : aligned,
+    moves: [...moves, ...older.moves],
+    blocked: [...new Set([...(infeasible ? blocked : []), ...older.blocked])],
   };
 }

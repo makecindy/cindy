@@ -238,6 +238,9 @@ describe('persisted alignment', () => {
     const plan = await runtime.plan(selection.id, '3');
     expect(plan.total).toBe(2);
     expect(plan.details.older).toBe(1);
+    expect(plan.details.retiringSources).toEqual([{ key: plan.moves[0]?.from, count: 2 }]);
+    expect(plan.details.sources.map(source => source.projected)).toEqual([0, 0]);
+    expect(plan.details.proposed.map(task => task.fromDisabledSource)).toEqual([true, true]);
     expect(plan.moves.map(move => move.sessionId)).toEqual(['scheduled-old', 'running-old']);
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: active.providerId }));

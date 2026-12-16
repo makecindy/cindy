@@ -191,6 +191,32 @@ describe('model group distribution alignment', () => {
     expect(plan.sources.map(source => source.projected)).toEqual([0, 3]);
   });
 
+  it.each([['1', 6, 1], ['3', 9, 2], ['7', 12, 3]] as const)(
+    'balances the %s-day activity separately from 42 older tasks on a disabled source',
+    (window, recentCount, ratioMoves) => {
+      const pool = [{ key: 'a', weight: 2 }, { key: 'b', weight: 1 }, { key: 'closed', weight: 1, retiring: true as const }];
+      const targets = ['a', 'b'].map(source => ({ source, key: source, accountOnly: false }));
+      const rows = [
+        ...Array.from({ length: 12 }, (_, i) => task(`local-${i}`, {
+          activeAt: now - (i < 6 ? 0 : i < 9 ? 2 : 5) * MODEL_GROUP_ALIGNMENT_WINDOW_MS - 1,
+        })),
+        task('closed-recent', { source: 'closed', targets }),
+        ...Array.from({ length: 42 }, (_, i) => task(`closed-old-${i}`, {
+          source: 'closed', targets, activeAt: now - 8 * MODEL_GROUP_ALIGNMENT_WINDOW_MS,
+        })),
+      ];
+      const plan = planModelGroupAlignment(pool, rows, 'weighted', now, window);
+      expect(plan.sources.map(source => source.actual)).toEqual([recentCount, 0, 1]);
+      expect(plan.sources.map(source => source.projected)).toEqual([recentCount - ratioMoves, ratioMoves + 1, 0]);
+      expect(plan.moves.filter(move => move.from === 'a')).toHaveLength(ratioMoves);
+      expect(plan.moves.filter(move => move.from === 'closed')).toHaveLength(43);
+      const older = plan.moves.filter(move => move.sessionId.startsWith('closed-old-'));
+      expect(older.filter(move => move.to === 'a')).toHaveLength(28);
+      expect(older.filter(move => move.to === 'b')).toHaveLength(14);
+      expect(plan.blocked).toEqual([]);
+    },
+  );
+
   it('uses the new proportions among open sources and schedules nothing when all sources are closed', () => {
     const pool = [{ key: 'a', weight: 1, retiring: true as const }, { key: 'b', weight: 1 }, { key: 'c', weight: 3 }];
     const rows = Array.from({ length: 7 }, (_, index) => task(String(index), {

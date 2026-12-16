@@ -99,6 +99,7 @@ function alignmentDetails(
   const proposedIds = new Set(plan.moves.map(move => move.sessionId));
   const countBySource = new Map(plan.sources.map(source => [source.key, source]));
   const before = new Map(plan.sources.map(source => [source.key, source.actual]));
+  const retiringCounts = new Map<string, number>();
   const pending: ModelGroupAlignmentDetails['pending'] = [];
   const unchanged: ModelGroupAlignmentTaskView[] = [];
   const unchangedCounts = new Map<ModelGroupAlignmentStayReason, number>();
@@ -121,11 +122,14 @@ function alignmentDetails(
   };
   for (const row of rows) {
     const task = taskById.get(row.id);
+    if (task?.retiring && task.currentSource) {
+      retiringCounts.set(task.currentSource, (retiringCounts.get(task.currentSource) ?? 0) + 1);
+    }
     const binding = selected.get(row.id);
     if (binding?.alignment && !modelGroupAlignmentExpired(binding.alignment, now, lastUsedAt(row))) {
       const target = destination(row.id, binding.alignment.targetKey);
       pending.push({ ...view(row, task), planId: binding.alignment.id, destination: target });
-      if (task?.source === target.source && before.has(target.source)) {
+      if (task && task.activeAt > since && task.source === target.source && before.has(target.source)) {
         const from = task.currentSource;
         if (from !== target.source) {
           before.set(target.source, before.get(target.source)! - 1);
@@ -142,7 +146,10 @@ function alignmentDetails(
     const constraint = source?.target !== null && source?.target !== undefined && source.actual > source.target
       && !task.targets.some(target => unmet(target.source))
       ? task.blocked.find(item => unmet(item.source))?.reason : undefined;
-    const stayReason: ModelGroupAlignmentStayReason = task.pending ? 'pending'
+    const olderConstraint = task.activeAt <= since && task.retiring
+      ? task.blocked.find(item => route.sources.some(source => source.key === item.source && !source.retiring && source.weight > 0))?.reason ?? 'unavailable'
+      : undefined;
+    const stayReason: ModelGroupAlignmentStayReason = task.pending ? 'pending' : olderConstraint ? olderConstraint
       : !source ? 'unassigned' : source.target !== null && source.actual <= source.target ? 'at-target' : constraint || 'not-needed';
     unchangedCounts.set(stayReason, (unchangedCounts.get(stayReason) ?? 0) + 1);
     unchanged.push({ ...view(row, task), stayReason });
@@ -152,11 +159,13 @@ function alignmentDetails(
     const reasons: NonNullable<ModelGroupAlignmentTaskView['reasons']> = [];
     if (task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS) reasons.push('recently-aligned');
     if (task.cacheExpired) reasons.push('cache-expired');
-    if (tasks.some(other => other.source === task.source && other.cacheExpired === task.cacheExpired
+    if (tasks.some(other => (other.activeAt > since) === (task.activeAt > since)
+      && other.source === task.source && other.cacheExpired === task.cacheExpired
       && !other.running && !other.pending && other.targets.some(target => target.key === move.targetKey)
       && other.contextTokens > task.contextTokens)) reasons.push('shorter');
     if (task.targets.find(target => target.key === move.targetKey)?.accountOnly) reasons.push('account-only');
-    return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons };
+    return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons,
+      ...(task.retiring ? { fromDisabledSource: true as const } : {}) };
   });
   return {
     older: rows.filter(row => lastUsedAt(row) <= since && !taskById.has(row.id)
@@ -166,7 +175,7 @@ function alignmentDetails(
     targetRatio: roundedRatio(route.sources.filter(source => !source.retiring)
       .map(source => route.strategy === 'rotate' ? 1 : source.weight)),
     retiringSources: route.sources.flatMap(source => {
-      const count = before.get(source.key) ?? 0;
+      const count = retiringCounts.get(source.key) ?? 0;
       return source.retiring && count ? [{ key: source.key, count }] : [];
     }),
     pending, proposed, unchanged, unchangedCounts: [...unchangedCounts].map(([reason, count]) => ({ reason, count })),

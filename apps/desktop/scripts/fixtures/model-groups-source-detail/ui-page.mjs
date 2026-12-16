@@ -28,6 +28,7 @@ export default {
     'alignment-activity-window': { about: 'Activity range updates the plan and remembers the entry count when switching routes', data: { mode: 'alignment', alignmentState: 'activity-window' } },
     'alignment-preview': { about: 'Alignment entry and confirmation with move reasons', data: { mode: 'alignment' } },
     'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
+    'alignment-activity-pool': { about: 'The 1, 3 and 7-day ratios exclude older tasks from disabled sources', data: { mode: 'alignment', alignmentState: 'activity-pool' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
     'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
@@ -64,6 +65,22 @@ export default {
     }
     if (ui.case.startsWith('alignment-')) {
       const entry = page.locator('[data-model-group-alignment-entry]');
+      if (ui.case === 'alignment-activity-pool') {
+        const dialog = page.getByRole('dialog');
+        for (const [days, ratioCount] of [[1, 1], [3, 2], [7, 3]]) {
+          if (days !== 1) await page.getByRole('radio', { name: await ui.t('modelGroups.alignment.activityDays', { count: days }) }).click();
+          await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: 43 + ratioCount }), { exact: true }).waitFor();
+          await ui.capture(`activity-${days}-day-entry`);
+          await entry.click();
+          await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.ratioMoves', { count: ratioCount }), exact: true }).waitFor();
+          await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.disabledMoves', { count: 43 }), exact: true }).waitFor();
+          assert.equal(await dialog.locator('[data-alignment-ratio-moves] [data-provider-task-planned-target]').count(), ratioCount);
+          assert.equal(await dialog.locator('[data-alignment-disabled-moves] [data-provider-task-planned-target]').count(), 43);
+          await ui.capture(`activity-${days}-day-dialog`);
+          await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.cancel') }).click();
+        }
+        return;
+      }
       const manySources = ui.data.alignmentState === 'many-sources';
       const count = manySources ? 5 : ui.case === 'alignment-retiring' ? 2 : 3;
       if (['alignment-blocked', 'alignment-all-closed'].includes(ui.case)) {

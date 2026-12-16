@@ -115,6 +115,7 @@ export interface ModelGroupAlignmentTaskView {
   providerId?: string;
   destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
+  fromDisabledSource?: true;
   stayReason?: ModelGroupAlignmentStayReason;
 }
 
