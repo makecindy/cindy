@@ -5913,6 +5913,16 @@ function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean 
   return m.agentKind === 'pi' && text.trim() === '[Reasoning redacted]';
 }
 
+function omittedImageNotice(message: string, messages: readonly ChatMessage[]): string | null {
+  const match = /^Image ("(?:[^"\\]|\\.)*") was omitted because its data is invalid\. Send a replacement image if needed\. Your text was retained\.$/.exec(message);
+  if (!match) return null;
+  const images = messages.findLast(item => item.role === 'user')?.images;
+  const matches = images?.filter(image => 'url' in image &&
+    JSON.stringify(image.url.split('/').pop()) === match[1]);
+  const original = matches?.length === 1 && matches[0].originalName;
+  return original ? message.replace(match[1], () => JSON.stringify(original)) : message;
+}
+
 function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: unknown }): boolean {
   return event.type === 'error' && event.source === 'vision-bridge' &&
     (event.data as { isTerminal?: unknown } | null)?.isTerminal === false;
@@ -6623,17 +6633,19 @@ export function handleStreamEvent(
             },
           };
         }
+        const omission = event.source === 'claude-code' && errorData?.isTerminal === false
+          ? omittedImageNotice(errMsg, state.messages) : null;
         const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
           usageLimitRecovery: null,
-          errorReason: reason ?? null,
+          errorReason: omission ? 'claude-image-omitted' : reason ?? null,
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
-          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
+          recoverableError: omission ?? (marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg),
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,

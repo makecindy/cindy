@@ -14,6 +14,11 @@ export default {
   real: 'makerChatStore projection restore, light subscription, safe live error identity, MessageStream banner ownership and history fallback, findErrorTailMessage, ErrorTailErrorBanner, ErrorBanner and PluginGroupContinueOffer',
   notCovered: 'Full CCAgentSessionView/RemoteWorkerSessionPane mounting, real database, Host/relay transport, upstream model execution; recovery enqueue and dismissal persistence (store unit tests cover dismissal)',
   cases: {
+    'omitted-image': {
+      about: 'Claude continues with the text after omitting a damaged image',
+      data: { omittedImage: 'Image "无法解码.png" was omitted because its data is invalid. Send a replacement image if needed. Your text was retained.' },
+      viewport: { width: 360, height: 240 },
+    },
     default: { about: 'Snapshot-only restore with a later system row and an unrelated historical error' },
     narrow: { about: 'Same restore at 320 px', viewport: { width: 320, height: 640 } },
     'plugin-group-error': { about: 'Plugin account stopped; explicit continue on another group computer', data: { pluginGroupError: true }, viewport: { width: 780, height: 480 } },
@@ -31,9 +36,15 @@ export default {
     'terminal-pending': { about: 'A queued continuation hides the recovery banner, not the historical failure', data: { terminal: true, mode: 'pending' } },
   },
   async ready(page) {
-    await page.getByTestId('tail-error').or(page.getByTestId('restore')).or(page.getByTestId('auto-resume')).waitFor();
+    await page.getByTestId('tail-error').or(page.getByTestId('restore')).or(page.getByTestId('auto-resume')).or(page.getByTestId('image-omission')).waitFor();
   },
   async check(page, ui) {
+    if (ui.data.omittedImage) {
+      await page.locator('[data-notice-tone="neutral"]').getByText(ui.data.omittedImage, { exact: true }).waitFor();
+      assert.equal(await page.getByText(await ui.t('chat.errorBanner.replyFailed')).count(), 0);
+      await ui.capture('omitted-image');
+      return;
+    }
     if (ui.data.pluginGroupError) {
       const switchLabel = await ui.t('providerGroup.pluginSwitchContinue', { label: ui.data.computerName ?? 'Studio Mac' });
       const button = page.getByRole('button', { name: switchLabel });

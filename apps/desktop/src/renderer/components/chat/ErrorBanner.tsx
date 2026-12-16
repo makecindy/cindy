@@ -960,6 +960,13 @@ export function ErrorBanner({
     }
   };
 
+  if (isRecoverable && errorReason === 'claude-image-omitted') {
+    return (
+      <ErrorNotice ref={bannerRef} className={cn('mx-auto', className)} style={style}
+        tone="neutral" message={error} onDismiss={onCancel} />
+    );
+  }
+
   if (errorReason === ACP_ACTION_REQUIRED_REASON) {
     const retry = retryText ? () => onRetry(retryText) : !isRecoverable ? onContinueAfterError : undefined;
     return (
