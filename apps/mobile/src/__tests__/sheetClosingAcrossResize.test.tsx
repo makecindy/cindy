@@ -40,6 +40,7 @@ vi.mock('react-native', () => ({
   KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   useWindowDimensions: () => boundary.size,
 }));
+vi.mock('@/session/NativeBottomSheet', async () => await import('@/session/NativeBottomSheet.android'));
 vi.mock('@expo/ui/jetpack-compose', async () => {
   const React = await import('react');
   return {
