@@ -14468,6 +14468,7 @@ assertRouteCurrent();
         const uploadPendingAtStop = reconnectUploadPending;
         const compactionRetriesAtStop = compactionReconnectCount;
         const deferredReconnectAtStop = finishOnNextReconnect;
+        const waitingForWakeAtStop = !!deferredReconnectAtStop && !!unsubscribeReconnectAwake;
         const reconnectCapacitySignalAtStop = reconnectStallCapacitySignal;
         const reconnectTimeoutBudgetAtStop = reconnectStallTimeoutBudgetMs;
         let watchdogActivityVersionAtStop = 0;
@@ -14503,6 +14504,7 @@ assertRouteCurrent();
               reconnectStallSawServerError = reconnectSawServerErrorAtStop;
               reconnectStallAttempt = reconnectAttemptAtStop;
               reconnectUploadPending = uploadPendingAtStop;
+              if (waitingForWakeAtStop) finishDeferredReconnect();
             }
           }
         };
