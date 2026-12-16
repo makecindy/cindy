@@ -7566,7 +7566,7 @@
           "defaultWorkspaceChip": "常例：{{name}}",
           "defaultWorkspaceAria": "擇派差事時所用之常例案",
           "defaultWorkspaceRadioAria": "立「{{name}}」為常例案",
-          "defaultWorkspaceRowHint": "所選者即常例案：Telegram、飛書 / Lark、X 與 Discord 中，未另擇案之私聊與群，差事皆落於此。",
+          "defaultWorkspaceRowHint": "所選者即常例案：Telegram、飛書 / Lark、X、Discord 與企業微信中，未另擇案之私聊與群，差事皆落於此。",
           "defaultProjectTag": "常例",
           "defaultProjectFullAccessWarning": "常例案「{{name}}」之權限為完全存取：任一群中 @ 機器人，皆將以完全存取之權於其中執行，慎之。",
           "sharedSettingsPointer": "案、模型與權限，諸官方機器人共用。",
@@ -7841,6 +7841,39 @@
             "copy": "錄關聯碼",
             "copied": "關聯碼已錄",
             "hint": "於 Discord 中將關聯碼私遣予 Cindy 機器人，或行 /bind 並填關聯碼。未增 Cindy 者，先增之入 Discord。"
+          }
+        },
+        "wecom": {
+          "description": "關聯企業微信名籍，於組織之企業微信機器人私訊或群聊中為 {{appName}} 派差事。",
+          "disabledHint": "開此開關則得關聯碼，於企業微信中遣予組織之 {{appName}} 機器人，即成關聯。",
+          "toggleAria": "啟閉企業微信（組織）連線",
+          "connect": "關聯企業微信",
+          "cancel": "罷關聯",
+          "retry": "重關聯",
+          "unlink": "解綁企業微信",
+          "unlinkConfirmTitle": "解綁企業微信（組織）乎？",
+          "unlinkConfirmDescription": "解綁之後，企業微信不能再向此臺裝置派訊；本地之案與他渠道不受影響。",
+          "status": {
+            "checking": "方察伺服器支援…",
+            "unavailable": "此伺服器尚未開放",
+            "disabled": "已停",
+            "none": "未綁",
+            "pending": "請將關聯碼遣予 {{appName}} 機器人",
+            "awaiting_confirmation": "請於企業微信內確認關聯",
+            "confirmed": "已關聯 {{user}}",
+            "denied": "關聯已拒",
+            "expired": "關聯碼已逾期",
+            "failed": "關聯未成",
+            "revoked": "關聯已解",
+            "superseded": "已關聯至他臺裝置",
+            "botNotConfigured": "所屬組織尚未設企業微信機器人，請詢組織管理者",
+            "personalAccount": "唯組織名籍可用，請以組織名籍登入後再關聯"
+          },
+          "bindCode": {
+            "label": "關聯碼",
+            "copy": "錄關聯碼",
+            "copied": "關聯碼已錄",
+            "hint": "於企業微信中將關聯碼私遣予組織之 {{appName}} 機器人，或遣 /bind 並附關聯碼。"
           }
         }
       },
@@ -8327,6 +8360,7 @@
         "providerX": "X",
         "providerFeishu": "飛書 / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "企業微信（組織）",
         "requireConnected": "連上 {{provider}} 後方可修（先於上方開啟相應開關，候其連線成功）。",
         "offlineLocal": "{{provider}} 暫連不上，變更存於此機；連上後同步至言談中之模型卡。",
         "requireBinding": "須先完成 {{provider}} 名籍關聯，方可修。",
@@ -12213,6 +12247,7 @@
       "cancellingAction": "方罷清理…",
       "finalizingAction": "將畢，請稍候…",
       "cancelHint": "可隨時罷之；罷後保留原資料庫，續啟 Cindy。",
+      "recoveryHint": "方復原資料庫，暫不可罷。",
       "cancellingHint": "方止清理，原資料庫不受修改。",
       "finalizingHint": "方安全替換資料庫，請勿關閉 Cindy。"
     },
@@ -14292,6 +14327,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}逾候未始處理，此請已終。\n請帶入該同伴之成員查其機上之 Cindy 是否運行、網路是否連線。"
         },
+        "effortRecovery": {
+          "buddy": "{{name}} 所用模型不支援此思之深淺。\n請於同伴之設中重擇模型或思之深淺，再 @ 之。",
+          "group": "{{name}} 所用模型不支援此思之深淺。\n請於「本群執行設定」中重擇模型或思之深淺，再 @ 之。"
+        },
         "modelUnavailableRecovery": {
           "assistant": "請發此訊者於群設中察己所擇之機，於其「新建任務」擇可用模型或智能路由，另啟話題再試。",
           "buddy": "請於同伴之設中擇已連線之可用模型，再遣之。",
@@ -14809,6 +14848,13 @@
             "runtimeSectionTitle": "本群執行設定",
             "guestSectionTitle": "群成員提問與權限",
             "scopeCaption": "修改後會在本群下一則回覆生效，僅套用於目前這台電腦。",
+            "scopeCaptionRemote": "改易後於本群次則回覆生效，僅行於 {{device}}。",
+            "scopeCaptionRemoteUnknown": "改易後於本群次則回覆生效，僅行於同伴所在之機。",
+            "remoteOfflineNotice": "{{device}} 今已離線，暫不可改本群執行及細部權限。",
+            "remoteControlOffNotice": "{{device}} 未啟遠端控制，暫不可改本群執行及細部權限。",
+            "remoteUnsupportedNotice": "更易 {{device}} 之 Cindy 至新版，即可於此悉改本群執行與權限。",
+            "remoteLoadFailedNotice": "暫未能通 {{device}} 以取本群執行設定。",
+            "remoteRetry": "再試",
             "statusPaused": "群成員已暫停",
             "statusReadOnly": "唯讀綁定專案",
             "statusAuto": "最高自動核准",
@@ -17677,6 +17723,7 @@
       "label": "分支",
       "loading": "方載分支…",
       "loadFailed": "分支錄載入未成，點此再試",
+      "empty": "暫無分支可擇，點此重整",
       "currentTooltip": "今之分支",
       "sourceTooltip": "worktree 源分支",
       "searchPlaceholder": "尋分支",
@@ -18838,6 +18885,7 @@
       "viewBalance": "覽餘資",
       "pluginEngineSignIn": "前往登入",
       "pluginLoginRequired": "{{pluginName}} 須登入。請於法器設定登入後再試。",
+      "openNamedPluginSettings": "啟 {{pluginName}} 設定",
       "openPluginSettings": "啟法器設定",
       "viewBalanceTitle": "開「耗用與計費」，覽餘資並儲值",
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",
@@ -24355,8 +24403,7 @@
       "notStarted": "未始：{{reason}}",
       "branchUnavailable": "分支不可用",
       "companionModel": "同伴自備模型",
-      "leadMemberUpdates": "Lead 此後得悉成員之變，亦可閱全冊",
-      "viewProgress": "觀進度",
+      "viewTeam": "觀團隊",
       "retryFailed": "再試未置之員",
       "taskComputer": "任務所在之機",
       "append": {
@@ -27926,6 +27973,7 @@
       "defaultHint": "同伴皆用之，新建者及自他機接來者亦然。",
       "ownTitle": "單設之同伴",
       "ownTitleWithRest_other": "單設之同伴 · 餘 {{count}} 位用預設",
+      "chooseDefaultFirst": "請先擇預設模型。",
       "addOwn": "為一同伴單設",
       "allFollow": "今同伴皆用預設模型。",
       "otherComputers": "他機之同伴",

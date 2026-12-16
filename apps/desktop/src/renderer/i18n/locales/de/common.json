@@ -7628,7 +7628,7 @@
           "defaultWorkspaceChip": "Standard: {{name}}",
           "defaultWorkspaceAria": "Wähle das Standardprojekt für übermittelte Aufgaben",
           "defaultWorkspaceRadioAria": "„{{name}}“ als Standardprojekt festlegen",
-          "defaultWorkspaceRowHint": "Das ausgewählte Projekt ist das Standardprojekt: Unterhaltungen in Telegram, Feishu / Lark, X und Discord ohne eigenes Projekt führen ihre Aufgaben dort aus.",
+          "defaultWorkspaceRowHint": "Das ausgewählte Projekt ist das Standardprojekt: Unterhaltungen in Telegram, Feishu / Lark, X, Discord und WeCom ohne eigenes Projekt führen ihre Aufgaben dort aus.",
           "defaultProjectTag": "Standard",
           "defaultProjectFullAccessWarning": "Das Standardprojekt „{{name}}“ hat Vollzugriff: Eine @Erwähnung aus jeder beliebigen Gruppe wird darin mit vollem Zugriff ausgeführt.",
           "sharedSettingsPointer": "Projekte, Modelle und Berechtigungen gelten für alle offiziellen Bots gemeinsam.",
@@ -7903,6 +7903,39 @@
             "copy": "Code kopieren",
             "copied": "Verknüpfungscode kopiert",
             "hint": "Sende diesen Code per Direktnachricht in Discord an den Cindy-Bot oder führe in Discord /bind mit dem Code aus. Cindy noch nicht hinzugefügt? Füge es zuerst zu Discord hinzu."
+          }
+        },
+        "wecom": {
+          "description": "Verknüpfe dein WeCom-Konto und weise {{appName}} über den WeCom-Bot deiner Organisation Aufgaben zu – per Direktnachricht oder in Gruppenchats.",
+          "disabledHint": "Aktiviere den Schalter, um einen Verknüpfungscode zu erhalten, und sende ihn in WeCom an den {{appName}}-Bot deiner Organisation.",
+          "toggleAria": "WeCom-Verbindung (Organisation) umschalten",
+          "connect": "WeCom verknüpfen",
+          "cancel": "Verknüpfung abbrechen",
+          "retry": "Verknüpfung erneut versuchen",
+          "unlink": "WeCom-Verknüpfung aufheben",
+          "unlinkConfirmTitle": "WeCom-Verknüpfung (Organisation) aufheben?",
+          "unlinkConfirmDescription": "WeCom leitet keine Nachrichten mehr an dieses Gerät weiter. Deine lokalen Projekte und andere Kanäle sind nicht betroffen.",
+          "status": {
+            "checking": "Serverunterstützung wird geprüft…",
+            "unavailable": "Auf diesem Server nicht verfügbar",
+            "disabled": "Deaktiviert",
+            "none": "Nicht verknüpft",
+            "pending": "Code an den {{appName}}-Bot senden",
+            "awaiting_confirmation": "Verknüpfung in WeCom bestätigen",
+            "confirmed": "Verknüpft als {{user}}",
+            "denied": "Verknüpfung wurde abgelehnt",
+            "expired": "Verknüpfungscode abgelaufen",
+            "failed": "Verknüpfung fehlgeschlagen",
+            "revoked": "Verknüpfung entfernt",
+            "superseded": "Mit einem anderen Gerät verknüpft",
+            "botNotConfigured": "Deine Organisation hat noch keinen WeCom-Bot eingerichtet. Wende dich an die Verwaltung deiner Organisation.",
+            "personalAccount": "Nur für Organisationskonten verfügbar. Melde dich mit einem Organisationskonto an, um es zu nutzen."
+          },
+          "bindCode": {
+            "label": "Verknüpfungscode",
+            "copy": "Code kopieren",
+            "copied": "Verknüpfungscode kopiert",
+            "hint": "Sende diesen Code per Direktnachricht in WeCom an den {{appName}}-Bot deiner Organisation oder sende /bind gefolgt vom Code."
           }
         }
       },
@@ -8389,6 +8422,7 @@
         "providerX": "X",
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "WeCom (Organisation)",
         "requireConnected": "Bearbeitbar, sobald {{provider}} verbunden ist (aktiviere den Schalter oben und warte auf die Verbindung).",
         "offlineLocal": "{{provider}} ist offline. Änderungen werden auf diesem Computer gespeichert und bei erneuter Verbindung mit der Chat-Modellkarte synchronisiert.",
         "requireBinding": "Schließe zuerst die Kontoverknüpfung mit {{provider}} ab.",
@@ -12276,6 +12310,7 @@
       "cancellingAction": "Bereinigung wird abgebrochen…",
       "finalizingAction": "Wird abgeschlossen…",
       "cancelHint": "Du kannst sicher abbrechen. Cindy behält die ursprüngliche Datenbank und setzt den Start fort.",
+      "recoveryHint": "Die Datenbank wird wiederhergestellt. Ein Abbruch ist gerade nicht möglich.",
       "cancellingHint": "Bereinigung wird gestoppt. Die ursprüngliche Datenbank bleibt unverändert.",
       "finalizingHint": "Datenbank wird sicher ersetzt. Schließe Cindy nicht."
     },
@@ -14361,6 +14396,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.\nBitte den Besitzer des Freundes zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht."
         },
+        "effortRecovery": {
+          "buddy": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle in den Einstellungen des Freundes ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut.",
+          "group": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle unter „Laufzeiteinstellungen der Gruppe“ ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
           "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
@@ -14878,6 +14917,13 @@
             "runtimeSectionTitle": "Laufzeiteinstellungen der Gruppe",
             "guestSectionTitle": "Zugriff für Gruppenmitglieder auf {{name}}",
             "scopeCaption": "Änderungen werden ab der nächsten Antwort in dieser Gruppe wirksam und gelten auf diesem Computer.",
+            "scopeCaptionRemote": "Änderungen gelten ab der nächsten Antwort in dieser Gruppe auf {{device}}.",
+            "scopeCaptionRemoteUnknown": "Änderungen gelten ab der nächsten Antwort in dieser Gruppe auf dem Computer dieses Freundes.",
+            "remoteOfflineNotice": "{{device}} ist offline. Laufzeit- und detaillierte Berechtigungseinstellungen der Gruppe können derzeit nicht geändert werden.",
+            "remoteControlOffNotice": "Die Fernsteuerung ist auf {{device}} deaktiviert. Laufzeit- und detaillierte Berechtigungseinstellungen der Gruppe können derzeit nicht geändert werden.",
+            "remoteUnsupportedNotice": "Aktualisiere Cindy auf {{device}}, um hier alle Laufzeit- und Berechtigungseinstellungen der Gruppe zu bearbeiten.",
+            "remoteLoadFailedNotice": "{{device}} konnte nicht erreicht werden, um die Gruppen-Laufzeiteinstellungen zu laden.",
+            "remoteRetry": "Erneut versuchen",
             "statusPaused": "Mitglieder pausiert",
             "statusReadOnly": "Projekt schreibgeschützt",
             "statusAuto": "Automatische Genehmigung",
@@ -17763,6 +17809,7 @@
       "label": "Branch",
       "loading": "Branches werden geladen…",
       "loadFailed": "Branches konnten nicht geladen werden — zum Wiederholen klicken",
+      "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "currentTooltip": "Aktueller Branch",
       "sourceTooltip": "Quellbranch des Worktrees",
       "searchPlaceholder": "Branches suchen",
@@ -18912,6 +18959,7 @@
       "viewBalance": "Guthaben anzeigen",
       "pluginEngineSignIn": "Anmelden",
       "pluginLoginRequired": "Für {{pluginName}} ist eine Anmeldung erforderlich. Melde dich in den Plugin-Einstellungen an und versuche es erneut.",
+      "openNamedPluginSettings": "Einstellungen von {{pluginName}} öffnen",
       "openPluginSettings": "Plugin-Einstellungen öffnen",
       "viewBalanceTitle": "Öffne „Nutzung und Abrechnung“, um dein Guthaben zu prüfen und aufzuladen",
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Aufgabe noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
@@ -24494,8 +24542,7 @@
       "notStarted": "Nicht gestartet: {{reason}}",
       "branchUnavailable": "Branch nicht verfügbar",
       "companionModel": "Eigenes Modell des Freundes",
-      "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
-      "viewProgress": "Fortschritt ansehen",
+      "viewTeam": "Team anzeigen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
       "taskComputer": "Computer, auf dem die Aufgabe läuft",
       "append": {
@@ -27941,7 +27988,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1\u2060–\u20601000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1⁠–⁠1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
@@ -28097,6 +28144,7 @@
       "ownTitle": "Freunde mit eigenem Modell",
       "ownTitleWithRest_one": "Freunde mit eigenem Modell · {{count}} weiterer nutzt den Standard",
       "ownTitleWithRest_other": "Freunde mit eigenem Modell · {{count}} weitere nutzen den Standard",
+      "chooseDefaultFirst": "Wähle zuerst ein Standardmodell aus.",
       "addOwn": "Einem Freund ein eigenes Modell geben",
       "allFollow": "Alle Freunde nutzen das Standardmodell.",
       "otherComputers": "Freunde auf anderen Computern",

@@ -24,6 +24,7 @@ export default {
     'lead-dialogue': { about: 'Use shared project, model and computer controls in a multi-computer team' },
     'lead-dialogue-local': { about: 'Use shared project and model controls without a redundant computer field on one computer' },
     narrow: { about: 'The template sidebar becomes a dropdown', viewport: { width: 940, height: 760 } },
+    'member-model-field': { about: 'Open the model list from the right-hand member editor' },
     selected: { about: 'Only the selected member editor mounts and exposes its settings directly' },
     'v5-add': { about: 'Entering Team opens the local computer add popover and restores focus on close' },
     'v5-canvas': { about: 'V5 canvas with a single team connector, both device protocols, and the member settings editor' },
@@ -626,6 +627,39 @@ export default {
       await ui.capture('template-dropdown');
       await selectMember('tester');
       assert.equal(await task.inputValue(), '', 'templates do not copy the role’s task');
+      return;
+    }
+
+    if (ui.case === 'member-model-field') {
+      await selectMember('reviewer');
+      await modelTrigger.waitFor();
+      if (ui.role !== 'before') {
+        const modelLabel = await ui.t('orca.rolePill.modelLabel');
+        await modelTrigger.locator('..').getByText(modelLabel, { exact: true }).waitFor();
+        assert.equal(await modelTrigger.getAttribute('data-model-field'), '');
+        assert.equal(await modelTrigger.locator('[data-composer-engine-mark="codex"]').count(), 1);
+        const permissionTrigger = settings.getByTestId('worker-permission-mode').locator('button[aria-haspopup]');
+        const shape = (node) => {
+          const style = getComputedStyle(node);
+          return [style.borderRadius, style.borderWidth, style.height, style.width];
+        };
+        assert.deepEqual(await modelTrigger.evaluate(shape), await permissionTrigger.evaluate(shape));
+        await project.waitFor();
+        const layout = button => {
+          const [mark, label] = button.children;
+          const icon = mark.querySelector('svg') ?? mark;
+          const left = button.getBoundingClientRect().left;
+          return [icon.getBoundingClientRect().left - left, mark.getBoundingClientRect().width,
+            label.getBoundingClientRect().left - left].map(Math.round);
+        };
+        const modelLayout = await modelTrigger.evaluate(layout);
+        assert.deepEqual(await permissionTrigger.evaluate(layout), modelLayout);
+        assert.deepEqual(await project.evaluate(layout), modelLayout);
+      }
+      await ui.capture('model-field', { locator: settings });
+      await modelTrigger.click();
+      const models = page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') });
+      await models.getByRole('option').first().waitFor();
       return;
     }
 

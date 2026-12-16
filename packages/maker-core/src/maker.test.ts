@@ -5547,6 +5547,7 @@ describe('ordinary task on-demand checkout', () => {
       beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
       onBeforeStart?: (ctx: { agentKind: string; workingDir?: string }) => void | Promise<void>;
     } = {},
+    agentKind: 'codex' | 'pi' = 'codex',
   ) {
     const read = createAsyncQueue<AgentEvent>(), write = createAsyncQueue<AgentEvent>();
     const initial = createHandle({ id: '1111' }), next = createHandle({ id: '1111' });
@@ -5574,7 +5575,7 @@ describe('ordinary task on-demand checkout', () => {
     agent.capabilities.permissionModes.push(
       { id: 'ask', displayName: 'Ask' }, { id: 'auto', displayName: 'Auto' }, { id: 'bypassPermissions', displayName: 'Bypass' },
     );
-    const maker = new Maker({ agents: { codex: agent }, storage, logger: createLogger(),
+    const maker = new Maker({ agents: { [agentKind]: agent }, storage, logger: createLogger(),
       lifecycleHooks: {
         prepareStartOptions: (_, options) => {
           options.imProjectQuery = query;
@@ -5585,12 +5586,38 @@ describe('ordinary task on-demand checkout', () => {
       },
     });
     const open = () => maker.createSession({
-      id: 'snapshot', agentKind: 'codex', workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
+      id: 'snapshot', agentKind, workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
     });
     return { storage, open, initial, next, query, read, write, start, maker };
   }
 
   const search = { operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}' };
+
+  it.each(['success', 'failure', 'cancel'] as const)('only restores Pi worktree tools after successful checkout: %s', async outcome => {
+    const f = fixture(vi.fn(async () => {
+      if (outcome === 'failure') throw new Error('Checkout failed');
+    }), {}, 'pi');
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      expect(f.start.mock.calls[0][0].restoreWorktreeTools).toBeUndefined();
+      await session.send('Continue after checkout');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { cancelled: outcome === 'cancel' } });
+      if (outcome === 'success') {
+        await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+        expect(f.start.mock.calls[1][0]).toMatchObject({
+          restoreWorktreeTools: true, resumeSessionId: '1111', readOnlyTools: undefined,
+        });
+      } else {
+        await vi.waitFor(() => expect(events.some(event => event.type === (outcome === 'failure' ? 'error' : 'done')
+          && event.turnContinuationId === undefined)).toBe(true));
+        expect(f.start).toHaveBeenCalledOnce();
+        expect(f.next.send).not.toHaveBeenCalled();
+      }
+    } finally { await f.maker.shutdown(); }
+  });
 
   function queryOptions(session: Session) {
     return {

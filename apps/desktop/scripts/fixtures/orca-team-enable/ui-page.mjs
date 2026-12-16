@@ -4,8 +4,6 @@ import { checkWorkerRoleNames } from '../collab-start/worker-role-names.mjs';
 export default {
   name: 'orca-team-enable',
   entry: '../collab-start/fixture.tsx',
-  authRegion: 'dev',
-  orcaTeamMode: true,
   viewport: { width: 1320, height: 840 },
   real: 'Start Collaboration dialog, active collaboration toolbar, team canvas, member editor, team creation queue, and local chat summary',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',
@@ -26,6 +24,7 @@ export default {
     'append-permission': { about: 'Close a mixed-permission draft without writes, then append with the default permission captured' },
     'append-permission-retry': { about: 'Retry a member with the same default permission captured on submission' },
     default: { about: 'Open the team planner, switch modes without losing the draft, then let progress continue in the background' },
+    'chat-single': { about: 'Show the completed chat card for one Worker' },
     partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
     'new-task-cancel': { about: 'Remove the last member and return to the ordinary composer' },
     'new-task': { about: 'Configure a team, save it to the Lead composer, then send and show its creation progress on the canvas' },
@@ -45,6 +44,7 @@ export default {
   },
   async check(page, ui) {
     if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, true);
+    const viewTeamLabel = await ui.t(ui.role === 'before' ? 'orca.teamChatCard.viewProgress' : 'orca.teamChatCard.viewTeam');
     const composerPermission = ui.case === 'append-composer-permission';
     if (ui.case.startsWith('append-composer') && !composerPermission) {
       const hasSidebar = ui.case === 'append-composer-open';
@@ -447,7 +447,7 @@ export default {
       await dialog.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true }).click();
       await dialog.getByRole('button', { name: await ui.t('orca.teamProgress.background'), exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
-      await page.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+      await page.getByRole('button', { name: viewTeamLabel, exact: true }).click();
       const close = dialog.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true });
       await close.waitFor();
       const pointerFocus = await close.evaluate(async element => {
@@ -520,7 +520,7 @@ export default {
       await card.getByText(await ui.t('orca.teamChatCard.count', { ready: 3, total: 4 }), { exact: true }).waitFor();
       await card.getByRole('button', { name: await ui.t('orca.teamChatCard.retryFailed'), exact: true }).waitFor();
       await ui.capture('comparison');
-      await card.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+      await card.getByRole('button', { name: viewTeamLabel, exact: true }).click();
       const single = page.getByRole('radio', { name: await ui.t('orca.teamMode.single'), exact: true });
       const team = page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true });
       await team.waitFor();
@@ -673,12 +673,21 @@ export default {
     }
     await single.click();
     await team.click();
+    const singleMember = ui.case === 'chat-single';
+    if (singleMember) {
+      await page.getByRole('button', { name: await ui.t('orca.createWorker.templates.reviewer.name'), exact: true }).click();
+      const settings = page.getByRole('complementary', { name: await ui.t('orca.teamView.memberSettings') });
+      await settings.getByRole('button', {
+        name: await ui.t('orca.teamView.removeMember', { name: await ui.t('orca.createWorker.templates.reviewer.name') }), exact: true,
+      }).click();
+    }
+    const count = singleMember ? 1 : 2;
     await page.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true }).click();
     await page.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel') }).waitFor();
     await ui.capture('planner');
     const canvas = page.getByTestId('worker-team-canvas');
     const plannerCanvas = await canvas.elementHandle();
-    await page.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true }).click();
+    await page.getByRole('button', { name: await ui.t('orca.teamView.start', { count }), exact: true }).click();
     const progress = page.getByRole('dialog', { name: await ui.t('orca.createWorker.enableCollabTitle'), exact: true });
     const panel = progress.getByRole('complementary', { name: await ui.t('orca.teamProgress.title'), exact: true });
     await panel.getByText(await ui.t('orca.teamProgress.status.creating'), { exact: true }).waitFor();
@@ -692,22 +701,52 @@ export default {
     await page.evaluate(() => globalThis.collabStart.releaseTeamFirst());
     const partial = page.getByRole('region', { name: await ui.t('orca.teamChatCard.partial'), exact: true });
     const finished = page.getByRole('region', { name: await ui.t('orca.teamChatCard.finished'), exact: true });
+    const captureNarrowCard = async (card, name) => {
+      for (const width of [360, 480]) {
+        const layout = await card.evaluate((element, width) => {
+          element.style.maxWidth = width + 'px';
+          const header = element.querySelector('header');
+          const [title, count] = header.querySelector('[aria-live]').children;
+          const titleBox = title.getBoundingClientRect();
+          const countBox = count.getBoundingClientRect();
+          const buttons = [...header.querySelectorAll('button')];
+          const group = buttons[0].parentElement.getBoundingClientRect();
+          const headerBox = header.getBoundingClientRect();
+          return {
+            titleAligned: Math.abs(titleBox.y + titleBox.height / 2 - countBox.y - countBox.height / 2) < 1,
+            countVisible: count.scrollWidth <= count.clientWidth && countBox.right <= headerBox.right + 1,
+            groupAligned: Math.abs(group.right - headerBox.right) < 1,
+            buttonsTogether: buttons.every(button => {
+              const box = button.getBoundingClientRect();
+              return Math.abs(box.top - group.top) < 1 && box.right <= group.right + 1
+                && getComputedStyle(button).whiteSpace === 'nowrap';
+            }),
+          };
+        }, width);
+        await ui.capture(name + '-' + width, { locator: card });
+        await card.evaluate(element => element.style.removeProperty('max-width'));
+        assert.deepEqual(layout, { titleAligned: true, countVisible: true, groupAligned: true, buttonsTogether: true });
+      }
+    };
     if (ui.case === 'partial') {
       await partial.waitFor();
-      await ui.capture('chat-partial');
-      await partial.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+      await ui.capture('chat-partial', { locator: partial });
+      if (ui.role !== 'before') await captureNarrowCard(partial, 'chat-partial');
+      await partial.getByRole('button', { name: viewTeamLabel, exact: true }).click();
       await panel.getByText(await ui.t('orca.teamProgress.status.not-created'), { exact: true }).waitFor();
       await ui.capture('partial-creation');
       await progress.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true }).click();
       await partial.getByRole('button', { name: await ui.t('orca.teamChatCard.retryFailed'), exact: true }).click();
     }
     await finished.waitFor();
-    await ui.capture('chat-summary');
-    await finished.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+    assert.equal(await finished.getByRole('listitem').count(), count);
+    await ui.capture('chat-summary', { locator: finished });
+    if (singleMember && ui.role !== 'before') await captureNarrowCard(finished, 'chat-summary');
+    await finished.getByRole('button', { name: viewTeamLabel, exact: true }).click();
     await progress.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true }).waitFor();
     await canvas.locator('[data-creating="true"]').waitFor({ state: 'detached' });
-    assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'), '2');
-    assert.deepEqual(await page.evaluate(() => globalThis.collabStart.teamMembers()), ['developer', 'reviewer']);
+    assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'), String(count));
+    assert.deepEqual(await page.evaluate(() => globalThis.collabStart.teamMembers()), singleMember ? ['developer'] : ['developer', 'reviewer']);
     await ui.capture('finished');
   },
 };

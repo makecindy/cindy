@@ -55,6 +55,7 @@ import {
 } from '../maker-ipc/autoReviewUserIntent.js';
 import type {
   Maker,
+  CreateSessionOptions,
   AgentEvent,
   AgentKind,
   Effort,
@@ -1676,6 +1677,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let sessionId = schedule.targetSessionId ?? randomUUID();
     let resumeSessionId: string | undefined;
     let heartbeatWorkingDir: string | undefined;
+    let heartbeatWorkspace: Pick<CreateSessionOptions, 'workspaceKind' | 'projectDir'> | undefined;
     let heartbeatModel: string | undefined;
     let heartbeatEffort: string | undefined;
     let heartbeatAgentKind: EngineKind | undefined;
@@ -2051,6 +2053,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
+        if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
         heartbeatModel = meta?.model;
         heartbeatEffort = meta?.effort;
         heartbeatAgentKind = meta?.agentKind;
@@ -2499,7 +2502,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.deferFire(schedule, sessionId, 'routine-permission-unavailable');
       throwIfFireAborted(ctx.signal, 'session creation');
     }
-    const membership = isHeartbeat ? undefined : isDialogueTarget
+    const membership = isHeartbeat ? heartbeatWorkspace : isDialogueTarget
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
@@ -2514,9 +2517,26 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw error;
       }
     }
+    const newUserProject = schedule.source === 'user' && !isHeartbeat && !resumeSessionId
+      && membership?.workspaceKind === 'project' && !!membership.projectDir?.trim();
+    const assertProjectOwner = () => {
+      ctx.signal.throwIfAborted();
+      holder.assertOwner?.();
+      if (!holder.ownerScope || !isDataOwnerBroadcastScopeCurrent(holder.ownerScope)) {
+        throw new Error('Scheduled session owner changed');
+      }
+    };
     const createSessionOpts = {
       ...promptPatch,
       ...membership,
+      ...(newUserProject ? {
+        isNewMakerTask: async () => {
+          assertProjectOwner();
+          const fresh = await this.deps.maker.getSessionMeta(sessionId).then(row => row === null, () => false);
+          assertProjectOwner();
+          return fresh;
+        },
+      } : {}),
       id: sessionId,
       agentKind: effectiveAgentKind,
       ...(agentDeviceId ? { agentDeviceId } : {}),
@@ -4031,9 +4051,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       lastTrackPollAt = pollNow;
       if (suspendGap > QUEUED_DISPATCH_SUSPEND_GAP_MS) {
         queuedAt += suspendGap;
-        const cause = this.runtime.didSystemSuspendSince?.(prevPollAt) === false
-          ? 'event-loop-stall'
-          : 'system-suspend';
+        const suspended = this.runtime.didSystemSuspendSince?.(prevPollAt);
+        const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
         const gapMeta = {
           scheduleId: schedule.id,
           runId: ctx.runId,
@@ -4044,8 +4063,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         };
         if (cause === 'event-loop-stall') {
           this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);
-        } else {
+        } else if (cause === 'system-suspend') {
           this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', gapMeta);
+        } else {
+          this.deps.logger.info?.('[runner] absorbed unobserved gap into queued dispatch wait', gapMeta);
         }
       }
       if (dispatched) return;
