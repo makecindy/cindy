@@ -95,7 +95,7 @@ describe('answers-only timeline', () => {
 describe('standard density timeline', () => {
   it('hides machine letters and receipts but keeps work rows and personal turns', async () => {
     const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
-    const workRow = { type: 'work_group', key: 'group-0', children: [], isStreaming: false } as const;
+    const workRow = { type: 'work_group', key: 'group-0', children: [], isStreaming: false } as const as RenderItem;
     const items: RenderItem[] = [question, reply, internal, workRow, receipt];
     expect(projectDensityStandard(items, false)).toEqual([question, reply, workRow]);
   });
@@ -115,5 +115,35 @@ describe('standard density timeline', () => {
     const personal = row('p-reply', 'assistant', { replyToClientId: 'question' });
     const items: RenderItem[] = [question, personal];
     expect(projectDensityStandard(items, true)).toEqual(items);
+  });
+});
+
+describe('density tiers vs codex review findings', () => {
+  it('keeps the personal final answer when a machine steer is injected into a user turn', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const machineSteer = row('machine-steer', 'user', { automationOrigin: { kind: 'session' }, delivery: 'steer' });
+    const final = row('final', 'assistant', { replyToClientId: 'machine-steer', assistantPhase: 'final_answer' });
+    expect(projectAnswersOnly([question, machineSteer, final], false)).toEqual([question, final]);
+  });
+
+  it('does not let the injected machine steer receipt bubble surface as a reply', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const machineSteer = row('machine-steer', 'user', { automationOrigin: { kind: 'session' }, delivery: 'steer' });
+    const noise = row('noise', 'assistant', { replyToClientId: 'machine-steer', assistantPhase: 'commentary' });
+    expect(projectAnswersOnly([question, machineSteer, noise, reply], false)).toEqual([question, reply]);
+  });
+
+  it('keeps generated deliverables and interactive app cards of personal turns', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const files = { type: 'generated_files', key: 'gen-1', files: [], turnStartMs: 1, turnEndMs: 2, turnSealed: true } as const as RenderItem;
+    const appCard = row('app', 'assistant', { systemCardType: 'mcp-app', turnCompleted: true });
+    const result = projectAnswersOnly([question, reply, files, appCard], false);
+    expect(result).toEqual([question, reply, files, appCard]);
+  });
+
+  it('hides deliverable rows produced inside machine turns', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const files = { type: 'generated_files', key: 'gen-1', files: [], turnStartMs: 1, turnEndMs: 2, turnSealed: true } as const as RenderItem;
+    expect(projectAnswersOnly([internal, receipt, files], false)).toEqual([]);
   });
 });

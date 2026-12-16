@@ -66,7 +66,7 @@ void mountPage({
     const tier = String(ctx.data.tier ?? 'minimal') as keyof typeof tiers;
     const rows = tiers[tier];
     return (
-      <div data-ui-page-subject data-density-tier={tier} className="flex w-[560px] flex-col gap-2 bg-chat-area px-6 py-5">
+      <div data-ui-page-subject data-density-tier={tier} className="flex w-[560px] flex-col gap-2 bg-content-area px-6 py-5">
         <div className="mb-1 text-xs uppercase tracking-wide text-secondary">{tier} density</div>
         {rows.map((item) => <RowView key={item.key} item={item} />)}
       </div>
