@@ -169,6 +169,17 @@ void mountPage({
         ],
       };
     let retryCount = 0;
+    if (ctx.case.startsWith('plugin-engine-capacity')) {
+      view.accounts = [{
+        ...view.accounts[0], running: 0, usage: pluginUsage(100, 77),
+        capacity: [{
+          poolKey: 'weekly', windowMinutes: 10_080, status: 'ready',
+          fullUsd: 53, fullTokens: 142_000_000, remainingPercent: 77, remainingUsd: 40.81, remainingTokens: 109_340_000,
+          currentWindowUsd: 12.19, currentWindowTokens: 32_660_000, cacheReadRatio: null,
+          sampleCount: 4, observedDeltaPercent: 23, requiredDeltaPercent: 10, updatedAtMs: now,
+        }],
+      }];
+    }
     if (ctx.case === 'plugin-engine-quota-timeout') {
       view.pluginEngine!.canRefreshUsage = true;
       view.accounts[0].identity = 'studio@example.test';
