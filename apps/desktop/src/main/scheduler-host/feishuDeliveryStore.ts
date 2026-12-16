@@ -132,6 +132,25 @@ export function grantForTarget(schedule: Schedule) {
   const grant = readScheduleGrant(schedule.id);
   return grant && !grant.groupTarget && (!grant.target || schedule.targetSessionId && grant.target === digest(schedule.targetSessionId)) ? grant : undefined;
 }
+export async function advanceFeishuGroupGrantFingerprint(
+  id: string,
+  expected: Pick<Grant, 'generation' | 'fingerprint'>,
+  fingerprint: string,
+  check: () => void,
+): Promise<boolean> {
+  const key = digest(id);
+  let applied = false;
+  await grants.commitAtomic(({ value }) => {
+    const current = value.entries.find(entry => entry.key === key)?.value;
+    applied = Boolean(current?.groupTarget && current.generation === expected.generation && current.fingerprint === expected.fingerprint);
+    if (!applied) return {};
+    return { set: { entries: value.entries.map(entry => entry.key === key
+      ? { ...entry, value: { ...entry.value, fingerprint } } : entry) } };
+  }, { assertCurrent: check, assertWritable: check });
+  cachedGrants = undefined;
+  return applied;
+}
+
 export async function writeScheduleGrant(
   id: string,
   fingerprint: string | null,

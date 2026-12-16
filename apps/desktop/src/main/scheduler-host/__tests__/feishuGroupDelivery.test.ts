@@ -14,6 +14,13 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => state.snapshot }));
 vi.mock('../feishuDeliveryStore.js', () => ({
+  advanceFeishuGroupGrantFingerprint: async (id: string, expected: { generation: string; fingerprint: string }, fingerprint: string, check: () => void) => {
+    check();
+    const current = state.grants.get(id);
+    if (!current || current.generation !== expected.generation || current.fingerprint !== expected.fingerprint) return false;
+    state.grants.set(id, { ...current, fingerprint });
+    return true;
+  },
   deliveryFingerprint: (plan: Schedule, target: string) => JSON.stringify([plan.prompt, plan.targetSessionId, target]),
   deliverySummary: (result: { text: string }) => result.text,
   readRunDeliveries: () => (id: string) => state.runs.get(id),
@@ -37,7 +44,7 @@ const target = {
   scope_name: 'Cindy', can_send_text: true, can_send_file: true,
 } as const;
 
-function setup() {
+function setup(schedule = plan) {
   const listTargets = vi.fn<ImOutboundAdapter['listTargets']>().mockResolvedValue({
     channels: [], targets: [target, { ...target, kind: 'dm' }, { ...target, thread_id: 'topic' }],
   });
@@ -45,11 +52,11 @@ function setup() {
     ok: true, deliveryState: 'sent', messageId: 'om_sent', target_id: target.target_id, channel: 'feishu', transport: 'official',
   });
   const service = createFeishuGroupDelivery({ listTargets, sendMessage });
-  const begin = (reload = async () => plan, runId = 'run') => service.begin(plan, runId, new AbortController().signal, reload);
+  const begin = (reload = async () => schedule, runId = 'run') => service.begin(schedule, runId, new AbortController().signal, reload);
   async function authorize() {
-    const preview = await service.configure(plan);
+    const preview = await service.configure(schedule);
     expect(preview?.targets).toHaveLength(1);
-    await service.configure(plan, target.target_id, preview?.targets[0]?.token);
+    await service.configure(schedule, target.target_id, preview?.targets[0]?.token);
   }
   return { service, sendMessage, begin, authorize };
 }
@@ -57,6 +64,36 @@ function setup() {
 beforeEach(() => {
   state.grants.clear();
   state.runs.clear();
+});
+
+it('keeps a grant valid across automatic persistent binding for the current and next runs', async () => {
+  const previous = { ...plan, persistentSession: true, targetSessionId: undefined };
+  const next = { ...previous, targetSessionId: 'mail-task' };
+  const { authorize, begin, sendMessage, service } = setup(previous);
+  await authorize();
+  const generation = readScheduleGrant(plan.id)?.generation;
+  const running = begin(async () => next)!;
+  await running.advancePersistentBinding(previous, next);
+  await running.finish('First report', false);
+  await service.begin(next, 'next', new AbortController().signal, async () => next)?.finish('Next report', false);
+  expect((await service.configure(next))?.authorized).toBe(true);
+  expect(readScheduleGrant(plan.id)?.generation).toBe(generation);
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+});
+
+it('requires confirmation when automatic binding coincides with an edit and does not restore a revoked grant', async () => {
+  const previous = { ...plan, persistentSession: true, targetSessionId: undefined };
+  const next = { ...previous, targetSessionId: 'mail-task' };
+  const edited = { ...next, prompt: 'Changed' };
+  const { authorize, begin, sendMessage, service } = setup(previous);
+  await authorize();
+  const running = begin(async () => edited)!;
+  await running.advancePersistentBinding(previous, edited);
+  await expect(running.finish('Report', false)).resolves.toBe('CONFIRM');
+  await service.configure(previous, null);
+  await running.advancePersistentBinding(previous, next);
+  expect(readScheduleGrant(plan.id)).toBeUndefined();
+  expect(sendMessage).not.toHaveBeenCalled();
 });
 
 it('sends the final mail report once to the selected group without changing the bound mail task', async () => {

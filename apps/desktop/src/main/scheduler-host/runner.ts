@@ -519,7 +519,7 @@ interface SchedulerRunContextOwner {
 
 export interface SchedulerRunnerRuntime {
   beginExplicitFeishuGroup?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>, assertCurrent?: () => void):
-    { finish(text: string, silent: boolean): Promise<string | undefined> } | undefined;
+    { finish(text: string, silent: boolean): Promise<string | undefined>; advancePersistentBinding(previous: Schedule, next: Schedule): Promise<void> } | undefined;
   feishuDeliveryUnavailable?(): string;
   scheduledFeishuTarget?(schedule: Schedule, row: SessionRowSnapshot | null): 'official' | 'personal' | undefined;
   beginFeishuDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>, kind: 'official' | 'personal'):
@@ -4580,7 +4580,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       previous = current;
       return { targetSessionId: newTarget };
     });
-    if (previous) await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
+    if (previous) {
+      await holder.explicitFeishuGroup?.advancePersistentBinding(previous, next);
+      await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
+    }
   }
 
   private async finalizeRun(

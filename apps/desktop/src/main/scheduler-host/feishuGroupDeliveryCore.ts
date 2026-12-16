@@ -4,7 +4,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import { projectOutboundImText } from '../im/shared/outboundRichAnswer.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { parseImTargetId, type ImOutboundAdapter } from '../mcp-integrations/imOutboundMcpServer.js';
-import { type RunDelivery, deliveryFingerprint, deliverySummary, readRunDeliveries, readScheduleGrant, reasonOf, saveRunDelivery, writeScheduleGrant } from './feishuDeliveryStore.js';
+import { type RunDelivery, advanceFeishuGroupGrantFingerprint, deliveryFingerprint, deliverySummary, readRunDeliveries, readScheduleGrant, reasonOf, saveRunDelivery, writeScheduleGrant } from './feishuDeliveryStore.js';
 
 type Transport = Pick<ImOutboundAdapter, 'listTargets' | 'sendMessage'>;
 
@@ -71,13 +71,30 @@ export function createFeishuGroupDelivery(transport: Transport) {
     begin(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>, assertCurrent?: () => void) {
       const grant = readScheduleGrant(schedule.id);
       if (!grant?.groupTarget) return;
+      const groupTarget = grant.groupTarget;
       const check = account(assertCurrent);
-      const target = parseImTargetId(grant.groupTarget);
+      const target = parseImTargetId(groupTarget);
+      let expectedFingerprint = grant.fingerprint;
       const assertGrant = () => {
         check();
-        if (signal.aborted || readScheduleGrant(schedule.id)?.generation !== grant.generation) throw new Error('CARD_ROUTE_CHANGED');
+        const current = readScheduleGrant(schedule.id);
+        if (signal.aborted || current?.generation !== grant.generation || current.fingerprint !== expectedFingerprint) throw new Error('CARD_ROUTE_CHANGED');
       };
       return {
+        async advancePersistentBinding(previous: Schedule, next: Schedule): Promise<void> {
+          if (!previous.persistentSession || previous.id !== schedule.id || next.id !== schedule.id
+              || previous.targetSessionId === next.targetSessionId
+              || deliveryFingerprint(previous, groupTarget) !== expectedFingerprint
+              || deliveryFingerprint({ ...next, targetSessionId: previous.targetSessionId }, groupTarget) !== expectedFingerprint) return;
+          const fingerprint = deliveryFingerprint(next, groupTarget);
+          const checkRun = () => {
+            check();
+            if (signal.aborted) throw new Error('CARD_ROUTE_CHANGED');
+          };
+          if (await advanceFeishuGroupGrantFingerprint(schedule.id, { ...grant, fingerprint: expectedFingerprint }, fingerprint, checkRun)) {
+            expectedFingerprint = fingerprint;
+          }
+        },
         async finish(text: string, silent: boolean) {
           if (!silent && !text.trim()) return;
           const existing = readRunDeliveries()(runId)?.text;
@@ -91,7 +108,7 @@ export function createFeishuGroupDelivery(transport: Transport) {
               const current = await reload();
               assertGrant();
               if (!current || !eligible(current) || (current.status === 'paused' && schedule.status !== 'paused')
-                  || deliveryFingerprint(current, grant.groupTarget!) !== grant.fingerprint) throw new Error('CARD_ROUTE_CHANGED');
+                  || deliveryFingerprint(current, groupTarget) !== expectedFingerprint) throw new Error('CARD_ROUTE_CHANGED');
               if (!target || target.channel !== 'feishu' || target.kind !== 'group' || target.threadId) throw new Error('BOUND_SCOPE_UNAVAILABLE');
               const body = projectOutboundImText(text, { final: true, hideLocalImages: true }).trim();
               if (!body) return;
