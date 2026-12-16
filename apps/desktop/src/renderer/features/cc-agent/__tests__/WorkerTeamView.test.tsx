@@ -1582,6 +1582,21 @@ describe('team favorites', () => {
     expect(error()).toBe('orca.teamView.favorites.fix.directoryUnchecked');
     expect(invoke).not.toHaveBeenCalled();
 
+    result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext}
+      devices={[]} devicesReady={false} />);
+    expect(error()).toBe('orca.teamView.favorites.fix.directoryUnchecked');
+    expect(start().disabled).toBe(true);
+
+    result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext}
+      devices={[device]} />);
+    expect(error()).toBe('orca.teamView.favorites.fix.directoryUnchecked orca.teamView.favorites.fix.executionDevice');
+    expect(start().disabled).toBe(true);
+
+    result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext}
+      devices={[{ ...device, online: true }]} />);
+    expect(error()).toBe('orca.teamView.favorites.fix.directoryUnchecked');
+    expect(invoke).not.toHaveBeenCalled();
+
     await act(async () => apply());
     expect(start().disabled).toBe(true);
     expect(error()).toBe('orca.teamView.favorites.fix.project');

@@ -284,13 +284,12 @@ export function WorkerTeamView({
     const missingRole = !values.selectedBotKey && !memberIdentities[index].role.trim();
     const validDraft = !missingRole && validateMember(values, member.id);
     const favoriteIssues = favorites.getIssues(member);
-    const hasProjectIssue = favoriteIssues.length > 0;
     if (favorites.available) favoriteIssues.push(...unavailableFavoriteMemberFields(values, devices, companions));
     if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
     const valid = validDraft && deviceAvailable && companionAvailable && !favoriteIssues.length;
     const display = previousMember(member);
     const companionMismatch = companion && (!companion.supported || companion.deviceId !== values.executionDeviceId);
-    const warning = display && !hasProjectIssue && !companionMismatch
+    const warning = display && !companionMismatch
       ? display.warning : valid ? undefined : memberIssue(favoriteIssues);
     return {
       member,
