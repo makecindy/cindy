@@ -364,11 +364,11 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('const COMPOSER_VOICE_OVERLAY_HORIZONTAL_PADDING');
     expect(source).toContain('const composerInputIsMultiline = composerResize.dragging');
     expect(source).toContain('const composerEffectiveContentHeight = composerInputContentHeight;');
-    expect(source).toMatch(/const \{\s*showDecoration: showWinterCat,\s*composerChromeHeight,\s*autoMaxContentHeight: composerInputMaxContentHeight,\s*\}\s*=\s*resolveComposerHeightBudget\(/);
+    expect(source).toContain('const composerInputMaxContentHeight = useMemo(() => {');
     expect(source).toContain('const statusReserve = voiceStatusVisible');
-    expect(source).toMatch(/resolveComposerHeightBudget\(\{\s*composerMaxHeight: nativeShellLayout\.composerMaxHeight,[^}]*decorationHeight: winterCatVisible && canUseComposer \? winterCatPerchHeight \+ spacing\.xs : 0,/);
+    expect(source).toContain('const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;');
+    expect(source).toContain('Math.max(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT, availableHeight)');
     expect(source).toMatch(/const composerResize = useComposerResize\(\{[^}]*autoMaxContentHeight: composerInputMaxContentHeight,[^}]*\bcomposerChromeHeight,/);
-    expect(source).toContain('const composerResize = useComposerResize({');
     expect(source).toContain('const composerInputVisibleHeight = composerResize.visibleContentHeight;');
     expect(source).toContain('const composerInputScrollEnabled = composerResize.scrollEnabled;');
     expect(source).toContain('const composerShellHasScrollableContent = attachmentCount > 0');
