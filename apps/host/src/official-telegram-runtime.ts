@@ -92,7 +92,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         try {
           assertCurrent();
           const config = store.get();
-          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled ? store : null;
+          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ? store : null;
         } catch { return null; }
       };
       const workspaceSync = createProjectWorkspaceSync({
@@ -114,6 +114,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             let channel: { name: string; url: string; enabled: boolean };
             if (id.endsWith(':discord')) {
               channel = { name: 'Discord', url: ports.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
+            } else if (id.endsWith(':wecom')) {
+              channel = { name: 'WeCom', url: ports.getWecomUrl?.() ?? '', enabled: config.wecomEnabled };
             } else if (id.endsWith(':feishu')) {
               channel = { name: 'Feishu', url: ports.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
             } else if (id.endsWith(':telegram')) {
