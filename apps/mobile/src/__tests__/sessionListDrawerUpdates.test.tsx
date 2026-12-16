@@ -2,8 +2,21 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
   regularWidth: true, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: false,
   insets: { top: 0, bottom: 0, left: 0, right: 0 }, ...native.window,
 }) }));
-vi.mock('expo-router', () => ({ useSegments: () => ['sessions', '[sessionId]'] }));
+vi.mock('expo-router', () => ({
+  useSegments: () => native.segments,
+  useLocalSearchParams: () => native.cloudParams,
+  useNavigation: () => ({
+    getState: () => ({ index: native.routes.length - 1, routes: native.routes }),
+    isFocused: () => true,
+  }),
+  useRouter: () => ({ dismiss: native.dismiss, dismissTo: native.dismissTo, push: native.push }),
+}));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ AnimationVisibilityProvider: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => null }));
+vi.mock('@/utils/useGuardedPush', () => ({
+  useGuardedPush: (action: (href: unknown, navigation: unknown) => void) => (href: unknown) =>
+    action(href, { setOptions: () => {}, isFocused: () => native.routeFocused, getState: () => undefined }),
+}));
 vi.mock('@/session/remoteSessionStore', () => ({ RemoteSessionStoreSubscriptionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/TaskDrawerPresentation', async () => {
   const actual = await vi.importActual<typeof import('@/session/TaskDrawerPresentation')>('@/session/TaskDrawerPresentation');
@@ -30,15 +43,32 @@ import type { MobileHomeProps } from '@/session/HomeSurface';
 import type { useSessionPaneDivider } from '@/session/SessionPaneDivider';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { TaskDrawerPresentationProvider } from '@/session/TaskDrawerPresentation';
-const native = vi.hoisted(() => ({ platform: 'ios', isPad: false, presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
+import CloudCompanionRoute from '../../app/companions/cloud/[actorId]';
+const native = vi.hoisted(() => ({
+  segments: ['sessions', '[sessionId]'],
+  cloudParams: { actorId: 'actor-1', deviceId: 'host-1', botId: 'mia', taskListEntry: 'sidebar' },
+  routes: [{ name: 'devices/index' }, { name: 'sessions/[sessionId]' }, { name: 'companions/cloud/[actorId]' }],
+  dismiss: vi.fn(), dismissTo: vi.fn(), push: vi.fn(), cloudScenario: false,
+  platform: 'ios', isPad: false, presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
   attachedGestures: new Set<unknown>(), routeFocused: true, routeListeners: {} as Record<string, Set<() => void>>,
   timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn() }));
+vi.mock('@/session/CloudCompanionScreen', async () => {
+  const { useTaskListBack } = await import('@/utils/useTaskListBack');
+  return { CloudCompanionScreen: ({ actorId, paneWidth }: { actorId: string; paneWidth?: number }) => {
+    const back = useTaskListBack();
+    return <div data-testid="cloud.detail" data-width={paneWidth} data-actor={actorId}>
+      <button onClick={back}>All tasks</button>
+    </div>;
+  } };
+});
 vi.mock('@/session/HomeSurface', async () => {
   const { useCallback, useContext, useEffect, useState, useSyncExternalStore } = await import('react');
   const { NavigationContext } = await import('expo-router/react-navigation');
+  const { useTaskListNavigation } = await import('@/session/useTaskListNavigation');
   return { MobileHome: (props: MobileHomeProps) => {
     const navigation = useContext(NavigationContext);
     const resident = useResidentHomeList(props.width !== undefined);
+    const push = useTaskListNavigation({ sidebar: props.width !== undefined, runNavigation: props.runNavigation });
     const subscribe = useCallback((callback: () => void) => {
       const a = navigation?.addListener('focus', callback);
       const b = navigation?.addListener('blur', callback);
@@ -50,7 +80,13 @@ vi.mock('@/session/HomeSurface', async () => {
     native.home = props; native.widths.push(props.width!);
     useEffect(() => { native.mounts++; return () => { native.unmounts++; }; }, []);
     const list = <><input data-testid="home.retainedSearch" defaultValue="" />
-      <button onClick={() => props.onSelectSession?.({ session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0])}>Task nine</button></>;
+      <button onClick={() => props.onSelectSession?.({ session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0])}>Task nine</button>
+      {native.cloudScenario ? <>
+        <button data-testid="task.openCloud" onClick={() => push({ pathname: '/companions/cloud/[actorId]',
+          params: { actorId: 'actor-1', deviceId: 'host-1', botId: 'mia' } })}>Cloud Mia</button>
+        <button data-testid="task.openSession" onClick={() => push({ pathname: '/sessions/[sessionId]',
+          params: { sessionId: 's9', deviceId: 'host-1' } })}>Local task nine</button>
+      </> : null}</>;
     return resident.enabled ? <ResidentHomeList focused={focused} top={0} left={0} right={0}>{list}</ResidentHomeList> : list;
   } };
 });
@@ -138,6 +174,7 @@ vi.mock("react-native", async () => {
     Pressable: View,
     Modal,
     AccessibilityInfo: { setAccessibilityFocus: vi.fn() },
+    Keyboard: { dismiss: vi.fn() },
     AppState: {
       get currentState() { return 'active'; },
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -245,6 +282,9 @@ describe('shared Home drawer host', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     native.platform = 'ios'; native.isPad = false; native.presentationEnabled = false; native.window = { width: 669, height: 951 };
+    native.segments = ['sessions', '[sessionId]'];
+    native.cloudScenario = false;
+    native.cloudParams = { actorId: 'actor-1', deviceId: 'host-1', botId: 'mia', taskListEntry: 'sidebar' };
     native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.modalMounts = 0; native.modalUnmounts = 0; native.modalVisible = null; native.modalOnShow = null; native.modalOnDismiss = null; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
     native.attachedGestures = new Set(); native.routeFocused = true; native.routeListeners = {};
     native.values = []; native.gesture = {}; native.divider = null; native.pans = {};
@@ -256,6 +296,66 @@ describe('shared Home drawer host', () => {
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  it('keeps a task list beside the Android cloud companion and the same detail through width changes', async () => {
+    native.platform = 'android';
+    native.residentAvailable = false;
+    native.cloudScenario = true;
+    native.window = { width: 1100, height: 740 };
+    const show = async (cloud: boolean) => {
+      native.segments = cloud ? ['companions', 'cloud', '[actorId]'] : ['sessions', '[sessionId]'];
+      await act(async () => root.render(<ResidentHomeListProvider>
+        {cloud ? <CloudCompanionRoute /> : <SessionListDrawer {...props} persistent />}
+      </ResidentHomeListProvider>));
+    };
+    const detail = () => container.querySelector<HTMLElement>('[data-testid="cloud.detail"]')!;
+    const shownLists = () => Array.from(container.querySelectorAll('[data-testid="home.retainedSearch"]'))
+      .filter(list => !list.closest('[data-pointer-events="none"]'));
+    const tap = (testId: string) => act(async () =>
+      container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click());
+    await show(false);
+    expect(shownLists()).toHaveLength(1);
+    await tap('task.openCloud');
+    expect(native.push).toHaveBeenLastCalledWith({ pathname: '/companions/cloud/[actorId]',
+      params: { actorId: 'actor-1', deviceId: 'host-1', botId: 'mia', taskListEntry: 'sidebar' } });
+    await show(true);
+    expect(shownLists()).toHaveLength(1);
+    expect(native.home).toMatchObject({ currentDeviceId: 'host-1', currentBotId: 'mia' });
+    expect(Number(detail().dataset.width)).toBe(1100 - native.home!.width!);
+    expect(container.querySelector('[data-testid="session.paneDivider"]')).not.toBeNull();
+    const initial = detail();
+    native.window = { width: 500, height: 740 };
+    await show(true);
+    expect(shownLists()).toHaveLength(0);
+    expect(detail()).toBe(initial);
+    expect(detail().dataset.width).toBeUndefined();
+    native.window = { width: 1100, height: 740 };
+    await show(true);
+    expect(shownLists()).toHaveLength(1);
+    expect(detail()).toBe(initial);
+    expect(native.mounts - native.unmounts).toBe(1);
+    await tap('task.openSession');
+    expect(native.push).toHaveBeenLastCalledWith({ pathname: '/sessions/[sessionId]',
+      params: { sessionId: 's9', deviceId: 'host-1', taskListEntry: 'sidebar' } });
+    await act(async () => detail().querySelector('button')!.click());
+    expect(native.dismiss).toHaveBeenCalledExactlyOnceWith(2);
+    expect(native.dismissTo).not.toHaveBeenCalled();
+    await show(false);
+    expect(detail()).toBeNull();
+    expect(shownLists()).toHaveLength(1);
+  });
+
+  it.each([
+    { platform: 'android', width: 390, height: 844 },
+    { platform: 'ios', width: 1100, height: 740 },
+  ])('leaves $platform ($width dp) cloud routes standalone', async ({ platform, width, height }) => {
+    native.platform = platform;
+    native.window = { width, height };
+    native.segments = ['companions', 'cloud', '[actorId]'];
+    await act(async () => root.render(<ResidentHomeListProvider><CloudCompanionRoute /></ResidentHomeListProvider>));
+    expect(container.querySelector('[data-testid="cloud.detail"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sessionDrawer.panel"]')).toBeNull();
+  });
+
   it.each([
     { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: false, destination: 'panel' },
     { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: true, destination: 'panel' },

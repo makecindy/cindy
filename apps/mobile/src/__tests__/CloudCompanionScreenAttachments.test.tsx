@@ -123,6 +123,8 @@ vi.mock('@/session/messageContentLayout', () => ({ buildMessageContentLayout: ()
 vi.mock('lucide-react-native', () => ({ Settings2: h.stub('settings') }));
 vi.mock('@/platform/chrome/NativeChromeBackButton', () => ({ NativeChromeBackButton: h.stub('back') }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: h.stub('button') }));
+vi.mock('@/session/SessionListDrawer', () => ({ SessionListDrawer: () => null }));
+vi.mock('@/session/ResidentHomeList', () => ({ useSessionPaneLayout: () => ({ persistent: false }) }));
 vi.mock('@/session/CompanionCardButton', () => ({
   CompanionCardActions: ({ children }: any) => children,
   CompanionCardButton: ({ testID, label, onPress, busy }: any) => createElement('button', { 'data-testid': testID, onClick: onPress, disabled: busy }, label),

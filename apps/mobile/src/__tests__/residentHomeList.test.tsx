@@ -180,8 +180,28 @@ it.each(['ios', 'android'])('keeps the sidebar beside a wide group chat and hide
   state.width = 430; render();
   expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
   expect(host.querySelector('[data-subscriptions]')?.getAttribute('data-subscriptions')).toBe('false');
-  state.width = 1000; state.segments = ['companions', 'cloud', '[actorId]']; render();
-  expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
+});
+
+it.each([
+  ['ios', false],
+  ['android', true],
+] as const)('keeps a wide cloud companion sidebar on %s only when supported', (platform, hasWideSidebar) => {
+  state.platform = platform;
+  state.segments = ['companions', 'cloud', '[actorId]'];
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const select = vi.fn();
+  const render = () => act(() => root.render(<Scene detail homeSelect={select} detailSelect={select} />));
+  const expectVisibility = (visible: boolean) => {
+    expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe(visible ? 'box-none' : 'none');
+    expect(host.querySelector('[data-subscriptions]')?.getAttribute('data-subscriptions')).toBe(String(visible));
+    expect(host.querySelector('[data-testid="session.paneDivider"]') !== null).toBe(visible);
+  };
+  state.width = 1000; render();
+  expectVisibility(hasWideSidebar);
+  state.width = 430; render();
+  expectVisibility(false);
+  state.width = 1000; render();
+  expectVisibility(hasWideSidebar);
 });
 
 it('keeps the Android task and list mounted without advertising an immovable divider', () => {

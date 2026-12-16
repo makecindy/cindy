@@ -139,7 +139,9 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
 }
 function isPaneDetailRoute(segments: string[]) {
   if (segments[0] === 'sessions') return segments[1] === '[sessionId]' || segments[1] === 'new';
-  return segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
+  if (segments[0] !== 'companions') return false;
+  return (segments[1] === 'groups' && segments[2] === '[groupId]')
+    || (Platform.OS === 'android' && segments[1] === 'cloud' && segments[2] === '[actorId]');
 }
 
 const styles = StyleSheet.create({
