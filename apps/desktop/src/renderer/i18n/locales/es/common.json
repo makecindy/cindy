@@ -12372,6 +12372,7 @@
       "cancellingAction": "Cancelando la limpieza…",
       "finalizingAction": "Finalizando…",
       "cancelHint": "Puedes cancelar de forma segura. Cindy conservará la base de datos original y continuará iniciándose.",
+      "recoveryHint": "Se está recuperando la base de datos. No puedes cancelar en este momento.",
       "cancellingHint": "Deteniendo la limpieza. La base de datos original no se modificará.",
       "finalizingHint": "Reemplazando la base de datos de forma segura. No cierres Cindy."
     },
@@ -17918,6 +17919,7 @@
       "label": "Rama",
       "loading": "Cargando ramas…",
       "loadFailed": "No se pudieron cargar las ramas; toca para reintentar",
+      "empty": "No hay ramas disponibles. Haz clic para actualizar",
       "currentTooltip": "Rama actual",
       "sourceTooltip": "Rama de origen del worktree",
       "searchPlaceholder": "Buscar ramas",

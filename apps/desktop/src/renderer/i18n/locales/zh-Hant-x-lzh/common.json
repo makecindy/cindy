@@ -12207,6 +12207,7 @@
       "cancellingAction": "方罷清理…",
       "finalizingAction": "將畢，請稍候…",
       "cancelHint": "可隨時罷之；罷後保留原資料庫，續啟 Cindy。",
+      "recoveryHint": "方復原資料庫，暫不可罷。",
       "cancellingHint": "方止清理，原資料庫不受修改。",
       "finalizingHint": "方安全替換資料庫，請勿關閉 Cindy。"
     },
@@ -17671,6 +17672,7 @@
       "label": "分支",
       "loading": "方載分支…",
       "loadFailed": "分支錄載入未成，點此再試",
+      "empty": "暫無分支可擇，點此重整",
       "currentTooltip": "今之分支",
       "sourceTooltip": "worktree 源分支",
       "searchPlaceholder": "尋分支",

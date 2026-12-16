@@ -1807,7 +1807,7 @@ export function BranchWorktreeChip({
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                   )}
                 >
-                  {t('newChat.branchChip.loadFailed')}
+                  {branchesFailed ? t('newChat.branchChip.loadFailed') : t('newChat.branchChip.empty')}
                 </button>
               </div>
             ) : (
