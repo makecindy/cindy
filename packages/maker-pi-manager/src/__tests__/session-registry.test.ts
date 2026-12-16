@@ -1100,8 +1100,8 @@ describe('child stdout / stderr forwarding', () => {
   });
 
   it.each([
-    ['GitHub token method', 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD'],
-    ['Hugging Face token method', 'hf_1234567890abcdefghijklmnopqrstuvwxyzABCD'],
+    ['GitHub token method', 'ghp_[TEST_ONLY]_NEVER_LOG_THIS_METHOD_VALUE1'],
+    ['Hugging Face token method', 'hf_[TEST_ONLY]_NEVER_LOG_THIS_METHOD_VALUE1'],
     ['custom method name', 'custom_secret_token_999'],
   ])('8c-3b. rejected detached extension_ui_request with unrecognized %s never logs raw method', async (_label, rawMethod) => {
     const logger = {
@@ -1166,8 +1166,8 @@ describe('child stdout / stderr forwarding', () => {
   });
 
   it.each([
-    ['malformed prefix', '{"type":"extension_ui_ghp_1234567890abcdef", broken\n', 'ghp_1234567890abcdef'],
-    ['overflow prefix', `{"type":"extension_ui_hf_1234567890abcdef","x":"${'a'.repeat(65 * 1024)}"`, 'hf_1234567890abcdef'],
+    ['malformed prefix', '{"type":"extension_ui_ghp_TEST_ONLY_SUFFIX", broken\n', 'ghp_TEST_ONLY_SUFFIX'],
+    ['overflow prefix', `{"type":"extension_ui_hf_TEST_ONLY_SUFFIX","x":"${'a'.repeat(65 * 1024)}"`, 'hf_TEST_ONLY_SUFFIX'],
   ])('8c-3d. malformed/overflow control frame %s collapses frameType without leaking untrusted suffix', async (_label, payload, secret) => {
     const logger = {
       debug: vi.fn(),
