@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { prNumberLabel, sessionPrUrl } from '@cindy/maker-shared';
@@ -42,6 +42,7 @@ function PrLink({ pr }: { pr: HomeSessionPrInfo }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const openAttempt = useRef(0);
   const [failed, setFailed] = useState(false);
   const status = pr.status?.ok ? pr.status : null;
   const { Icon, color } = prStatusVisual(status?.status ?? null, colors, status?.conflicts);
@@ -58,8 +59,11 @@ function PrLink({ pr }: { pr: HomeSessionPrInfo }) {
         accessibilityRole="link"
         accessibilityLabel={`${label} · ${statusLabel}`}
         onPress={() => {
+          const attempt = ++openAttempt.current;
           setFailed(false);
-          void Linking.openURL(sessionPrUrl(pr.ref)).catch(() => setFailed(true));
+          void Linking.openURL(sessionPrUrl(pr.ref)).catch(() => {
+            if (openAttempt.current === attempt) setFailed(true);
+          });
         }}
         style={({ pressed }) => [styles.link, pressed && styles.pressed]}
         testID={`session.menuPr.${pr.ref.id}`}
