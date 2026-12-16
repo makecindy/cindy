@@ -3,6 +3,7 @@ import './boot-settings.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
+import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
@@ -134,6 +135,7 @@ import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/
 import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
 import { getWorktreeAutoCleanupPolicy } from '../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
 import { startIdleWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { scheduleReplyOrigins } from '../../desktop/src/main/scheduler-host/replyOriginFilesCore.js';
 import { startBotCanonicalRotationMaintenance } from '../../desktop/src/main/localDb/ipc/botCanonicalRotationCore.js';
 import { hasActiveHookBinding } from '../../desktop/src/main/hook-control/inboxBinding.js';
 import { worktreeMaintenancePolicyStore } from './agent/maintenance/worktreeMaintenanceCore.js';
@@ -737,8 +739,8 @@ const isHostProfileHeldSync = (): boolean =>
   cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
   process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release).catch((error: unknown) => {
-    if (managedPhase === 'preflight' && error instanceof Error && 'code' in error && error.code === 'WRITER_RESTART_REQUIRED')
-      process.exit(75);
+    const exitCode = managedCutoverExitCode(managedPhase, error);
+    if (exitCode !== undefined) process.exit(exitCode);
     throw error;
   });
 if (managedPhase === 'preflight') {
@@ -1752,6 +1754,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     assertNewWork: maintenance.assertAccepting,
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
+    companionHistory: {
+      getRuntime: (botId) => companionAssembly?.runtime()?.historyRuntime(botId) ?? null,
+      isCallerBlocked: id => !inputQueue.isActiveInputAccountScoped(id) || isSessionSharedTaskActive(id),
+      authorizeGroupOwner: (id, botId) => {
+        const input = inputQueue.activeGroupInput(id);
+        return input ? hostGroupTools.authorizeOwnerAction(id, input, botId) : Promise.resolve(null);
+      },
+    },
     hostDiagnostics: {
       getPluginRuntimeStatus: async ({ device, pluginId }) => {
         if (!toolOwnerCurrent()) {
@@ -2407,13 +2417,19 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       };
     });
     stopBotCanonicalRotation = startBotCanonicalRotationMaintenance(() => {
+      const holdGeneration = inputQueue.profileHoldGeneration();
       const snapshot = getCurrentDbClientSnapshot();
       if (!snapshot || !toolOwnerCurrent()) return null;
       const assertCurrent = () => {
         if (!toolOwnerCurrent() || getCurrentDbClientSnapshot() !== snapshot) throw new Error('Account changed');
+        if (inputQueue.profileHoldGeneration() !== holdGeneration) throw new Error('Profile hold changed');
         assertHostIpcWritable();
       };
       return {
+        ensureQueueRestored: id => inputQueue.schedulerQueue().ensureQueueRestored(id),
+        hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+        getScheduleReplyOrigins: () => scheduleReplyOrigins,
+        onScheduleChanged: scheduleId => hostScheduler.getSchedulerIfInitialized()?.emit('changed', { type: 'changed', scheduleId }),
         client: snapshot.client,
         assertCurrent,
         assertWritable: assertCurrent,

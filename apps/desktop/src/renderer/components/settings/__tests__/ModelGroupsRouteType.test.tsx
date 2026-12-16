@@ -194,12 +194,8 @@ describe('Model route source switches', () => {
     expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentManualHint');
   });
 
-  it.each([
-    ['order', undefined],
-    ['weighted', 'other-computer'],
-    ['rotate', 'share:team'],
-  ] as const)('omits local alignment guidance for %s on %s', async (strategy, agentDeviceId) => {
-    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [{ ...local, agentDeviceId }] }] };
+  it('omits alignment guidance for the order strategy', async () => {
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy: 'order', candidates: [local] }] };
     render(<ModelGroupsSection />);
     openUserRoute('r-1');
     const detail = within(await screen.findByTestId('model-group-route-detail'));
@@ -209,12 +205,35 @@ describe('Model route source switches', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
-  it.each([false, true])('checks the members of a merged model before showing local guidance (mixed: %s)', async (mixed) => {
+  it.each([
+    ['weighted', 'other-computer'],
+    ['rotate', 'share:team'],
+  ] as const)('explains that disabling a source on %s route at %s waits for alignment', async (strategy, agentDeviceId) => {
+    const candidate = { ...local, agentDeviceId };
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [candidate] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+    expect(h.saveCalls).toBe(0);
+    await act(async () => { fireEvent.click(source); });
+    expect(h.saveCalls).toBe(1);
+    expect(h.config.routes[0].candidates).toEqual([{ ...candidate, off: true }]);
+    expect(source.getAttribute('aria-checked')).toBe('false');
+    await act(async () => { source.blur(); source.focus(); });
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+  });
+
+  it.each([undefined, 'other-computer', 'share:team'])('shows alignment guidance when disabling a merged row with member location %s', async (agentDeviceId) => {
     const parent = { id: 'combined', name: 'Combined', model: local.model };
-    const peer = { ...local, providerId: 'other', ...(mixed ? { agentDeviceId: 'remote' } : {}) };
+    const peer = { ...local, providerId: 'other', ...(agentDeviceId ? { agentDeviceId } : {}) };
+    const merged = { ...local, merged: { id: parent.id, model: local.model } };
     h.config = {
       routes: [
-        { id: 'r-1', name: 'Route', strategy: 'rotate', candidates: [{ ...local, merged: { id: parent.id, model: local.model } }] },
+        { id: 'r-1', name: 'Route', strategy: 'rotate', candidates: [merged] },
         { id: 'child', name: local.model, parent, strategy: 'order', candidates: [local, peer] },
       ],
       sourceRoutes: [{ id: parent.id, name: parent.name, strategy: 'order', sources: [local, peer] }],
@@ -225,7 +244,11 @@ describe('Model route source switches', () => {
     const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
     fireEvent.keyDown(document, { key: 'Tab' });
     await act(async () => source.focus());
-    expect(screen.queryByRole('tooltip')?.textContent).toBe(mixed ? undefined : 'modelGroups.settings.sourceOffAlignmentHint');
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+    await act(async () => { fireEvent.click(source); });
+    expect(h.saveCalls).toBe(1);
+    expect(h.config.routes[0].candidates).toEqual([{ ...merged, off: true }]);
+    expect(h.config.routes[1].candidates).toEqual([local, peer]);
   });
 });
 

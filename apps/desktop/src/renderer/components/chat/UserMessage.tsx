@@ -13,6 +13,7 @@ import { messageDispatchRouteLabel, messageDispatchRouteMismatch, type MessageDi
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 
+import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -151,6 +152,11 @@ interface UserMessageProps {
   pendingIndicator?: ReactNode;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
+  sharedAuthorAccountId?: string;
+  viewerAccountId?: string | null;
+  ownBubble?: boolean;
+  isSyntheticTrigger?: boolean;
+  isLocalPending?: boolean;
   workingDir: string;
   allowPrivilegedLinks?: boolean;
   content: string;
@@ -677,6 +683,11 @@ export function UserMessage({
   pendingIndicator,
   sharedAuthorName,
   sharedAuthorMemberId,
+  sharedAuthorAccountId,
+  viewerAccountId,
+  ownBubble: ownBubbleProp,
+  isSyntheticTrigger,
+  isLocalPending,
   workingDir,
   allowPrivilegedLinks = true,
   content,
@@ -717,6 +728,18 @@ export function UserMessage({
   const sessionFileCtx = useChatSessionFile();
   const remoteDeviceId = originDeviceId(sessionFileCtx.origin);
   const sharedGuest = isSharedTaskPeer(remoteDeviceId ?? '');
+  const ownBubble = ownBubbleProp ?? isDesktopOwnUserBubble(
+    {
+      sharedAuthorName,
+      sharedAuthorAccountId,
+      sourcePlugin,
+      automationOrigin,
+      hookSource,
+      isSyntheticTrigger,
+      isLocalPending: Boolean(isLocalPending || isPendingPersist),
+    },
+    { accountId: viewerAccountId ?? null, remoteDeviceId: remoteDeviceId ?? undefined },
+  );
   const remoteMediaOrigin = useMemo(
     () => toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir),
     [sessionFileCtx],
@@ -1403,6 +1426,7 @@ export function UserMessage({
                 slashCommandRanges={slashCommandRanges}
                 sessionRunning={sessionRunning}
                 isPendingPersist={isPendingPersist}
+                ownBubble={ownBubble}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}
@@ -1436,6 +1460,7 @@ export function UserMessage({
                     data-plugin-appearance-region
                     data-plugin-appearance-speaker="user"
                     speaker="user"
+                    own={ownBubble}
                     {...(inlineQuoteCount === 0 && !displayBubbleBody.trim() && !attachmentsInBubble
                       ? { [SHARE_SOURCE_ATTR]: '' }
                       : {})}

@@ -572,6 +572,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       || sourceRoutePluginEngines.shownAs(null, effectiveModelGroupsActive.id) !== null);
 
   const attachSourceRoute = modelGroupsProp?.onAttach;
+  const attachSourceModel = modelGroupsProp?.onAttachSourceModel;
   const pickMerged = modelGroupsProp?.onPickMerged;
 
   const customRouteActive =
@@ -728,9 +729,11 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
             ? { agentDevice: { deviceId: location, name: deviceDisplayName(location, undefined, remoteAgent?.devices ?? []) } }
             : {}),
         });
-        return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
+        return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceModel
+          ? (route) => attachSourceModel(route, selection)
+          : attachSourceRoute);
       }),
-    [onUnifiedSelectProp, sourceRoutes, attachSourceRoute, pickMerged, remoteAgent?.devices],
+    [onUnifiedSelectProp, sourceRoutes, attachSourceRoute, attachSourceModel, pickMerged, remoteAgent?.devices],
   );
 
   const checkSourceRouteVisibility = useCallback(

@@ -72,6 +72,7 @@ const origins = vi.hoisted(() => {
 });
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: origins.store,
+  getSessionDeviceId: origins.store.getSessionDeviceId,
 }));
 vi.mock('@/hooks/useWindowVisible', () => ({
   useWindowVisible: () => mocks.windowVisible,
@@ -179,8 +180,8 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
     cleanup();
   });
 
-  it.each(['1', '0'])('opens the toolbar create form in single mode and exposes append behind the team switch (%s)', async flag => {
-    vi.stubEnv('DEV', true);
+  it.each([undefined, '0'])('opens the toolbar create form in single mode and exposes append behind the team switch (%s)', async flag => {
+    vi.stubEnv('DEV', false);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
     try {
       mocks.refreshCreationState.mockResolvedValue({
@@ -195,8 +196,8 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
 
       await act(async () => (mocks.toolbarProps.onOpenCreate as () => void)());
       expect(mocks.setCreateOpen).toHaveBeenCalledExactlyOnceWith(true);
-      expect(mocks.createProps.openInSingleMode).toBe(flag !== '1');
-      if (flag === '1') {
+      expect(mocks.createProps.openInSingleMode).toBe(flag === '0');
+      if (flag !== '0') {
         expect(mocks.createProps.appendTeam).toMatchObject({
           id: 'team',
           existingMembers: [{ id: 'existing' }],

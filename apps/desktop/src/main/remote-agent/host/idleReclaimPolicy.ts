@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import v8 from 'node:v8';
+import { readV8CodeSpace, V8_CODE_RANGE_LIMIT_BYTES } from '../../process-monitor/v8-code-space.js';
 
 const execFileAsync = promisify(execFile);
 const GIB = 1024 * 1024 * 1024;
@@ -17,6 +18,8 @@ export interface HostMemorySnapshot {
   compressedBytes?: number;
   v8HeapUsedBytes?: number;
   v8HeapLimitBytes?: number;
+  v8CodeCommittedBytes?: number;
+  v8CodeLimitBytes?: number;
 }
 
 export type HostMemoryReader = () => HostMemorySnapshot | null | Promise<HostMemorySnapshot | null>;
@@ -182,28 +185,42 @@ export function memoryDangerThresholds(
   return { enterBytes, exitBytes };
 }
 
+type V8PressureSnapshot = Pick<
+  HostMemorySnapshot,
+  'v8HeapUsedBytes' | 'v8HeapLimitBytes' | 'v8CodeCommittedBytes' | 'v8CodeLimitBytes'
+>;
+
+function v8PressureRatio(snapshot: V8PressureSnapshot): number | undefined {
+  const heapRatio = snapshot.v8HeapUsedBytes !== undefined
+    && snapshot.v8HeapLimitBytes !== undefined
+    && snapshot.v8HeapLimitBytes > 0
+    ? snapshot.v8HeapUsedBytes / snapshot.v8HeapLimitBytes
+    : undefined;
+  const codeRatio = snapshot.v8CodeCommittedBytes !== undefined
+    && snapshot.v8CodeLimitBytes !== undefined
+    && snapshot.v8CodeLimitBytes > 0
+    ? snapshot.v8CodeCommittedBytes / snapshot.v8CodeLimitBytes
+    : undefined;
+  if (heapRatio === undefined) return codeRatio;
+  if (codeRatio === undefined) return heapRatio;
+  return Math.max(heapRatio, codeRatio);
+}
+
 export function evaluateV8HeapPressure(
-  snapshot: Pick<HostMemorySnapshot, 'v8HeapUsedBytes' | 'v8HeapLimitBytes'>,
+  snapshot: V8PressureSnapshot,
   currentlyActive: boolean,
   policy: Partial<Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio' | 'v8HeapDangerExitRatio'>> = DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
 ): boolean {
   const enterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
   const exitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
-  if (
-    enterRatio <= 0
-    || snapshot.v8HeapUsedBytes === undefined
-    || snapshot.v8HeapLimitBytes === undefined
-    || snapshot.v8HeapLimitBytes <= 0
-  ) {
-    return false;
-  }
-  const ratio = snapshot.v8HeapUsedBytes / snapshot.v8HeapLimitBytes;
+  const ratio = v8PressureRatio(snapshot);
+  if (enterRatio <= 0 || ratio === undefined) return false;
   if (ratio >= enterRatio) return true;
   if (ratio <= exitRatio) return false;
   return currentlyActive;
 }
 
-export function readProcessV8HeapSnapshot(): Pick<HostMemorySnapshot, 'v8HeapUsedBytes' | 'v8HeapLimitBytes'> | null {
+export function readProcessV8HeapSnapshot(): V8PressureSnapshot | null {
   const stats = v8.getHeapStatistics();
   if (!Number.isFinite(stats.used_heap_size) || !Number.isFinite(stats.heap_size_limit) || stats.heap_size_limit <= 0) {
     return null;
@@ -211,6 +228,9 @@ export function readProcessV8HeapSnapshot(): Pick<HostMemorySnapshot, 'v8HeapUse
   return {
     v8HeapUsedBytes: stats.used_heap_size,
     v8HeapLimitBytes: stats.heap_size_limit,
+    ...(V8_CODE_RANGE_LIMIT_BYTES !== undefined
+      ? { v8CodeCommittedBytes: readV8CodeSpace().committedBytes, v8CodeLimitBytes: V8_CODE_RANGE_LIMIT_BYTES }
+      : {}),
   };
 }
 
@@ -234,11 +254,9 @@ export function evaluateMemoryPressure(
   const v8HeapActive = evaluateV8HeapPressure(snapshot, currentlyActive, policy);
   const v8EnterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
   const v8ExitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
-  const v8HeapEnabled = v8EnterRatio > 0
-    && snapshot.v8HeapUsedBytes !== undefined
-    && snapshot.v8HeapLimitBytes !== undefined
-    && snapshot.v8HeapLimitBytes > 0;
-  const v8HeapRatio = v8HeapEnabled ? snapshot.v8HeapUsedBytes! / snapshot.v8HeapLimitBytes! : 0;
+  const v8Ratio = v8PressureRatio(snapshot);
+  const v8HeapEnabled = v8EnterRatio > 0 && v8Ratio !== undefined;
+  const v8HeapRatio = v8Ratio ?? 0;
   const entering = snapshot.availableBytes < enterBytes
     || snapshot.pressureLevel === 'warn'
     || snapshot.pressureLevel === 'critical'
@@ -254,7 +272,7 @@ export function evaluateMemoryPressure(
 
 export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | undefined): HostMemorySnapshot | null {
   if (!sample) return null;
-  const { totalBytes, availableBytes, pressureLevel, compressedBytes, v8HeapUsedBytes, v8HeapLimitBytes } = sample;
+  const { totalBytes, availableBytes, pressureLevel, compressedBytes, v8HeapUsedBytes, v8HeapLimitBytes, v8CodeCommittedBytes, v8CodeLimitBytes } = sample;
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
   if (!Number.isFinite(availableBytes) || availableBytes < 0 || availableBytes > totalBytes) return null;
   const validPressure = pressureLevel === 'normal' || pressureLevel === 'warn' || pressureLevel === 'critical'
@@ -274,12 +292,21 @@ export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | unde
     && v8HeapLimitBytes > 0
     ? { v8HeapUsedBytes, v8HeapLimitBytes }
     : undefined;
+  const validV8Code = v8CodeCommittedBytes !== undefined
+    && v8CodeLimitBytes !== undefined
+    && Number.isFinite(v8CodeCommittedBytes)
+    && Number.isFinite(v8CodeLimitBytes)
+    && v8CodeCommittedBytes >= 0
+    && v8CodeLimitBytes > 0
+    ? { v8CodeCommittedBytes, v8CodeLimitBytes }
+    : undefined;
   return {
     totalBytes,
     availableBytes,
     ...(validPressure !== undefined ? { pressureLevel: validPressure } : {}),
     ...(validCompressed !== undefined ? { compressedBytes: validCompressed } : {}),
     ...(validV8Heap ?? {}),
+    ...(validV8Code ?? {}),
   };
 }
 
