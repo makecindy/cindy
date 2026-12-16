@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
@@ -70,6 +71,8 @@ import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceS
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { localNetworkStore, type NetworkState } from '../device-link/localNetworkStatus';
 import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessionStore';
+import { reconcileHomeListSeeds, restoreHomeListAfterSync, restoreHomeListBeforeSync } from '../session/homeListRestore';
+import { __testing as homeCache, clearCachedHomeListSnapshot, flushHomeListSnapshotPersist } from '../session/mobileHomeListCache';
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
@@ -964,7 +967,120 @@ describe('Provider device roster reads', () => {
       expect(roster.devices).toEqual([device]);
       expect(roster.partial).toBe('partial' in source ? true : undefined);
       expect(roster.accountDirectory).toBe(accountDirectory);
+      expect(roster.rawAccountDevices).toEqual(accountDirectory ? [device] : undefined);
     });
+  });
+
+  it('allows an on-time Home seed after account initialization but invalidates reads across a roster denial', async () => {
+    const readAccess = context.getRosterAccessEpoch;
+    const initial = readAccess?.();
+    expect(context.rosterVersion).toBeGreaterThan(0);
+    expect(initial).toBeTypeOf('number');
+    const now = new Date(1).toISOString();
+    const snapshot = { displayOrder: null, devices: [
+      { deviceId: 'offline', deviceName: 'Offline', sessions: [noticeSession('kept', now, now)] },
+    ] };
+    try {
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', undefined)).toBe(false);
+      expect(remoteSessionStore.getHomeSessions()).toEqual([]);
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', initial)).toBe(true);
+      expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['kept']);
+      auth.apiFetch.mockRejectedValueOnce(Object.assign(new Error('denied'), { statusCode: 403 }));
+      await act(async () => {
+        await expect(context.readDeviceList({ fresh: true })).rejects.toThrow('denied');
+      });
+      expect(readAccess?.()).toBeNull();
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', readAccess?.())).toBe(false);
+      expect(remoteSessionStore.getHomeSessions()).toEqual([]);
+      await act(async () => { await context.readDeviceList({ fresh: true }); });
+      expect(readAccess?.()).toBeTypeOf('number');
+      expect(readAccess?.()).not.toBe(initial);
+    } finally {
+      remoteSessionStore.clear();
+    }
+  });
+
+  it.each([false, true])('retains a cached teammate task after offline enrichment only with roster access (denied: %s)', async denied => {
+    const { buildInitialTeammateTaskSessions, readTeammateTasks } = await import('../session/readTeammateTasks');
+    const now = new Date(1).toISOString();
+    const cached: RemoteSession = {
+      ...noticeSession('cached', now, now), source: 'bot', companion: { id: 'bot', role: 'routine' },
+    };
+    const deviceId = 'computer';
+    const snapshot = { displayOrder: null, devices: [{ deviceId, deviceName: 'Computer', sessions: [cached] }] };
+    const pending = Promise.withResolvers<void>();
+    try {
+      expect(restoreHomeListBeforeSync('fixture', snapshot, 'cleared', context.getRosterAccessEpoch?.())).toBe(true);
+      const previous = remoteSessionStore.getHomeSessions();
+      const input = { deviceId, sessions: [noticeSession('live', now, now)], previous, status: 'active' };
+      const initial = buildInitialTeammateTaskSessions(input);
+      expect(initial.carriedTeammateIds.has('cached')).toBe(true);
+      remoteSessionStore.setDeviceSessions(deviceId, 'Computer', initial.sessions);
+      const membership = remoteSessionStore.captureDeviceSessionListMembershipEpoch(deviceId);
+      const mutation = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
+      const result = readTeammateTasks({
+        ...input, deviceName: 'Computer', scope: 'fixture', limit: 20, current: () => true,
+        invoke: async () => { await pending.promise; throw new Error('offline'); },
+      });
+      if (denied) {
+        auth.apiFetch.mockRejectedValueOnce(Object.assign(new Error('denied'), { statusCode: 403 }));
+        await act(async () => { await expect(context.readDeviceList({ fresh: true })).rejects.toThrow('denied'); });
+      }
+      const expected = denied ? ['live'] : ['cached', 'live'];
+      const ids = () => remoteSessionStore.getHomeSessions().map(row => row.id).sort();
+      expect(ids()).toEqual(expected);
+      pending.resolve();
+      const fallback = await result;
+      expect(fallback.map(row => row.id).sort()).toEqual(['cached', 'live']);
+      remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+        deviceId, 'Computer', fallback, initial.carriedTeammateIds, membership, mutation,
+      );
+      expect(ids()).toEqual(expected);
+    } finally {
+      pending.resolve();
+      remoteSessionStore.clear();
+    }
+  });
+
+  it('keeps directory control restrictions when presence goes offline during a late Home read', async () => {
+    const pending = deferredRoster();
+    auth.apiFetch.mockReturnValueOnce(pending.promise);
+    const reading = context.readDeviceList({ fresh: true });
+    const devices: DeviceView[] = ['disabled', 'allowed'].map(deviceId => ({
+      deviceId, name: deviceId, platform: 'darwin', appVersion: 'test', online: true,
+      remoteControlEnabled: deviceId === 'allowed', busy: false, lastSeenAt: null, isSelf: false,
+    }));
+    await act(async () => {
+      for (const device of devices) {
+        transport.clients[0].presenceChanged({ deviceId: device.deviceId, deviceName: device.name,
+          platform: 'darwin', appVersion: 'test', online: false, remoteControlEnabled: false, busy: false, lastSeenAt: 1 });
+      }
+      pending.resolve({ devices });
+      await reading;
+    });
+    const roster = await reading;
+    expect(roster.devices.map(device => device.online)).toEqual([false, false]);
+    expect(roster.rawAccountDevices).toEqual(devices);
+    const now = new Date(1).toISOString();
+    const snapshot = { displayOrder: null, devices: devices.map(({ deviceId, name }) => ({
+      deviceId, deviceName: name, sessions: [noticeSession(deviceId, now, now)],
+    })) };
+    try {
+      expect(remoteSessionStore.getSessions()).toEqual([]);
+      setMobileAuthOwner('fixture');
+      const eligible = reconcileHomeListSeeds(roster.rawAccountDevices ?? [], roster.devices);
+      restoreHomeListAfterSync('fixture', snapshot, eligible, roster.devices);
+      await flushHomeListSnapshotPersist();
+      expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['allowed']);
+      const key = homeCache.storageKeyForUser('fixture');
+      const writes = vi.mocked(AsyncStorage.setItem).mock.calls.filter(([name]) => name === key);
+      expect(writes).toHaveLength(1);
+      expect(JSON.parse(writes[0][1]).devices).toEqual([expect.objectContaining({ deviceId: 'allowed' })]);
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+      await clearCachedHomeListSnapshot();
+    }
   });
 
   it('keeps a complete private relay snapshot outside the account roster', async () => {
@@ -1138,8 +1254,10 @@ describe('Provider device roster reads', () => {
       current.resolve({ devices: [desktop] });
     });
 
-    expect(await joined).toEqual({ devices: [], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
-    expect(await fresh).toEqual({ devices: [desktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await joined).toEqual({ devices: [], accountDirectory: true, rawAccountDevices: [],
+      displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await fresh).toEqual({ devices: [desktop], accountDirectory: true, rawAccountDevices: [desktop],
+      displayBudget: { remainingMs: expect.any(Number) } });
   });
 
   it('fences stale rosters without disturbing another device or a second controller sharing the host', async () => {
@@ -1183,13 +1301,15 @@ describe('Provider device roster reads', () => {
       });
       const staleRows = [row('desktop', false), row('other-host', false)];
       await act(async () => stale.resolve({ devices: staleRows }));
-      expect(await oldRead).toEqual({ devices: staleRows, accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+      expect(await oldRead).toEqual({ devices: staleRows, accountDirectory: true, rawAccountDevices: staleRows,
+        displayBudget: { remainingMs: expect.any(Number) } });
       expect(context.getPresenceAvailability('desktop')).toBeNull();
       expect(context.getPresenceAvailability('other-host')).toBe(true);
       expect(secondContext.getPresenceAvailability('desktop')).toBe(true);
       const currentRows = [row('desktop', true), row('other-host', true)];
       await act(async () => current.resolve({ devices: currentRows }));
-      expect(await freshRead).toEqual({ devices: currentRows, accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+      expect(await freshRead).toEqual({ devices: currentRows, accountDirectory: true, rawAccountDevices: currentRows,
+        displayBudget: { remainingMs: expect.any(Number) } });
       expect(context.getPresenceAvailability('desktop')).toBe(true);
       expect(context.getPresenceAvailability('other-host')).toBe(true);
       expect(secondContext.getPresenceAvailability('desktop')).toBe(true);
@@ -1240,8 +1360,10 @@ describe('Provider device roster reads', () => {
       current.resolve({ devices: [onlineDesktop] });
     });
 
-    expect(await joined).toEqual({ devices: [offlineDesktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
-    expect(await fresh).toEqual({ devices: [onlineDesktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await joined).toEqual({ devices: [offlineDesktop], accountDirectory: true, rawAccountDevices: [offlineDesktop],
+      displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await fresh).toEqual({ devices: [onlineDesktop], accountDirectory: true, rawAccountDevices: [onlineDesktop],
+      displayBudget: { remainingMs: expect.any(Number) } });
     expect(context.getPresenceAvailability('desktop')).toBe(true);
   });
 });

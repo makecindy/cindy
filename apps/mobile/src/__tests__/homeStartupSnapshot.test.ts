@@ -9,6 +9,9 @@ import { observeDirectoryBudgetExpiry, toDeviceListItems } from '@/device-link/d
 import * as presence from '@/device-link/presenceDevices';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import * as restore from '@/session/homeListRestore';
+import * as projectAliases from '@/session/remoteProjectAliases';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import * as sync from '@/session/homeDeviceSync';
 import { HomeDeviceRosterPublisher } from '@/session/homeDeviceRosterPublisher';
 import { buildHomeSections } from '@/session/homeSections';
@@ -60,11 +63,13 @@ const ref = <T>(current: T) => ({ current });
 const noop = () => {};
 const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
-async function boot(preferencesReady = true) {
+async function boot(preferencesReady = true, accessAtRead?: number | null, cleared = false) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
   const list = Promise.withResolvers<RemoteSession[]>();
-  await cache.cacheHomeListSnapshot(user, [row('old-a', 'a'), row('old-b', 'b')]);
+  await cache.cacheHomeListSnapshot(user, [
+    row('old-a', 'a'), row('old-b', 'b'), ...(cleared ? [row('unbound', 'removed')] : []),
+  ]);
   const snapshot = JSON.parse(disk.get(key)!);
   snapshot.displayOrder = { scope: 'cached', keys: ['old-b', 'old-a'] };
   for (const device of snapshot.devices) device.projectAliases = {
@@ -75,7 +80,7 @@ async function boot(preferencesReady = true) {
   cache.prefetchCachedHomeListState(user);
   const devices = ['a', 'b'].map(deviceId => ({ deviceId, name: deviceId, online: deviceId === 'a',
     isSelf: false, platform: 'darwin', remoteControlEnabled: true, busy: false }));
-  const directory = { devices, accountDirectory: true, partial: false, stale: false };
+  const directory = { devices, rawAccountDevices: devices, accountDirectory: true, partial: false, stale: false };
   const revokedDevices = new Set<string>();
   const owner = ref(1);
   const route = ref(1);
@@ -86,9 +91,13 @@ async function boot(preferencesReady = true) {
   const readDeviceList = vi.fn(async () => directory);
   const invoke = vi.fn(async (_device: string, method: string) => method === 'local-db:sessions:list' ? list.promise : null);
   const setDisplayOrderSeed = vi.fn();
-  const hydrateRemoteProjectAliases = vi.fn();
+  const access = ref(accessAtRead);
+  const hydrateRemoteProjectAliases = vi.spyOn(projectAliases, 'hydrateRemoteProjectAliases').mockImplementation(noop);
+  vi.spyOn(revokedDevicesStore, 'has').mockImplementation(id => revokedDevices.has(id));
+  vi.spyOn(revokedDevicesStore, 'getSnapshot').mockImplementation(() => revokedDevices);
   const loadHomeRef = ref<() => void>(noop);
   const bindings = {
+    ...restore, getRosterAccessEpoch: () => access.current,
     ...presence, ...sync, ...cache, remoteSessionStore, startBoundedStartupRead, withTransientRemoteRetry,
     runIndependentSnapshotReads, toDeviceListItems, observeDirectoryBudgetExpiry, isSharedTaskPeer,
     HOME_LIST_SUBSCRIPTION_OWNER: 'home', HOME_DEVICE_HYDRATE_CONCURRENCY: 2, LIST_LIMIT: 200,
@@ -96,12 +105,12 @@ async function boot(preferencesReady = true) {
     getMobileAuthOwner, isMobileAuthOwnerCurrent,
     getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
-    screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
+    screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref(cleared ? 'cleared' : 'none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
     homeCacheDirectoryRef: ref('waiting'), pendingHomeCacheRestoreRef: ref(null), lastSyncedAtRef: ref(null),
     homeFullReloadOnFocusRef: ref(null), syncInFlightRef: ref(null), syncQueuedRef: ref(null), loadHomeRef,
     presenceFreshnessRef: ref(presence.createPresenceFreshnessTracker()), revokedDevices,
-    revokedDevicesStore: { getSnapshot: () => revokedDevices }, readDeviceList, invoke,
+    revokedDevicesStore, readDeviceList, invoke,
     reconcileDeviceViews: (devices: unknown) => ({ devices }), clearDirectoryBudget: noop,
     homeSyncGenerationByDeviceRef: ref(new Map([['a', 1], ['b', 1]])), isCurrentHomeSyncTarget: () => true,
     requestedListFilter: 'active', homeListFilterRef: ref('active'), homeListOwnedDeviceIdsRef: ref(new Set()),
@@ -129,8 +138,8 @@ async function boot(preferencesReady = true) {
   loadHomeRef.current = loadHome;
   const cancel = startup();
   const finishPreferences = () => { bindings.homeViewPreferencesHydrated = true; mount().startSilentHomeSync(); };
-  return { directory, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
-    finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder,
+  return { directory, access, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
+    pending: bindings.pendingHomeCacheRestoreRef, finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder,
     setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
     finish: (rows = [row('new-a', 'a')]) => list.resolve(rows) };
 }
@@ -252,4 +261,53 @@ it.each(['owner', 'route'] as const)('does not collect another scope during a de
   remoteSessionStore.setDeviceSessions('c', 'c', [row('other', 'c')]);
   await advance(1200);
   expect(disk.get(key)).toBe(saved);
+});
+
+it.each([
+  ['early', true], ['early', false], ['late', true], ['late', false],
+] as const)('checks the raw roster on %s hydration with an offline notification (permitted %s)', async (timing, permitted) => {
+  const app = await boot(true, 0);
+  app.directory.rawAccountDevices = app.directory.devices.map(device => device.deviceId === 'b'
+    ? { ...device, online: true, remoteControlEnabled: permitted } : device);
+  app.directory.devices[1].remoteControlEnabled = false;
+  await advance(1999);
+  if (timing === 'early') app.deliver();
+  await advance(1);
+  expect(app.invoke).toHaveBeenCalledWith('a', 'local-db:sessions:list', expect.anything());
+  await advance(1);
+  if (timing === 'late') app.deliver();
+  await advance();
+  app.finish();
+  await advance();
+  await checkRows(permitted ? ['new-a', 'old-b'] : ['new-a']);
+  if (!permitted && timing === 'late') expect(app.hydrateRemoteProjectAliases).not.toHaveBeenCalled();
+});
+
+it.each([null, 2])('drops a late result if access changed during the read (%s)', async next => {
+  const app = await boot(true, 0);
+  await advance(2000);
+  app.finish();
+  await advance();
+  app.access.current = next;
+  app.deliver();
+  await advance();
+  await checkRows(['new-a']);
+  expect(app.hydrateRemoteProjectAliases).not.toHaveBeenCalled();
+});
+
+it.each([null, undefined, 0])('retains a timed-out read before the first sync only with active access (%s)', async access => {
+  const app = await boot(false, access, true);
+  await advance(2001);
+  app.deliver();
+  await advance();
+  expect(app.readDeviceList).not.toHaveBeenCalled();
+  expect(remoteSessionStore.getSessions()).toEqual([]);
+  if (access === 0) expect(app.pending.current).toBeTypeOf('function');
+  else expect(app.pending.current).toBeNull();
+  app.finishPreferences();
+  await advance();
+  app.finish(access === 0 ? [] : [row('new-a', 'a')]);
+  await advance();
+  expect(app.pending.current).toBeNull();
+  await checkRows(access === 0 ? ['old-b'] : ['new-a']);
 });
