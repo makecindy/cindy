@@ -28,6 +28,7 @@ const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const requestTimes = new WeakMap<object, { wall: number; mono: number }>();
 const deviceGen = new Map<string, number>();
 const listeners = new Map<string, Set<CapabilityListener>>();
+const retiring = new Set<string>();
 const inflight = new Map<string, { generation: number; promise: Promise<unknown> }>();
 
 function canUseColdStartCapabilities(): boolean {
@@ -205,9 +206,18 @@ function retireSnapshot(key: string): void {
   });
 }
 
-export function markAgentCapabilitiesStaleForDevice(deviceId: string): void {
+export function markAgentCapabilitiesStaleForDevice(deviceId: string, source?: 'provider-push'): void {
   deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
   const prefix = `${deviceId} `;
+  if (source === 'provider-push') {
+    for (const [key, read] of inflight) {
+      if (!key.startsWith(prefix) || retiring.has(key)) continue;
+      retiring.add(key);
+      inflight.delete(key);
+      const release = () => retiring.delete(key);
+      void read.promise.then(release, release);
+    }
+  }
   for (const key of cache.keys()) {
     if (key.startsWith(prefix)) {
       freshKeys.delete(key);

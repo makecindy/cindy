@@ -59,6 +59,7 @@ export {
   type SessionSnoozeChangeItem,
   type SetSessionsSnoozeResult,
   type SessionStatus,
+  type SessionArchiveSkippedItem,
   type SessionStatusChangeItem,
   type SetSessionsStatusResult,
   type RemoteSessionsStatusResult,

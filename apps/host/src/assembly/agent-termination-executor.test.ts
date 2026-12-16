@@ -1,20 +1,25 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { getCodexOwnerGuard } from '@cindy/maker-core/spawn-owned-codex';
+import { EventEmitter, once } from 'node:events';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createStdioTransport } from '../../../../packages/maker-core/src/agents/codex/app-server/stdioTransport.js';
 import { createAgentTerminationExecutor } from './agent-termination-executor.js';
 import {
+  listCodexProcessReapTargets,
   normalizeProcessExecutable,
+  readRegisteredProcessIdentity,
+  registerCodexProcessRole,
   registerAgentProcess,
   resolveAgentProcessRegistration,
 } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { buildPinnedWindowsKillScript, killProcessTree } from '../../../desktop/src/main/claude-orphan-reaper.js';
 import { classifyMonitoredAgentCommandLine, isElectronNodeUtilityCommandLine, scanOsProcessesSync } from '../../../desktop/src/main/process-monitor/agent-scan.js';
-import type { createAgentProcessTermination } from '../../../desktop/src/main/process-monitor/terminateAgentCore.js';
+import { createAgentProcessTermination } from '../../../desktop/src/main/process-monitor/terminateAgentCore.js';
 
 test('registered child receives signals only with its original identity, document and lease', async () => {
   const profile = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'owned-agent-')));
@@ -99,6 +104,100 @@ test('registered child receives signals only with its original identity, documen
     if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     if (child.pid) await exited;
     child.stdout.destroy();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('owned Codex task-host records its post-exec identity and can be stopped', {
+  skip: (process.platform !== 'linux' && process.platform !== 'darwin') && 'requires the POSIX owner launcher',
+  timeout: 15_000,
+}, async () => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'owned-codex-'));
+  const launcher = path.join(profile, 'launcher');
+  const target = path.join(profile, 'apps', 'codex-bin', 'fixture');
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.symlink(process.execPath, target);
+  await fs.writeFile(launcher, [
+    '#!/bin/sh',
+    'printf "booting\\n" >&2',
+    'IFS= read -r action || exit 1',
+    '[ "$action" = exec ] || exit 2',
+    `exec ./apps/codex-bin/fixture -e 'console.log("ready"); setInterval(() => {}, 10000)'`,
+  ].join('\n'), { mode: 0o700 });
+  try {
+    for (const action of ['exec', 'fail']) {
+      let pid = 0;
+      let guard: Readonly<{ pid?: number }> | undefined;
+      const transport = createStdioTransport({
+        binaryPath: launcher,
+        cwd: profile,
+        onProcessSpawned(childPid, child) {
+          pid = childPid;
+          guard = getCodexOwnerGuard(child);
+          return registerCodexProcessRole(pid, 'task-host', child);
+        },
+      });
+      try {
+        const timeout = AbortSignal.timeout(5_000);
+        const events = new EventEmitter();
+        assert.ok(transport.onStderr);
+        transport.onStderr(line => events.emit('stderr', line));
+        transport.onLine(line => events.emit('line', line));
+        transport.onClose(info => events.emit('close', info));
+        assert.deepEqual(await once(events, 'stderr', { signal: timeout }), ['booting']);
+        const before = resolveAgentProcessRegistration(pid);
+        assert.ok(before);
+        assert.equal(listCodexProcessReapTargets().find(target => target.pid === pid)?.isCurrent(), true);
+        const [result] = await Promise.all([
+          once(events, action === 'exec' ? 'line' : 'close', { signal: timeout }),
+          transport.writeLine(action),
+        ]);
+        if (action === 'fail') {
+          assert.equal(resolveAgentProcessRegistration(pid), null);
+          continue;
+        }
+        assert.deepEqual(result, ['ready']);
+        const after = resolveAgentProcessRegistration(pid);
+        assert.equal(after?.instanceId, before.instanceId);
+        assert.ok(after?.osIdentity);
+        assert.deepEqual(after.osIdentity, readRegisteredProcessIdentity(pid));
+        assert.equal(before.osIdentity, undefined);
+
+        let signals = 0;
+        let mismatch = true;
+        const terminate = createAgentProcessTermination({
+          selfPid: process.pid,
+          platform: process.platform,
+          classify: classifyMonitoredAgentCommandLine,
+          isAcpHarnessCmd: isElectronNodeUtilityCommandLine,
+          resolveAgentRegistration(targetPid) {
+            const reg = resolveAgentProcessRegistration(targetPid);
+            if (mismatch && reg?.osIdentity) reg.osIdentity.commandHash = 'changed';
+            return reg;
+          },
+          ownershipScanSync: scanOsProcessesSync,
+          killTree() { throw new Error('unexpected Windows termination'); },
+          signalProcess(targetPid, signal) {
+            assert.ok(targetPid === pid || targetPid === guard?.pid);
+            signals++;
+            process.kill(targetPid, signal);
+          },
+          log: { info() {}, warn() {} },
+        });
+        const request = { pid, processInstanceId: before.instanceId };
+        assert.throws(() => terminate(request), /Agent process identity changed/);
+        assert.equal(signals, 0);
+        mismatch = false;
+        const closed = once(events, 'close', { signal: timeout });
+        assert.deepEqual(terminate(request), { pid, kind: 'codex' });
+        assert.ok(signals > 0);
+        await closed;
+        assert.equal(resolveAgentProcessRegistration(pid), null);
+      } finally {
+        await transport.close();
+      }
+    }
+  } finally {
     await fs.rm(profile, { recursive: true, force: true });
   }
 });

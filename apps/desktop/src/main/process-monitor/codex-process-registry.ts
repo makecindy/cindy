@@ -2,6 +2,7 @@ import { ChildProcess, execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
+import { getCodexOwnerGuard } from '@cindy/maker-core/spawn-owned-codex';
 
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
 import { readWin32ProcessIdentityNative } from '../utils/win32NativeProbe.js';
@@ -60,6 +61,24 @@ function parseWindowsPowerShellIdentity(stdout: string): RegisteredProcessIdenti
   }
 }
 
+function readLinuxProcessStart(pid: number): string | undefined {
+  const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+}
+
+function queryPosixProcess(pid: number, column: string): string {
+  return execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', column],
+    { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } }).trim();
+}
+
+function readOwnedCodexStart(pid: number): string | undefined {
+  try {
+    return process.platform === 'linux' ? readLinuxProcessStart(pid) : queryPosixProcess(pid, 'lstart=');
+  } catch {
+    return undefined;
+  }
+}
+
 export function readRegisteredProcessIdentity(
   pid: number,
   options: { allowSlowWindowsFallback?: boolean } = {},
@@ -83,21 +102,15 @@ export function readRegisteredProcessIdentity(
     }
     if (process.platform === 'linux') {
       const dir = '/proc/' + pid;
-      const birth = () => {
-        const fields = readFileSync(dir + '/stat', 'utf8');
-        return fields.slice(fields.lastIndexOf(')') + 2).split(' ')[19];
-      };
-      const start = birth();
+      const start = readLinuxProcessStart(pid);
       const executable = readlinkSync(dir + '/exe');
       const commandHash = createHash('sha256').update(readFileSync(dir + '/cmdline')).digest('hex');
-      return start && start === birth() ? { start, executable, commandHash } : null;
+      return start && start === readLinuxProcessStart(pid) ? { start, executable, commandHash } : null;
     }
-    const query = (column: string) => execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', column],
-      { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } }).trim();
-    const command = query('lstart=,command=');
+    const command = queryPosixProcess(pid, 'lstart=,command=');
     const start = /^(\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+/.exec(command)?.[1];
-    const executable = query('comm=');
-    if (!start || !executable || query('lstart=,command=') !== command) return null;
+    const executable = queryPosixProcess(pid, 'comm=');
+    if (!start || !executable || queryPosixProcess(pid, 'lstart=,command=') !== command) return null;
     return { start, executable, commandHash: digestCommand(command) };
   } catch { return null; }
 }
@@ -160,21 +173,32 @@ export function registerAgentProcess(
   label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
-  const osIdentity = role === 'task-host' ? readInitialTaskHostIdentity(pid) : null;
-  registrations.set(pid, {
+  const taskOutput = role === 'task-host' && kind === 'codex' && codexChild?.pid === pid && getCodexOwnerGuard(codexChild)
+    ? codexChild.stdout
+    : null;
+  const start = taskOutput ? readOwnedCodexStart(pid) : undefined;
+  const registration: Registration = {
     kind,
     role,
     sessionId: sessionId ?? null,
     label: normalizeProcessLabel(label),
     instanceId: randomUUID(),
     identity,
-    osIdentity,
+    osIdentity: role === 'task-host' && !taskOutput ? readInitialTaskHostIdentity(pid) : null,
     codexChild,
-  });
+  };
+  registrations.set(pid, registration);
+  const captureExecutedIdentity = () => {
+    if (!start || registrations.get(pid) !== registration || codexChild?.exitCode !== null || codexChild.signalCode !== null) return;
+    const current = readRegisteredProcessIdentity(pid);
+    if (current?.start === start) registration.osIdentity = current;
+  };
+  if (start) taskOutput?.prependOnceListener('data', captureExecutedIdentity);
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
+    taskOutput?.off('data', captureExecutedIdentity);
     if (registrations.get(pid)?.identity === identity) registrations.delete(pid);
   };
 }

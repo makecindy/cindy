@@ -4587,13 +4587,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         isWindowSynced: (sessionMeta) => remoteSessionStore.isSessionMessageWindowSynced(sessionId, sessionMeta),
         readLatest: async () => {
           if (options.replaceMessages && historyView.view.getSnapshot().ready) historyView.view.reset();
-          await historyView.view.refresh(false, ackAtReadStart !== null);
+          const latestCommit = await historyView.view.refreshLatest(ackAtReadStart !== null);
           const viewState = historyView.view.getSnapshot();
-          if (!viewState.error && viewState.ready) {
+          if (latestCommit && latestCommit === viewState.readReceipt && viewState.ready && !viewState.stale && !viewState.error) {
             usedHistoryView = true;
             return { messages: [], limit: 20, reducedByPayloadTooLarge: false };
           }
-          if (!isHistoryViewUnavailable(viewState.error)) throw viewState.error;
+          if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
           const latest = await retryRead(() => listMessagesWithPayloadRetry(
           (limit) => runSessionMessagesSnapshotSingleFlight(
             snapshotScope,
@@ -13900,7 +13900,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 scope: JSON.stringify([auth.user?.id, deviceId, 'pending-creation-recovery']),
                 catalogDeviceLabel: controlledComputerName || null,
                 agents: forkPickerAgents,
-                loadCapabilities: (agent) => loadMobileAgentCapabilities({
+                loadCapabilities: (agent, isCurrent) => loadMobileAgentCapabilities({
+                  isCurrent,
                   deviceId,
                   agentKind: agent,
                   openLink,
@@ -14047,7 +14048,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               scope: JSON.stringify([auth.user?.id, deviceId, 'fork-history-handoff']),
               catalogDeviceLabel: controlledComputerName || null,
               agents: forkPickerAgents,
-              loadCapabilities: (agent) => loadMobileAgentCapabilities({
+              loadCapabilities: (agent, isCurrent) => loadMobileAgentCapabilities({
+                isCurrent,
                 deviceId,
                 agentKind: agent,
                 openLink,
@@ -14094,7 +14096,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               warningNotice: boundByokNeedsReselection ? t('session.common.boundByokReselect')
                 : composerSelectedSourceDisconnected ? t('models.unified.draftSourceUnavailable') : null,
               agents: sessionPickerAgents,
-              loadCapabilities: (agent) => loadMobileAgentCapabilities({
+              loadCapabilities: (agent, isCurrent) => loadMobileAgentCapabilities({
+                isCurrent,
                 deviceId: modelCapabilitiesDeviceId,
                 agentKind: agent,
                 openLink,
@@ -14176,7 +14179,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               } : undefined,
               scope: JSON.stringify([auth.user?.id, collabWorkerDeviceId, 'orca-worker']),
               agents: collab.workerForm.pickerAgents,
-              loadCapabilities: (agent) => loadMobileAgentCapabilities({
+              loadCapabilities: (agent, isCurrent) => loadMobileAgentCapabilities({
+                isCurrent,
                 deviceId: collabWorkerDeviceId,
                 agentKind: agent,
                 openLink,
