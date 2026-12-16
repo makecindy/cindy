@@ -7560,7 +7560,7 @@
           "defaultWorkspaceChip": "常例：{{name}}",
           "defaultWorkspaceAria": "择派差事时所用之常例案",
           "defaultWorkspaceRadioAria": "立「{{name}}」为常例案",
-          "defaultWorkspaceRowHint": "所选者即常例案：Telegram、飞书 / Lark、X 与 Discord 中，未另择案之私聊与群，差事皆落于此。",
+          "defaultWorkspaceRowHint": "所选者即常例案：Telegram、飞书 / Lark、X、Discord 与企业微信中，未另择案之私聊与群，差事皆落于此。",
           "defaultProjectTag": "常例",
           "defaultProjectFullAccessWarning": "常例案「{{name}}」之权限为完全访问：任一群中 @ 机器人，皆将以完全访问之权于其中运行，慎之。",
           "sharedSettingsPointer": "案、模型与权限，诸官方机器人共用。",
@@ -7835,6 +7835,39 @@
             "copy": "录关联码",
             "copied": "关联码已录",
             "hint": "于 Discord 中将关联码私遣予 Cindy 机器人，或行 /bind 并填关联码。未增 Cindy 者，先增之入 Discord。"
+          }
+        },
+        "wecom": {
+          "description": "关联企业微信名籍，于组织之企业微信机器人私信或群聊中为 {{appName}} 派差事。",
+          "disabledHint": "开此开关则得关联码，于企业微信中遣予组织之 {{appName}} 机器人，即成关联。",
+          "toggleAria": "启闭企业微信（组织）连接",
+          "connect": "关联企业微信",
+          "cancel": "罢关联",
+          "retry": "重关联",
+          "unlink": "解绑企业微信",
+          "unlinkConfirmTitle": "解绑企业微信（组织）乎？",
+          "unlinkConfirmDescription": "解绑之后，企业微信不能再向此台设备派讯；本地之案与他渠道不受影响。",
+          "status": {
+            "checking": "方察服务器支持…",
+            "unavailable": "此服务器尚未开放",
+            "disabled": "已停",
+            "none": "未绑",
+            "pending": "请将关联码遣予 {{appName}} 机器人",
+            "awaiting_confirmation": "请于企业微信内确认关联",
+            "confirmed": "已关联 {{user}}",
+            "denied": "关联已拒",
+            "expired": "关联码已逾期",
+            "failed": "关联未成",
+            "revoked": "关联已解",
+            "superseded": "已关联至他台设备",
+            "botNotConfigured": "所属组织尚未设企业微信机器人，请询组织管理者",
+            "personalAccount": "唯组织名籍可用，请以组织名籍登入后再关联"
+          },
+          "bindCode": {
+            "label": "关联码",
+            "copy": "录关联码",
+            "copied": "关联码已录",
+            "hint": "于企业微信中将关联码私遣予组织之 {{appName}} 机器人，或遣 /bind 并附关联码。"
           }
         }
       },
@@ -8321,6 +8354,7 @@
         "providerX": "X",
         "providerFeishu": "飞书 / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "企业微信（组织）",
         "requireConnected": "连上 {{provider}} 后方可修（先于上方打开相应开关，候其连接成功）。",
         "offlineLocal": "{{provider}} 暂连不上，变更存于此机；连上后同步至言谈中之模型卡。",
         "requireBinding": "须先完成 {{provider}} 名籍关联，方可修。",
