@@ -1,8 +1,19 @@
 // @vitest-environment jsdom
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { listBotSkills, readBotSkill } from '../../../../main/maker-ipc/botSkillStore';
+import { botSkillSettingsList } from '../../../../main/maker-ipc/botSkillSettingsCore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { buildCompanionProfileConfigSnapshot } from '../../../../main/companion-cloud/profileConfigSnapshot';
+import {
+  COMPANION_CAPABILITIES_KEY,
+  COMPANION_PROFILE_KEY,
+  COMPANION_SKILL_PREFIX,
+} from '../../../../main/companion-cloud/uploader';
 import { readBotSettingsPatch } from '../../../../main/localDb/ipc/botRemoteSettingsOps';
 import { missingBotModelError } from '../../../../shared/ipc-errors';
 import type { BotProfile } from '../botStore';
@@ -41,6 +52,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     i18n: { language: 'en' },
   }),
 }));
+vi.mock('../../../../main/maker-ipc/teammateGuide', () => ({}));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.toastSuccess, error: vi.fn() } }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
@@ -193,6 +205,52 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('remote source skill completeness', () => {
+  it.each([
+    { label: 'legacy omitted entry', personalComplete: undefined, blocked: false, prune: false },
+    { label: 'strict unreadable entry', personalComplete: false, blocked: true, prune: false },
+    { label: 'complete healthy source', personalComplete: true, blocked: false, prune: true },
+    { label: 'complete empty source', personalComplete: true, blocked: false, prune: true, empty: true },
+    { label: 'legacy empty source', personalComplete: undefined, blocked: false, prune: false, empty: true },
+  ])('preserves target skills for $label unless the source is complete', async ({ personalComplete, blocked, prune, empty }) => {
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({ version: 1, ops: ['profile.get', 'capabilities.catalog', 'skills.read'] });
+    mocks.invokeBotSettings.mockImplementation(async (_device, op) => {
+      if (op === 'profile.get') return { profile: makeLocalBot({ id: 'remote-source' }) };
+      if (op === 'capabilities.catalog') return {
+        personalComplete,
+        personal: empty ? [] : [
+          { slug: 'hand-off', name: 'Hand Off', enabled: false },
+          ...(blocked ? [{ slug: 'kpi-check', name: 'KPI Check', unreadable: true }] : []),
+        ],
+      };
+      if (op === 'skills.read') return { slug: 'hand-off', name: 'Hand Off', description: '', body: 'Pass work along.' };
+      return {};
+    });
+    mocks.updateBotProfile.mockResolvedValue(makeLocalBot());
+    localSkillsList.mockResolvedValue([
+      { slug: 'hand-off', name: 'Hand Off' }, { slug: 'kpi-check', name: 'KPI Check' }, { slug: 'old-report', name: 'Old Report' },
+    ]);
+    const result = await syncBotConfigAcrossDevices({
+      source: { kind: 'remote', bot: { id: 'remote-source', name: 'Source', deviceId: 'desk-b', deviceName: 'Mac', online: true }, cloudSynced: false },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en', localProfiles: mocks.localProfiles,
+    });
+    if (empty) {
+      expect(localSkillsSave).not.toHaveBeenCalled();
+    } else {
+      expect(localSkillsSave).toHaveBeenCalledWith('bot_local_1', expect.objectContaining({ slug: 'hand-off', body: 'Pass work along.' }));
+      expect(localSkillsSetEnabled).toHaveBeenCalledWith('bot_local_1', 'hand-off', false);
+    }
+    expect(localSkillsDelete.mock.calls).toEqual(prune
+      ? [...(empty ? [['bot_local_1', 'hand-off']] : []), ['bot_local_1', 'kpi-check'], ['bot_local_1', 'old-report']]
+      : []);
+    expect(result.failedPersonalSkills).toEqual(blocked ? ['KPI Check'] : []);
+    expect(mocks.invokeBotSettings).toHaveBeenCalledWith('desk-b', 'capabilities.catalog', 'remote-source', { forConfigSync: true });
+    expect(mocks.invokeBotSettings.mock.calls.filter(([, op]) => op === 'skills.read')).toHaveLength(empty ? 0 : 1);
+  });
+});
 
 describe('botConfigSync pure helpers', () => {
   it('strips model routes and keeps only portable capability preferences', () => {
@@ -682,6 +740,77 @@ describe('syncBotConfigAcrossDevices', () => {
     expect(newPeerPatch.capabilities.systemSkillsOff).toEqual(['core-weather']);
   });
 
+  it('keeps target skills on incomplete local scans and prunes again after a complete empty scan', async () => {
+    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-config-sync-'));
+    const bot = makeLocalBot();
+    const home = path.join(userDataDir, 'bots', bot.id);
+    const active = path.join(home, 'workspace', '.agents', 'skills');
+    const disabled = path.join(home, 'disabled-skills');
+    const access = { projectMode: true };
+    localSkillsList.mockImplementation(async (id: string, purpose?: string) => {
+      const unreadable = purpose === 'config-sync' ? new Set<string>() : undefined;
+      return botSkillSettingsList(await listBotSkills(userDataDir, id, true, true, access, unreadable), unreadable);
+    });
+    localSkillsRead.mockImplementation((id: string, slug: string) => readBotSkill(userDataDir, id, slug, access));
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({
+      version: 1,
+      ops: ['profile.get', 'profile.update', 'capabilities.catalog', 'skills.save', 'skills.setEnabled', 'skills.delete'],
+    });
+    mocks.invokeBotSettings.mockImplementation(async (_device, op) => {
+      if (op === 'profile.get') return { profile: makeLocalBot({ id: 'existing' }) };
+      if (op === 'capabilities.catalog') return {
+        entries: { skill: [], mcp: [], toolset: [] },
+        personal: [{ slug: 'kpi', name: 'KPI' }, { slug: 'stale', name: 'Stale' }],
+      };
+      return {};
+    });
+    const sync = () => syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot },
+      target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'update', botId: 'existing', botName: 'Existing' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    try {
+      await fs.mkdir(path.join(active, 'kpi'), { recursive: true });
+      await fs.mkdir(path.join(disabled, 'good'), { recursive: true });
+      await fs.writeFile(path.join(active, 'kpi', 'SKILL.md'), 'Check KPIs.');
+      await fs.writeFile(path.join(disabled, 'good', 'skill.md'), 'Good skill.');
+      const read = fs.readFile;
+      const denied = vi.spyOn(fs, 'readFile').mockImplementation(async (file, options) => {
+        if (file === path.join(active, 'kpi', 'SKILL.md')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return read(file, options);
+      });
+      try {
+        expect((await listBotSkills(userDataDir, bot.id, true, true, access)).map(skill => skill.slug)).toEqual(['good']);
+        expect((await sync()).failedPersonalSkills).toEqual(['kpi']);
+        expect(localSkillsRead).toHaveBeenCalledTimes(1);
+        expect(mocks.invokeBotSettings).toHaveBeenCalledWith('desk-b', 'skills.setEnabled', 'existing', { slug: 'good', enabled: false });
+        expect(mocks.invokeBotSettings.mock.calls.map(call => call[1])).not.toContain('skills.delete');
+      } finally { denied.mockRestore(); }
+
+      mocks.invokeBotSettings.mockClear();
+      for (const directory of [active, disabled]) {
+        const readdir = fs.readdir;
+        const fault = vi.spyOn(fs, 'readdir').mockImplementation(async (dir, options) => {
+          if (dir === directory) throw Object.assign(new Error('I/O failure'), { code: 'EIO' });
+          return readdir(dir, options);
+        });
+        try {
+          await expect(sync()).rejects.toMatchObject({ code: 'FAILED' });
+          expect(mocks.invokeBotSettings).not.toHaveBeenCalled();
+        } finally { fault.mockRestore(); }
+      }
+      await fs.rm(active, { recursive: true });
+      await fs.rm(path.join(disabled, 'good'), { recursive: true });
+      expect((await sync()).failedPersonalSkills).toEqual([]);
+      expect(mocks.invokeBotSettings.mock.calls.filter(call => call[1] === 'skills.delete').map(call => call[3].slug))
+        .toEqual(['kpi', 'stale']);
+    } finally {
+      await fs.rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   it('aborts before mutating target when local listSkills fails', async () => {
     localSkillsList.mockRejectedValueOnce(new Error('SQLite busy'));
     mocks.hostDeclaresBotSettings.mockResolvedValueOnce(true);
@@ -809,17 +938,45 @@ describe('syncBotConfigAcrossDevices', () => {
       if (op === 'profile.get') return { profile: makeLocalBot({ id: 'bot_cloud_fallback' }) };
       return {};
     });
-    getCompanionProfileSnapshot.mockResolvedValueOnce({
-      ok: true,
-      snapshot: {
-        name: 'Cloud Synced',
-        description: 'Has empty skill',
-        identitySource: 'Keep steady.',
-        userContextSource: '',
-        skills: [{ slug: 'blank-cloud', name: 'Blank Cloud', description: '', body: '   ', enabled: true }],
-        capabilities: { memory: true },
-      },
+    const builtCloudFallback = await buildCompanionProfileConfigSnapshot({
+      actor: { id: 'actor_cloud_fallback', externalId: 'bot_cloud_fallback', name: 'Cloud Synced' },
+      restoreAvatar: async () => ({ portable: '' }),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Cloud Synced',
+            description: 'Has frontmatter-only skill',
+            soul: 'Keep steady.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: COMPANION_CAPABILITIES_KEY,
+          value: { memory: true },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}valid-cloud`,
+          value: {
+            slug: 'valid-cloud',
+            content: '---\nname: "Valid Cloud"\ndescription: "Keeps work steady"\n---\n\nKeep working.\n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}blank-cloud`,
+          value: {
+            slug: 'blank-cloud',
+            content: '---\nname: "Blank Cloud"\n---\n   \n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}deleted-cloud`,
+          value: null,
+        },
+      ],
     });
+    getCompanionProfileSnapshot.mockResolvedValueOnce(builtCloudFallback);
     mocks.updateBotProfile.mockResolvedValueOnce(makeLocalBot({ id: 'bot_local_1' }));
 
     const cloudResult = await syncBotConfigAcrossDevices({
@@ -833,8 +990,91 @@ describe('syncBotConfigAcrossDevices', () => {
       localProfiles: mocks.localProfiles,
     });
     expect(getCompanionProfileSnapshot).toHaveBeenCalledWith('bot_cloud_fallback');
-    expect(cloudResult.failedPersonalSkills).toContain('Blank Cloud');
+    expect(localSkillsSave).toHaveBeenCalledWith('bot_local_1', {
+      slug: 'valid-cloud',
+      name: 'Valid Cloud',
+      description: 'Keeps work steady',
+      body: 'Keep working.',
+    });
+    expect(cloudResult.failedPersonalSkills).toEqual(['Blank Cloud']);
     expect(localSkillsDelete).not.toHaveBeenCalled();
+
+    const builtCloudEmptySlug = await buildCompanionProfileConfigSnapshot({
+      actor: { id: 'actor_cloud_empty_slug', externalId: 'bot_cloud_empty_slug', name: 'Cloud Empty Slug' },
+      restoreAvatar: async () => ({ portable: '' }),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Cloud Empty Slug',
+            description: 'Corrupt empty-slug skill row',
+            soul: 'Keep steady.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: COMPANION_SKILL_PREFIX,
+          value: { content: 'orphan' },
+        },
+      ],
+    });
+    getCompanionProfileSnapshot.mockResolvedValueOnce(builtCloudEmptySlug);
+    mocks.updateBotProfile.mockResolvedValueOnce(makeLocalBot({ id: 'bot_local_1' }));
+
+    const emptySlugCloudResult = await syncBotConfigAcrossDevices({
+      source: {
+        kind: 'remote',
+        bot: { id: 'bot_cloud_empty_slug', name: 'Cloud Empty Slug', deviceId: 'desk-off', deviceName: 'Home Mac', online: false },
+        cloudSynced: true,
+      },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    expect(emptySlugCloudResult.failedPersonalSkills).toEqual([]);
+    expect(localSkillsDelete).not.toHaveBeenCalled();
+
+    const builtCloudTombstoneOnly = await buildCompanionProfileConfigSnapshot({
+      actor: { id: 'actor_cloud_clean', externalId: 'bot_cloud_clean', name: 'Cloud Clean' },
+      restoreAvatar: async () => ({ portable: '' }),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Cloud Clean',
+            description: 'Tombstone only',
+            soul: 'Keep steady.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}deleted-skill`,
+          value: null,
+        },
+      ],
+    });
+    getCompanionProfileSnapshot.mockResolvedValueOnce(builtCloudTombstoneOnly);
+    mocks.updateBotProfile.mockResolvedValueOnce(makeLocalBot({ id: 'bot_local_1' }));
+    localSkillsList.mockReset();
+    localSkillsList.mockResolvedValueOnce([
+      { slug: 'stale-local', name: 'Stale Local', description: '', enabled: true },
+    ]);
+
+    const cleanCloudResult = await syncBotConfigAcrossDevices({
+      source: {
+        kind: 'remote',
+        bot: { id: 'bot_cloud_clean', name: 'Cloud Clean', deviceId: 'desk-off', deviceName: 'Home Mac', online: false },
+        cloudSynced: true,
+      },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    expect(cleanCloudResult.failedPersonalSkills).toEqual([]);
+    expect(localSkillsDelete).toHaveBeenCalledWith('bot_local_1', 'stale-local');
+    localSkillsDelete.mockClear();
 
     mocks.hostDeclaresBotSettings.mockResolvedValueOnce(true);
     mocks.readBotSettingsCaps.mockResolvedValueOnce({ version: 1, ops: ['profile.get', 'capabilities.catalog', 'skills.read'] });
@@ -1166,6 +1406,88 @@ describe('syncBotConfigAcrossDevices', () => {
     }
   });
 
+  describe('remote updates while a ready buddy has no main task', () => {
+    const sync = () => syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot: makeLocalBot() },
+      target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'update', botId: 'peer', botName: 'Editor' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    const operations = () => mocks.invokeBotSettings.mock.calls.map(([, op]) => op);
+    const missing = makeLocalBot({ id: 'peer', invitation: { stage: 'ready' }, canonicalSessionId: undefined });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      mocks.hostDeclaresBotSettings.mockResolvedValueOnce(true);
+      mocks.readBotSettingsCaps.mockResolvedValueOnce({
+        version: 1,
+        ops: ['profile.get', 'profile.update', 'profile.retryInvitation', 'capabilities.catalog', 'skills.save', 'skills.delete'],
+      });
+      mocks.invokeBotSettings.mockResolvedValue({ profile: missing });
+    });
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('stops after two rechecks, before catalog, invitation retry or any writes', async () => {
+      const result = expect(sync()).rejects.toMatchObject({ code: 'REMOTE_MAIN_TASK_UNAVAILABLE' });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(operations()).toEqual(['profile.get', 'profile.get']);
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(operations()).toEqual(['profile.get', 'profile.get', 'profile.get']);
+    });
+
+    it('allows a transient gap and resets the recheck count while preparation is still running', async () => {
+      mocks.invokeBotSettings
+        .mockResolvedValueOnce({ profile: missing })
+        .mockResolvedValueOnce({ profile: missing })
+        .mockResolvedValueOnce({ profile: { ...missing, invitation: { stage: 'welcome' } } })
+        .mockResolvedValueOnce({ profile: missing })
+        .mockResolvedValueOnce({ profile: { ...missing, canonicalSessionId: 'restored' } });
+      const result = sync();
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(result).resolves.toMatchObject({ botId: 'peer' });
+      expect(operations().slice(0, 7)).toEqual([
+        'profile.get', 'profile.get', 'profile.get', 'profile.get', 'profile.get', 'capabilities.catalog', 'profile.update',
+      ]);
+    });
+
+    it('does not fall through to writes if a recheck returns no profile', async () => {
+      mocks.invokeBotSettings.mockResolvedValueOnce({ profile: missing }).mockResolvedValueOnce({});
+      const result = expect(sync()).rejects.toMatchObject({ code: 'REMOTE_MAIN_TASK_UNAVAILABLE' });
+      await vi.advanceTimersByTimeAsync(250);
+      await result;
+      expect(operations()).toEqual(['profile.get', 'profile.get']);
+    });
+
+    it('aborts before the next read when the account changes', async () => {
+      const result = expect(sync()).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      await vi.advanceTimersByTimeAsync(1);
+      setDataOwnerGeneration('owner-b');
+      await vi.advanceTimersByTimeAsync(250);
+      await result;
+      expect(operations()).toEqual(['profile.get']);
+    });
+
+    it('keeps waiting for a newly created buddy to get its main task', async () => {
+      mocks.createRemoteBuddy.mockResolvedValueOnce('peer');
+      let reads = 0;
+      mocks.invokeBotSettings.mockImplementation(async (_device, op) => {
+        if (op !== 'profile.get') return {};
+        return { profile: ++reads <= 3 ? missing : { ...missing, canonicalSessionId: 'created' } };
+      });
+      const result = syncBotConfigAcrossDevices({
+        source: { kind: 'local', bot: makeLocalBot() },
+        target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'create', name: 'Editor' },
+        locale: 'en',
+        localProfiles: mocks.localProfiles,
+      });
+      await vi.advanceTimersByTimeAsync(750);
+      await expect(result).resolves.toMatchObject({ botId: 'peer' });
+      expect(reads).toBe(4);
+    });
+  });
+
   it('waits during remote update if preparing, aborts on OWNER_CHANGED, and proceeds for legacy peers without invitation', async () => {
     vi.useFakeTimers();
     try {
@@ -1288,6 +1610,41 @@ describe('syncBotConfigAcrossDevices', () => {
 });
 
 describe('BotConfigSyncDialog', () => {
+  it('identifies the destination for main task recovery and lets the user retry', async () => {
+    setRemoteBotsSnapshot([{
+      id: 'peer', deviceId: 'desk-b', deviceName: 'Studio Mac', name: 'Editor', avatar: '', avatarColor: '',
+      description: '', preview: '', activityAt: 0, sessionId: null, online: true,
+    }]);
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({ version: 1, ops: ['profile.get', 'profile.update'] });
+    const profile = makeLocalBot({ id: 'peer', invitation: { stage: 'ready' }, canonicalSessionId: undefined });
+    mocks.invokeBotSettings.mockResolvedValue({ profile });
+    const onOpenChange = vi.fn();
+    render(<BotConfigSyncDialog open onOpenChange={onOpenChange} source={{ kind: 'local', bot: makeLocalBot() }} />);
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'bots.configSync.modeLabel' }), { key: 'ArrowDown' });
+    fireEvent.click(screen.getByRole('option', { name: 'bots.configSync.modeUpdate' }));
+    fireEvent.click(screen.getByRole('checkbox'));
+    const submit = screen.getByRole('button', { name: 'bots.configSync.submitUpdate' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(submit);
+        await vi.advanceTimersByTimeAsync(500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('bots.configSync.errors.remoteMainTaskUnavailable');
+    expect(alert.textContent).toContain('Studio Mac');
+    expect(alert.textContent).toContain('Editor');
+    expect(onOpenChange).not.toHaveBeenCalled();
+    mocks.invokeBotSettings.mockResolvedValue({ profile: { ...profile, canonicalSessionId: 'restored' } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(mocks.toastSuccess).toHaveBeenCalledOnce();
+  });
+
   it('requires explicit overwrite confirmation before updating an existing target buddy', async () => {
     mocks.localProfiles = [makeLocalBot({ id: 'bot_existing', name: 'Existing Local' })];
     render(

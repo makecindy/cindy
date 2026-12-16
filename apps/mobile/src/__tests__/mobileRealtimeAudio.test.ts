@@ -399,6 +399,33 @@ describe('mobileRealtimeAudio', () => {
     expect(native.stop).toHaveBeenCalledTimes(2);
   });
 
+  it('aborts a queued capture without blocking subsequent captures or starting native audio', async () => {
+    const native = {
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+
+    const stopFirst = await startMobileRealtimeAudio({ onChunk: vi.fn() });
+    const abortController = new AbortController();
+    const abortedSecond = startMobileRealtimeAudio({
+      onChunk: vi.fn(),
+      signal: abortController.signal,
+    });
+    abortController.abort();
+    await expect(abortedSecond).rejects.toThrow('aborted');
+
+    const third = startMobileRealtimeAudio({ onChunk: vi.fn() });
+    expect(native.start).toHaveBeenCalledTimes(1);
+    await stopFirst();
+    const stopThird = await third;
+    expect(native.start).toHaveBeenCalledTimes(2);
+    await stopThird();
+    expect(native.stop).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['start', 'stop'] as const)('allows a new singleton recording after the previous %s rejects', async (failure) => {
     const native = {
       addListener: vi.fn(() => ({ remove: vi.fn() })),

@@ -7,7 +7,7 @@ import { createBranchSyncHandlers, parseBranchSyncRequest } from '../../../deskt
 import { withWorktreeGitAdmission } from '../../../desktop/src/main/worktree/gitExec.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { BRANCH_SYNC_ERROR_PREFIX } from '../../../desktop/src/shared/worktreeBranchSync.js';
-import { importExecution, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
+import { importExecution, type BoundImportAttachment, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { assertProjectWrite, projectOperationPath } from '../../../desktop/src/main/utils/importProjectOperationLease.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { DrizzleScheduleStorage, withCommittedProjectScheduleRead } from '../../../desktop/src/main/scheduler-host/storage.js';
@@ -25,7 +25,7 @@ export function createImportProjectOperations(ports: {
   lockRoot: string;
   capture(): { lease: DomainAdmissionLease & { assertReply(): void }; client: DbClient };
   pin(directory: string): ProjectOperationResource;
-  bindAttachment?(file: string): { path(): string; close(): void };
+  bindAttachment?(file: string): BoundImportAttachment | null;
   pinImport?(directory: string): ProjectOperationResource;
   pinGit?(checkout: string): ProjectOperationResource;
   confirmLegacy?(sender: unknown): boolean;

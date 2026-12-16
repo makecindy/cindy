@@ -1866,8 +1866,8 @@ function assembleHandoffSections(
             `Below is the valid conversation history before the unresponsive turn; treat only these records as the prior conversation, ` +
             `and do not try to recover, cite, or infer messages that are not listed. `
         : opts.reason === 'canonical-rotation'
-          ? `This companion's previous backing session was automatically rotated to keep context compact and responsive, and the earlier chat was archived in the companion's history. ` +
-            `Below is a compact carry-over of the most recent conversation; earlier verbatim history remains archived and searchable through the history tools below. `
+          ? `This companion's previous backing native session was automatically rotated to keep model context compact and responsive while keeping the full conversation history intact in this chat. ` +
+            `Below is a compact carry-over of the most recent conversation; earlier verbatim history remains in this chat and searchable through the history tools below. `
         : `The user edited this conversation's local record, which invalidated the current native session context. ` +
           `Below is the valid conversation history after that edit; treat only these records as the prior conversation, ` +
           `and do not try to recover, cite, or infer messages that are not listed. `;

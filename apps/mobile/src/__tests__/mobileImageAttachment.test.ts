@@ -294,3 +294,13 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
     expect(needsJpegConversion('a.GIF', undefined)).toBe(false);
   });
 });
+
+it('releases the native image context when render fails before a texture exists', async () => {
+  const release = vi.fn();
+  manipulatorMock.manipulate.mockReturnValueOnce({
+    renderAsync: vi.fn().mockRejectedValue(new Error('render')),
+    release,
+  });
+  await expect(convertMobileImageToJpegNative('file:///fixture/image.heic')).rejects.toThrow('render');
+  expect(release).toHaveBeenCalledTimes(1);
+});

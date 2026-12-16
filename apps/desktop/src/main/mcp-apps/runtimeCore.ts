@@ -1,3 +1,4 @@
+import { isSameMcpAppPluginInstall } from './viewSessionCore.js';
 import { pagePermissionGrants } from './pagePermissions.js';
 import type { AppServerConfig } from './connection.js';
 import type { McpAppsHost, McpAppModelContext } from './host.js';
@@ -36,7 +37,7 @@ function replacePluginAppServers(next: Map<string, () => AppServerConfig>): void
   for (const [id, read] of pluginConfigs) {
     try {
       const before = read().plugin; const after = next.get(id)?.().plugin;
-      if (!before || !after || before.revision !== after.revision || before.packageSha256 !== after.packageSha256 || before.directory !== after.directory) revoked.add(id);
+      if (!isSameMcpAppPluginInstall(before, after)) revoked.add(id);
     } catch { revoked.add(id); }
   }
   pagePermissionGrants.clearServers(revoked);

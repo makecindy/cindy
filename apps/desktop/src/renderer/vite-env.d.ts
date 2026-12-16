@@ -1319,6 +1319,7 @@ interface ElectronAPI {
   windowBackdropMaterial: import('../shared/windowBackdrop').WindowsBackdropMaterial;
   /** 硬件加速回退(软件渲染)模式标记：渲染进程据此关闭昂贵的 CSS backdrop-filter。 */
   gpuFallback?: boolean;
+  onSoftwareCompositingChanged?: (listener: (software: boolean) => void) => () => void;
   onWindowBackdropMaterialChanged?: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) => () => void;
@@ -1518,8 +1519,8 @@ interface ElectronAPI {
     bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
-    alignmentPlan: (request: { routeId: string }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView>;
-    alignmentApply: (request: { routeId: string; planId: string }) => Promise<{ planId: string; pending: number }>;
+    alignmentPlan: (request: { routeId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView>;
+    alignmentApply: (request: { routeId: string; planId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }) => Promise<{ planId: string; pending: number }>;
     alignmentUndo: (request: { routeId: string; planId: string }) => Promise<{ undone: number }>;
     alignmentPending: (request: { routeId: string }) => Promise<import('../shared/modelGroups').ModelGroupAlignmentPendingView[]>;
     switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
@@ -4824,6 +4825,7 @@ interface ElectronAPI {
   /** 只在设备终端窗口的 preload 里存在。 */
   deviceTerminal: import('../shared/deviceTerminal').DeviceTerminalApi;
   remoteDesktop: import('../shared/remoteDesktop').RemoteDesktopApi;
+  aiVirtualDisplay: import('../shared/aiVirtualDisplay').AiVirtualDisplayApi;
   localNetwork: import('../shared/localNetwork').LocalNetworkApi;
   selfHostedRelay: import('../shared/selfHostedRelay').SelfHostedRelayApi;
   sharedTask: {
@@ -6027,7 +6029,7 @@ interface ElectronAPI {
         /** 每个在用本机伙伴开的任务 ID；旧宿主缺字段时不推断。`delegatedSessionIds` 含它开过的全部任务，`sessionIds` 去掉已解除的。 */
         followScopes: () => Promise<Array<{ botId: string; sessionIds?: string[]; delegatedSessionIds?: string[] }>>;
       };
-      listSkills: (botId: string) => Promise<import('../shared/botSkill').BotSkillSummary[]>;
+      listSkills: (botId: string, purpose?: 'config-sync') => Promise<import('../shared/botSkill').BotSkillListItem[]>;
       skills: {
         core: () => Promise<import('../shared/botSkill').BotCoreSkill>;
         read: (botId: string, slug: string) => Promise<import('../shared/botSkill').BotSkillDetail | null>;
@@ -6490,6 +6492,7 @@ interface ElectronAPI {
   // ── Dialog（v0.6 新增） ────────────────────────────────────────────────────
   dialog: {
     /** 打开系统目录选择对话框，返回用户选中的目录路径（取消时 path=null）。 */
+    previewProjectImport: (params: { parent: string; name: string; projectGrantScope: string }) => Promise<string>;
     showOpenDirectory: (params?: {
       defaultPath?: string;
       writableGrantScope?: string;
@@ -7239,6 +7242,7 @@ interface ElectronAPI {
     scanAtResources: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { workingDir: string; cap?: number; query?: string },
+      requestSource?: string,
     ) => Promise<{
       success: boolean;
       error?: string;
@@ -7317,6 +7321,7 @@ interface ElectronAPI {
       leadSessionId: string,
       opts: {
         modelGroup?: string;
+        routeTaskEffort?: string | null;
         /** 'acp' = 第一个 Worker 放在插件引擎上(providerId 指出是哪一个)。 */
         workerAgent: 'claude-code' | 'codex' | 'pi' | 'acp';
         delegateTask?: string;

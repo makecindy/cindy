@@ -9,7 +9,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/ma
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
 import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
-import { readAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
@@ -277,7 +277,7 @@ export function createTurnExecutor(deps) {
     if (kind === 'end') {
       if (git.ended) return;
       git.ended = true;
-      void snapshot?.onTurnEnd(sessionId);
+      void snapshot?.onTurnEnd(sessionId, turn.session, turn.generation);
     } else if (kind === 'abort' || kind === 'discard') {
       if (git.ended) return;
       if (kind === 'discard') git.ended = true;
@@ -967,9 +967,13 @@ export function createTurnExecutor(deps) {
     deps.assertCurrent();
     await historyFor(id).drain();
     deps.assertCurrent();
+    const owner = deps.getOwner?.();
+    const session = deps.getMaker()?.getSession(id);
     const rows = await (deps.readAuthorizationHistory
       ? deps.readAuthorizationHistory(id)
-      : readAutoReviewHistoryPage(id, null));
+      : owner && session?.stablePermissionModeState?.mode === 'auto' && !session.remoteHostId && !session.agentDeviceId
+        ? readWorkerAutoReviewHistoryPage(id, owner, null)
+        : readAutoReviewHistoryPage(id, null));
     deps.assertCurrent();
     return rows;
   }
@@ -1477,6 +1481,7 @@ export function createTurnExecutor(deps) {
     noteRecoveryRebuilt: id => recovery?.noteRebuilt(id),
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
+    drainHistory(id) { return histories.get(id)?.drain(); },
     resetWireNotes: id => wireNotes.reset(id),
     closeRuntime(id, expected) {
       if (expected === undefined) return closeRuntime(id);

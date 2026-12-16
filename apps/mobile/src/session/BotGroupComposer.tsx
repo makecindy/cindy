@@ -107,9 +107,10 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate, onDraftEditing,
+  ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate, onDraftEditing,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
+  screenFocused?: boolean;
   pullThrough?: ComposerPullThroughBridge;
   groupId?: string;
   maskIndicator?: import('react').ReactNode;
@@ -244,7 +245,7 @@ export function BotGroupComposer({
   const showStop = canStop && running && trimmed.length === 0 && !hasAttachments;
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const keyboard = useMobileKeyboardState();
+  const keyboard = useMobileKeyboardState(screenFocused);
   const [contentHeight, setContentHeight] = useState(MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT);
   const [accessoryHeight, setAccessoryHeight] = useState(0);
   const pill = useComposerPillOpen(Platform.OS === 'ios' && online && hasMembers, () => inputRef.current?.focus());

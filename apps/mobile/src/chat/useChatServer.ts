@@ -208,8 +208,17 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
         opened = (async () => {
           const url = await endpoint(); check();
           const { randomUUID } = await import('expo-crypto');
-          const created = createChatHistory({ api: request, current, newGeneration: randomUUID, coalesceWrites: true,
-            maxIdleMessages: IDLE_ROOM_MESSAGES, store: createMobileChatHistoryStore(userId, realm, url, human, current) });
+          let created: ChatHistory | undefined;
+          created = createChatHistory({
+            api: request,
+            current,
+            newGeneration: randomUUID,
+            coalesceWrites: true,
+            maxIdleMessages: IDLE_ROOM_MESSAGES,
+            store: createMobileChatHistoryStore(userId, realm, url, human, current, room => {
+              if (current()) created?.invalidate(room, true);
+            }),
+          });
           resolvedHistories.set(human, created);
           return created;
         })();

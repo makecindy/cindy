@@ -25,6 +25,8 @@ import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
+import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
+import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -608,7 +610,8 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
   const readHint = vi.fn(async () => kind === 'acp-restricted' ? undefined : { agentKind: 'acp' as const, supportsRemote: false });
   if (kind.startsWith('acp')) Object.assign(session, { agentKind: 'acp',
-    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint });
+    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint,
+    capabilities: { turnPermissionPolicy: { supported: { supported: true } } } });
   let started = false;
   deps.getSession = vi.fn(() => started ? session : undefined);
   deps.bootstrapSession = vi.fn(async () => {
@@ -1427,6 +1430,57 @@ describe('late task-link read guidance', () => {
 });
 
 describe('maker SEND transaction', () => {
+  it.each(['no-credential', 'not-captured', 'ineligible', 'send-written-or-unconfirmed', 'share-unavailable', 'stop', 'new-input'] as const)(
+    'preserves the original quota error without consuming a reopen offer (%s)', async reason => {
+      const quotaError = new RemoteAgentRemoteError({
+        code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+        message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+      }, 'start');
+      const signal = new AbortController().signal;
+      const stop = new AbortController();
+      const close = vi.fn(async () => true);
+      const offer = vi.fn();
+      const takeOffer = vi.fn(() => offer);
+      let evidence: SharedReconnectSendEvidence | undefined;
+      const { deps, session } = createDeps({
+        captureSharedReconnectRecovery: () => ({
+          signal, close, takeOffer, dispose: vi.fn(), isCurrent: () => reason !== 'share-unavailable',
+          captureOffer: (send, captured) => { evidence = captured; return send(); },
+        }),
+      }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+      vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+        await opts?.onAccepted?.();
+        if (evidence) {
+          evidence.handedToTransport = reason === 'send-written-or-unconfirmed';
+          evidence.reopenQuotaRejection = {
+            error: reason === 'not-captured' ? new RemoteAgentRemoteError(quotaError.info, 'start') : quotaError,
+            ...(reason === 'no-credential' ? {} : { offer: { publish: offer, assertBeforeOpen: vi.fn() } }),
+          };
+        }
+        if (reason === 'stop') stop.abort();
+        throw quotaError;
+      });
+
+      await expect(createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'queued input', {
+        id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+      }, {
+        persistUserMessage: { clientId: 'reopen-input', content: 'queued input' },
+        signal: stop.signal,
+        reconnectRecovery: { signal, isCurrent: () => reason !== 'new-input', liveQuotaOnly: true, reopenQuota: true,
+          canCapture: () => reason !== 'ineligible' },
+      })).rejects.toBe(quotaError);
+      expect(deps.log.warn).toHaveBeenCalledWith(
+        reason === 'share-unavailable' || reason === 'stop' || reason === 'new-input'
+          ? 'send: remote agent switch credential abandoned' : 'send: shared quota reopen did not claim credential',
+        { sessionId: session.id, reason },
+      );
+      expect(takeOffer).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(offer).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
     const offer = vi.fn();
@@ -1764,6 +1818,25 @@ describe('maker SEND transaction', () => {
       expect(ackInterruptedTurnDispatched).not.toHaveBeenCalled();
     },
   );
+  it.each(['rejected', 'exception'] as const)('rolls back the dispatched retry identity after %s', async outcome => {
+    const { deps, session } = createDeps();
+    const undo = vi.fn();
+    const bind = vi.fn(() => undo);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      opts?.onTurnReserved?.(4);
+      expect(bind).not.toHaveBeenCalled();
+      opts?.onDispatching?.();
+      expect(bind).toHaveBeenCalledExactlyOnceWith({ sessionInstanceId: session.instanceId, turnGeneration: 4 });
+      if (outcome === 'exception') throw new Error('failed before acceptance');
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    const sending = createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'retry', undefined, {
+      onSchedulerRetryDispatching: bind,
+    });
+    if (outcome === 'exception') await expect(sending).rejects.toThrow('failed before acceptance');
+    else await expect(sending).resolves.toMatchObject({ accepted: false });
+    expect(undo).toHaveBeenCalledOnce();
+  });
   it('dispatches a bound lazy session after one timed-out probe without probing again at bootstrap', async () => {
     const h = createPreflightHarness();
     h.io.stat.mockRejectedValue(filesystemError('WORKDIR_PROBE_TIMEOUT'));
@@ -3672,6 +3745,21 @@ describe('maker SEND transaction', () => {
     expect(vi.mocked(session.send).mock.calls[0]?.[1]).toMatchObject({ toolsDisabled: true });
     await transaction.sendToAgentAccepted('session-1', 'Normal user request.');
     expect(vi.mocked(session.send).mock.calls[1]?.[1]?.toolsDisabled).toBeUndefined();
+  });
+
+  it.each(['live', 'cold'])('rejects a text-only dispatch on an ungated ACP engine (%s)', async startup => {
+    const { deps, session } = createDeps();
+    Object.assign(session, { agentKind: 'acp', capabilities: { turnPermissionPolicy: { supported: { supported: false } } } });
+    if (startup === 'cold') {
+      deps.getSession = vi.fn(() => undefined);
+      deps.bootstrapSession = vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }));
+    }
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'Guest input',
+      startup === 'cold' ? { agentKind: 'acp', model: 'fixture', workingDir: session.workDir } : undefined,
+      { toolsDisabled: true });
+    expect(result).toMatchObject({ accepted: false, outcome: { code: 'SEND_FAILED', message: expect.stringContaining('tool-free turn') } });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
   });
 
   it('does not preserve Desktop package authority across queued attachments', async () => {
@@ -7365,6 +7453,67 @@ describe('session-agent-switch handoff injection', () => {
     expect(appendAutoReviewUserIntent('Send the old image.', 'decorated', opts)).toBe('修改这张图片。');
   });
 
+  it('attaches Host-verified attachment references for image-only Desktop turns without minting Desktop package authority', async () => {
+    const managedShot = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/ab1234.png';
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [{
+        clientId: 'earlier', role: 'user', content: 'Deploy now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+      }]),
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'image', path: managedShot }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '', images: [{ url: 'cindy-media://blobs/ab1234.png' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+  });
+
+  it('attaches managed readOnlyAttachmentPaths for Desktop turns with authored text and media blobs', async () => {
+    const managedVideo = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/cd/cd5678.mp4';
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'text', text: '这是什么动物' }, { type: 'file', path: managedVideo }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '这是什么动物',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '这是什么动物', files: [{ url: 'cindy-media://blobs/cd5678.mp4' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '这是什么动物',
+      currentUserReferences: {
+        readOnlyAttachmentPaths: [managedVideo],
+      },
+    });
+  });
+
   it('keeps PR authorization and restrictions across repeated persisted script follow-ups', async () => {
     const human = 'Fix and test the plugin, then push the PR. Do not merge.';
     const history: AutoReviewHistoryMessage[] = [{ clientId: 'human', role: 'user', content: human,
@@ -9021,7 +9170,10 @@ describe('repeatable environment notes are sent only when they change', () => {
         automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
       },
     });
-    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({ userClientId: 'visible' }), undefined);
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      userClientId: 'visible',
+      onHandoff: expect.any(Function),
+    }), undefined);
     expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 

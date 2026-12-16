@@ -259,6 +259,17 @@ export function createMobileLocalAttachmentUploadController(
     if (uris.length > 0) void cleanup(uris).catch(() => undefined);
   }
 
+  function discardTask(task: UploadTask) {
+    task.discarded = true;
+    if (!isTaskActivelyExecuting(task.state)) {
+      task.readyToUpload = undefined;
+      tasks.delete(task.localId);
+      cleanupTaskLocalUris(task, false);
+    }
+    if (!task.handoff || isTaskActivelyExecuting(task.state)) task.abort.abort();
+    task.resolveOutcome('discarded');
+  }
+
   function prepareTaskSource(task: UploadTask): Promise<MobileLocalAttachmentUploadCandidate> {
     if (task.prepared) return task.prepared;
     let expired = false;
@@ -609,7 +620,26 @@ export function createMobileLocalAttachmentUploadController(
       };
       return {
         release,
-        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
+        async prepare() {
+          let next = 0;
+          let failed = false;
+          const result: PreparedOutboxAttachment[] = [];
+          const prepareNext = async () => {
+            while (!failed && next < captured.length) {
+              if (released) throw new Error(i18n.t('composer.upload.cancelled'));
+              const index = next++;
+              const task = captured[index]!;
+              try {
+                result[index] = { localId: task.localId, source: await prepareTaskSource(task) };
+              } catch (error) {
+                failed = true;
+                throw error;
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_PREPARES, captured.length) }, prepareNext));
+          return result;
+        },
         async finishPickerUploads(onSettled) {
           release(false);
           await Promise.all(captured.map(async (task) => onSettled(task.localId, await task.outcome)));
@@ -647,16 +677,7 @@ export function createMobileLocalAttachmentUploadController(
     remove(localId) {
       const task = tasks.get(localId);
       if (!task || task.discarded) return;
-      if (!isTaskActivelyExecuting(task.state)) {
-        task.readyToUpload = undefined;
-        tasks.delete(task.localId);
-        cleanupTaskLocalUris(task, false);
-        task.resolveOutcome('discarded');
-      } else {
-        task.discarded = true;
-        task.abort.abort();
-        task.resolveOutcome('discarded');
-      }
+      discardTask(task);
       notifyPending();
     },
 
@@ -683,15 +704,7 @@ export function createMobileLocalAttachmentUploadController(
     removeAll() {
       for (const task of tasks.values()) {
         if (task.claimed || task.adopted) continue;
-        if (!isTaskActivelyExecuting(task.state)) {
-          task.readyToUpload = undefined;
-          tasks.delete(task.localId);
-          cleanupTaskLocalUris(task, false);
-        } else {
-          task.discarded = true;
-          task.abort.abort();
-        }
-        task.resolveOutcome('discarded');
+        discardTask(task);
       }
       notifyPending();
     },
@@ -778,15 +791,7 @@ export function createMobileLocalAttachmentUploadController(
       disposed = true;
       for (const task of tasks.values()) {
         if (task.adopted) continue;
-        if (!isTaskActivelyExecuting(task.state)) {
-          task.readyToUpload = undefined;
-          tasks.delete(task.localId);
-          cleanupTaskLocalUris(task, false);
-        } else {
-          task.discarded = true;
-          task.abort.abort();
-        }
-        task.resolveOutcome('discarded');
+        discardTask(task);
       }
     },
   };

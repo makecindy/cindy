@@ -59,6 +59,8 @@ function clearEffect(host) {
   effectTemplates.delete(host);
 }
 
+const LUX_STAR_KEYS = [1, 2, 3, 4, 5].map(i => [`lux-bgs-${i}`, `lux-fgs-${i}`]);
+
 const PARTNERS = [
   {
     id: 'cindy',
@@ -8855,8 +8857,7 @@ const PARTNERS = [
         glintL: host.querySelector('.lux-glint-l'),
         glintR: host.querySelector('.lux-glint-r'),
         face: host.querySelector('.lux-face'),
-        bgStars: [1, 2, 3, 4, 5].map(i => host.querySelector(`.lux-bgs-${i}`)),
-        fgStars: [1, 2, 3, 4, 5].map(i => host.querySelector(`.lux-fgs-${i}`)),
+        ...Object.fromEntries(LUX_STAR_KEYS.flat().map(key => [key, host.querySelector(`.${key}`)])),
         trails: host.querySelector('.lux-trails'),
         eyesCool: host.querySelector('.lux-eyes-cool'),
         eyesBlink: host.querySelector('.lux-eyes-blink'),
@@ -8962,9 +8963,10 @@ const PARTNERS = [
         const streamLanes = [
           [148, 8, 0.0], [202, 42, 0.2], [204, 132, 0.42], [188, 162, 0.64], [116, 10, 0.82]
         ];
-        for (let i = 0; i < 5; i++) {
-          const el = r.bgStars[i];
-          const fg = r.fgStars ? r.fgStars[i] : null;
+        for (let i = 0; i < LUX_STAR_KEYS.length; i++) {
+          const [backgroundKey, foregroundKey] = LUX_STAR_KEYS[i];
+          const el = r[backgroundKey];
+          const fg = r[foregroundKey];
           if (!el) continue;
           const [bx, by, br] = baseStars[i];
           if (st === 'thinking') {

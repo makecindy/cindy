@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ProviderView } from '@cindy/model-providers';
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,13 +47,12 @@ import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../
 import { accountResetSoon, shareAccountLeftPercent } from '../providerAccountPools';
 import {
   buildRelationGraph,
+  createRelationGraphTraversal,
   quotaProbes,
   reachableCredits,
   referenceBalanceKey,
-  relatedGraph,
   routeBalanceKey,
   routeBalanceSignature,
-  scopedAccountLeft,
   useRelationGraphData,
   useSelectionBalance,
   type CandidateNames,
@@ -69,6 +69,43 @@ beforeEach(() => {
 
 const HOUR = 3_600;
 const nowSec = () => Math.floor(Date.now() / 1000);
+it('reuses the visible graph for repeated hover and indexes a new graph after folding', () => {
+  const route = 'route:main';
+  const ref = 'source:ref';
+  const owner = 'route:auto';
+  const member = 'source:member';
+  const first = 'account:first';
+  const second = 'account:second';
+  const nodes = new Map<string, MapNode>([
+    [ref, { id: ref, name: 'Reference', kind: 'source', scopedLeft: { [first]: 24, [second]: 71 } }],
+    [first, { id: first, name: 'First', kind: 'account' }],
+    [second, { id: second, name: 'Second', kind: 'account' }],
+  ]);
+  const readUnrelatedFrom = vi.fn(() => 'route:unrelated');
+  const readUnrelatedTo = vi.fn(() => 'source:unrelated');
+  const edges = [
+    { from: route, to: ref },
+    { from: ref, to: owner, back: true, scopedMembers: [member], scopedMemberAccounts: { [member]: [first] } },
+    { from: owner, to: member },
+    { from: member, to: first },
+    { from: member, to: second },
+    { get from() { return readUnrelatedFrom(); }, get to() { return readUnrelatedTo(); } },
+  ];
+  const graph = createRelationGraphTraversal(edges, nodes);
+
+  expect([...graph.related(route).nodes]).toEqual([route, ref, owner, member, first]);
+  expect([...graph.accountLeft(route)]).toEqual([[first, 24]]);
+  expect(graph.related(first).nodes.has(route)).toBe(true);
+  expect(graph.related(second).nodes.has(route)).toBe(false);
+  expect([...graph.accountLeft(ref)]).toEqual([[first, 24]]);
+  expect(readUnrelatedFrom).toHaveBeenCalledTimes(1);
+  expect(readUnrelatedTo).toHaveBeenCalledTimes(1);
+
+  const folded = createRelationGraphTraversal(edges.slice(0, 2), nodes);
+  expect([...folded.related(route).nodes]).toEqual([route, ref, owner]);
+  expect([...folded.accountLeft(route)]).toEqual([]);
+});
+
 it('loads the single local subscription used by the overview', () => {
   const providerId = 'openai';
   mockState.providers = [{ id: providerId, connected: true }];
@@ -1080,8 +1117,9 @@ it('scopes merged model reference edges, source counts, and hover highlights str
   expect(fableRef.scopedLeft?.['account:anthropic\u0000sub1']).toBe(0);
   expect(fableRef.scopedLeft?.[`account:${agyProviderId}\u0000agy-1`]).toBeUndefined();
 
+  const traversal = createRelationGraphTraversal(graph.edges, new Map());
   for (const hoveredId of [routeBalanceKey('top'), fableRef.id]) {
-    const rel = relatedGraph(hoveredId, graph.edges);
+    const rel = traversal.related(hoveredId);
     expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
     expect(rel.nodes.has(localAnthropicMember.id)).toBe(true);
     expect(rel.nodes.has(miniAnthropicMember.id)).toBe(true);
@@ -1091,13 +1129,13 @@ it('scopes merged model reference edges, source counts, and hover highlights str
     for (const accId of agyAccountIds) expect(rel.nodes.has(accId)).toBe(false);
   }
 
-  const opusRel = relatedGraph(opusRef.id, graph.edges);
+  const opusRel = traversal.related(opusRef.id);
   expect(opusRel.nodes.has(agyMember.id)).toBe(true);
   expect(opusRel.edges.has(`route:auto:anthropic>${agyMember.id}`)).toBe(true);
   for (const accId of agyAccountIds) expect(opusRel.nodes.has(accId)).toBe(true);
 
   for (const hoveredId of [agyMember.id, agyAccountIds[0]!]) {
-    const rel = relatedGraph(hoveredId, graph.edges);
+    const rel = traversal.related(hoveredId);
     expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
     expect(rel.nodes.has(opusRef.id)).toBe(true);
     expect(rel.nodes.has(routeBalanceKey('work'))).toBe(true);
@@ -1106,7 +1144,7 @@ it('scopes merged model reference edges, source counts, and hover highlights str
     expect(rel.edges.has(`${fableRef.id}>route:auto:anthropic`)).toBe(false);
   }
 
-  const ownerRel = relatedGraph('route:auto:anthropic', graph.edges);
+  const ownerRel = traversal.related('route:auto:anthropic');
   expect(ownerRel.nodes.has(agyMember.id)).toBe(true);
   expect(ownerRel.nodes.has(fableRef.id)).toBe(true);
   expect(ownerRel.nodes.has(opusRef.id)).toBe(true);
@@ -1496,13 +1534,14 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
     deltaPercent: 8,
     projectedPercent: 100,
   });
-  const geminiHover = scopedAccountLeft(geminiNode.id, graph.edges, allNodes);
+  const traversal = createRelationGraphTraversal(graph.edges, allNodes);
+  const geminiHover = traversal.accountLeft(geminiNode.id);
   expect(geminiHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(80);
   expect(geminiHover.get(`account:${agyProviderId}\u0000dash`)).toBe(100);
   expect(geminiHover.get(`account:${agyProviderId}\u0000sub2`)).toBe(60);
   expect(geminiHover.get(`account:mini\u0000${agyProviderId}\u0000cherry`)).toBe(92);
 
-  const anthropicHover = scopedAccountLeft(anthropicNode.id, graph.edges, allNodes);
+  const anthropicHover = traversal.accountLeft(anthropicNode.id);
   expect(anthropicHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(0);
   expect(anthropicHover.get(`account:mini\u0000${agyProviderId}\u0000cherry`)).toBe(0);
 
@@ -1528,7 +1567,7 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
   for (const node of [...legacyGraph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...legacyGraph.accounts]) {
     legacyAllNodes.set(node.id, node);
   }
-  const legacyHover = scopedAccountLeft(legacyGeminiRoute.id, legacyGraph.edges, legacyAllNodes);
+  const legacyHover = createRelationGraphTraversal(legacyGraph.edges, legacyAllNodes).accountLeft(legacyGeminiRoute.id);
   expect(legacyHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(80);
   expect(legacyHover.get(`account:${agyProviderId}\u0000legacy`)).toBeNull();
 
@@ -1781,9 +1820,21 @@ describe('credits left on spent OpenAI subscriptions', () => {
       remotePools: new Map(remote ? [['laptop\u0000openai', remote]] : []),
       shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
       decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
-      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+      namesOf: () => ({ provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' } } as ProviderView, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
     });
   };
+
+  it('keeps the tighter remote subscription window visible with zero credits', () => {
+    const remote = spent('remote', { hasCredits: false, unlimited: false, balance: '0' });
+    const bucket = remote.usage!.codex!.buckets.codex!;
+    bucket.primary!.usedPercent = 86;
+    bucket.secondary!.usedPercent = 50;
+    const graph = graphOf(pool(spent('local', null)), pool(remote));
+    const source = graph.groups.flatMap(group => group.sources).find(node => node.candidate?.agentDeviceId === 'laptop');
+    expect(source?.subscriptionQuota?.left).toBe(14);
+    expect(source?.remoteCredits).toBeNull();
+    expect(graph.accounts.find(node => node.id === 'account:laptop\u0000openai\u0000remote')?.subscriptionQuota?.left).toBe(14);
+  });
 
   it('marks a single local account source with its remaining credits', () => {
     const source = graphOf(pool(spent('only', { hasCredits: true, unlimited: false, balance: '33,804.31' }))).groups.flatMap((group) => group.sources)[0]!;

@@ -859,6 +859,10 @@ it('backs off failed endpoint syncs instead of retrying on every task change', a
   const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
     refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: { warn }, onBatch: async () => {} });
   const listCalls = () => server.requests.filter(route => route === 'GET /api/v1/endpoints').length;
+  const waitForFailure = (failures: number) => vi.waitFor(() => {
+    expect(warn).toHaveBeenLastCalledWith('[schedule-webhook] sync failed', expect.objectContaining({ failures }));
+  });
+  const random = vi.spyOn(Math, 'random').mockReturnValue(1);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   try {
     server.unavailable = true;
@@ -869,27 +873,38 @@ it('backs off failed endpoint syncs instead of retrying on every task change', a
     expect(listCalls()).toBe(1);
 
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(listCalls()).toBe(2));
+    await waitForFailure(2);
+    expect(listCalls()).toBe(2);
     await vi.advanceTimersByTimeAsync(90_000);
     expect(listCalls()).toBe(2);
     await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => expect(listCalls()).toBe(3));
-    expect(warn).toHaveBeenLastCalledWith('[schedule-webhook] sync failed', expect.objectContaining({ failures: 3 }));
+    await waitForFailure(3);
+    expect(listCalls()).toBe(3);
 
     server.unavailable = false;
     await remote.refresh();
     expect(listCalls()).toBe(4);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(listCalls()).toBe(4);
     await remote.sync([schedule('after-recovery')]);
     expect(listCalls()).toBe(4);
     expect(server.endpoints.has('after-recovery')).toBe(true);
+    await vi.waitFor(() => expect(listCalls()).toBe(5));
+    expect(remote.isConnected()).toBe(true);
+    await remote.refreshIfStale();
+    expect(listCalls()).toBe(5);
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(listCalls()).toBe(4);
+    expect(listCalls()).toBe(5);
     server.unavailable = true;
     await remote.refresh();
-    expect(listCalls()).toBe(5);
-    await vi.advanceTimersByTimeAsync(90_000);
+    await waitForFailure(1);
     expect(listCalls()).toBe(6);
-  } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(listCalls()).toBe(6);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForFailure(2);
+    expect(listCalls()).toBe(7);
+  } finally { random.mockRestore(); remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
 });
 
 it('coalesces per-run and status refreshes into one reload and reuses a fresh snapshot', async () => {
