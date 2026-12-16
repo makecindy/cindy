@@ -6710,6 +6710,9 @@ assertRouteCurrent();
     let reconnectStallErrorStatus: number | undefined;
     let reconnectStallSawServerError = false;
     let reconnectStallAttempt: ReconnectAttempt | null = null;
+    let reconnectUploadPending = false;
+    let compactionReconnectCount = 0;
+    let finishOnNextReconnect: (() => void) | undefined;
     let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
     let reconnectStallCapacityNoticeEmitted = false;
     let reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
@@ -9170,6 +9173,9 @@ assertRouteCurrent();
       reconnectStallErrorStatus = undefined;
       reconnectStallSawServerError = false;
       reconnectStallAttempt = null;
+      reconnectUploadPending = false;
+      compactionReconnectCount = 0;
+      finishOnNextReconnect = undefined;
       reconnectStallCapacitySignal = null;
       reconnectStallCapacityNoticeEmitted = false;
       reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
@@ -9416,6 +9422,10 @@ assertRouteCurrent();
             errorStatus: reconnectStallErrorStatus,
           });
         };
+        if (reconnectUploadPending || compactionReconnectCount > 0) {
+          finishOnNextReconnect = () => emitStalled('codex_reconnect_stalled', stalledMessage);
+          return;
+        }
         emitStalled('codex_reconnect_stalled', stalledMessage);
       }, slice);
       (reconnectStallTimer as unknown as { unref?: () => void }).unref?.();
@@ -9436,7 +9446,8 @@ assertRouteCurrent();
         reconnectStallCleanupTurnId !== null ||
         (!isTurnInFlight && !isTurnStartPending) ||
         !turnId ||
-        compactingTurnIds.has(turnId)
+        finishOnNextReconnect ||
+        (compactingTurnIds.has(turnId) && compactionReconnectCount < 2)
       ) return;
       if (reconnectStallTimer || reconnectStallRemainingMs > 0) {
         if (timeoutMs >= reconnectStallTimeoutBudgetMs) return;
@@ -9471,6 +9482,8 @@ assertRouteCurrent();
       const targetTurnId = opts.turnId || currentTurnId || (isTurnStartPending ? reconnectStallTurnId : null);
       if (!targetTurnId || (!isTurnInFlight && !isTurnStartPending) || compactingTurnIds.has(targetTurnId)) return;
       if (!opts.turnId && pendingToolItemIds.size > 0) return;
+      finishOnNextReconnect = undefined;
+      reconnectUploadPending = false;
       reconnectStallCapacitySignal = signal;
       if (signal.status === 502 || signal.status === 503 || signal.status === 504) {
         reconnectStallErrorStatus = signal.status;
@@ -9498,20 +9511,25 @@ assertRouteCurrent();
       remainingMs: number,
       capacitySignal: CodexUpstreamCapacitySignal | null = null,
       timeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS,
+      compactionRetries = 0,
+      deferredTimeout?: () => void,
     ): void {
-      if (reconnectStallTimer || reconnectStallRemainingMs > 0) return;
+      if (reconnectStallTimer || reconnectStallRemainingMs > 0 || finishOnNextReconnect) return;
       if (
         closed ||
         reconnectStallCleanupTurnId !== null ||
         !isTurnInFlight ||
         currentTurnId !== turnId ||
         turnStartGeneration !== turnGeneration ||
-        compactingTurnIds.has(turnId)
+        compactingTurnIds.has(turnId) !== (compactionRetries > 0)
       ) return;
       reconnectStallTurnId = turnId;
       reconnectStallTurnGeneration = turnGeneration;
       reconnectStallCapacitySignal = capacitySignal;
       reconnectStallTimeoutBudgetMs = timeoutBudgetMs;
+      compactionReconnectCount = compactionRetries;
+      finishOnNextReconnect = deferredTimeout;
+      if (deferredTimeout) return;
       reconnectStallRemainingMs = Math.max(
         1,
         Math.min(remainingMs, timeoutBudgetMs),
@@ -13166,8 +13184,7 @@ assertRouteCurrent();
           hostedSettingsConfirmation?.(params.threadId, undefined);
         }
         if (params.message.startsWith(CODEX_HTTPS_FALLBACK_WARNING_PREFIX)) {
-          log.info('codex fell back to HTTPS transport; reconnect deadline cleared', { threadId });
-          clearReconnectStall();
+          if (isReconnectStallCurrent() && !reconnectStallCapacitySignal) reconnectUploadPending = true;
         }
       },
       error: (params) => {
@@ -13294,6 +13311,16 @@ assertRouteCurrent();
               },
             };
           } else {
+            if (reconnectTurnId && compactingTurnIds.has(reconnectTurnId)) compactionReconnectCount += 1;
+            if (reconnectStallTurnId === reconnectTurnId && isReconnectStallCurrent()) {
+              reconnectUploadPending = false;
+              if (finishOnNextReconnect) {
+                const finish = finishOnNextReconnect;
+                finishOnNextReconnect = undefined;
+                finish();
+                return;
+              }
+            }
             armReconnectStall(reconnectTurnId);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
               reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
@@ -14430,6 +14457,9 @@ assertRouteCurrent();
         const reconnectErrorStatusAtStop = reconnectStallErrorStatus;
         const reconnectSawServerErrorAtStop = reconnectStallSawServerError;
         const reconnectAttemptAtStop = reconnectStallAttempt;
+        const uploadPendingAtStop = reconnectUploadPending;
+        const compactionRetriesAtStop = compactionReconnectCount;
+        const deferredReconnectAtStop = finishOnNextReconnect;
         const reconnectCapacitySignalAtStop = reconnectStallCapacitySignal;
         const reconnectTimeoutBudgetAtStop = reconnectStallTimeoutBudgetMs;
         let watchdogActivityVersionAtStop = 0;
@@ -14450,18 +14480,21 @@ assertRouteCurrent();
           } else {
             restoreUpstreamIdle(upstreamIdleRemainingAtStop);
           }
-          if (reconnectRemainingAtStop !== null && !reconnectStallTimer && reconnectStallRemainingMs <= 0) {
+          if ((reconnectRemainingAtStop !== null || deferredReconnectAtStop) && !reconnectStallTurnId) {
             restoreReconnectStall(
               turnId,
               reconnectGenerationAtStop,
-              reconnectRemainingAtStop,
+              reconnectRemainingAtStop ?? 0,
               reconnectCapacitySignalAtStop,
               reconnectTimeoutBudgetAtStop,
+              compactionRetriesAtStop,
+              deferredReconnectAtStop,
             );
             if (reconnectStallTurnId === turnId) {
               reconnectStallErrorStatus = reconnectErrorStatusAtStop;
               reconnectStallSawServerError = reconnectSawServerErrorAtStop;
               reconnectStallAttempt = reconnectAttemptAtStop;
+              reconnectUploadPending = uploadPendingAtStop;
             }
           }
         };
