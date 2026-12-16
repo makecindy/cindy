@@ -22,8 +22,12 @@ export function useSectionLocateReveal({ loaded, hasTarget, shouldExpand, onExpa
   useEffect(() => {
     if (!pendingFocus) return;
     const recorded = recordedNonce === pendingFocus.nonce;
-    const sessionOnlyRequest = Boolean(pendingFocus.sessionId) && !pendingFocus.workingDir;
-    if (!recorded && !(sessionOnlyRequest && loaded && !hasTarget)) return;
+    if (!recorded) {
+      const sessionOnlyRequest = Boolean(pendingFocus.sessionId) && !pendingFocus.workingDir;
+      const targetStillAbsent = sessionOnlyRequest && !hasTarget;
+      const waitingMachineScope = !sessionOnlyRequest && !hasTarget;
+      if (targetStillAbsent || waitingMachineScope) return;
+    }
     if (getPendingProjectFocus()?.nonce === pendingFocus.nonce) {
       consumePendingProjectFocus();
     }
