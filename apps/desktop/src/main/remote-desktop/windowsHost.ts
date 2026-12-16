@@ -90,6 +90,7 @@ async function resolveArtifacts(
         'Cargo.toml',
         'Cargo.lock',
         'src/desktop.rs',
+        'src/editable.rs',
         'src/main.rs',
         'src/mute.rs',
         'src/privacy.rs',

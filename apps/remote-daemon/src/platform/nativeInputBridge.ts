@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DesktopInput } from '@cindy/device-link';
+import { WindowsEditableClick } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
 import { resolveBundledNativePath } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
@@ -72,6 +73,7 @@ export interface NativeInputBridgeOptions {
 }
 
 export class NativeInputBridge {
+  readonly windowsEditable = new WindowsEditableClick(async () => this.getBinaryPath());
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly explicitBinaryPath?: string;
@@ -332,6 +334,7 @@ export class NativeInputBridge {
       }
     }
 
+    if (this.platform === 'win32') this.windowsEditable.record(display.id, events, mapped);
     const line = `${JSON.stringify(mapped)}\n`;
     const bytes = Buffer.byteLength(line);
     if (this.queuedBytes + bytes > MAX_INPUT_QUEUE_BYTES) {
@@ -394,6 +397,7 @@ export class NativeInputBridge {
   }
 
   stop(): void {
+    this.windowsEditable.reset();
     this.generation += 1;
     this.activeDisplay = null;
     this.queuedBytes = 0;

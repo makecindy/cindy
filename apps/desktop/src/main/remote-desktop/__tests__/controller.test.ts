@@ -347,6 +347,41 @@ it('does not allocate a lease after host setup was cancelled', async () => {
   expect(h.controller.state).toBeNull();
 });
 describe('remote desktop authority and lifecycle', () => {
+  it.each(['unconfirmed', 'rejected', 'revoked'] as const)(
+    'does not inspect the desktop after %s input', async (reason) => {
+      const h = harness();
+      h.deps.editableAvailable = async () => true;
+      h.deps.editableAt = vi.fn(async () => true);
+      h.deps.input = () => {
+        if (reason === 'unconfirmed') return;
+        if (reason === 'rejected') return Promise.reject(new Error('failed'));
+        return Promise.resolve(true);
+      };
+      const { lease } = await h.start();
+      await h.controller.request('phone', { op: 'control', lease, enabled: true });
+      h.controller.input(lease, 1, [{ kind: 'button', button: 0, down: false, x: 0.4, y: 0.8 }]);
+      const result = h.controller.request('phone', { op: 'editableClick', lease, sequence: 1 });
+      if (reason === 'revoked') {
+        h.revoke();
+        await expect(result).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+      } else {
+        expect(await result).toEqual({ editable: false });
+      }
+      expect(h.deps.editableAt).not.toHaveBeenCalled();
+    },
+  );
+  it('forgets the last click even when the next batch throws before delivery', async () => {
+    const h = harness();
+    h.deps.editableAt = vi.fn(async () => true);
+    const { lease } = await h.start();
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    h.controller.input(lease, 1, [{ kind: 'button', button: 0, down: false, x: 0.4, y: 0.8 }]);
+    h.deps.input = () => { throw new Error('unavailable'); };
+    expect(() => h.controller.input(lease, 2, [{ kind: 'release' }])).toThrow('unavailable');
+    expect(await h.controller.request('phone', { op: 'editableClick', lease, sequence: 2 }))
+      .toEqual({ editable: false });
+    expect(h.deps.editableAt).not.toHaveBeenCalled();
+  });
   it('probes a delivered left click once and drops the result after new input', async () => {
     const h = harness();
     let resolve!: (value: boolean) => void;

@@ -376,6 +376,12 @@ export function createDefaultPlatformAdapter(
     async releaseInput() {
       await nativeInput.release();
     },
+    ...(platform === 'win32' && !options.onInput
+      ? {
+          editableAvailable: nativeInput.windowsEditable.editableAvailable,
+          editableAt: nativeInput.windowsEditable.editableAt,
+        }
+      : {}),
     ...(nativeInput.getBinaryPath() && platform !== 'linux'
       ? {
           lockScreen: (isCurrent, signal) => nativeInput.lockScreen(isCurrent, signal),

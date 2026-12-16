@@ -9,6 +9,7 @@ use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 mod desktop;
 mod mute;
+mod editable;
 mod selection;
 mod privacy;
 mod verify;
@@ -193,6 +194,16 @@ fn main() {
             if !mute::run() {
                 std::process::exit(2);
             }
+            return;
+        }
+        Some(flag @ ("--editable-check" | "--editable-at")) => {
+            let check = flag == "--editable-check";
+            let answer = match (check, editable::run(check)) {
+                (true, true) => "editable-v1",
+                (false, true) => "editable",
+                _ => "other",
+            };
+            let _ = write_line(answer);
             return;
         }
         Some("--lock-screen") => {

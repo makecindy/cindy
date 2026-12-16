@@ -1,0 +1,83 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough, Writable } from 'node:stream';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { RemoteDesktopLease } from '@cindy/device-link';
+import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
+import { RemoteDesktopService } from '../remoteDesktopService.js';
+
+const native = vi.hoisted(() => ({ exec: vi.fn(), spawn: vi.fn() }));
+vi.mock('node:child_process', async (original) => ({
+  ...await original<typeof import('node:child_process')>(),
+  execFile: native.exec,
+  spawn: native.spawn,
+}));
+afterEach(() => vi.resetAllMocks());
+
+function fixture(onInput?: () => void) {
+  const display = { id: 'left', name: 'Left', x: -1920, y: 100, width: 1920, height: 1080 };
+  const adapter = createDefaultPlatformAdapter({
+    platform: 'win32',
+    inputBinaryPath: process.execPath,
+    probeDisplaysOverride: async () => [display],
+    onInput,
+  });
+  return new RemoteDesktopService({
+    adapter: { ...adapter, hostMute: { available: async () => true, set: async () => {} } },
+    getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+  });
+}
+
+it('omits editableClick for an old native helper and injected test input', async () => {
+  const end = vi.fn();
+  native.exec.mockImplementation((_file, _args, _options, done) => {
+    done(null, 'ready\n');
+    return { stdin: { end } };
+  });
+  for (const handler of [undefined, vi.fn()]) {
+    const service = fixture(handler);
+    try {
+      expect(await service.handleRequest('phone', { op: 'capabilities' })).not.toHaveProperty('editableClick');
+    } finally {
+      service.dispose();
+    }
+  }
+  expect(end).toHaveBeenCalledTimes(1);
+});
+
+it('uses acknowledged pixels from the native bridge and rejects stale or replayed queries', async () => {
+  const writes: string[] = [];
+  native.spawn.mockImplementation(() => {
+    const stdout = new PassThrough();
+    const stdin = new Writable({
+      write(line, _encoding, done) {
+        writes.push(line.toString());
+        stdout.write('ok\n');
+        done();
+      },
+    });
+    stdout.write('ready\n');
+    return Object.assign(new EventEmitter(), { stdout, stdin, stderr: new PassThrough() });
+  });
+  native.exec.mockImplementation((_file, args, _options, done) => {
+    done(null, args[0] === '--editable-check' ? 'editable-v1\n' : 'editable\n');
+    return { stdin: { end: vi.fn() } };
+  });
+  const service = fixture();
+  try {
+    expect(await service.handleRequest('phone', { op: 'capabilities' })).toMatchObject({ editableClick: true, hostMute: true });
+    const { lease } = await service.handleRequest('phone', {
+      op: 'start', displayId: 'left', control: true, lockOnExit: false,
+    }) as RemoteDesktopLease;
+    const events = [true, false].map((down) => ({ kind: 'button', button: 0, down, x: 0.5, y: 0.5 }));
+    await service.handleRequest('phone', { op: 'input', lease, sequence: 2, events });
+    const query = { op: 'editableClick', lease, sequence: 2 };
+    expect(await service.handleRequest('phone', { ...query, sequence: 1 })).toEqual({ editable: false });
+    expect(await service.handleRequest('phone', query)).toEqual({ editable: true });
+    expect(JSON.parse(writes[0])).toEqual(events.map((event) => ({ ...event, x: -960, y: 640 })));
+    expect(native.exec.mock.calls[1][1]).toEqual(['--editable-at', '-960', '640']);
+    expect(await service.handleRequest('phone', query)).toEqual({ editable: false });
+    expect(native.exec).toHaveBeenCalledTimes(2);
+  } finally {
+    service.dispose();
+  }
+});
