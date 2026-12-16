@@ -168,8 +168,9 @@ function removeNoFollow(targetPath) {
   let st;
   try {
     st = fs.lstatSync(targetPath);
-  } catch {
-    return;
+  } catch (err) {
+    if (err?.code === "ENOENT") return;
+    throw err;
   }
   if (st.isSymbolicLink()) {
     throw new Error(`refusing to follow symlink during cleanup: ${targetPath}`);
@@ -187,16 +188,14 @@ function removeNoFollow(targetPath) {
   }
 }
 
-function readDirectoryRestoringAccess(dirPath) {
-  try {
-    return fs.readdirSync(dirPath, { withFileTypes: true });
-  } catch (err) {
-    if (err?.code !== "EACCES" && err?.code !== "EPERM") throw err;
+function readDirectoryRestoringAccess(dirPath, { restore = true } = {}) {
+  if (restore) {
     const st = fs.lstatSync(dirPath);
-    if (st.isSymbolicLink() || !st.isDirectory()) throw err;
-    fs.chmodSync(dirPath, st.mode | 0o700);
-    return fs.readdirSync(dirPath, { withFileTypes: true });
+    if (!st.isSymbolicLink() && st.isDirectory() && (st.mode & 0o700) !== 0o700) {
+      fs.chmodSync(dirPath, st.mode | 0o700);
+    }
   }
+  return fs.readdirSync(dirPath, { withFileTypes: true });
 }
 
 export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
@@ -208,12 +207,22 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
   const removed = [];
   const failed = [];
   const stack = [root];
+  const tryRemove = (target) => {
+    if (dryRun) return true;
+    try {
+      removeNoFollow(target);
+      return true;
+    } catch (err) {
+      failed.push({ path: target, code: err?.code ?? "UNKNOWN" });
+      return false;
+    }
+  };
 
   while (stack.length > 0) {
     const current = stack.pop();
     let entries;
     try {
-      entries = readDirectoryRestoringAccess(current);
+      entries = readDirectoryRestoringAccess(current, { restore: !dryRun });
     } catch (err) {
       failed.push({ path: current, code: err?.code ?? "UNKNOWN" });
       continue;
@@ -223,14 +232,14 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
         if (HEAVY_DIR_NAMES.has(entry.name)) {
-          if (!dryRun) removeNoFollow(fullPath);
+          if (!tryRemove(fullPath)) continue;
           removed.push({ kind: "dir", path: fullPath });
           continue;
         }
         if (entry.name === ".git") continue;
         stack.push(fullPath);
       } else if (entry.isFile() && HEAVY_FILE_NAMES.has(entry.name)) {
-        if (!dryRun) removeNoFollow(fullPath);
+        if (!tryRemove(fullPath)) continue;
         removed.push({ kind: "file", path: fullPath });
       }
     }

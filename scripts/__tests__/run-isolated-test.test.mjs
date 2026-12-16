@@ -323,3 +323,23 @@ test("slimSandboxDirectory restores access to unreadable directories and reports
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });
+
+test("slimSandboxDirectory removes heavy assets under readable but non-searchable directories", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  const sandbox = makeTempDir("cindy-iso-nosearch-");
+  const locked = path.join(sandbox, "locked");
+  try {
+    fs.mkdirSync(path.join(locked, "node_modules"), { recursive: true });
+    fs.writeFileSync(path.join(locked, "node_modules", "a.js"), "1", "utf8");
+    fs.chmodSync(locked, 0o400);
+
+    const result = slimSandboxDirectory(sandbox);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.removed.length, 1);
+    assert.equal(fs.existsSync(path.join(locked, "node_modules")), false);
+  } finally {
+    try {
+      fs.chmodSync(locked, 0o700);
+    } catch {}
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
