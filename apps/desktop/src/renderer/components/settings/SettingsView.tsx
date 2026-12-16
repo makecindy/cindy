@@ -264,15 +264,17 @@ function SettingsViewContent() {
   const imBotTargetApp: ImBotSettingsApp | null = isImBotSettingsApp(activeImAppRaw)
     ? activeImAppRaw
     : null;
+  const imBotTargetConnectionId: string | null = activeTab === 'im-bot' ? searchParams.get('imConn') : null;
   const imBotTargetGroup: ImBotSettingsGroup | null =
     activeTab === 'im-bot'
       ? (activeImBotGroup ?? (searchParams.get('tab') === 'feishu-bot' ? 'personal' : null))
       : null;
   const consumeImBotTarget = useCallback(() => {
-    if (!searchParams.has('imApp') && !searchParams.has('imGroup')) return;
+    if (!searchParams.has('imApp') && !searchParams.has('imGroup') && !searchParams.has('imConn')) return;
     const next = new URLSearchParams(searchParams);
     next.delete('imApp');
     next.delete('imGroup');
+    next.delete('imConn');
     startTransition(() => setSearchParams(next, { replace: true }));
   }, [searchParams, setSearchParams]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
@@ -297,6 +299,7 @@ function SettingsViewContent() {
         next.delete('panel');
         next.delete('imGroup');
         next.delete('imApp');
+        next.delete('imConn');
         next.delete('section');
         next.delete('plugin');
         next.delete('pluginView');
@@ -349,7 +352,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'imApp', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'imApp', 'imConn', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -868,6 +871,7 @@ function SettingsViewContent() {
                   <ImBotSection
                     targetGroup={imBotTargetGroup}
                     targetApp={imBotTargetApp}
+                    targetConnectionId={imBotTargetConnectionId}
                     onConsumeTarget={consumeImBotTarget}
                   />
                 </section>

@@ -1458,6 +1458,7 @@
     "privacyScreenHint": "Menutup layar komputer ini selama kontrol jarak jauh. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
+    "privacyPermissionRequired": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat. Jika komputer yang dikendalikan adalah Mac, periksa izin kontrol untuk aplikasi Cindy yang sedang berjalan di Mac tersebut.",
     "hostMute": "Bisukan komputer yang dikendalikan",
     "hostMuteHint": "Bisukan komputer yang dikendalikan selama terhubung",
     "hostMuteFailed": "Status bisukan komputer yang dikendalikan tidak bisa diubah",
@@ -2526,6 +2527,22 @@
       "deviceUnavailable": "Tidak tersedia"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Warna balon pesanmu",
+        "presets": "Warna",
+        "default": "Default",
+        "peach": "Draf pertama",
+        "yellow": "Fajar",
+        "sage": "Inspirasi",
+        "blue": "Alam mimpi",
+        "lavender": "Kucing malam",
+        "red": "Kalung merah",
+        "custom": "Warna khusus",
+        "preview": "Pratinjau pesan",
+        "sampleUser": "Bantu rapikan inspirasi hari ini.",
+        "sampleAssistant": "Baik, ayo susun idenya bersama.",
+        "hint": "Menyesuaikan terang-gelap untuk mode terang dan gelap agar teks tetap jelas. Hanya disimpan di perangkat ini."
+      },
       "chatLayout": {
         "label": "Tata letak obrolan",
         "standard": "Standar",
@@ -15453,7 +15470,7 @@
       },
       "remove": "Hapus",
       "removeAria": "Hapus {{platform}}",
-      "empty": "Tambahkan bot yang sudah kamu punya ke platform, atau sambungkan WeChat pribadi di bawah, dan {{name}} akan membalas di sana.",
+      "empty": "Sambungkan platform di Pengaturan → Bot IM lalu serahkan ke {{name}}.",
       "feishuReply": {
         "reactions": "Reaksi emoji",
         "reactionsHint": "Otomatis tanggapi pesan masuk dengan emoji.",
@@ -15669,7 +15686,13 @@
       "handedOver": "{{apps}}: diserahkan ke {{name}} di Pengaturan.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Kelola di Pengaturan",
-      "handedOverHint": "Bot yang ditambahkan di bawah hanya milik {{name}} dan terpisah dari bot di Pengaturan."
+      "handedOverHint": "Bot yang ditambahkan di bawah hanya milik {{name}} dan terpisah dari bot di Pengaturan.",
+      "emptyTitle": "Belum ada platform pesan",
+      "manageMoreInSettings": "Kelola atau tambah platform di Pengaturan → Bot IM",
+      "remoteEmpty": "Sambungkan platform di Pengaturan → Bot IM di {{device}} lalu serahkan ke {{name}}.",
+      "remoteShared": {
+        "title": "Platform lain di {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18961,6 +18984,13 @@
       "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "switchModelAndRetry": "Ganti model & coba lagi",
       "switchModelAndRetryTitle": "Pilih model lain lalu coba lagi giliran ini",
+      "claudeSessionOwnerSwitchBack": "Kembali ke {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Kembali ke komputer ini",
+      "claudeSessionOwnerSwitchBackFailed": "Tidak dapat kembali ke komputer semula. Pastikan komputer itu online, lalu coba lagi.",
+      "claudeSessionOwnerContinueInCopy": "Lanjutkan di salinan dengan akun ini",
+      "claudeSessionOwnerCopyConfirmTitle": "Lanjutkan di salinan dengan akun Claude saat ini?",
+      "claudeSessionOwnerCopyConfirmDescription": "Salinan mengirim percakapan hingga titik ini ke Claude dengan akun yang sedang masuk. Tugas asli tetap disimpan. Pesan yang belum terkirim ditempatkan di kotak input salinan agar kamu bisa memeriksa lalu mengirimnya.",
+      "claudeSessionOwnerCopyConfirm": "Buat salinan",
       "silentStopContinue": "Lanjutkan",
       "silentStopContinueTitle": "Lanjutkan tugas saat ini",
       "piTransportClosed": "Koneksi Pi jarak jauh terputus (kanal SSH ditutup). Tugas jarak jauh masih berjalan; sambungkan ulang untuk melanjutkan.",
@@ -20702,7 +20732,8 @@
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
         "teammates": "Tugas rekan",
-        "im": "Tugas IM"
+        "im": "Tugas IM",
+        "emptyProjects": "Proyek kosong"
       },
       "filterCreatorsNone": "Sembunyikan semua",
       "filterSelectedCreators": "{{count}} dipilih",
@@ -24240,8 +24271,8 @@
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
       "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
       "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
-      "outputLimit": "Model sudah mencapai batas panjang output, jadi balasan giliran ini mungkin tidak lengkap. Kirim pesan baru untuk melanjutkan; kalau terus terjadi, turunkan tingkat penalaran atau padatkan dulu riwayat obrolan.",
-      "outputLimitReasoning": "Proses berpikir menghabiskan sebagian besar anggaran output, jadi balasannya mungkin tidak lengkap. Sebaiknya turunkan tingkat penalaran, atau padatkan dulu riwayat obrolan, lalu lanjutkan.",
+      "outputLimit": "Model mencapai batas keluaran sehingga jawaban mungkin belum lengkap. Kirim “Lanjutkan” atau minta jawaban dalam beberapa bagian.",
+      "outputLimitReasoning": "Penalaran menghabiskan sebagian besar kuota keluaran sehingga jawaban mungkin belum lengkap. Bagi tugas menjadi beberapa langkah dan minta model menyelesaikan langkah pertama saja.",
       "outputLimitUsage": "Permintaan model kali ini menghasilkan {{outputTokens}} token, {{reasoningTokens}} di antaranya dipakai untuk berpikir.",
       "outputLimitOutputUsage": "Permintaan model kali ini menghasilkan {{outputTokens}} token.",
       "permissionTightenInterruptFailed": "Gagal menghentikan tugas yang sedang berjalan saat memperketat izin; tugas itu mungkin terus berjalan tanpa konfirmasi sampai selesai. Hentikan secara manual jika perlu.",
@@ -24437,6 +24468,7 @@
       "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
+      "unassignedByLead": "Lead membagikan pekerjaan kepada anggota yang belum punya tugas",
       "anotherComputerHint": "Pilih komputer untuk menambah anggota",
       "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
@@ -24560,15 +24592,18 @@
       "templateLabel": "Apa yang dilakukan Worker",
       "templates": {
         "developer": {
-          "name": "Kembangkan"
+          "name": "Kembangkan",
+          "example": "Misalnya, buat fitur masuk"
         },
         "reviewer": {
           "name": "Tinjau",
-          "task": "Tinjau pekerjaan Lead dan beri saran."
+          "task": "Tinjau pekerjaan Lead dan beri saran.",
+          "example": "Misalnya, periksa apakah ada yang terlewat dalam perubahan ini"
         },
         "tester": {
           "name": "Tes",
-          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya."
+          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya.",
+          "example": "Misalnya, tambahkan pengujian untuk fitur baru"
         }
       },
       "removePreset": "Hapus {{role}}",
@@ -24632,6 +24667,9 @@
         "error": "Galat"
       },
       "worker": "Worker",
+      "reorderWorker": "Ubah urutan {{name}}",
+      "reorderListHint": "Seret untuk mengurutkan.",
+      "reorderHint": "Seret untuk mengurutkan. Urutan disimpan di komputer ini.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} berjalan",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} berjalan",
@@ -26728,6 +26766,14 @@
     "fullscreen": "Layar penuh"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Baris {{line}}",
+      "invalid": "{{field}} tidak valid",
+      "missing": "{{field}} tidak ada",
+      "limit": "Batas {{field}} terlampaui",
+      "duplicate": "{{field}} duplikat",
+      "more": "Baris lain yang ditolak: {{count}}"
+    },
     "invalidImageReference": "Referensi gambar tidak valid, jadi tidak bisa ditampilkan.",
     "requestImageAgain": "Minta tampilkan gambar lagi",
     "requestImageAgainMessage": "Tampilkan lagi gambar yang sudah ada ini ({{name}}, referensi: {{source}}). Periksa hasil alat asli atau berkas aslinya dan pakai alamat yang benar, jangan membuat gambar baru; tanyakan dulu jika tidak yakin gambar mana yang dimaksud.",
@@ -27636,10 +27682,10 @@
       "activityDays_other": "{{count}} hari",
       "entry_other": "Tugas yang dapat disesuaikan dengan pengaturan baru: {{count}} · Lihat",
       "title_other": "Sesuaikan tugas dengan pengaturan baru ({{count}})",
-      "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan tetap di sumber semula.",
+      "applyDescription": "Setelah diterapkan, setiap tugas berganti sumber pada pesan berikutnya. Tugas dengan cache kedaluwarsa dan percakapan lebih pendek didahulukan. Tugas yang sedang berjalan dipindahkan terakhir setelah giliran ini. Tugas pada sumber yang dinonaktifkan tetap dihitung untuk semua rentang.",
       "plannedTarget": "Setelah diterapkan → {{target}}",
       "pendingEntry_other": "Menunggu perpindahan: {{count}} · Lihat",
-      "otherComputers_other": "Di luar {{count}} tugas di komputer lain",
+      "otherComputers_other": "Tidak termasuk {{count}} tugas yang dibuat di komputer lain.",
       "pendingTitle": "Perpindahan sumber tertunda",
       "pendingDescription_other": "Menunggu perpindahan: {{count}} · Beralih saat pesan berikutnya",
       "error": "Penyelarasan tidak dapat diperbarui. Tinjau rencana terbaru lalu coba lagi.",
@@ -27651,6 +27697,7 @@
       "pendingList": "Tugas yang menunggu perpindahan",
       "waiting": "Menunggu pesan berikutnya",
       "taskCount_other": "{{count}} tugas",
+      "unchangedSources_other": "{{count}} sumber lainnya tetap sama",
       "unchanged": "Tetap di sumber awal: {{count}} ({{reasons}})",
       "older_other": "Tugas lama yang tidak disesuaikan: {{count}}.",
       "sourceUnknown": "Sumber tidak tersedia",

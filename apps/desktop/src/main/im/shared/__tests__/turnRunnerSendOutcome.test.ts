@@ -2050,7 +2050,20 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     {
       label: 'Agent capability is unavailable',
       capabilities: {} as Capabilities,
+      agentKind: 'claude-code' as const,
       mode: 'ask' as const,
+      failureKind: 'agent',
+    },
+    {
+      label: 'Agent explicitly lacks permissionGate even in Full access',
+      capabilities: {
+        turnPermissionPolicy: {
+          supported: { supported: false, reason: 'sdk-missing' },
+          unsupportedPermissionModes: ['bypassPermissions'],
+        },
+      } as unknown as Capabilities,
+      agentKind: 'acp' as const,
+      mode: 'bypassPermissions' as const,
       failureKind: 'agent',
     },
     {
@@ -2061,15 +2074,16 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           unsupportedPermissionModes: ['bypassPermissions'],
         },
       } as unknown as Capabilities,
+      agentKind: 'claude-code' as const,
       mode: 'bypassPermissions' as const,
       failureKind: 'mode',
     },
   ])(
     'classifies final turn-policy rejection when $label',
-    async ({ capabilities, mode, failureKind }) => {
+    async ({ capabilities, agentKind, mode, failureKind }) => {
       const h = createSessionHarness(
         async () => {
-          throw new TurnPermissionPolicyUnsupportedError('claude-code', mode);
+          throw new TurnPermissionPolicyUnsupportedError(agentKind, mode);
         },
         'feishu-session',
         { capabilities },
@@ -2103,11 +2117,27 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       capabilities: {} as Capabilities,
       mode: 'ask' as const,
       expected: 'AGENT_UNSUPPORTED_COPY',
+      expectedFallback: false,
+      expectedPersistReason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
     },
     {
       capabilities: {} as Capabilities,
       mode: 'bypassPermissions' as const,
       expected: 'MODE_UNSUPPORTED_COPY:bypassPermissions',
+      expectedFallback: false,
+      expectedPersistReason: null,
+    },
+    {
+      capabilities: {
+        turnPermissionPolicy: {
+          supported: { supported: false, reason: 'sdk-missing' },
+          unsupportedPermissionModes: ['bypassPermissions'],
+        },
+      } as unknown as Capabilities,
+      mode: 'bypassPermissions' as const,
+      expected: 'AGENT_UNSUPPORTED_COPY',
+      expectedFallback: true,
+      expectedPersistReason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:bypassPermissions',
     },
     {
       capabilities: {
@@ -2118,10 +2148,12 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       } as unknown as Capabilities,
       mode: 'bypassPermissions' as const,
       expected: 'MODE_UNSUPPORTED_COPY:bypassPermissions',
+      expectedFallback: false,
+      expectedPersistReason: null,
     },
   ])(
     'maps policy rejection to the matching user guidance',
-    async ({ capabilities, mode, expected }) => {
+    async ({ capabilities, mode, expected, expectedFallback, expectedPersistReason }) => {
       const h = createSessionHarness(
         async () => {
           throw new TurnPermissionPolicyUnsupportedError('acp', mode);
@@ -2166,16 +2198,29 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           },
         });
 
-        expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+        if (expectedFallback) {
+          expect(tryModelGroupOverloadFallback).toHaveBeenCalledExactlyOnceWith(
+            'feishu-session',
+            expect.objectContaining({
+              turnPolicyUnsupported: true,
+              accountUnavailable: false,
+              allowBotFallback: false,
+            }),
+          );
+        } else {
+          expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+        }
         expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(
           'ou_user',
           expected,
           expect.anything(),
         );
-        if (mode === 'ask') {
+        if (expectedPersistReason) {
           expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', expect.objectContaining({
-            message: expected, reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+            message: expected, reason: expectedPersistReason,
           }));
+        } else {
+          expect(mocks.persistDispatchError).not.toHaveBeenCalled();
         }
       } finally {
         localRunner.disposeAllSessions();
@@ -2408,6 +2453,101 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       restoreReady.resolve();
       await localRunner.disposeAllSessions();
       await session.close();
+    }
+  });
+
+  it('switches from an ACP engine without permissionGate in Full access and applies temporary guest Auto', async () => {
+    const terminal = deferred<void>();
+    const ended = deferred<void>();
+    let builtinMode = 'bypassPermissions';
+    let builtinRunning = false;
+    const acpHarness = createSessionHarness(
+      async () => {
+        throw new TurnPermissionPolicyUnsupportedError('acp', 'bypassPermissions');
+      },
+      'feishu-session',
+      {
+        capabilities: {
+          permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }],
+          setPermissionModeMidSession: { supported: true },
+          turnPermissionPolicy: {
+            supported: { supported: false, reason: 'sdk-missing' },
+            unsupportedPermissionModes: ['bypassPermissions'],
+          },
+        } as unknown as Capabilities,
+      },
+    );
+    (acpHarness.session as unknown as { agentKind: string }).agentKind = 'acp';
+    const builtinHandle = {
+      id: 'codex', agentKind: 'codex', model: 'm',
+      validateSendOptions: vi.fn((options) => {
+        if (options.turnPermissionPolicy && builtinMode === 'bypassPermissions') {
+          throw new TurnPermissionPolicyUnsupportedError('codex', builtinMode);
+        }
+      }),
+      setPermissionMode: vi.fn(async (next: string) => {
+        builtinMode = next;
+      }),
+      send: vi.fn(async () => { builtinRunning = true; }),
+      close: vi.fn(async () => { ended.resolve(); }),
+      isTurnRunning: () => builtinRunning,
+      setInteractionResolver() {},
+      async *events() {
+        await terminal.promise;
+        builtinRunning = false;
+        yield { type: 'done', data: { status: 'completed' }, source: 'codex' } as AgentEvent;
+        await ended.promise;
+      },
+    } as unknown as AgentSessionHandle;
+    const builtinSession = new Session({
+      id: 'feishu-session', agentKind: 'codex', workDir: '/repo',
+      handle: builtinHandle, permissionMode: 'bypassPermissions', turnStallMs: 0,
+      logger: { ...mocks.logger, trace() {}, fatal() {}, child() { return this; } },
+      capabilities: {
+        permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }],
+        setPermissionModeMidSession: { supported: true },
+        turnPermissionPolicy: { supported: { supported: true }, unsupportedPermissionModes: ['bypassPermissions'] },
+      } as unknown as Capabilities,
+    });
+    let activeSession: Session = acpHarness.session;
+    const maker = createMakerHarness(acpHarness.session);
+    maker.getSession.mockImplementation(() => activeSession);
+    maker.createSession.mockImplementation(async () => activeSession);
+    mocks.getMaker.mockReturnValue(maker);
+    const tryModelGroupOverloadFallback = vi.fn(async () => {
+      activeSession = builtinSession;
+      return { outcome: 'switched' as const, sourceSwitch: { from: 'Antigravity', to: 'Codex' } };
+    });
+    const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      canUseModelGroupOverloadFallback: vi.fn(async () => true),
+      tryModelGroupOverloadFallback,
+    });
+    const policy = createTelegramGuestTurnPermissionPolicy('guest-acp-full-access', false);
+    try {
+      const result = await localRunner.dispatchAgentTurn({
+        botContextId: 'cli_test_bot', userId: 'g/-100', userMessageId: 'guest-acp-full-access',
+        text: 'guest request while on ACP full access', attachments: [], queueMode: 'external',
+        turnPermissionPolicy: policy, requesterIsOwner: false, beforeProviderStart: async () => {},
+      });
+      expect(result.kind).toBe('accepted');
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledExactlyOnceWith(
+        'feishu-session',
+        expect.objectContaining({
+          turnPolicyUnsupported: true, accountUnavailable: false, allowBotFallback: false,
+        }),
+      );
+      expect(builtinHandle.send).toHaveBeenCalledOnce();
+      expect(builtinMode).toBe('auto');
+      const sentPolicy = vi.mocked(builtinHandle.validateSendOptions!).mock.calls[0]?.[0]?.turnPermissionPolicy;
+      expect(sentPolicy?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} })).toBe(true);
+      terminal.resolve();
+      if (result.kind === 'accepted') await result.terminal;
+      await waitForAssertion(() => expect(builtinMode).toBe('bypassPermissions'));
+      expect(builtinSession.permissionModeState).toEqual({ mode: 'bypassPermissions', generation: 2 });
+    } finally {
+      terminal.resolve();
+      await localRunner.disposeAllSessions();
+      await builtinSession.close();
     }
   });
 
@@ -8076,6 +8216,121 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(String(handle.finalize.mock.calls[0][0])).toContain('首派切源成功。');
       await localRunner.disposeAllSessions();
     });
+
+    it.each(['unsupported-agent', 'mode-conflict'] as const)(
+      'handles %s turn-policy refusal during Smart Routing overload retry',
+      async (scenario) => {
+        const handle = {
+          messageId: `stream-overload-policy-${scenario}`,
+          append: vi.fn(),
+          replace: vi.fn(),
+          finalize: vi.fn(),
+          close: vi.fn(),
+        };
+        mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+        const primaryHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        const secondHarness = createSessionHarness(
+          async () => {
+            throw new TurnPermissionPolicyUnsupportedError(
+              scenario === 'unsupported-agent' ? 'acp' : 'codex',
+              'bypassPermissions',
+            );
+          },
+          SESSION_ID,
+          {
+            capabilities: {
+              turnPermissionPolicy: {
+                supported: scenario === 'unsupported-agent'
+                  ? { supported: false, reason: 'sdk-missing' }
+                  : { supported: true },
+                unsupportedPermissionModes: ['bypassPermissions'],
+              },
+            } as unknown as Capabilities,
+          },
+        );
+        const thirdHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        let activeSession = primaryHarness.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async () => activeSession),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        let switchCount = 0;
+        const tryModelGroupOverloadFallback = vi.fn(async () => {
+          switchCount += 1;
+          activeSession = switchCount === 1 ? secondHarness.session : thirdHarness.session;
+          return {
+            outcome: 'switched' as const,
+            sourceSwitch: switchCount === 1
+              ? { from: 'Claude Opus', to: 'Antigravity' }
+              : { from: 'Antigravity', to: 'Codex' },
+          };
+        });
+        const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          canSwitchAccount: vi.fn(async () => false),
+          canUseModelGroupOverloadFallback: vi.fn(async () => true),
+          tryModelGroupOverloadFallback,
+        });
+        const onTurnComplete = vi.fn();
+        try {
+          await localRunner.runAgentTurn({
+            botContextId: BOT_ID,
+            userId: USER_ID,
+            text: '过载切换遇权限策略拒绝测试',
+            attachments: [],
+            userMessageId: `msg-overload-policy-${scenario}`,
+            turnPermissionPolicy: {
+              origin: { kind: 'im', channel: 'telegram' },
+              confirmationSurface: 'channel',
+              forceConfirmToolCall: () => true,
+            },
+            onTurnComplete,
+          });
+          primaryHarness.emit({
+            type: 'error',
+            data: { message: "You've hit your weekly limit", isTerminal: true },
+          });
+          if (scenario === 'unsupported-agent') {
+            await vi.waitFor(() => expect(thirdHarness.send).toHaveBeenCalledTimes(1));
+            expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(2);
+            expect(tryModelGroupOverloadFallback).toHaveBeenNthCalledWith(
+              2,
+              SESSION_ID,
+              expect.objectContaining({
+                turnPolicyUnsupported: true,
+                fallbackReason: 'unavailable',
+              }),
+            );
+            expect(tryModelGroupOverloadFallback).toHaveBeenNthCalledWith(
+              2,
+              SESSION_ID,
+              expect.not.objectContaining({ accountUnavailable: true }),
+            );
+            expect(tryModelGroupOverloadFallback).toHaveBeenNthCalledWith(
+              2,
+              SESSION_ID,
+              expect.not.objectContaining({ allowBotFallback: true }),
+            );
+            thirdHarness.emit({ type: 'text', data: { text: '跳过不兼容引擎后成功。', isFinal: true } });
+            thirdHarness.emit({ type: 'done', data: {} });
+            await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+            expect(String(handle.finalize.mock.calls[0]?.[0])).toContain('跳过不兼容引擎后成功。');
+          } else {
+            await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+            expect(tryModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+            expect(thirdHarness.send).not.toHaveBeenCalled();
+          }
+        } finally {
+          await localRunner.disposeAllSessions();
+        }
+      },
+    );
 
     it('triggers Smart Routing fallback when session.send throws a plain Error with 401 auth signal', async () => {
       const handle = {

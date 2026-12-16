@@ -1457,7 +1457,8 @@
     "privacyScreen": "Privacy screen while connected",
     "privacyScreenHint": "Covers this computer’s screen during remote control. If someone clicks or presses a key at the computer, it asks before disconnecting.",
     "privacyActive": "Privacy screen is on. If someone clicks or presses a key at the computer, it asks before disconnecting.",
-    "privacyFailed": "Couldn't turn on the privacy screen. The computer's screen may still be visible. If the host is a Mac, check the running Cindy app’s control permission on that Mac.",
+    "privacyFailed": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible.",
+    "privacyPermissionRequired": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible. If the host is a Mac, check the running Cindy app’s control permission on that Mac.",
     "hostMute": "Mute controlled computer",
     "hostMuteHint": "Mute the controlled computer while connected",
     "hostMuteFailed": "Couldn’t change the controlled computer’s mute state",
@@ -2529,6 +2530,22 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "userBubble": {
+        "title": "My message bubble color",
+        "presets": "Color",
+        "default": "Default",
+        "peach": "First Draft",
+        "yellow": "Daybreak",
+        "sage": "Spark",
+        "blue": "Dreamscape",
+        "lavender": "Night Cat",
+        "red": "Red Collar",
+        "custom": "Custom color",
+        "preview": "Message preview",
+        "sampleUser": "Help me organize today’s ideas.",
+        "sampleAssistant": "Sure, let’s work through your ideas together.",
+        "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",
@@ -15469,7 +15486,7 @@
       },
       "remove": "Remove",
       "removeAria": "Remove {{platform}}",
-      "empty": "Add a bot you already have, or connect personal WeChat below, and {{name}} will reply there.",
+      "empty": "Connect platforms in Settings → IM bots and hand them to {{name}}.",
       "feishuReply": {
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
@@ -15685,7 +15702,13 @@
       "handedOver": "{{apps}}: handed to {{name}} in Settings.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Manage in Settings",
-      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings."
+      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings.",
+      "emptyTitle": "No messaging platforms yet",
+      "manageMoreInSettings": "Manage or add platforms in Settings → IM bots",
+      "remoteEmpty": "Connect platforms in Settings → IM bots on {{device}} and hand them to {{name}}.",
+      "remoteShared": {
+        "title": "Other platforms on {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18977,6 +19000,13 @@
       "providerSafetyRefusal": "The model provider's safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "switchModelAndRetry": "Switch model & retry",
       "switchModelAndRetryTitle": "Choose another model and retry this turn",
+      "claudeSessionOwnerSwitchBack": "Switch back to {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Switch back to this computer",
+      "claudeSessionOwnerSwitchBackFailed": "Couldn't switch back to the original computer. Make sure it's online, then try again.",
+      "claudeSessionOwnerContinueInCopy": "Continue in a copy with this account",
+      "claudeSessionOwnerCopyConfirmTitle": "Continue in a copy with the current Claude account?",
+      "claudeSessionOwnerCopyConfirmDescription": "The copy sends the conversation up to this point to Claude with the account signed in now. The original session is kept. Unsent messages are placed in the copy's input box for you to review and send.",
+      "claudeSessionOwnerCopyConfirm": "Create copy",
       "silentStopContinue": "Continue",
       "silentStopContinueTitle": "Continue the current session",
       "piTransportClosed": "Remote Pi connection interrupted (SSH channel closed). The remote session is still running — reconnect to continue.",
@@ -20718,7 +20748,8 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
-        "im": "IM sessions"
+        "im": "IM sessions",
+        "emptyProjects": "Empty projects"
       },
       "filterCreatorsNone": "Hide all",
       "filterSelectedCreators": "{{count}} selected",
@@ -24276,8 +24307,8 @@
       "silentStopExhausted": "An empty response was detected. Automatic continuation is paused.",
       "executionResultUnavailable": "Unable to retrieve the execution result. Automatic continuation has stopped. Ask the assistant to check the existing execution result.",
       "unexecutedToolMarkup": "The model wrote a tool call as text. Execution could not be confirmed, so this turn did not complete.",
-      "outputLimit": "The model reached its output limit, so this response may be incomplete. Send a new message to continue; if this repeats, lower the reasoning effort or compact the conversation history first.",
-      "outputLimitReasoning": "Reasoning consumed most of this request’s output budget, so the response may be incomplete. Lower the reasoning effort or compact the conversation history before continuing.",
+      "outputLimit": "The model reached its output limit, so the reply may be incomplete. Send “Continue” or ask for the answer in parts.",
+      "outputLimitReasoning": "Reasoning used most of the output budget, so the reply may be incomplete. Ask the model to start with just the first step.",
       "outputLimitUsage": "This model request used {{outputTokens}} output tokens, including {{reasoningTokens}} reasoning tokens.",
       "outputLimitOutputUsage": "This model request used {{outputTokens}} output tokens.",
       "permissionTightenInterruptFailed": "Failed to stop the running task while tightening permissions; it may keep running without approval prompts until it finishes. Stop it manually if needed.",
@@ -24477,6 +24508,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
+      "unassignedByLead": "The Lead assigns work to members without initial instructions",
       "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
@@ -24600,15 +24632,18 @@
       "templateLabel": "What the Worker Does",
       "templates": {
         "developer": {
-          "name": "Develop"
+          "name": "Develop",
+          "example": "For example, implement sign-in"
         },
         "reviewer": {
           "name": "Review",
-          "task": "Take a look at the Lead’s work and give some suggestions."
+          "task": "Take a look at the Lead’s work and give some suggestions.",
+          "example": "For example, check for gaps in these changes"
         },
         "tester": {
           "name": "Test",
-          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce."
+          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce.",
+          "example": "For example, add tests for the new feature"
         }
       },
       "removePreset": "Remove {{role}}",
@@ -24672,6 +24707,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Reorder {{name}}",
+      "reorderListHint": "Drag to reorder.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",
@@ -24685,6 +24722,7 @@
       "layoutMenuLabel": "Worker list layout",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Drag to reorder. Order is remembered on this computer.",
       "scrollWorkersLeft": "Scroll to earlier workers",
       "scrollWorkersRight": "Scroll to more workers",
       "scrollWorkersLeftEdge": "Already at the earliest worker",
@@ -26768,6 +26806,14 @@
     "fullscreen": "Fullscreen"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Line {{line}}",
+      "invalid": "Invalid {{field}}",
+      "missing": "Missing {{field}}",
+      "limit": "{{field}} limit exceeded",
+      "duplicate": "Duplicate {{field}}",
+      "more": "Additional rejected lines: {{count}}"
+    },
     "invalidImageReference": "This image reference is invalid.",
     "requestImageAgain": "Ask to show image again",
     "requestImageAgainMessage": "Show this existing image again ({{name}}, reference: {{source}}). Check the original tool result or file and use its real address. Do not generate a new image; ask me first if you cannot identify the image.",
@@ -27679,12 +27725,12 @@
       "entry_other": "Sessions that can move under the new settings: {{count}} · View",
       "title_one": "Adjust sessions to match the new settings ({{count}})",
       "title_other": "Adjust sessions to match the new settings ({{count}})",
-      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions stay put.",
+      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions go last and switch after the current turn. Sessions on disabled sources are included regardless of the selected range.",
       "plannedTarget": "After applying → {{target}}",
       "pendingEntry_one": "{{count}} session waiting to switch · View",
       "pendingEntry_other": "{{count}} sessions waiting to switch · View",
-      "otherComputers_other": "Excludes {{count}} sessions on other computers",
-      "otherComputers_one": "Excludes {{count}} session on another computer",
+      "otherComputers_other": "Excludes {{count}} sessions created on other computers.",
+      "otherComputers_one": "Excludes {{count}} session created on another computer.",
       "pendingTitle": "Pending source changes",
       "pendingDescription_one": "{{count}} session waiting to switch · It switches on its next message",
       "pendingDescription_other": "{{count}} sessions waiting to switch · Each switches on its next message",
@@ -27698,6 +27744,8 @@
       "waiting": "Waiting for the next message",
       "taskCount_one": "{{count}} session",
       "taskCount_other": "{{count}} sessions",
+      "unchangedSources_one": "{{count}} other source unchanged",
+      "unchangedSources_other": "{{count}} other sources unchanged",
       "unchanged": "Keep {{count}} in place ({{reasons}})",
       "older_one": "Older sessions staying in place: {{count}}.",
       "older_other": "Older sessions staying in place: {{count}}.",

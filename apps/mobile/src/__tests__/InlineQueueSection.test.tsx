@@ -161,6 +161,9 @@ it('counts down the executing host’s Gemini retry and offers cancellation', as
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 57');
     await act(async () => vi.advanceTimersByTime(1000));
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 56');
+    await act(async () => vi.advanceTimersByTime(55_599));
+    expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 0');
+    expect(vi.getTimerCount()).toBe(0);
     await act(async () => button('cancelUsageLimitWait').click());
     expect(props.onCancelUsageLimitWait).toHaveBeenCalledOnce();
     await show({ ...props, projection: { ...props.projection, usageLimitWait: null, errorReason: 'gemini-input-retry-exhausted' } });

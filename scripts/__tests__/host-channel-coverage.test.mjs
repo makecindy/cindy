@@ -163,11 +163,10 @@ test('B rules are final; A rules turn into two-phase C when the handler uses a w
   assert.equal(owner({ channel: 'odd:thing', file: main('odd.ts'), gui: ['shell'] }), 'C:two-phase');
 });
 
-test('routing icon requests alone does not discharge embedded cache ownership', () => {
+test('the cached icon contract is served by the Host route once the partition owns it', () => {
   const channel = 'plugin-market:cached-server-icon';
   const row = classify({ channel, kind: 'invoke', file: main('plugin-market/registerIpc.ts') }, new Set(['invoke:' + channel]));
-  assert.equal(row.category, 'A');
-  assert.ok(isHostWork(row));
+  assert.equal(row.category, 'contract');
 });
 
 test('Computer Use settings stay in the window; the agent browser belongs to the Host', () => {

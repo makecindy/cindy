@@ -64,6 +64,15 @@ export function buildNativeMediaCargoPlan({
   const winInputManifest = path.join(winInputDir, 'Cargo.toml');
   const winInputTargetDir = path.join(nativeMediaDir, 'target', 'windows-input');
   const cargoConfig = path.join(desktopNativeDir, '.cargo', 'config.toml');
+  const launcherTarget = path.join(nativeMediaDir, 'target', 'windows-launcher');
+  const launcher = platform === 'win32' ? {
+    args: [
+      'build', '--locked', '--release', '--target', cargoTarget,
+      '--manifest-path', path.join(path.dirname(nativeMediaDir), 'native-windows', 'Cargo.toml'),
+      '--target-dir', launcherTarget, ...(hasCargoConfig ? ['--config', cargoConfig] : []),
+    ],
+    builtPath: path.join(launcherTarget, cargoTarget, 'release', 'cindy-remote-launcher.exe'),
+  } : null;
   const winInputArgs = [
     'build',
     '--release',
@@ -86,6 +95,7 @@ export function buildNativeMediaCargoPlan({
     exe,
     mediaArgs,
     mediaBuiltPath,
+    launcher,
     winInputDir,
     winInputManifest,
     winInputArgs,
@@ -233,6 +243,11 @@ function main() {
     } finally {
       fs.rmSync(inputBuild, { recursive: true, force: true });
     }
+  }
+
+  if (plan.launcher) {
+    execFileSync(cargoExecutable, plan.launcher.args, { cwd: root, env: cargoEnv, stdio: 'inherit' });
+    fs.copyFileSync(plan.launcher.builtPath, path.join(outNativeDir, path.basename(plan.launcher.builtPath)));
   }
 
   if (process.platform === 'win32' && fs.existsSync(plan.winInputManifest)) {

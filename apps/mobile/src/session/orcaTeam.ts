@@ -11,6 +11,7 @@ import {
   formatRemoteError,
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
+  withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
 import { isSubscriptionDirectRoute } from '@cindy/model-providers/classification';
 import { isLocalOnlyProviderForAgent } from '@cindy/model-providers/provider-identity';
@@ -301,9 +302,11 @@ export async function readOrcaCollabEntryStatus(
   let capabilities;
   try {
     const probeAgent = agent === 'acp'
-      ? (await maker.listAvailableAgents().catch(() => []))[0] ?? 'claude-code'
+      ? (await withTransientRemoteRetry(() => maker.listAvailableAgents(), { maxAttempts: 3 }).catch(() => []))[0] ?? 'claude-code'
       : agent;
-    capabilities = normalizeMobileAgentCapabilities(await maker.getCapabilities(probeAgent));
+    capabilities = normalizeMobileAgentCapabilities(
+      await withTransientRemoteRetry(() => maker.getCapabilities(probeAgent), { maxAttempts: 3 }),
+    );
   } catch (error) {
     return isOrcaUnsupportedError(error) ? 'unsupported' : 'unavailable';
   }
@@ -312,7 +315,7 @@ export async function readOrcaCollabEntryStatus(
   const workingDir = session.remoteHostId ? undefined : session.workingDir?.trim() || undefined;
   try {
     const policy = readOrcaCollabPolicy(
-      await maker.orca.getCollabPolicy(workingDir, session.workspaceKind),
+      await withTransientRemoteRetry(() => maker.orca.getCollabPolicy(workingDir, session.workspaceKind), { maxAttempts: 3 }),
       session.workspaceKind,
     );
     if (policy.unsupported) return 'unsupported';
