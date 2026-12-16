@@ -79,6 +79,12 @@ import { cn } from '@/lib/utils';
 import { modelPriceDiscountLabelValues, type ModelPricePresentation } from '@/lib/modelPriceFormat';
 import type { Effort } from '@/lib/userPreferences.types';
 import { getModelEngineOverride, useModelEnginePrefsVersion } from '@/state/modelEnginePrefs';
+import {
+  getProviderModelPresentationPrefs,
+  isProviderModelGroupHidden,
+  useProviderModelPresentationPrefsVersion,
+} from '@/state/providerModelPresentationPrefs';
+import { applyPresentationOrderToUnifiedEntries } from '../../../shared/providerModelPresentation';
 import { modelConfigCopyIdentity, type ModelConfigCopy } from '@/state/modelConfigCopy';
 import { useModelFavorites, type ModelFavoriteItem } from '@/state/modelFavorites';
 import { useProviderModelMemoryVersion } from '@/state/providerModelMemory';
@@ -675,6 +681,7 @@ function UnifiedModelPanelContent({
   const keepModelKey = keepModel
     ? `${keepModel.providerId ?? ''}::${keepModel.modelId}::${keepModel.agent}`
     : '';
+  const presentationPrefsVersion = useProviderModelPresentationPrefsVersion();
   const entryOptions = (): Parameters<typeof unifiedModelEntries>[0] => ({
         providers,
         ...(!preferenceStore && (modelMemory?.editMany || configurationEnabled === false) ? { aliasPreferences: (providerId: string, agent: AgentKind, modelId: string) => ({
@@ -683,10 +690,13 @@ function UnifiedModelPanelContent({
           customPrice: (() => { const p = priceOf(providerId, modelId, agent); return p?.kind === 'priced' && p.current.source === 'user-override'; })(),
           effort: modelMemory?.getEffort(agent, providerId, modelId),
           fast: modelMemory?.getFast(agent, providerId, modelId),
-          visible: predicatesRef.current.isVisible(providerId, providers.find((p) => p.id === providerId)!.models[agent]!.find((m) => m.id === modelId)!, agent),
+          visible:
+            !isProviderModelGroupHidden(providerId, providers.find((p) => p.id === providerId)!.models[agent]!.find((m) => m.id === modelId)!) &&
+            predicatesRef.current.isVisible(providerId, providers.find((p) => p.id === providerId)!.models[agent]!.find((m) => m.id === modelId)!, agent),
         }) } : {}),
         ...(agents ? { agents } : {}),
         isVisible: (providerId, model, agent) =>
+          !isProviderModelGroupHidden(providerId, model) &&
           predicatesRef.current.isVisible(providerId, model, agent),
         excludeProvider: (provider, agent) =>
           predicatesRef.current.excludeProvider?.(provider, agent) ?? false,
@@ -698,8 +708,15 @@ function UnifiedModelPanelContent({
         ...(keepModel ? { keepModel } : {}),
   });
   const entries = useMemo(
-    () => (deferCatalog ? [] : unifiedModelEntries(entryOptions())),
-    [deferCatalog, providers, agentsKey, scope, sourceVersion, keepModelKey, includePaymentRequired, enginePrefsVersion, memoryVersion, modelMemory, selectionPolicy, configurationEnabled, priceOf, preferenceStore, getEngineOverride],
+    () =>
+      deferCatalog
+        ? []
+        : applyPresentationOrderToUnifiedEntries(
+            unifiedModelEntries(entryOptions()),
+            providers,
+            getProviderModelPresentationPrefs,
+          ),
+    [deferCatalog, providers, agentsKey, scope, sourceVersion, keepModelKey, includePaymentRequired, enginePrefsVersion, memoryVersion, presentationPrefsVersion, modelMemory, selectionPolicy, configurationEnabled, priceOf, preferenceStore, getEngineOverride],
   );
 
   const userHiddenProviderIds = useMemo(

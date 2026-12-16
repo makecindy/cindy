@@ -4997,7 +4997,23 @@
           "showAll": "すべて表示",
           "hideAll": "すべて非表示",
           "reset": "既定の表示に戻す",
-          "connectionRequired": "接続すると利用できます。モデルの選択は保持されます。"
+          "connectionRequired": "接続すると利用できます。モデルの選択は保持されます。",
+          "followUpstreamOrder": "Magpie の順序に戻す"
+        },
+        "visibilityFilter": {
+          "aria": "表示状態で絞り込む",
+          "all": "すべて",
+          "shown": "表示中",
+          "checked": "選択済み"
+        },
+        "groups": {
+          "routing": "ルーティング",
+          "other": "その他",
+          "toggleAria": "{{group}} グループを切り替え",
+          "moveUpAria": "{{group}} グループを上へ移動",
+          "moveDownAria": "{{group}} グループを下へ移動",
+          "moveModelUpAria": "{{model}} を上へ移動",
+          "moveModelDownAria": "{{model}} を下へ移動"
         }
       },
       "remote": {
@@ -27765,7 +27781,7 @@
       "billingRecovery": "残高不足です。接続テストに成功すると再開します",
       "quotaResetOn": "利用枠を使い切りました。{{time}} にリセットされます",
       "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
-      "weightHint": "比率で配分するとき、数値が大きいほど多くのタスクを割り振ります。1\u2060–\u20601000。",
+      "weightHint": "比率で配分するとき、数値が大きいほど多くのタスクを割り振ります。1⁠–⁠1000。",
       "sources": "使えるソース",
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",
       "sourcesEmptyMerged": "ソースはまだありません。下から接続済みのプロバイダーを追加してください。",

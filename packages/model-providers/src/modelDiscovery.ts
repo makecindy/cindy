@@ -151,6 +151,23 @@ function contextTokens(value: unknown, truncate = false): number | undefined {
   return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
 }
 
+function magpieKindDefaults(kind: unknown): Pick<ModelMetadata, 'mode' | 'modalities' | 'nativeApi'> | undefined {
+  switch (kind) {
+    case 'chat':
+      return { mode: 'chat' };
+    case 'image':
+      return { mode: 'image_generation', nativeApi: 'openai-images', modalities: { input: ['text'], output: ['image'] } };
+    case 'video':
+      return { mode: 'video_generation', nativeApi: 'openai-videos', modalities: { input: ['text'], output: ['video'] } };
+    case 'speech':
+      return { mode: 'audio_speech', nativeApi: 'openai-audio-speech', modalities: { input: ['text'], output: ['audio'] } };
+    case 'transcription':
+      return { mode: 'audio_transcription', nativeApi: 'openai-audio-transcriptions', modalities: { input: ['audio'], output: ['text'] } };
+    default:
+      return undefined;
+  }
+}
+
 const knownEfforts: ReadonlySet<string> = new Set(MODEL_ACCESS_EFFORTS);
 
 function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
@@ -328,20 +345,22 @@ export function parseModelsListResponse(
       && Array.isArray(architecture?.output_modalities)
       && architecture.output_modalities.includes('speech');
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const kindDefaults = magpieKindDefaults(record.kind);
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
-        : record.native_api !== undefined ? record.native_api : copilotApi,
+        : record.native_api !== undefined ? record.native_api
+          : copilotApi !== undefined ? copilotApi : kindDefaults?.nativeApi,
       ...([rec?.display_name, rec?.name, google?.displayName].some(
         (value) => typeof value === "string" && value.trim().length > 0,
       )
         ? { name }
         : {}),
       mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
-        (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
+        (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined) ?? kindDefaults?.mode,
       modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
-        ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
+        ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined) ?? kindDefaults?.modalities,
       officialDocs: record.officialDocs,
       description: record.description,
       group: record.group,
@@ -365,6 +384,7 @@ export function parseModelsListResponse(
           : undefined) ??
         record.supported_efforts ??
         declaredReasoningEfforts(record.supported_reasoning_levels, "effort") ??
+        declaredReasoningEfforts(record.reasoning_levels, "effort") ??
         (record.supportsReasoningEffort === false
           ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value")) ??
         (isVercel && Array.isArray(record.reasoning_options)

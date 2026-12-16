@@ -323,6 +323,8 @@ export interface ProviderPresetRuntime {
   baseUrl: string;
   requestPath?: string;
   supportsImageGeneration?: boolean;
+  imageApi?: "openai-images";
+  videoApi?: ProviderVideoApi;
   models: ProviderRuntimeModelConfig[];
   headers?: Record<string, string>;
   modelsUrl?: string;

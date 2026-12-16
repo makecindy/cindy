@@ -2930,18 +2930,23 @@
       "runtimes": {
         "claude-code": {
           "baseUrl": "http://127.0.0.1:3425",
+          "modelsUrl": "http://127.0.0.1:3425/v1/models?kind=all",
           "baseUrlEditable": true,
           "wireProtocol": "anthropic-messages"
         },
         "codex": {
           "baseUrl": "http://127.0.0.1:3425/v1",
+          "modelsUrl": "http://127.0.0.1:3425/v1/models?kind=all",
           "baseUrlEditable": true,
           "wireProtocol": "openai-responses"
         },
         "pi": {
           "baseUrl": "http://127.0.0.1:3425/v1",
+          "modelsUrl": "http://127.0.0.1:3425/v1/models?kind=all",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-chat"
+          "wireProtocol": "openai-chat",
+          "imageApi": "openai-images",
+          "videoApi": "openai-videos"
         }
       }
     },

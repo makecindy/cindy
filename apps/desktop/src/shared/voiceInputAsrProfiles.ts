@@ -186,6 +186,17 @@ export const VOICE_INPUT_ASR_PROFILES = {
     missingCredentialMessage: 'API key is required for LiteLLM Volcengine ASR voice input.',
     errorFallbackMessage: 'XD LiteLLM Volcengine SAUC transcription failed.',
   },
+  'custom-provider-transcription': {
+    id: 'custom-provider-transcription',
+    model: 'Provider transcription',
+    displayName: 'Provider transcription',
+    source: 'byok',
+    auth: 'api-key',
+    settingsTab: 'providers',
+    mode: 'batch-http',
+    missingCredentialMessage: 'Select an available transcription model from a connected provider.',
+    errorFallbackMessage: 'Custom provider speech transcription failed.',
+  },
   'litellm-batch': {
     id: 'litellm-batch',
     model: LITELLM_TRANSCRIPTION_MODEL,
@@ -269,6 +280,7 @@ const VOICE_INPUT_PROVIDER_ALIASES: Record<string, VoiceInputProviderKind> = {
   custom: 'custom-realtime-asr',
   'custom-realtime': 'custom-realtime-asr',
   'custom-realtime-asr': 'custom-realtime-asr',
+  'custom-provider-transcription': 'custom-provider-transcription',
 };
 
 export function resolveVoiceInputProviderKindAlias(value: string): VoiceInputProviderKind | null {

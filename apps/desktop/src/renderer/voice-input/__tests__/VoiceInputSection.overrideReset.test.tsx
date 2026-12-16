@@ -388,4 +388,47 @@ describe('VoiceInputSection transparent default and grouped custom ASR picker', 
     const listbox = await screen.findByRole('listbox');
     expect(within(listbox).getByText('GPT Realtime Whisper (Codex)')).toBeTruthy();
   });
+
+  it('lists custom provider audio_transcription models in BYOK ASR picker and selects them cleanly', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    const setAsrProvider = vi.fn();
+    serviceModel.current = {
+      ready: true,
+      defaultAsrProvider: 'litellm-volcengine-sauc-asr',
+      asrProfiles: sampleProfiles,
+      customTranscriptionModels: [
+        {
+          key: 'provider-transcription:magpie:pi:whisper-large-v3',
+          providerId: 'magpie',
+          providerName: 'Magpie',
+          agent: 'pi',
+          modelId: 'whisper-large-v3',
+          modelName: 'Whisper Large v3',
+          authMethod: 'none',
+        },
+      ],
+      selection: {
+        serviceMode: 'byok',
+        serviceModeConfigured: true,
+        asrProvider: 'custom-realtime-asr',
+      },
+      readiness: { ok: true, provider: 'custom-realtime-asr', auth: 'api-key' },
+      setServiceMode: vi.fn(),
+      setAsrProvider,
+      saveCustomAsr: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    const asrTrigger = await screen.findByRole('combobox', {
+      name: 'settings.voiceInput.serviceSource.asr.ariaLabel',
+    });
+    fireEvent.click(asrTrigger);
+    const listbox = await screen.findByRole('listbox');
+    const magpieOption = within(listbox).getByText('Whisper Large v3 · Magpie');
+    expect(magpieOption).toBeTruthy();
+    fireEvent.click(magpieOption);
+    expect(setAsrProvider).toHaveBeenCalledWith('provider-transcription:magpie:pi:whisper-large-v3');
+  });
 });

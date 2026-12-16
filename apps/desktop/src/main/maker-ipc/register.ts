@@ -72,6 +72,7 @@ import {
   clearSessionPluginEngineAccount,
   listPluginEngineSeparateProviders,
   onPluginEngineAccountsChanged,
+  listPluginEngineAccountModels,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
 } from '../plugin-engine-accounts/runtime.js';
@@ -1790,6 +1791,7 @@ import {
   resetProviderModelAutoRefreshCooldowns,
   startProviderModelBackgroundCatalogChecks,
 } from '../maker-host/provider-model-auto-refresh.js';
+import { refreshLocalMagpieProviderModels } from '../maker-host/magpie-provider-refresh.js';
 import { setProviderUpstreamErrorBroadcaster, setProviderUpstreamHealthCapture, setProviderUpstreamSuccessObserver } from '../maker-host/provider-upstream-error-observer.js';
 import { captureOpenAiGroupApiResponse, captureOpenAiGroupDirectRecovery, isOpenAiGroupApiAccount } from '../provider-group/localOpenAiAccounts.js';
 import { readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
@@ -9241,6 +9243,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readTaskUsage: readPluginEngineTaskUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
+      models: listPluginEngineAccountModels,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner: (stamp) => {
@@ -9654,6 +9657,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         refreshXai: refreshXaiModelsFromHttp,
         refreshXaiMedia: refreshXaiMediaModels,
       }),
+    refreshCustomProvider: async (providerId) => {
+      const generation = getActiveAppSession().generation;
+      await refreshLocalMagpieProviderModels(providerId, {
+        getCustomProvider,
+        updateCustomProviderIfUnchanged,
+        mergeDiscoveredModelsIntoConfig,
+        readApiKey: readCustomProviderKey,
+        readHeaders: (id, agent) => {
+          const snapshot = readCustomProviderHeadersForMutation(id, agent);
+          return typeof snapshot === 'symbol' ? null : snapshot;
+        },
+        fetchModels: fetchProviderModels,
+        refreshCatalog: () => refreshCustomProvidersIntoCatalog(),
+        broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}),
+        isCurrent: () => getActiveAppSession().generation === generation,
+      });
+    },
   });
   options.onProviderModelAutoRefreshConfigured();
   startProviderModelBackgroundCatalogChecks();

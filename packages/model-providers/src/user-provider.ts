@@ -430,8 +430,10 @@ export function buildUserProvider(
       rt.supportsImageGeneration,
     );
     if (rt.catalogPresetId) routing[agent]!.catalogPresetId = rt.catalogPresetId;
-    if (rt.imageApi === "openai-images") routing[agent]!.imageApi = rt.imageApi;
-    if (isProviderVideoApi(rt.videoApi)) routing[agent]!.videoApi = rt.videoApi;
+    const imageApi = rt.imageApi ?? presetRuntime?.imageApi;
+    if (imageApi === "openai-images") routing[agent]!.imageApi = imageApi;
+    const videoApi = rt.videoApi ?? presetRuntime?.videoApi;
+    if (isProviderVideoApi(videoApi)) routing[agent]!.videoApi = videoApi;
     const followsPreset =
       presetRuntime &&
       withoutTrailingSlashes(resolvedBaseUrl) ===

@@ -4997,7 +4997,23 @@
           "showAll": "全部显示",
           "hideAll": "全部隐藏",
           "reset": "恢复默认显示",
-          "connectionRequired": "连接后可用，已选模型会保留。"
+          "connectionRequired": "连接后可用，已选模型会保留。",
+          "followUpstreamOrder": "恢复跟随 Magpie"
+        },
+        "visibilityFilter": {
+          "aria": "按显示状态筛选",
+          "all": "全部",
+          "shown": "已显示",
+          "checked": "已勾选"
+        },
+        "groups": {
+          "routing": "路由分组",
+          "other": "其他",
+          "toggleAria": "切换「{{group}}」分组开关",
+          "moveUpAria": "上移「{{group}}」分组",
+          "moveDownAria": "下移「{{group}}」分组",
+          "moveModelUpAria": "上移「{{model}}」",
+          "moveModelDownAria": "下移「{{model}}」"
         }
       },
       "remote": {
@@ -27767,7 +27783,7 @@
       "billingRecovery": "余额不足，测试连接成功后恢复",
       "quotaResetOn": "配额用完，{{time}} 重置",
       "quotaResetTime": "配额用完，{{time}} 重置",
-      "weightHint": "按比例分配时，比例数值越大分到的任务越多，1\u2060–\u20601000。",
+      "weightHint": "按比例分配时，比例数值越大分到的任务越多，1⁠–⁠1000。",
       "sources": "可以用的来源",
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",

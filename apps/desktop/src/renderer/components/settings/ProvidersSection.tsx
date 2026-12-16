@@ -128,6 +128,11 @@ import {
   MANAGED_LMSTUDIO_PROVIDER_ID,
   MANAGED_OLLAMA_PROVIDER_ID,
 } from '../../../shared/localModelRuntime';
+import {
+  filterMagpieDiscoveredModelsForAgent,
+  isMagpieProviderConfig,
+  normalizeMagpiePiModelsUrl,
+} from '../../../shared/magpieIdentity';
 import { ProviderListEntry } from './ProviderListEntry';
 import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { providerTaskKey, type ProviderTaskRouteIndex } from './providerTaskRows';
@@ -3188,6 +3193,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       setWithdrawnReview(null);
       try {
         const config = providerViewToCustomProviderConfig(p);
+        const isMagpie = isMagpieProviderConfig(config);
+        if (isMagpie && config.runtimes.pi) {
+          const upgradedModelsUrl = normalizeMagpiePiModelsUrl(
+            config.runtimes.pi.modelsUrl,
+            config.runtimes.pi.baseUrl,
+          );
+          if (upgradedModelsUrl) {
+            config.runtimes.pi.modelsUrl = upgradedModelsUrl;
+          }
+        }
         let added = 0;
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
@@ -3234,9 +3249,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           const openRouterCatalog = /^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(rt.baseUrl)
             ? (rt.modelsUrl ?? 'https://openrouter.ai/api/v1/models')
             : undefined;
+          const discoveredModels = isMagpie
+            ? filterMagpieDiscoveredModelsForAgent(agent, r.models)
+            : r.models;
           const merged = appendDiscoveredCustomProviderModels(
             rt.models,
-            r.models,
+            discoveredModels,
             openRouterCatalog,
           );
           rt.models = merged.models;
@@ -3246,7 +3264,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           } else {
             const result = findWithdrawnCustomProviderModels(
               r.glmFlashProbe === 'unknown' ? merged.models.filter(model => model.id !== GLM_REALTIME_FLASH) : merged.models,
-              r.models,
+              discoveredModels,
             );
             withdrawnSuspicious ||= result.suspicious;
             absentByAgent.set(agent, new Set(result.withdrawn.map((model) => model.id)));

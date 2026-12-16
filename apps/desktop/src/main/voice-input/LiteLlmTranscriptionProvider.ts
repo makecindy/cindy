@@ -7,19 +7,29 @@ import {
 
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
-import { elevenLabsLanguageCode } from './language.js';
+import { elevenLabsLanguageCode, openAiLanguageCode } from './language.js';
 
 type LiteLlmTranscriptionProviderOptions = {
-  proxyApiKey: string;
+  proxyApiKey?: string;
+  allowNoAuth?: boolean;
   baseUrl: string;
+  endpointPath?: string;
+  headers?: Record<string, string>;
+  languageFormat?: 'elevenlabs' | 'openai';
+  isCindyGateway?: boolean;
   model?: string;
   sourceLanguage?: string;
   recognitionHints?: AsrRecognitionHints;
 };
 
 export type LiteLlmAudioFileTranscriptionInput = {
-  proxyApiKey: string;
+  proxyApiKey?: string;
+  allowNoAuth?: boolean;
   baseUrl: string;
+  endpointPath?: string;
+  headers?: Record<string, string>;
+  languageFormat?: 'elevenlabs' | 'openai';
+  isCindyGateway?: boolean;
   model?: string;
   sourceLanguage?: string;
   prompt?: string;
@@ -30,8 +40,13 @@ export type LiteLlmAudioFileTranscriptionInput = {
 };
 
 export class LiteLlmTranscriptionProvider implements AsrProvider {
-  private readonly proxyApiKey: string;
+  private readonly proxyApiKey?: string;
+  private readonly allowNoAuth: boolean;
   private readonly baseUrl: string;
+  private readonly endpointPath: string;
+  private readonly headers?: Record<string, string>;
+  private readonly languageFormat: 'elevenlabs' | 'openai';
+  private readonly isCindyGateway: boolean;
   private readonly model: string;
   private readonly sourceLanguage: string;
   private readonly recognitionHints?: AsrRecognitionHints;
@@ -41,7 +56,12 @@ export class LiteLlmTranscriptionProvider implements AsrProvider {
 
   constructor(options: LiteLlmTranscriptionProviderOptions) {
     this.proxyApiKey = options.proxyApiKey;
+    this.allowNoAuth = options.allowNoAuth === true;
     this.baseUrl = options.baseUrl;
+    this.endpointPath = options.endpointPath ?? '/v1/audio/transcriptions';
+    this.headers = options.headers;
+    this.languageFormat = options.languageFormat ?? 'elevenlabs';
+    this.isCindyGateway = options.isCindyGateway ?? true;
     this.model = options.model ?? 'elevenlabs/scribe_v2';
     this.sourceLanguage = options.sourceLanguage ?? 'auto';
     this.recognitionHints = options.recognitionHints;
@@ -52,7 +72,7 @@ export class LiteLlmTranscriptionProvider implements AsrProvider {
   }
 
   async start(): Promise<void> {
-    if (!this.proxyApiKey) throw new Error('Missing XD Gateway API key');
+    if (!this.allowNoAuth && !this.proxyApiKey) throw new Error('Missing XD Gateway API key');
     if (!this.baseUrl) throw new Error('Missing XD Gateway base URL');
     this.started = true;
     this.chunks = [];
@@ -72,7 +92,12 @@ export class LiteLlmTranscriptionProvider implements AsrProvider {
     const wav = makePcm16Wav(pcm, 16_000);
     const transcript = await transcribeLiteLlmAudioFile({
       proxyApiKey: this.proxyApiKey,
+      allowNoAuth: this.allowNoAuth,
       baseUrl: this.baseUrl,
+      endpointPath: this.endpointPath,
+      headers: this.headers,
+      languageFormat: this.languageFormat,
+      isCindyGateway: this.isCindyGateway,
       model: this.model,
       sourceLanguage: this.sourceLanguage,
       recognitionHints: this.recognitionHints,
@@ -97,7 +122,8 @@ export class LiteLlmTranscriptionProvider implements AsrProvider {
 }
 
 export async function transcribeLiteLlmAudioFile(input: LiteLlmAudioFileTranscriptionInput): Promise<string> {
-  if (!input.proxyApiKey) throw new Error('Missing XD Gateway API key');
+  const allowNoAuth = input.allowNoAuth === true;
+  if (!allowNoAuth && !input.proxyApiKey) throw new Error('Missing XD Gateway API key');
   if (!input.baseUrl) throw new Error('Missing XD Gateway base URL');
   const bytes = input.bytes instanceof Buffer ? input.bytes : Buffer.from(input.bytes);
   if (bytes.byteLength === 0) return '';
@@ -106,21 +132,28 @@ export async function transcribeLiteLlmAudioFile(input: LiteLlmAudioFileTranscri
   const mimeType = input.mimeType?.trim() || 'application/octet-stream';
   const form = new FormData();
   form.set('model', input.model ?? 'elevenlabs/scribe_v2');
-  const language = elevenLabsLanguageCode(input.sourceLanguage ?? 'auto');
+  const language = input.languageFormat === 'openai'
+    ? openAiLanguageCode(input.sourceLanguage ?? 'auto')
+    : elevenLabsLanguageCode(input.sourceLanguage ?? 'auto');
   if (language) form.set('language', language);
   const prompt = input.prompt?.trim() || buildOpenAiTranscriptionPrompt(input.recognitionHints);
   if (prompt) form.set('prompt', prompt);
   form.set('file', new Blob([exact], { type: mimeType }), fileName);
 
-  const response = await outboundFetch(joinProxyPath(input.baseUrl, '/v1/audio/transcriptions'), {
+  const headers: Record<string, string> = { ...(input.headers ?? {}) };
+  if (input.proxyApiKey) {
+    headers.Authorization = `Bearer ${input.proxyApiKey}`;
+  }
+  const endpointPath = input.endpointPath ?? '/v1/audio/transcriptions';
+  const response = await outboundFetch(joinProxyPath(input.baseUrl, endpointPath), {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${input.proxyApiKey}`,
-    },
+    headers,
     body: form,
   });
 
-  if (response.status === 401) reportCindyGatewayKeyRejected(input.proxyApiKey);
+  if (response.status === 401 && input.isCindyGateway !== false && input.proxyApiKey) {
+    reportCindyGatewayKeyRejected(input.proxyApiKey);
+  }
   const text = await response.text();
   let parsed: unknown;
   try {

@@ -5044,7 +5044,23 @@
           "showAll": "Pilih semua model",
           "hideAll": "Batalkan semua pilihan",
           "reset": "Pulihkan pilihan bawaan",
-          "connectionRequired": "Tersedia setelah terhubung; model yang dipilih tetap disimpan."
+          "connectionRequired": "Tersedia setelah terhubung; model yang dipilih tetap disimpan.",
+          "followUpstreamOrder": "Ikuti Magpie"
+        },
+        "visibilityFilter": {
+          "aria": "Filter berdasarkan visibilitas",
+          "all": "Semua",
+          "shown": "Ditampilkan",
+          "checked": "Dipilih"
+        },
+        "groups": {
+          "routing": "Perutean",
+          "other": "Lainnya",
+          "toggleAria": "Alihkan grup {{group}}",
+          "moveUpAria": "Pindahkan grup {{group}} ke atas",
+          "moveDownAria": "Pindahkan grup {{group}} ke bawah",
+          "moveModelUpAria": "Pindahkan {{model}} ke atas",
+          "moveModelDownAria": "Pindahkan {{model}} ke bawah"
         }
       },
       "remote": {
@@ -27884,7 +27900,7 @@
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
       "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
-      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1\u2060–\u20601000.",
+      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1⁠–⁠1000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",
       "sourcesEmptyMerged": "Belum ada sumber. Tambahkan penyedia yang terhubung di bawah.",

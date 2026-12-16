@@ -5058,7 +5058,23 @@
           "showAll": "Alle Modelle anzeigen",
           "hideAll": "Alle Modelle ausblenden",
           "reset": "Standardanzeige wiederherstellen",
-          "connectionRequired": "Verbinden, um diese Modelle zu nutzen. Deine Auswahl wird gespeichert."
+          "connectionRequired": "Verbinden, um diese Modelle zu nutzen. Deine Auswahl wird gespeichert.",
+          "followUpstreamOrder": "Magpie folgen"
+        },
+        "visibilityFilter": {
+          "aria": "Nach Sichtbarkeit filtern",
+          "all": "Alle",
+          "shown": "Angezeigt",
+          "checked": "Ausgewählt"
+        },
+        "groups": {
+          "routing": "Routing",
+          "other": "Andere",
+          "toggleAria": "Gruppe {{group}} umschalten",
+          "moveUpAria": "Gruppe {{group}} nach oben verschieben",
+          "moveDownAria": "Gruppe {{group}} nach unten verschieben",
+          "moveModelUpAria": "{{model}} nach oben verschieben",
+          "moveModelDownAria": "{{model}} nach unten verschieben"
         }
       },
       "remote": {
@@ -27935,7 +27951,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1\u2060–\u20601000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1⁠–⁠1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",

@@ -5133,9 +5133,25 @@
           "showAll": "Mostrar todos los modelos",
           "hideAll": "Ocultar todos los modelos",
           "reset": "Restaurar la visibilidad predeterminada",
-          "connectionRequired": "Conéctate para usar estos modelos. Tus selecciones se conservan."
+          "connectionRequired": "Conéctate para usar estos modelos. Tus selecciones se conservan.",
+          "followUpstreamOrder": "Seguir a Magpie"
         },
-        "modelCount_many": "Modelos {{count}}"
+        "modelCount_many": "Modelos {{count}}",
+        "visibilityFilter": {
+          "aria": "Filtrar por visibilidad",
+          "all": "Todos",
+          "shown": "Mostrados",
+          "checked": "Marcados"
+        },
+        "groups": {
+          "routing": "Enrutamiento",
+          "other": "Otros",
+          "toggleAria": "Alternar grupo {{group}}",
+          "moveUpAria": "Subir grupo {{group}}",
+          "moveDownAria": "Bajar grupo {{group}}",
+          "moveModelUpAria": "Subir {{model}}",
+          "moveModelDownAria": "Bajar {{model}}"
+        }
       },
       "remote": {
         "rowLabel": "{{provider}} · {{device}}",
@@ -28271,7 +28287,7 @@
       "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
       "quotaResetOn": "Cuota agotada, se restablece el {{time}}",
       "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
-      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas. 1\u2060–\u20601000.",
+      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas. 1⁠–⁠1000.",
       "sources": "Fuentes que puede usar",
       "sourcesEmpty": "Puede haber modelos distintos · La tarea indica cuál se usó · Añade abajo un modelo conectado",
       "sourcesEmptyMerged": "Aún no hay fuentes. Añade abajo un proveedor conectado.",

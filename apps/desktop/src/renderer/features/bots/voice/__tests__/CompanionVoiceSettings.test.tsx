@@ -1709,6 +1709,55 @@ it.each([
   expect(audio.start).not.toHaveBeenCalled();
 });
 
+it('selects and previews a custom OpenAI-compatible Magpie TTS model using default voice without a hardcoded voice list', async () => {
+  models = [
+    { id: 'tts', name: 'Speech', defaultVoice: 'alloy' },
+    {
+      id: 'kokoro-82m',
+      name: 'Kokoro 82M',
+      providerId: 'magpie',
+      providerName: 'Magpie',
+      agent: 'pi',
+      protocol: 'openai',
+      protocolLocked: false,
+      defaultVoice: 'default',
+    },
+  ];
+  vi.mocked(window.electronAPI.voiceConversation.voices).mockImplementation(async (route) =>
+    route.providerId === 'magpie'
+      ? { source: 'manual', voices: [] }
+      : { source: 'reference', voices: [{ id: 'alloy', name: 'alloy' }] },
+  );
+  renderSettings();
+  await waitFor(() => expect((screen.getByLabelText('bots.voiceMode.model') as HTMLSelectElement).disabled).toBe(false));
+  fireEvent.change(screen.getByLabelText('bots.voiceMode.model'), {
+    target: { value: voiceModelKey(models[1]) },
+  });
+  await waitFor(() =>
+    expect(window.electronAPI.voiceConversation.setPreference).toHaveBeenCalledWith('bot', {
+      providerId: 'magpie',
+      agent: 'pi',
+      modelId: 'kokoro-82m',
+      voice: 'default',
+    }),
+  );
+  const voiceInput = (await screen.findByLabelText('bots.voiceMode.voiceId')) as HTMLInputElement;
+  expect(voiceInput.value).toBe('default');
+  const previewButton = screen.getByRole('button', { name: 'bots.voiceMode.preview' }) as HTMLButtonElement;
+  expect(previewButton.disabled).toBe(false);
+  fireEvent.click(previewButton);
+  await waitFor(() =>
+    expect(window.electronAPI.voiceConversation.preview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'magpie',
+        agent: 'pi',
+        modelId: 'kokoro-82m',
+        voice: 'default',
+      }),
+    ),
+  );
+});
+
 it.each(['empty', 'failed'] as const)('keeps the previous saved route on a %s catalog and fills the pending model after a successful retry', async (outcome) => {
   modelSwitchFixture();
   if (outcome === 'failed')

@@ -4997,7 +4997,23 @@
           "showAll": "盡顯",
           "hideAll": "盡隱",
           "reset": "復預設之顯",
-          "connectionRequired": "連線後可用，已擇模型仍留。"
+          "connectionRequired": "連線後可用，已擇模型仍留。",
+          "followUpstreamOrder": "復歸 Magpie 之序"
+        },
+        "visibilityFilter": {
+          "aria": "按顯隱篩選",
+          "all": "全部",
+          "shown": "已顯",
+          "checked": "已選"
+        },
+        "groups": {
+          "routing": "路由諸組",
+          "other": "其餘",
+          "toggleAria": "切換「{{group}}」組開關",
+          "moveUpAria": "上移「{{group}}」組",
+          "moveDownAria": "下移「{{group}}」組",
+          "moveModelUpAria": "上移「{{model}}」",
+          "moveModelDownAria": "下移「{{model}}」"
         }
       },
       "remote": {

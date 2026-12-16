@@ -6,6 +6,84 @@ export type VoiceInputCustomAsrConfig = {
   model: string;
 };
 
+export type VoiceInputCustomTranscriptionAgent = 'claude-code' | 'codex' | 'pi';
+
+export type VoiceInputCustomTranscriptionRef = {
+  providerId: string;
+  agent: VoiceInputCustomTranscriptionAgent;
+  modelId: string;
+};
+
+export type VoiceInputCustomTranscriptionModelOption = VoiceInputCustomTranscriptionRef & {
+  key: string;
+  providerName: string;
+  modelName: string;
+  authMethod: 'apiKey' | 'none';
+};
+
+export const CUSTOM_TRANSCRIPTION_OPTION_PREFIX = 'provider-transcription:';
+const VALID_CUSTOM_TRANSCRIPTION_AGENTS = new Set<VoiceInputCustomTranscriptionAgent>([
+  'claude-code',
+  'codex',
+  'pi',
+]);
+
+export function formatCustomTranscriptionOptionKey(ref: VoiceInputCustomTranscriptionRef): string {
+  return `${CUSTOM_TRANSCRIPTION_OPTION_PREFIX}${encodeURIComponent(ref.providerId)}:${ref.agent}:${encodeURIComponent(ref.modelId)}`;
+}
+
+export function parseCustomTranscriptionOptionKey(
+  value: string,
+): VoiceInputCustomTranscriptionRef | null {
+  if (!value.startsWith(CUSTOM_TRANSCRIPTION_OPTION_PREFIX)) return null;
+  const rest = value.slice(CUSTOM_TRANSCRIPTION_OPTION_PREFIX.length);
+  const firstSep = rest.indexOf(':');
+  if (firstSep <= 0) return null;
+  const secondSep = rest.indexOf(':', firstSep + 1);
+  if (secondSep <= firstSep + 1) return null;
+  try {
+    const providerId = decodeURIComponent(rest.slice(0, firstSep));
+    const agent = rest.slice(firstSep + 1, secondSep) as VoiceInputCustomTranscriptionAgent;
+    const modelId = decodeURIComponent(rest.slice(secondSep + 1));
+    const validated = validateVoiceInputCustomTranscriptionRef({ providerId, agent, modelId });
+    return validated.ok ? validated.value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function validateVoiceInputCustomTranscriptionRef(
+  value: unknown,
+): { ok: true; value: VoiceInputCustomTranscriptionRef } | { ok: false; error: string } {
+  if (!isPlainObject(value)) {
+    return { ok: false, error: 'customTranscription must be an object' };
+  }
+  const providerId = typeof value.providerId === 'string' ? value.providerId.trim() : '';
+  if (!providerId || providerId.length > 256 || providerId === 'xd') {
+    return { ok: false, error: 'customTranscription.providerId is required' };
+  }
+  const agent = typeof value.agent === 'string' ? value.agent.trim() : '';
+  if (!VALID_CUSTOM_TRANSCRIPTION_AGENTS.has(agent as VoiceInputCustomTranscriptionAgent)) {
+    return { ok: false, error: 'customTranscription.agent must be claude-code, codex, or pi' };
+  }
+  const modelId = typeof value.modelId === 'string' ? value.modelId.trim() : '';
+  const hasControlCharacter = [...modelId].some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0;
+    return codePoint <= 0x1f || codePoint === 0x7f;
+  });
+  if (!modelId || modelId.length > 256 || hasControlCharacter) {
+    return { ok: false, error: 'customTranscription.modelId is required and must be at most 256 characters' };
+  }
+  return {
+    ok: true,
+    value: {
+      providerId,
+      agent: agent as VoiceInputCustomTranscriptionAgent,
+      modelId,
+    },
+  };
+}
+
 export const MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS = 2_048;
 export const MAX_CUSTOM_ASR_MODEL_CHARS = 200;
 export const MAX_CUSTOM_ASR_API_KEY_CHARS = 8_192;

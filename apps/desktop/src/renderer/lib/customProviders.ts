@@ -1,4 +1,4 @@
-import { catalogModelMetadata, mergeDiscoveredRuntimeModels, isOpenRouterModelsUrl, type DiscoveredModel } from '@cindy/model-providers';
+import { catalogModelMetadata, isAuthoritativeOrderRuntime, mergeDiscoveredRuntimeModels, isOpenRouterModelsUrl, type DiscoveredModel } from '@cindy/model-providers';
 
 import type { TFunction } from 'i18next';
 
@@ -153,6 +153,7 @@ export function appendDiscoveredCustomProviderModels(
   existing: readonly ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   discoveryUrl?: string,
+  options?: { authoritativeOrder?: boolean },
 ): { models: ProviderRuntimeModelConfig[]; addedIds: string[] } {
   let prior = existing;
   if (discoveryUrl && isOpenRouterModelsUrl(discoveryUrl)) {
@@ -172,8 +173,10 @@ export function appendDiscoveredCustomProviderModels(
     }
     prior = [...normalized.values()];
   }
+  const authoritativeOrder = options?.authoritativeOrder
+    ?? isAuthoritativeOrderRuntime({ models: [...prior] }, undefined, discovered);
   const listed = new Set(discovered.map((model) => model.id));
-  const models = mergeDiscoveredRuntimeModels(prior, discovered).map((model) => {
+  const models = mergeDiscoveredRuntimeModels(prior, discovered, false, { authoritativeOrder }).map((model) => {
     if (!listed.has(model.id)) return model;
     const { missingUpstream: _missing, ...rest } = model;
     return !rest.nameExplicit && !rest.route ? { ...rest, listedUpstream: true as const } : rest;

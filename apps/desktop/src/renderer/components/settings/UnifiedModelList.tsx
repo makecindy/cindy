@@ -6,7 +6,18 @@ import { modelManagementState } from './modelManagementState';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, Info, Lock, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  GripVertical,
+  Info,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select } from '@/components/ui/select';
@@ -50,6 +61,20 @@ import {
   resetModelVisibilities,
   useModelVisibilityVersion,
 } from '@/state/modelVisibilityPrefs';
+import {
+  getProviderModelPresentationPrefs,
+  resetProviderModelOrder,
+  setProviderGroupHidden,
+  setProviderGroupModelOrder,
+  setProviderGroupOrder,
+  useProviderModelPresentationPrefsVersion,
+} from '@/state/providerModelPresentationPrefs';
+import {
+  isGroupedPresentationProvider,
+  OTHER_GROUP_KEY,
+  reorderListItem,
+  selectEffectiveModels,
+} from '../../../shared/providerModelPresentation';
 import { LocalPackagingTag } from './LocalPackagingTag';
 import { getModelEngineOverride, useModelEnginePrefsVersion } from '@/state/modelEnginePrefs';
 import { getProviderModelEffort, getProviderModelFast, getProviderModelThinking, useProviderModelMemoryVersion } from '@/state/providerModelMemory';
@@ -68,6 +93,7 @@ import {
 
 import {
   isAgentSelectableModel,
+  modelSupplierLabel,
   pickRecommendedAgent,
   nativeModelAgents,
   resolveModelIconKind,
@@ -593,6 +619,18 @@ export function UnifiedModelList({
   }, []);
   const localVisibilityVersion = useModelVisibilityVersion();
   const visibilityVersion = source ? source.visibilityVersion : localVisibilityVersion;
+  const presentationPrefsVersion = useProviderModelPresentationPrefsVersion();
+  const isGroupedProvider = useMemo(
+    () => !source && isGroupedPresentationProvider(provider),
+    [provider, source],
+  );
+  const presentationPrefs = useMemo(
+    () => (isGroupedProvider ? getProviderModelPresentationPrefs(provider.id) : undefined),
+    [isGroupedProvider, provider.id, presentationPrefsVersion],
+  );
+  const [visibilityFilter, setVisibilityFilter] = useState<'all' | 'shown' | 'checked'>('all');
+  const [dragGroupKey, setDragGroupKey] = useState<string | null>(null);
+  const [dragModel, setDragModel] = useState<{ groupKey: string; modelId: string } | null>(null);
   const aliasEngineVersion = useModelEnginePrefsVersion(!source);
   const aliasMemoryVersion = useProviderModelMemoryVersion(!source);
   const isEnabled = source?.isModelEnabled ?? isModelEnabled;
@@ -767,9 +805,20 @@ export function UnifiedModelList({
   }, [kindOf, unionRows, provider.source]);
   const showKindFilter = presentCategories.length > 1;
 
-  const { groups, hiddenRows, disabledRows } = useMemo(() => {
+  const { groups, groupedSections, hasOrderOverride, hiddenRows, disabledRows } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const searched = q ? unionRows.filter((r) => matchesModelName(r, q, t) || r.aliasRows?.some((m) => matchesModelName(m, q, t))) : unionRows;
+    const matchesRow = (r: UnionModelRow): boolean => {
+      if (matchesModelName(r, q, t) || r.aliasRows?.some((m) => matchesModelName(m, q, t))) {
+        return true;
+      }
+      const rep = r.byokOnlyModel ?? r.byAgent[r.avail[0]];
+      const supplierId = rep?.discoveredSource?.providerId?.toLowerCase();
+      const supplierLabel = modelSupplierLabel(rep?.discoveredSource)?.toLowerCase();
+      return Boolean(
+        (supplierId && supplierId.includes(q)) || (supplierLabel && supplierLabel.includes(q)),
+      );
+    };
+    const searched = q ? unionRows.filter(matchesRow) : unionRows;
     const matched =
       showKindFilter && kindFilter !== 'all'
         ? searched.filter((r) =>
@@ -781,6 +830,42 @@ export function UnifiedModelList({
     const capabilityRow = (r: UnionModelRow) => isCapabilityRow(r, provider.source === 'user');
     const active = matched.filter((r) => capabilityRow(r) || !rowDisabledEffective(r));
     const disabled = matched.filter((r) => !capabilityRow(r) && rowDisabledEffective(r));
+
+    if (isGroupedProvider) {
+      const effective = selectEffectiveModels({
+        items: active,
+        getModel: (r) => r.byokOnlyModel ?? r.byAgent[r.avail[0]]!,
+        prefs: presentationPrefs,
+        isItemIndividuallyEnabled: (r) =>
+          capabilityRow(r) ? !rowDisabledEffective(r) : rowState(r).selected,
+      });
+      const filteredSections = effective.groups
+        .map((group) => {
+          const rows =
+            visibilityFilter === 'all'
+              ? group.models
+              : visibilityFilter === 'shown'
+                ? group.groupHidden
+                  ? []
+                  : group.models.filter((r) => capabilityRow(r) || rowState(r).selected)
+                : group.models.filter((r) => capabilityRow(r) || rowState(r).selected);
+          return {
+            ...group,
+            rows,
+            allModelIds: group.models.map((r) => r.id),
+          };
+        })
+        .filter((group) => group.rows.length > 0 || visibilityFilter === 'all');
+
+      return {
+        groups: [],
+        groupedSections: filteredSections,
+        hasOrderOverride: effective.hasOrderOverride,
+        hiddenRows: [],
+        disabledRows: sortRowsForManagement(disabled),
+      };
+    }
+
     const sinkHidden = (r: UnionModelRow) => !r.byokOnlyModel && !capabilityRow(r) && rowState(r).hidden;
     const hidden = active.filter(sinkHidden);
     const shown = active.filter((r) => !sinkHidden(r));
@@ -803,6 +888,8 @@ export function UnifiedModelList({
         brand: g.brand,
         rows: g.models.map((m) => repByRow.get(m.id)).filter((r): r is UnionModelRow => !!r),
       })),
+      groupedSections: [],
+      hasOrderOverride: false,
       hiddenRows: sortRowsForManagement(hidden),
       disabledRows: sortRowsForManagement(disabled),
     };
@@ -819,6 +906,9 @@ export function UnifiedModelList({
     provider.id,
     provider.source,
     visibilityVersion,
+    isGroupedProvider,
+    presentationPrefs,
+    visibilityFilter,
   ]);
   useEffect(() => {
     if (!focusedRow) return;
@@ -826,14 +916,16 @@ export function UnifiedModelList({
       ? DISABLED_GROUP_KEY
       : hiddenRows.some((row) => row.id === focusedRow.id)
         ? HIDDEN_GROUP_KEY
-        : groups.find((group) => group.rows.some((row) => row.id === focusedRow.id))?.key;
+        : isGroupedProvider
+          ? groupedSections.find((group) => group.rows.some((row) => row.id === focusedRow.id))?.groupKey
+          : groups.find((group) => group.rows.some((row) => row.id === focusedRow.id))?.key;
     if (!groupKey) return;
     setCollapsedMap((previous) =>
       previous[groupKey] === false ? previous : { ...previous, [groupKey]: false },
     );
-  }, [focusedRow, groups, hiddenRows, rowDisabledEffective]);
+  }, [focusedRow, groups, groupedSections, hiddenRows, isGroupedProvider, rowDisabledEffective]);
   const showGroupHeaders = groups.length > 1;
-  const showSearch = unionRows.length > 8;
+  const showSearch = isGroupedProvider ? unionRows.length > 0 : unionRows.length > 8;
   const disabledGroupOverrideCount = useMemo(() => {
     const capabilityIds = new Set<string>();
     const collect = (row: UnionModelRow) => {
@@ -1010,7 +1102,16 @@ export function UnifiedModelList({
     </div>
   );
 
-  const renderModelRow = (row: UnionModelRow) => {
+  const renderModelRow = (
+    row: UnionModelRow,
+    reorderContext?: {
+      groupKey: string;
+      modelIds: readonly string[];
+      index: number;
+      groupHidden: boolean;
+      canReorder: boolean;
+    },
+  ) => {
     const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
     const capability = isCapabilityRow(row, provider.source === 'user');
     const state = rowState(row);
@@ -1036,18 +1137,98 @@ export function UnifiedModelList({
             agent: missingAgents.map((agent) => AGENT_LABEL[agent]).join(' / '),
           })
         : null;
+    const rowDraggable = Boolean(reorderContext && reorderContext.canReorder && !readOnly);
+    const moveModelInGroup = (delta: -1 | 1) => {
+      if (!reorderContext) return;
+      const targetIndex = reorderContext.index + delta;
+      if (targetIndex < 0 || targetIndex >= reorderContext.modelIds.length) return;
+      setProviderGroupModelOrder(
+        provider.id,
+        reorderContext.groupKey,
+        reorderListItem(reorderContext.modelIds, reorderContext.index, targetIndex),
+      );
+    };
     return (
       <div
         key={row.id}
         ref={focusedRow?.id === row.id ? focusRowRef : undefined}
         tabIndex={focusedRow?.id === row.id ? -1 : undefined}
         data-deep-link-target={focusedRow?.id === row.id ? 'true' : undefined}
+        data-model-row-id={row.id}
+        draggable={rowDraggable}
+        onDragStart={
+          rowDraggable && reorderContext
+            ? (event) => {
+                event.stopPropagation();
+                setDragModel({ groupKey: reorderContext.groupKey, modelId: row.id });
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', row.id);
+              }
+            : undefined
+        }
+        onDragOver={
+          rowDraggable && reorderContext
+            ? (event) => {
+                if (dragModel?.groupKey !== reorderContext.groupKey) return;
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = 'move';
+              }
+            : undefined
+        }
+        onDrop={
+          rowDraggable && reorderContext
+            ? (event) => {
+                if (!dragModel || dragModel.groupKey !== reorderContext.groupKey) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const fromIndex = reorderContext.modelIds.indexOf(dragModel.modelId);
+                const toIndex = reorderContext.modelIds.indexOf(row.id);
+                setDragModel(null);
+                if (fromIndex >= 0 && toIndex >= 0 && fromIndex !== toIndex) {
+                  setProviderGroupModelOrder(
+                    provider.id,
+                    reorderContext.groupKey,
+                    reorderListItem(reorderContext.modelIds, fromIndex, toIndex),
+                  );
+                }
+              }
+            : undefined
+        }
+        onDragEnd={rowDraggable ? () => setDragModel(null) : undefined}
         className={cn(
           focusedRow?.id === row.id && 'bg-[var(--surface-hover)] ring-2 ring-[var(--focus-ring)]',
           'group flex items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--settings-menu-bg-hover)] [container-type:inline-size]',
-          !state.ready && !capabilityOff && 'opacity-55',
+          (!state.ready && !capabilityOff) || reorderContext?.groupHidden ? 'opacity-55' : undefined,
         )}
       >
+        {rowDraggable && reorderContext && (
+          <span className="flex shrink-0 items-center gap-0.5 text-[var(--text-tertiary)]">
+            <GripVertical size={13} className="cursor-grab opacity-60 group-hover:opacity-100" aria-hidden />
+            <button
+              type="button"
+              disabled={reorderContext.index === 0}
+              aria-label={t('settings.providers.models.groups.moveModelUpAria', {
+                model: localizedModelName(row.name, t),
+              })}
+              onClick={() => moveModelInGroup(-1)}
+              className="flex h-5 w-5 items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--surface-hover)] focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-0 group-hover:opacity-100"
+            >
+              <ArrowUp size={11} />
+            </button>
+            <button
+              type="button"
+              disabled={reorderContext.index === reorderContext.modelIds.length - 1}
+              aria-label={t('settings.providers.models.groups.moveModelDownAria', {
+                model: localizedModelName(row.name, t),
+              })}
+              onClick={() => moveModelInGroup(1)}
+              className="flex h-5 w-5 items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--surface-hover)] focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-0 group-hover:opacity-100"
+            >
+              <ArrowDown size={11} />
+            </button>
+          </span>
+        )}
         <span
           className="flex h-6 w-6 shrink-0 items-center justify-center text-[var(--text-secondary)]"
           aria-hidden="true"
@@ -1198,9 +1379,19 @@ export function UnifiedModelList({
   };
 
   const listEmpty =
-    groups.length === 0 && hiddenRows.length === 0 && disabledRows.length === 0 && !query.trim();
+    groups.length === 0 &&
+    groupedSections.length === 0 &&
+    hiddenRows.length === 0 &&
+    disabledRows.length === 0 &&
+    !query.trim();
   const compactEmpty = Boolean(compactWhenEmpty && listEmpty);
   const compactList = Boolean(compact) || compactEmpty;
+  const groupedOrderKeys = useMemo(
+    () => groupedSections.map((group) => group.groupKey),
+    [groupedSections],
+  );
+  const canReorderGrouped =
+    isGroupedProvider && !readOnly && !query.trim() && visibilityFilter === 'all';
 
   return (
     <div className={'flex flex-col'}>
@@ -1249,7 +1440,21 @@ export function UnifiedModelList({
                 <Spinner icon={RefreshCw} size={14} spinning={refreshing} />
               </button>
             )}
-            {unionRows.length > 0 && (
+            {isGroupedProvider && hasOrderOverride && !readOnly && (
+              <Button
+                type="button"
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                compact
+                onClick={() => resetProviderModelOrder(provider.id)}
+                className="shrink-0 gap-1"
+              >
+                <RotateCcw size={12} aria-hidden />
+                {t('settings.providers.models.manage.followUpstreamOrder')}
+              </Button>
+            )}
+            {unionRows.length > 0 && !isGroupedProvider && (
               <Select data-settings-search-action="Choose how the provider model list is arranged"
                 label={t('settings.providers.models.manage.arrange')}
                 size="compact"
@@ -1311,7 +1516,7 @@ export function UnifiedModelList({
               </DropdownMenu>
             )}
           </div>
-          {(showKindFilter || showSearch) && (
+          {(showKindFilter || showSearch || isGroupedProvider) && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
               {showKindFilter && (
                 <SegmentedControl
@@ -1334,6 +1539,24 @@ export function UnifiedModelList({
                   }))}
                 />
               )}
+              {isGroupedProvider && (
+                <SegmentedControl
+                  aria-label={t('settings.providers.models.visibilityFilter.aria')}
+                  value={visibilityFilter}
+                  onValueChange={(value) => {
+                    if (value === 'all' || value === 'shown' || value === 'checked') {
+                      setVisibilityFilter(value);
+                    }
+                  }}
+                  density="sm"
+                  optionClassName="px-2.5"
+                  options={[
+                    { value: 'all', label: t('settings.providers.models.visibilityFilter.all') },
+                    { value: 'shown', label: t('settings.providers.models.visibilityFilter.shown') },
+                    { value: 'checked', label: t('settings.providers.models.visibilityFilter.checked') },
+                  ]}
+                />
+              )}
               <span className="min-w-0 flex-1" />
               {showSearch && (
                 <SearchInput
@@ -1351,8 +1574,14 @@ export function UnifiedModelList({
       )}
 
       <div className={'border-t'} style={{ borderColor: 'var(--settings-theme-card-border)' }}>
-        <div className={cn('flex flex-col gap-4 px-3 pt-1.5', compactList ? 'pb-2' : 'pb-4')}>
-          {groups.length === 0 && hiddenRows.length === 0 && disabledRows.length === 0 ? (
+        <div
+          data-sortable-native-dnd={canReorderGrouped ? 'true' : undefined}
+          className={cn('flex flex-col gap-4 px-3 pt-1.5', compactList ? 'pb-2' : 'pb-4')}
+        >
+          {groups.length === 0 &&
+          groupedSections.length === 0 &&
+          hiddenRows.length === 0 &&
+          disabledRows.length === 0 ? (
             <div
               className={cn(compactEmpty ? 'px-2 py-2 text-left' : 'py-4 text-center', 'text-13')}
               style={{ color: 'var(--text-tertiary)' }}
@@ -1361,6 +1590,159 @@ export function UnifiedModelList({
                 ? t('settings.providers.models.noResults')
                 : (emptyMessage ?? t('settings.providers.models.noResults'))}
             </div>
+          ) : isGroupedProvider ? (
+            <>
+              {groupedSections.length > 0 && <div className="-mb-3">{factHeader}</div>}
+              {groupedSections.map((group, groupIndex) => {
+                const collapsed = !query.trim() && isCollapsed(group.groupKey);
+                const groupTitle = group.isRouting
+                  ? t('settings.providers.models.groups.routing')
+                  : group.groupKey === OTHER_GROUP_KEY
+                    ? t('settings.providers.models.groups.other')
+                    : group.groupLabel;
+                const moveGroup = (delta: -1 | 1) => {
+                  const targetIndex = groupIndex + delta;
+                  if (targetIndex < 0 || targetIndex >= groupedOrderKeys.length) return;
+                  setProviderGroupOrder(
+                    provider.id,
+                    reorderListItem(groupedOrderKeys, groupIndex, targetIndex),
+                  );
+                };
+                return (
+                  <div
+                    key={group.groupKey}
+                    data-model-group-key={group.groupKey}
+                    data-sortable-native-dnd={canReorderGrouped && group.allModelIds.length > 1 ? 'true' : undefined}
+                    draggable={canReorderGrouped && groupedSections.length > 1}
+                    onDragStart={
+                      canReorderGrouped && groupedSections.length > 1
+                        ? (event) => {
+                            if (dragModel) return;
+                            setDragGroupKey(group.groupKey);
+                            event.dataTransfer.effectAllowed = 'move';
+                            event.dataTransfer.setData('text/plain', group.groupKey);
+                          }
+                        : undefined
+                    }
+                    onDragOver={
+                      canReorderGrouped && groupedSections.length > 1
+                        ? (event) => {
+                            if (!dragGroupKey || dragGroupKey === group.groupKey) return;
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = 'move';
+                          }
+                        : undefined
+                    }
+                    onDrop={
+                      canReorderGrouped && groupedSections.length > 1
+                        ? (event) => {
+                            if (!dragGroupKey || dragGroupKey === group.groupKey) return;
+                            event.preventDefault();
+                            const fromIndex = groupedOrderKeys.indexOf(dragGroupKey);
+                            const toIndex = groupedOrderKeys.indexOf(group.groupKey);
+                            setDragGroupKey(null);
+                            if (fromIndex >= 0 && toIndex >= 0 && fromIndex !== toIndex) {
+                              setProviderGroupOrder(
+                                provider.id,
+                                reorderListItem(groupedOrderKeys, fromIndex, toIndex),
+                              );
+                            }
+                          }
+                        : undefined
+                    }
+                    onDragEnd={() => setDragGroupKey(null)}
+                    className="flex flex-col"
+                  >
+                    <div className="flex items-center gap-2 px-2 pb-0.5">
+                      {canReorderGrouped && groupedSections.length > 1 && (
+                        <GripVertical
+                          size={13}
+                          className="shrink-0 cursor-grab text-[var(--text-tertiary)] opacity-60 hover:opacity-100"
+                          aria-hidden
+                        />
+                      )}
+                      <button
+                        data-settings-search-action="Expand or collapse the model category"
+                        type="button"
+                        onClick={() => toggleCollapsed(group.groupKey)}
+                        aria-expanded={!collapsed}
+                        className="flex min-w-0 items-center gap-1 text-left transition-opacity hover:opacity-80"
+                      >
+                        <span
+                          className="inline-flex transition-transform duration-[var(--motion-fast)]"
+                          style={{
+                            color: 'var(--text-tertiary)',
+                            transform: collapsed ? 'rotate(-90deg)' : 'none',
+                          }}
+                        >
+                          <ChevronDown size={12} />
+                        </span>
+                        <span
+                          className="truncate text-11 font-medium uppercase"
+                          style={{ color: 'var(--text-tertiary)', letterSpacing: '0.5px' }}
+                        >
+                          {groupTitle}
+                        </span>
+                        <span
+                          className="text-11 tabular-nums"
+                          style={{ color: 'var(--text-tertiary)', opacity: 0.6 }}
+                        >
+                          {group.rows.length}
+                        </span>
+                      </button>
+                      <span className="min-w-0 flex-1" />
+                      {canReorderGrouped && groupedSections.length > 1 && (
+                        <span className="flex shrink-0 items-center gap-0.5 text-[var(--text-tertiary)]">
+                          <button
+                            type="button"
+                            disabled={groupIndex === 0}
+                            aria-label={t('settings.providers.models.groups.moveUpAria', {
+                              group: groupTitle,
+                            })}
+                            onClick={() => moveGroup(-1)}
+                            className="flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--surface-hover)] disabled:opacity-30"
+                          >
+                            <ArrowUp size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={groupIndex === groupedSections.length - 1}
+                            aria-label={t('settings.providers.models.groups.moveDownAria', {
+                              group: groupTitle,
+                            })}
+                            onClick={() => moveGroup(1)}
+                            className="flex h-5 w-5 items-center justify-center rounded hover:bg-[var(--surface-hover)] disabled:opacity-30"
+                          >
+                            <ArrowDown size={11} />
+                          </button>
+                        </span>
+                      )}
+                      {visibilityControls && !readOnly && (
+                        <Switch
+                          checked={!group.groupHidden}
+                          onCheckedChange={(checked) =>
+                            setProviderGroupHidden(provider.id, group.groupKey, !checked)
+                          }
+                          aria-label={t('settings.providers.models.groups.toggleAria', {
+                            group: groupTitle,
+                          })}
+                        />
+                      )}
+                    </div>
+                    {!collapsed &&
+                      group.rows.map((row, rowIndex) =>
+                        renderModelRow(row, {
+                          groupKey: group.groupKey,
+                          modelIds: group.allModelIds,
+                          index: rowIndex,
+                          groupHidden: group.groupHidden,
+                          canReorder: canReorderGrouped && group.allModelIds.length > 1,
+                        }),
+                      )}
+                  </div>
+                );
+              })}
+            </>
           ) : (
             <>
             {groups.length > 0 && <div className="-mb-3">{factHeader}</div>}

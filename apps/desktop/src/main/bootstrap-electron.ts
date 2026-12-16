@@ -98,6 +98,7 @@ import { presentManagementDeviceCode } from './host-settings/managementAuthoriza
 import { configureAdditionalSettingsRuntime } from './host-settings/additionalRuntime.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
 import { retainProviderPresentationAfterAuthChange } from './maker-host/provider-presentation-store.js';
+import { runLegacyMagpieProviderMigrationForCurrentOwner } from './maker-host/magpie-provider-startup-migration.js';
 import { codexAccountState } from './maker-host/codex-account-auth.desktop.js';
 import { syncSubscriptionAccountUsage } from './usage/subscriptionAccountUsage.js';
 import {
@@ -10863,6 +10864,11 @@ async function initializeReadyDesktop(): Promise<void> {
               const entryStillLive = () => handle.isLive();
               const catalogMayWrite = () =>
                 handle.isLive() && accountProviderReadinessBarrier.isCurrentAdoptable();
+              if (catalogMayWrite()) {
+                await runLegacyMagpieProviderMigrationForCurrentOwner(() => {
+                  if (!catalogMayWrite()) throw new Error('owner session changed during migration');
+                });
+              }
               await refreshCustomProvidersIntoCatalog(catalogMayWrite);
               if (entryStillLive()) {
                 await resetAccountProviderRuntimes(

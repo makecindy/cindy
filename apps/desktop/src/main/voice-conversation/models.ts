@@ -233,7 +233,9 @@ function bindings(deps: SpeechCatalogDeps, selection?: SpeechModelSelection): Bi
           protocolLocked: !!fixedProtocol,
           ...(openRouterSpeechRequiresMp3(base.toString(), media.id) ? { outputFormat: 'mp3' } : {}),
           defaultVoice: openRouterBase
-            ? '' : referenceSpeechVoices(media.id, protocol ?? undefined)[0] ?? '',
+            ? ''
+            : referenceSpeechVoices(media.id, protocol ?? undefined)[0] ??
+              (detectedProtocol === 'openai' && !fixedProtocol ? 'default' : ''),
           ...(openRouterBase ? { speedRange: null } : {}),
         },
         connection: protocol

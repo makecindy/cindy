@@ -45,7 +45,8 @@ import {
 import { getMaker } from '../maker-host/index.js';
 import { getEffectiveAuxiliaryModelChainSnapshot } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
+import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedTopLevelCindyRendererEvent,
@@ -169,7 +170,14 @@ import {
   canReuseVoiceInputCustomAsrCredential,
   MAX_CUSTOM_ASR_API_KEY_CHARS,
   resolveVoiceInputCustomAsrWebsocketUrl,
+  validateVoiceInputCustomTranscriptionRef,
+  type VoiceInputCustomTranscriptionModelOption,
 } from '../../shared/voiceInputCustomAsr.js';
+import {
+  customTranscriptionModels,
+  resolveCustomTranscriptionConnection,
+  type CustomTranscriptionCatalogDeps,
+} from './customTranscriptionModels.js';
 import {
   persistVoiceInputSelectionWithCustomAsrSecret,
   type CustomAsrSecretUpdate,
@@ -289,6 +297,7 @@ type VoiceInputModelSelectionIpcResult = {
   }>;
   readiness: VoiceInputReadiness;
   customAsrApiKeyConfigured: boolean;
+  customTranscriptionModels: VoiceInputCustomTranscriptionModelOption[];
 };
 
 type VoiceInputSystemPermissions = {
@@ -811,10 +820,29 @@ function resolveVoiceInputProviderKind(): VoiceInputProviderKind {
 }
 
 function resolveVoiceInputProviderModel(provider: VoiceInputProviderKind): string {
-  return provider === 'custom-realtime-asr'
-    ? (readActiveVoiceInputModelSelection('resolve-custom-asr-model').customAsr?.model
-      ?? getVoiceInputAsrProfile(provider).model)
-    : getVoiceInputAsrProfile(provider).model;
+  if (provider === 'custom-realtime-asr') {
+    return readActiveVoiceInputModelSelection('resolve-custom-asr-model').customAsr?.model
+      ?? getVoiceInputAsrProfile(provider).model;
+  }
+  if (provider === 'custom-provider-transcription') {
+    return readActiveVoiceInputModelSelection('resolve-custom-transcription-model').customTranscription?.modelId
+      ?? getVoiceInputAsrProfile(provider).model;
+  }
+  return getVoiceInputAsrProfile(provider).model;
+}
+
+function readCustomTranscriptionCatalogDeps(): CustomTranscriptionCatalogDeps | null {
+  if (isAppSessionBoundaryPending()) return null;
+  return {
+    catalog: getActiveCatalog(),
+    disabled: isProviderModelRouteDisabled,
+    readKey: readCustomProviderKey,
+  };
+}
+
+function listAvailableCustomTranscriptionModels(): VoiceInputCustomTranscriptionModelOption[] {
+  const deps = readCustomTranscriptionCatalogDeps();
+  return deps ? customTranscriptionModels(deps) : [];
 }
 
 function voiceInputConnectionTestConfigurationKey(
@@ -826,6 +854,7 @@ function voiceInputConnectionTestConfigurationKey(
     asrProvider: selection.asrProvider,
     asrProviderChain: selection.asrProviderChain,
     customAsr: selection.customAsr ?? null,
+    customTranscription: selection.customTranscription ?? null,
     customAsrCredentialRevision,
   });
 }
@@ -1637,6 +1666,15 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
       failureReason: hasCustomAsrKey ? undefined : 'custom-asr-key-missing',
     };
   }
+  if (profile.id === 'custom-provider-transcription') {
+    const ref = readActiveVoiceInputModelSelection('custom-transcription-readiness').customTranscription;
+    const deps = readCustomTranscriptionCatalogDeps();
+    const connection = ref && deps ? resolveCustomTranscriptionConnection(deps, ref) : null;
+    return {
+      ok: Boolean(connection),
+      error: connection ? undefined : profile.missingCredentialMessage,
+    };
+  }
   if (profile.id === 'openai-realtime-whisper') {
     return {
       ok: false,
@@ -1928,6 +1966,15 @@ function voiceInputModelSelectionPatchFromIpc(payload: unknown): VoiceInputModel
       patch.customAsr = validated.value;
     }
   }
+  if (Object.prototype.hasOwnProperty.call(source, 'customTranscription')) {
+    if (source.customTranscription === null || source.customTranscription === undefined) {
+      patch.customTranscription = null;
+    } else {
+      const validated = validateVoiceInputCustomTranscriptionRef(source.customTranscription);
+      if (!validated.ok) throwIpcError('INVALID_PARAMS', validated.error);
+      patch.customTranscription = validated.value;
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(source, 'refinerProvider')) {
     patch.refinerProvider = resolveRefinerProviderFromIpc(source.refinerProvider);
   }
@@ -2062,6 +2109,7 @@ async function buildVoiceInputModelSelectionIpcResult(
     })),
     readiness,
     customAsrApiKeyConfigured: getProviderSecretStore().has('voice-asr'),
+    customTranscriptionModels: listAvailableCustomTranscriptionModels(),
   };
 }
 
@@ -2181,6 +2229,27 @@ async function createVoiceInputProvider(
     throw new Error(`Unsupported native ASR protocol ${nativeConfig.protocolProfile}.`);
   }
 
+  if (provider === 'custom-provider-transcription') {
+    if (!isVoiceInputByokMode()) {
+      throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
+    }
+    const ref = readActiveVoiceInputModelSelection('custom-transcription-create').customTranscription;
+    const deps = readCustomTranscriptionCatalogDeps();
+    const connection = ref && deps ? resolveCustomTranscriptionConnection(deps, ref) : null;
+    if (!connection) throw new Error(profile.missingCredentialMessage);
+    return new LiteLlmTranscriptionProvider({
+      proxyApiKey: connection.apiKey,
+      allowNoAuth: connection.allowNoAuth,
+      baseUrl: connection.baseUrl,
+      endpointPath: connection.endpointPath,
+      headers: connection.headers,
+      languageFormat: 'openai',
+      isCindyGateway: false,
+      model: connection.modelId,
+      sourceLanguage,
+      recognitionHints: readCurrentAsrRecognitionHints(),
+    });
+  }
   if (profile.mode === 'batch-http') {
     if (!isVoiceInputByokMode()) {
       throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
@@ -2217,6 +2286,37 @@ async function createVoiceInputProvider(
 export async function transcribeVoiceInputAudioFile(
   input: VoiceInputAudioFileTranscriptionInput,
 ): Promise<VoiceInputAudioFileTranscriptionResult> {
+  if (isVoiceInputByokMode()) {
+    const selection = readActiveVoiceInputModelSelection('audio-file-transcribe');
+    if (selection.asrProvider === 'custom-provider-transcription' && selection.customTranscription) {
+      const deps = readCustomTranscriptionCatalogDeps();
+      const connection = deps
+        ? resolveCustomTranscriptionConnection(deps, selection.customTranscription)
+        : null;
+      if (connection) {
+        const text = await transcribeLiteLlmAudioFile({
+          proxyApiKey: connection.apiKey,
+          allowNoAuth: connection.allowNoAuth,
+          baseUrl: connection.baseUrl,
+          endpointPath: connection.endpointPath,
+          headers: connection.headers,
+          languageFormat: 'openai',
+          isCindyGateway: false,
+          model: connection.modelId,
+          sourceLanguage: input.sourceLanguage,
+          recognitionHints: readCurrentAsrRecognitionHints(),
+          bytes: input.bytes,
+          mimeType: input.mimeType,
+          fileName: input.fileName,
+        });
+        return {
+          text,
+          provider: 'custom-provider-transcription',
+          model: connection.modelId,
+        };
+      }
+    }
+  }
   const provider: VoiceInputProviderKind = 'litellm-batch';
   const profile = getVoiceInputAsrProfile(provider);
   if (isAsrProfileRouteDisabled(profile)) {
@@ -2435,7 +2535,7 @@ export function registerVoiceInputIpc(): void {
 
       if (
         !isVoiceInputByokMode()
-        || profile.mode === 'batch-http'
+        || (profile.mode === 'batch-http' && provider !== 'custom-provider-transcription')
         || provider === 'openai-realtime-whisper'
       ) {
         return {

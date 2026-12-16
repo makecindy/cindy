@@ -3,6 +3,9 @@ import type { ProviderView } from '@cindy/model-providers';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import {
   BUILTIN_REFRESHABLE_PROVIDER_IDS,
+  LOCAL_PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS,
+  LOCAL_PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS,
+  isAutoRefreshableCustomProviderView,
   isBuiltinRefreshableProviderId,
   isFailureRetryProviderModelAutoRefreshTrigger,
   isForcedProviderModelAutoRefreshTrigger,
@@ -29,14 +32,17 @@ export interface BackgroundCatalogCheckOutcome {
 export interface ProviderModelAutoRefreshDeps {
   listProviders(options: { allowSideEffects: true }): Promise<ProviderView[]>;
   refreshProvider(providerId: BuiltinRefreshableProviderId): Promise<void>;
+  refreshCustomProvider?: (providerId: string) => Promise<void>;
   refreshCatalog?: () => Promise<CatalogRefreshOutcome>;
+  localCustomCooldownMs?: number;
+  localCustomFailureCooldownMs?: number;
   getScopeKey?: () => string | number;
   now(): number;
   log: Pick<Logger, 'debug' | 'warn'>;
 }
 
 export type ProviderModelRefreshExecution = Pick<ProviderModelAutoRefreshDeps,
-  'listProviders' | 'refreshProvider' | 'refreshCatalog'> & { assertCurrent(): void };
+  'listProviders' | 'refreshProvider' | 'refreshCustomProvider' | 'refreshCatalog'> & { assertCurrent(): void };
 
 export interface ProviderModelRefreshCoordinator {
   requestAutoRefresh(
@@ -46,7 +52,7 @@ export interface ProviderModelRefreshCoordinator {
   ): Promise<void>;
   checkCatalogInBackground(minIntervalMs?: number): Promise<BackgroundCatalogCheckOutcome>;
   refreshManually(providerId: BuiltinRefreshableProviderId, execution?: ProviderModelRefreshExecution): Promise<void>;
-  resetCooldowns(providerId?: BuiltinRefreshableProviderId): void;
+  resetCooldowns(providerId?: string): void;
 }
 
 export function createProviderModelRefreshCoordinator(
@@ -55,7 +61,7 @@ export function createProviderModelRefreshCoordinator(
   failureCooldownMs = PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS,
 ): ProviderModelRefreshCoordinator {
   const inFlight = new Map<
-    BuiltinRefreshableProviderId,
+    string,
     {
       promise: Promise<void>;
       scopeGeneration: number;
@@ -63,10 +69,13 @@ export function createProviderModelRefreshCoordinator(
       forced: boolean;
     }
   >();
-  const forcedFollowUp = new Map<BuiltinRefreshableProviderId, Promise<void>>();
-  const lastAttemptAt = new Map<BuiltinRefreshableProviderId, number>();
-  const lastFailureAt = new Map<BuiltinRefreshableProviderId, number>();
-  const providerGenerations = new Map<BuiltinRefreshableProviderId, number>();
+  const forcedFollowUp = new Map<string, Promise<void>>();
+  const lastAttemptAt = new Map<string, number>();
+  const lastFailureAt = new Map<string, number>();
+  const providerGenerations = new Map<string, number>();
+  const customCooldownMs = deps.localCustomCooldownMs ?? LOCAL_PROVIDER_MODEL_AUTO_REFRESH_COOLDOWN_MS;
+  const customFailureCooldownMs =
+    deps.localCustomFailureCooldownMs ?? LOCAL_PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS;
   let catalogInflight: { promise: Promise<boolean>; scopeGeneration: number } | null = null;
   let catalogLastAttemptAt: number | undefined;
   let catalogLastFailureAt: number | undefined;
@@ -91,7 +100,7 @@ export function createProviderModelRefreshCoordinator(
     deps.log.debug('provider model auto-refresh scope changed', { scopeGeneration });
   }
 
-  function resetCooldowns(providerId?: BuiltinRefreshableProviderId): void {
+  function resetCooldowns(providerId?: string): void {
     if (providerId) {
       lastAttemptAt.delete(providerId);
       lastFailureAt.delete(providerId);
@@ -205,6 +214,12 @@ export function createProviderModelRefreshCoordinator(
     execution?.assertCurrent();
     syncScope();
     const connectedIds = new Set<BuiltinRefreshableProviderId>();
+    const connectedCustomIds = new Set<string>();
+    const customRefresher = execution?.refreshCustomProvider ?? deps.refreshCustomProvider;
+    const includeCustomProviders =
+      providerIds === undefined &&
+      trigger !== 'catalog-updated' &&
+      typeof customRefresher === 'function';
     for (const provider of providers) {
       const subscription = provider.subscriptionAccountPool ?? provider.subscriptionPool;
       const refreshId = subscription ?? provider.id;
@@ -214,28 +229,125 @@ export function createProviderModelRefreshCoordinator(
         isBuiltinRefreshableProviderId(refreshId)
       ) {
         connectedIds.add(refreshId);
+      } else if (includeCustomProviders && isAutoRefreshableCustomProviderView(provider)) {
+        connectedCustomIds.add(provider.id);
       }
     }
 
     const requestedIds = providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS;
     const ids = requestedIds.filter((id) => connectedIds.has(id));
+    const customIds = [...connectedCustomIds];
     const force = isForcedProviderModelAutoRefreshTrigger(trigger) || catalogChanged;
     const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
+    const allTargets: Array<{ id: string; custom: boolean }> = [
+      ...ids.map((id) => ({ id, custom: false })),
+      ...customIds.map((id) => ({ id, custom: true })),
+    ];
     const results = await Promise.allSettled(
-      ids.map((id) => refresh(id, force, false, retryFailed, execution)),
+      allTargets.map((target) =>
+        target.custom
+          ? refreshCustom(target.id, force, false, retryFailed, execution)
+          : refresh(target.id as BuiltinRefreshableProviderId, force, false, retryFailed, execution),
+      ),
     );
     if (results.some(result => result.status === 'rejected')) execution?.assertCurrent();
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') return;
       deps.log.warn('provider model auto-refresh failed', {
         trigger,
-        providerId: ids[index],
+        providerId: allTargets[index]?.id,
         error:
           result.reason instanceof Error
             ? result.reason.message
             : String(result.reason),
       });
     });
+  }
+
+  function refreshByKey(
+    key: string,
+    run: () => Promise<void>,
+    normalCooldownMs: number,
+    failCooldownMs: number,
+    force: boolean,
+    bypassJoin = false,
+    retryFailed = false,
+    execution?: ProviderModelRefreshExecution,
+  ): Promise<void> {
+    execution?.assertCurrent();
+    syncScope();
+    const providerGeneration = providerGenerations.get(key) ?? 0;
+    const existing = inFlight.get(key);
+    if (
+      !bypassJoin &&
+      existing?.scopeGeneration === scopeGeneration &&
+      existing.providerGeneration === providerGeneration
+    ) {
+      if (!force || existing.forced) return existing.promise;
+      const pendingFollowUp = forcedFollowUp.get(key);
+      if (pendingFollowUp) return pendingFollowUp;
+      const followUp = existing.promise
+        .catch(() => undefined)
+        .then(() => refreshByKey(key, run, normalCooldownMs, failCooldownMs, true, true, false, execution))
+        .finally(() => {
+          if (forcedFollowUp.get(key) === followUp) forcedFollowUp.delete(key);
+        });
+      forcedFollowUp.set(key, followUp);
+      return followUp;
+    }
+    const generation = scopeGeneration;
+
+    const now = deps.now();
+    const previousAttempt = lastAttemptAt.get(key);
+    const previousFailure = lastFailureAt.get(key);
+    const activeCooldown = previousFailure === undefined ? normalCooldownMs : failCooldownMs;
+    const cooldownStartedAt = previousFailure ?? previousAttempt;
+    if (
+      !force &&
+      !(retryFailed && previousFailure !== undefined) &&
+      cooldownStartedAt !== undefined &&
+      now - cooldownStartedAt < activeCooldown
+    ) {
+      deps.log.debug('provider model auto-refresh skipped by cooldown', {
+        providerId: key,
+        cooldown: previousFailure === undefined ? 'normal' : 'failure-retry',
+        remainingMs: activeCooldown - (now - cooldownStartedAt),
+      });
+      return Promise.resolve();
+    }
+
+    lastAttemptAt.set(key, now);
+    const flight = Promise.resolve()
+      .then(() => { execution?.assertCurrent(); return run(); })
+      .then(
+        () => {
+          if (
+            scopeGeneration === generation &&
+            (providerGenerations.get(key) ?? 0) === providerGeneration
+          ) {
+            lastFailureAt.delete(key);
+          }
+        },
+        (error: unknown) => {
+          if (
+            scopeGeneration === generation &&
+            (providerGenerations.get(key) ?? 0) === providerGeneration
+          ) {
+            lastFailureAt.set(key, deps.now());
+          }
+          throw error;
+        },
+      )
+      .finally(() => {
+        if (inFlight.get(key)?.promise === flight) inFlight.delete(key);
+      });
+    inFlight.set(key, {
+      promise: flight,
+      scopeGeneration: generation,
+      providerGeneration,
+      forced: force,
+    });
+    return flight;
   }
 
   function refresh(
@@ -245,80 +357,37 @@ export function createProviderModelRefreshCoordinator(
     retryFailed = false,
     execution?: ProviderModelRefreshExecution,
   ): Promise<void> {
-    execution?.assertCurrent();
-    syncScope();
-    const providerGeneration = providerGenerations.get(providerId) ?? 0;
-    const existing = inFlight.get(providerId);
-    if (
-      !bypassJoin &&
-      existing?.scopeGeneration === scopeGeneration &&
-      existing.providerGeneration === providerGeneration
-    ) {
-      if (!force || existing.forced) return existing.promise;
-      const pendingFollowUp = forcedFollowUp.get(providerId);
-      if (pendingFollowUp) return pendingFollowUp;
-      const followUp = existing.promise
-        .catch(() => undefined)
-        .then(() => refresh(providerId, true, true, false, execution))
-        .finally(() => {
-          if (forcedFollowUp.get(providerId) === followUp) forcedFollowUp.delete(providerId);
-        });
-      forcedFollowUp.set(providerId, followUp);
-      return followUp;
-    }
-    const generation = scopeGeneration;
+    return refreshByKey(
+      providerId,
+      () => (execution ?? deps).refreshProvider(providerId),
+      cooldownMs,
+      failureCooldownMs,
+      force,
+      bypassJoin,
+      retryFailed,
+      execution,
+    );
+  }
 
-    const now = deps.now();
-    const previousAttempt = lastAttemptAt.get(providerId);
-    const previousFailure = lastFailureAt.get(providerId);
-    const activeCooldown = previousFailure === undefined ? cooldownMs : failureCooldownMs;
-    const cooldownStartedAt = previousFailure ?? previousAttempt;
-    if (
-      !force &&
-      !(retryFailed && previousFailure !== undefined) &&
-      cooldownStartedAt !== undefined &&
-      now - cooldownStartedAt < activeCooldown
-    ) {
-      deps.log.debug('provider model auto-refresh skipped by cooldown', {
-        providerId,
-        cooldown: previousFailure === undefined ? 'normal' : 'failure-retry',
-        remainingMs: activeCooldown - (now - cooldownStartedAt),
-      });
-      return Promise.resolve();
-    }
-
-    lastAttemptAt.set(providerId, now);
-    const flight = Promise.resolve()
-      .then(() => { execution?.assertCurrent(); return (execution ?? deps).refreshProvider(providerId); })
-      .then(
-        () => {
-          if (
-            scopeGeneration === generation &&
-            (providerGenerations.get(providerId) ?? 0) === providerGeneration
-          ) {
-            lastFailureAt.delete(providerId);
-          }
-        },
-        (error: unknown) => {
-          if (
-            scopeGeneration === generation &&
-            (providerGenerations.get(providerId) ?? 0) === providerGeneration
-          ) {
-            lastFailureAt.set(providerId, deps.now());
-          }
-          throw error;
-        },
-      )
-      .finally(() => {
-        if (inFlight.get(providerId)?.promise === flight) inFlight.delete(providerId);
-      });
-    inFlight.set(providerId, {
-      promise: flight,
-      scopeGeneration: generation,
-      providerGeneration,
-      forced: force,
-    });
-    return flight;
+  function refreshCustom(
+    providerId: string,
+    force: boolean,
+    bypassJoin = false,
+    retryFailed = false,
+    execution?: ProviderModelRefreshExecution,
+  ): Promise<void> {
+    const runner = execution?.refreshCustomProvider ?? deps.refreshCustomProvider;
+    if (!runner) return Promise.resolve();
+    return refreshByKey(
+      providerId,
+      () => runner(providerId),
+      customCooldownMs,
+      customFailureCooldownMs,
+      force,
+      bypassJoin,
+      retryFailed,
+      execution,
+    );
   }
 
   return {
@@ -528,7 +597,7 @@ export function stopProviderModelBackgroundCatalogChecks(): void {
 }
 
 export function resetProviderModelAutoRefreshCooldowns(
-  providerId?: BuiltinRefreshableProviderId,
+  providerId?: string,
 ): void {
   configuredCoordinator?.resetCooldowns(providerId);
 }

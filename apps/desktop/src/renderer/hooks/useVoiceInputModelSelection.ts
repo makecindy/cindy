@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
+import { parseCustomTranscriptionOptionKey } from '../../shared/voiceInputCustomAsr';
 
 const log = createLogger('voice-input-model-selection');
 
@@ -17,6 +18,7 @@ export function useVoiceInputModelSelection(): {
   refinerProfiles: ModelSelectionResult['refinerProfiles'];
   readiness: ModelSelectionResult['readiness'] | null;
   customAsrApiKeyConfigured: boolean;
+  customTranscriptionModels: NonNullable<ModelSelectionResult['customTranscriptionModels']>;
   saving: boolean;
   setServiceMode: (mode: VoiceInputServiceModeData) => Promise<void>;
   setAsrProvider: (provider: string) => Promise<void>;
@@ -59,6 +61,12 @@ export function useVoiceInputModelSelection(): {
 
   useEffect(() => {
     void refresh();
+    const removeProviders = window.electronAPI?.maker?.onProvidersChanged?.(() => {
+      void refresh();
+    });
+    return () => {
+      removeProviders?.();
+    };
   }, [refresh]);
 
   const applyPatch = useCallback(async (patch: ModelSelectionPatch) => {
@@ -85,6 +93,14 @@ export function useVoiceInputModelSelection(): {
   }, [applyPatch]);
 
   const setAsrProvider = useCallback(async (provider: string) => {
+    const customTranscription = parseCustomTranscriptionOptionKey(provider);
+    if (customTranscription) {
+      await applyPatch({
+        asrProvider: 'custom-provider-transcription',
+        customTranscription,
+      });
+      return;
+    }
     await applyPatch({ asrProvider: provider || null });
   }, [applyPatch]);
 
@@ -120,6 +136,7 @@ export function useVoiceInputModelSelection(): {
       asrProvider: null,
       customAsr: null,
       customAsrApiKey: null,
+      customTranscription: null,
       refinerProvider: null,
       refinerModel: null,
       refinerProviderChain: null,
@@ -134,6 +151,7 @@ export function useVoiceInputModelSelection(): {
     refinerProfiles: result?.refinerProfiles ?? [],
     readiness: result?.readiness ?? null,
     customAsrApiKeyConfigured: result?.customAsrApiKeyConfigured ?? false,
+    customTranscriptionModels: result?.customTranscriptionModels ?? [],
     saving,
     setServiceMode,
     setAsrProvider,

@@ -1,5 +1,6 @@
 import { pickModelMetadata, MODEL_METADATA_FIELDS, PROVIDER_VIDEO_APIS, isProviderVideoApi, validDiscoveredModelSource } from '@cindy/model-providers';
 import {
+  isAuthoritativeOrderRuntime,
   mergeDiscoveredRuntimeModels,
   validModelMetadata,
   type DiscoveredModel,
@@ -30,6 +31,7 @@ import {
 import { getDbClient } from '../localDb/client/current.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { customProviders } from '../localDb/schema.js';
+import { isMagpieProviderConfig, normalizeMagpiePiModelsUrl } from '../../shared/magpieIdentity.js';
 
 export const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]+$/;
 const RESERVED_IDS = new Set(['anthropic', 'openai', 'xai', 'xd', 'cindy']);
@@ -700,9 +702,15 @@ function invalidateEditedProviderMetadata(
     const before = previous.runtimes[agent];
     const after = next.runtimes[agent];
     if (!before || !after) continue;
-    const context = (runtime: CustomProviderRuntimeConfig, auth: CustomProviderConfig['auth']) =>
-      JSON.stringify([runtime.baseUrl, runtime.modelsUrl, runtime.headers, runtime.wireProtocol, runtime.requestPath,
+    const isMagpiePi =
+      agent === 'pi' && isMagpieProviderConfig(previous) && isMagpieProviderConfig(next);
+    const context = (runtime: CustomProviderRuntimeConfig, auth: CustomProviderConfig['auth']) => {
+      const modelsUrl = isMagpiePi
+        ? (normalizeMagpiePiModelsUrl(runtime.modelsUrl, runtime.baseUrl) ?? runtime.modelsUrl)
+        : runtime.modelsUrl;
+      return JSON.stringify([runtime.baseUrl, modelsUrl, runtime.headers, runtime.wireProtocol, runtime.requestPath,
         auth?.method === 'apiKey' || !auth ? null : auth]);
+    };
     if (context(before, previous.auth) !== context(after, next.auth)) {
       after.models = after.models.map(({ discoveredSource: _source, listedUpstream: _listed, missingUpstream: _missing, ...model }) => model);
     }
@@ -773,7 +781,8 @@ export function mergeDiscoveredModelsIntoConfig(
 ): CustomProviderConfig | null {
   const rt = config.runtimes[agent];
   if (!rt) return null;
-  const models = mergeDiscoveredRuntimeModels(rt.models, discovered);
+  const authoritativeOrder = isAuthoritativeOrderRuntime(rt, config.id, discovered);
+  const models = mergeDiscoveredRuntimeModels(rt.models, discovered, false, { authoritativeOrder });
   return JSON.stringify(models) === JSON.stringify(rt.models)
     ? null
     : {

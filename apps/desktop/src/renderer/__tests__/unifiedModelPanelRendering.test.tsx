@@ -262,6 +262,7 @@ import {
   setModelFavoritesOwner,
 } from '@/state/modelFavorites';
 import { __resetForTest as resetPickerView } from '@/state/modelPickerView';
+import { resetProviderModelOrder, setProviderGroupModelOrder, setProviderGroupOrder } from '@/state/providerModelPresentationPrefs';
 import {
   __resetForTest as resetRecentModels,
   listRecentModels,
@@ -1045,6 +1046,38 @@ describe('统一面板 · 配置应用与收尾一致', () => {
 });
 
 describe('统一模型选择器面板', () => {
+  it('updates Magpie group and model order while the chat picker stays open', () => {
+    const provider: ProviderView = {
+      id: 'magpie-chat-order', name: 'Magpie', source: 'user', agents: ['codex'],
+      auth: { method: 'apiKey' }, connected: true,
+      routing: { codex: { catalogPresetId: 'magpie', upstream: 'https://magpie.example/v1', authStrategy: 'api-key-header' } },
+      models: { codex: ([
+        { id: 'auto/default', name: 'Automatic' },
+        { id: 'openai/alpha', name: 'Alpha', discoveredSource: { kind: 'magpie', providerId: 'openai' } },
+        { id: 'openai/beta', name: 'Beta', discoveredSource: { kind: 'magpie', providerId: 'openai' } },
+        { id: 'google/gamma', name: 'Gamma', discoveredSource: { kind: 'magpie', providerId: 'google' } },
+      ] as const).map((model) => ({ ...model, contextWindow: 128_000, efforts: [], defaultEffort: null })) },
+    };
+    const { container, unmount } = renderPanel({ providersOverride: [provider], vendorKey: 'codex',
+      currentProviderId: provider.id, modelId: '', effort: 'high', unifiedPanel: true });
+    onTestFinished(() => {
+      unmount();
+      resetProviderModelOrder(provider.id);
+    });
+    const modelOrder = () => Array.from(
+      screen.getByRole('listbox').querySelectorAll('[data-unified-anchor^="model::magpie-chat-order::"]'),
+      (row) => row.getAttribute('data-unified-anchor')?.split('::').at(-1),
+    );
+    expect(modelOrder()).toEqual(['auto/default', 'openai/alpha', 'openai/beta', 'google/gamma']);
+
+    act(() => setProviderGroupOrder(provider.id, ['supplier:google', 'supplier:openai', 'routing']));
+    expect(modelOrder()).toEqual(['google/gamma', 'openai/alpha', 'openai/beta', 'auto/default']);
+
+    fireEvent.click(container.querySelector('[data-rail-item="provider:magpie-chat-order"]')!);
+    act(() => setProviderGroupModelOrder(provider.id, 'supplier:openai', ['openai/beta', 'openai/alpha']));
+    expect(modelOrder()).toEqual(['google/gamma', 'openai/beta', 'openai/alpha', 'auto/default']);
+  });
+
   it.each([true, false])('shows custom model IDs and selects the exact ID (unified=%s)', async (unifiedPanel) => {
     const models = [
       { id: 'deepseek-current', name: 'DeepSeek-V4.1-Flash' },

@@ -533,3 +533,34 @@ it.each(['qwen-tts', 'dashscope-tts'] as const)(
     });
   },
 );
+
+it('exposes loopback Magpie audio_speech models with OpenAI protocol and default voice without hardcoded voice lists', () => {
+  const magpie = custom('magpie', 'http://127.0.0.1:3425/v1', [
+    { id: 'kokoro-82m', name: 'Kokoro 82M', mode: 'audio_speech', nativeApi: 'openai-audio-speech' },
+  ]);
+  magpie.auth.method = 'none';
+  magpie.routing.codex!.authStrategy = 'none';
+  const d = deps([magpie]);
+  expect(speechModels(d)).toEqual([
+    expect.objectContaining({
+      id: 'kokoro-82m',
+      name: 'Kokoro 82M',
+      providerId: 'magpie',
+      agent: 'codex',
+      protocol: 'openai',
+      protocolLocked: false,
+      defaultVoice: 'default',
+    }),
+  ]);
+  expect(
+    resolveSpeechConnection(d, {
+      providerId: 'magpie',
+      agent: 'codex',
+      modelId: 'kokoro-82m',
+    }),
+  ).toEqual({
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:3425/v1',
+    headers: {},
+  });
+});

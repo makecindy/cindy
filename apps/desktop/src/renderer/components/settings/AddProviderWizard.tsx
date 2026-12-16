@@ -27,6 +27,7 @@ import { isWizardOAuthChoice, isWizardApiKeyChoice, presetChoiceMeta, builtinCho
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { configuredPresetAgents } from '../../../shared/piRuntimeInitialization';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime';
+import { CANONICAL_MAGPIE_PROVIDER_ID, resolveMagpieProviderTarget } from '../../../shared/magpieIdentity';
 import { presetCandidateRoute, presetModelCandidate, presetRouteHasInterfaceProfiles, presetSupplementalModels } from '../../../shared/providerModelCandidates';
 import { uniqueCustomProviderId } from '@/lib/customProviderId';
 import { subscriptionAccountErrorKey } from './subscriptionAccountErrors';
@@ -1410,13 +1411,22 @@ export function AddProviderWizard({
     setSaving(true);
     try {
       const existing = new Set(providers.map((p) => p.id));
+      const magpieTarget = !bindGeminiImages && !oauthDraft && preset.id === CANONICAL_MAGPIE_PROVIDER_ID
+        ? resolveMagpieProviderTarget(
+            providers,
+            configuredPresetAgents(preset).map((agent) => presetRuntimeBaseUrl(preset, agent, presetBaseUrls)),
+            (ids) => uniqueCustomProviderId(name.trim() || presetDisplayName(preset, i18n.language), ids),
+          )
+        : null;
       const id = bindGeminiImages ? newGeminiConnectionId() : oauthDraft?.id ?? (
-        preset.id === 'lmstudio' && !detected
-          ? MANAGED_LMSTUDIO_PROVIDER_ID
-          : uniqueCustomProviderId(
-              name.trim() || presetDisplayName(preset, i18n.language),
-              existing,
-            ));
+        magpieTarget
+          ? magpieTarget.id
+          : preset.id === 'lmstudio' && !detected
+            ? MANAGED_LMSTUDIO_PROVIDER_ID
+            : uniqueCustomProviderId(
+                name.trim() || presetDisplayName(preset, i18n.language),
+                existing,
+              ));
       if (!detected && preset.id === 'lmstudio' && existing.has(MANAGED_LMSTUDIO_PROVIDER_ID)) {
         onDone(MANAGED_LMSTUDIO_PROVIDER_ID);
         return;
@@ -1496,7 +1506,8 @@ export function AddProviderWizard({
         const result = await api.createCustomProvider(config, keys, { bindGeminiImages: true });
         if (!result.ok) throw new Error('Gemini connection was not saved');
       } else {
-        await (oauthDraft ? api.updateCustomProvider : api.createCustomProvider)(config, keys);
+        const updateExisting = Boolean(oauthDraft || magpieTarget?.existing);
+        await (updateExisting ? api.updateCustomProvider : api.createCustomProvider)(config, keys);
       }
       toast.success(
         t('settings.providers.wizard.createdToast', {

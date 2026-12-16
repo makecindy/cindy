@@ -446,4 +446,39 @@ describe('VoiceInputModelSelection', () => {
     expect(formatVoiceInputAsrPerMinuteUsd({ unit: 'audio-minute', usd: 0.12 })).toBe('$0.12');
     expect(formatVoiceInputAsrPerMinuteUsd(undefined)).toBeNull();
   });
+
+  it('persists and validates custom provider transcription selections for Magpie', () => {
+    const valid = resolveVoiceInputModelSelectionValues({
+      serviceMode: 'byok',
+      asrProvider: 'custom-provider-transcription',
+      customTranscription: {
+        providerId: 'magpie',
+        agent: 'pi',
+        modelId: 'whisper-large-v3',
+      },
+    });
+    expect(valid.warnings).toEqual([]);
+    expect(valid.values.asrProvider).toBe('custom-provider-transcription');
+    expect(valid.values.customTranscription).toEqual({
+      providerId: 'magpie',
+      agent: 'pi',
+      modelId: 'whisper-large-v3',
+    });
+
+    const invalid = resolveVoiceInputModelSelectionValues({
+      serviceMode: 'byok',
+      asrProvider: 'custom-provider-transcription',
+      customTranscription: {
+        providerId: 'xd',
+        agent: 'pi',
+        modelId: 'whisper-large-v3',
+      },
+    });
+    expect(invalid.values.customTranscription).toBeUndefined();
+    expect(invalid.warnings).toContainEqual({
+      field: 'customTranscription',
+      value: '<invalid>',
+      fallback: '<unset>',
+    });
+  });
 });

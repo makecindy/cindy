@@ -12,7 +12,7 @@ import {
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
 import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { onPluginEngineUsageInvalidated, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
@@ -141,7 +141,12 @@ export function PluginEngineUsageChip({
     let pending = false;
     let retriedMissingUsage = false;
     let nextRead = 0;
+    let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const task = sessionId ? {
+      sessionId,
+      ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
+    } : undefined;
     const check = async () => {
       if (!active || document.hidden || pending || !isDataOwnerGenerationCurrent(owner)) return;
       clearTimeout(timer);
@@ -151,15 +156,12 @@ export function PluginEngineUsageChip({
         return;
       }
       pending = true;
-      const task = sessionId ? {
-        sessionId,
-        ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
-      } : undefined;
+      const requestGeneration = generation;
       const read = readPluginEngineUsage(owner, deviceId, engineKey, task);
       const snapshot = await read.result;
+      if (!active || generation !== requestGeneration || !isDataOwnerGenerationCurrent(owner)) return;
       nextRead = read.freshUntil;
       pending = false;
-      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       setNow(Date.now());
       setUsage(snapshot);
       if (deviceId && !snapshot && !retriedMissingUsage) {
@@ -179,6 +181,15 @@ export function PluginEngineUsageChip({
         );
       }
     };
+    const unsubscribe = onPluginEngineUsageInvalidated(owner, deviceId, engineKey, task, () => {
+      generation++;
+      pending = false;
+      retriedMissingUsage = false;
+      nextRead = 0;
+      clearTimeout(timer);
+      setUsage(null);
+      void check();
+    });
     refresh.current = check;
     void check();
     window.addEventListener('focus', check);
@@ -186,6 +197,7 @@ export function PluginEngineUsageChip({
     return () => {
       active = false;
       clearTimeout(timer);
+      unsubscribe?.();
       refresh.current = () => {};
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);

@@ -841,4 +841,29 @@ describe('declared PCM sample rate', () => {
     await speech.start(input);
     await expect(drain(speech)).rejects.toThrow('format');
   });
+
+  it('omits voice when empty and posts OpenAI-compatible speech requests to loopback gateways', async () => {
+    const fetcher = vi.fn<typeof fetch>(
+      async () => new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'audio/pcm' } }),
+    );
+    const speech = new SpeechSynthesisSession({
+      connection: () => ({
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        protocol: 'openai',
+        headers: {},
+      }),
+      assertCurrent: () => {},
+      fetch: fetcher,
+    });
+    expect(await speech.start({ ...input, modelId: 'kokoro-82m', voice: '' })).toEqual({
+      sampleRate: 24_000,
+    });
+    expect(String(fetcher.mock.calls[0][0])).toBe('http://127.0.0.1:3425/v1/audio/speech');
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
+      model: 'kokoro-82m',
+      input: 'hello',
+      response_format: 'pcm',
+    });
+    speech.cancel();
+  });
 });
