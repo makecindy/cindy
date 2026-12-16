@@ -12,7 +12,7 @@ import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { mergeMessageEditDraft } from '@/session/messageEdit';
 import {
   hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest, readSyncedComposerDraft, readSyncedComposerDraftSync,
-  hasStashedRewindAttachments, localDraftAttachment,
+  hasStashedRewindAttachments, localDraftAttachment, retireDraftUploads,
 } from '@/session/syncedComposerDraftStore';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { DURABLE_OUTBOX_PREFIX, persistDurableUploadResult, type DurableOutboxRecord } from '@/session/durableOutbox';
@@ -433,7 +433,7 @@ describe('reopening a rewound draft', () => {
     expect((await reopenAndResend()).files).toMatchObject([file]);
   });
 
-  async function fillDraft(hidden: number, kind: 'png' | 'txt', delay: 'a' | 'b' | undefined = undefined) {
+  async function startReplacement(hidden: number, delay?: 'a' | 'b') {
     const { draft } = await rewindThenUpload();
     await vi.advanceTimersByTimeAsync(500);
     leave();
@@ -446,10 +446,15 @@ describe('reopening a rewound draft', () => {
     const writes: string[] = [];
     const original = invoke.getMockImplementation()!;
     invoke.mockImplementation(async (...args: unknown[]) => {
-      const [, channel, params] = args as [string, string, [string | { op: string; attachment: ComposerDraftAttachment; attachmentId: string }]];
+      const [, channel, params] = args as [string, string, [string | { op: string; text: string; attachment: ComposerDraftAttachment; attachmentId: string }]];
       const mutation = params[0];
       if (typeof mutation === 'string') return mutation === 's1' ? { ...snapshot, draft: snapshot } : original();
       writes.push(mutation.op);
+      if (mutation.op === 'setText') {
+        snapshot.text = mutation.text;
+        snapshot.revision++;
+        return { applied: true, draft: { ...snapshot, attachments: [...snapshot.attachments] }, revision: snapshot.revision };
+      }
       if (mutation.op === 'removeAttachment') {
         const id = mutation.attachmentId;
         if (old.some(file => file.id === id)) throw new Error('unexpected old upload removal');
@@ -470,21 +475,26 @@ describe('reopening a rewound draft', () => {
     });
     const next = await open('host', 's1', true, 'uploading');
     next.b.hasAttachmentInput.mockReturnValue(false);
-    async function pick(name: string) {
+    async function pick(name: string, position = next.b.attachmentsRef.current.length) {
       const upload = buildMobileUploadedAttachment({ ossKey: 'new/' + name, name, size: 3, sha256: name[0].repeat(64) })!;
       const uri = 'file:///docs/outbox-attachment-stage/test/' + encodeURIComponent(upload.id).replace(/\./g, '%2E');
       staged.set(upload.id, uri);
       bytes.set(uri, 'x-' + name[0]);
-      next.b.attachmentsRef.current.push(upload);
+      next.b.attachmentsRef.current.splice(position, 0, upload);
       await act(async () => {
         next.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
         await vi.advanceTimersByTimeAsync(500);
       });
       return upload;
     }
-    const a = await pick('a.png');
-    const b = await pick('b.' + kind);
-    return { next, a, b, snapshot, writes, finish, old, pick };
+    return { next, snapshot, writes, finish, old, pick };
+  }
+
+  async function fillDraft(hidden: number, kind: 'png' | 'txt', delay?: 'a' | 'b') {
+    const replacement = await startReplacement(hidden, delay);
+    const a = await replacement.pick('a.png');
+    const b = await replacement.pick('b.' + kind);
+    return { ...replacement, a, b };
   }
 
   it.each([18, 19].flatMap(count => (['png', 'txt'] as const).map(kind => ({ count, kind }))))(
@@ -543,6 +553,23 @@ describe('reopening a rewound draft', () => {
     expect(snapshot.attachments.at(-1)?.id).toBe(c.id);
   });
 
+  it.each([18, 19, 20])('keeps batch order after reverse completion with %i hidden uploads', async hidden => {
+    const { next, old, snapshot, pick } = await startReplacement(hidden);
+    const expected = ['a.png', 'b.txt', 'c.png'];
+    for (const name of [...expected].reverse()) await pick(name, 0);
+    const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+    for (let i = 0; i < 2; i++) {
+      act(() => push('host', { ...snapshot, op: 'addAttachment', draft: snapshot }));
+      expect(next.b.attachmentsRef.current.map(f => f.name)).toEqual(expected);
+    }
+    leave();
+    const back = await open();
+    expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual(expected);
+    await back.render({ connected: true });
+    expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual(expected);
+    expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+  });
+
   async function prepareDelivery(files: RemoteSerializedAttachment[]) {
     const item = buildOutboxItem({
       sessionId: 's1', clientId: 'delivery', text: 'review', permissionModeAtSend: 'ask',
@@ -567,11 +594,62 @@ describe('reopening a rewound draft', () => {
     const sent = await buildQueuedMessageForEngine({ listAgentSkills: vi.fn() }, session, record.item.text,
       new Date(createdAt), record.item.clientId, { attachments: outboxItemAttachments(record.item) });
     const persisted = JSON.parse(sent.persistedContent);
-    expect(sent.chatMessage.images).toEqual(persisted.images);
+    const imageCount = outboxItemAttachments(record.item).filter(file => file.category === 'image').length;
+    expect(persisted.images).toHaveLength(imageCount);
+    expect(sent.chatMessage.images).toEqual(imageCount ? persisted.images : undefined);
     expect(sent.chatMessage.files ?? []).toEqual(persisted.files);
     expect(JSON.stringify(sent)).not.toContain('file://');
     return sent.files!.map(item => item.name);
   }
+
+  it.each([18, 19, 20])('keeps sent uploads out of concurrent edits with %i hidden uploads', async hidden => {
+    const { next, a, b, snapshot, old, pick } = await fillDraft(hidden, 'png');
+    const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+    act(() => push('host', { ...snapshot, op: 'addAttachment', draft: snapshot }));
+    const record = await prepareDelivery(next.b.attachmentsRef.current);
+    await mobileDurableOutbox.activate(record.accountId);
+    next.b.sendInFlightRef.current = true;
+    await mobileDurableOutbox.add(record, () => next.applyComposerDocument(textComposerDocument('new')));
+    const ids = record.draftHandoff!.replacementIds!;
+    expect(ids).toEqual([a.id, b.id]);
+    retireDraftUploads('host', 's1', ids);
+    next.b.attachmentsRef.current = next.b.attachmentsRef.current.filter(file => !ids.includes(file.id));
+    next.b.sendInFlightRef.current = false;
+    next.applyComposerDocument(textComposerDocument('new text'));
+    expect(readSyncedComposerDraftSync('host', 's1')?.attachments).toEqual([]);
+    const c = await pick('c.png');
+    expect(localDraftAttachment('host', 's1', c.id)?.name).toEqual(c.name);
+    act(() => push('host', { ...snapshot, op: 'addAttachment', draft: snapshot }));
+    expect(next.b.attachmentsRef.current.map(file => file.id)).toEqual([c.id]);
+    expect(next.b.draftRef.current).toBe('new text');
+    await mobileDurableOutbox.reconcileDrafts();
+    await vi.advanceTimersByTimeAsync(300);
+    leave();
+    const back = await open();
+    expect(back.b.attachmentsRef.current.map(file => file.id)).toEqual([c.id]);
+    expect(back.b.draftRef.current).toBe('new text');
+    await back.render({ connected: true });
+    expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual([c.name]);
+    expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+  });
+
+  it('counts a retired upload confirmed after handoff without reviving it', async () => {
+    const { next, snapshot, finish, old, pick } = await startReplacement(19, 'a');
+    const a = await pick('a.png');
+    const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+    snapshot.revision++;
+    act(() => push('host', { ...snapshot, op: 'addAttachment', draft: snapshot }));
+    retireDraftUploads('host', 's1', [a.id]);
+    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(500); });
+    expect(next.b.attachmentsRef.current).toEqual([]);
+    const b = await pick('b.txt');
+    expect(snapshot.attachments.slice(0, 19)).toEqual(old);
+    expect(snapshot.attachments.at(-1)?.id).toBe(a.id);
+    expect(localDraftAttachment('host', 's1', b.id)?.name).toBe(b.name);
+    leave();
+    const back = await open('host', 's1', true);
+    expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual([b.name]);
+  });
 
   it.each(['png', 'txt'] as const)('transfers only the retained %s to the durable outbox', async kind => {
     const { a, b, old, snapshot, writes } = await fillDraft(19, kind);

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
-import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import { incomingShareSlotOrder, type MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
 import {
@@ -442,6 +443,46 @@ it('restores share source order when concurrent uploads complete in reverse orde
   expect(attachments.map(item => item.name)).toEqual(['second.pdf']);
   await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
   expect(attachments.map(item => item.name)).toEqual(['first.pdf', 'second.pdf']);
+});
+
+it('keeps selection order when a staged file moves to the draft during upload', async () => {
+  const harness = mount('session-a');
+  const names = ['a.png', 'b.png', 'c.png'];
+  let files: RemoteSerializedAttachment[] = [];
+  vi.mocked(harness.options.onUploaded).mockImplementation(file => {
+    files = harness.latest().insertUploadedAttachment(files, file);
+    if (file.name !== 'c.png') harness.latest().takeStagedUpload(file.id, () => true);
+  });
+  act(() => harness.first.enqueueUploads(names.map((name, index) => ({
+    ...imageCandidate(name, vi.fn()), incomingShareOrder: { batchId: 'picked', index },
+  })), { token: 'token' }));
+  await act(async () => { await flush(); });
+  for (const name of ['c.png', 'b.png']) {
+    await act(async () => { runtime.uploads.find(upload => upload.name === name)!.resolve(); await flush(); });
+  }
+  const handoff = await harness.latest().beginOutboxAttachmentHandoff();
+  const pending = await handoff.prepare();
+  const item = buildOutboxItem({
+    sessionId: 'session-a', clientId: 'batch', text: '', permissionModeAtSend: 'ask', readyAttachments: files,
+    claimedUploads: pending.map(({ localId, source }) => ({ localId, failed: false, name: source.name })),
+    attachmentOrder: incomingShareSlotOrder([
+      ...files.map(file => harness.latest().getUploadedOrder(file.id)),
+      ...pending.map(({ source }) => source.incomingShareOrder),
+    ]),
+  });
+  expect(item.slotMeta.map(slot => slot.name)).toEqual(names);
+  expect(item.slotByLocalId[pending[0].localId]).toBe(0);
+  await act(async () => {
+    handoff.release(false);
+    runtime.uploads.find(upload => upload.name === 'a.png')!.resolve();
+    await harness.latest().waitForPendingUploads();
+  });
+  expect(files.map(file => file.name)).toEqual(names);
+  expect(harness.latest().getUploadedSource('att-b.png')).toBeUndefined();
+  harness.latest().releaseUploadedSources(files.map(file => file.id));
+  expect(harness.latest().getUploadedOrder('att-b.png')).toBeUndefined();
+  expect(runtime.deleteFile).toHaveBeenCalledOnce();
+  expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-c.png', { idempotent: true });
 });
 
 describe('recent photos added together', () => {

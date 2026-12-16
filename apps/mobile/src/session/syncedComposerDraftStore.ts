@@ -326,7 +326,7 @@ export async function readSyncedComposerDraft(
   }
 }
 
-type UploadChange = (device: string, session: string, id: string, accepted?: ComposerDraftAttachment) => void;
+type UploadChange = (device: string, session: string, changes: ReadonlyMap<string, ComposerDraftAttachment | undefined>) => void;
 const uploadListeners = new Set<UploadChange>();
 
 export function subscribeDraftUploads(listener: UploadChange) {
@@ -363,20 +363,17 @@ export function hasStashedRewindAttachments(
     || cached.attachments.some(file => file.id === id));
 }
 
-export function rebaseDraftUploads(
+export function orderReplacementAttachments<T extends { id: string }>(
   previous: SyncedComposerDraftCacheEntry | undefined,
-  attachments: readonly ComposerDraftAttachment[],
-  uploads: DraftUpload[],
+  files: T[],
+  selection: readonly RemoteSerializedAttachment[] = [],
 ) {
-  if (!previous?.localUploads?.length || !uploads.length) return uploads;
-  const order = previous.attachments.map(file => file.id);
-  for (const file of previous.localUploads) order.splice(file.position, 0, file.id);
-  const visible = new Set([...attachments, ...uploads].map(file => file.id));
-  const remaining = order.filter(id => visible.has(id));
-  return uploads.map(upload => {
-    const position = remaining.indexOf(upload.id);
-    return position < 0 || position === upload.position ? upload : { ...upload, position };
-  });
+  if (!previous?.skippedHostAttachmentIds?.length || files.length < 2) return files;
+  const saved = previous.attachments.map(file => file.id);
+  for (const file of previous.localUploads ?? []) saved.splice(file.position, 0, file.id);
+  const order = new Set([...selection.map(file => file.id), ...saved]);
+  const positions = new Map([...order].map((id, index) => [id, index]));
+  return [...files].sort((a, b) => (positions.get(a.id) ?? order.size) - (positions.get(b.id) ?? order.size));
 }
 
 export function retainDraftUploads(
@@ -396,7 +393,9 @@ export function retainDraftUploads(
       return true;
     });
   });
-  if (uploads.length) writeSyncedComposerDraft(deviceId, sessionKey, { ...entry, localUploads: uploads }, { immediate: true });
+  if (uploads.length) {
+    writeSyncedComposerDraft(deviceId, sessionKey, { ...entry, localUploads: uploads }, { immediate: true, selection: current });
+  }
 }
 
 export function localDraftAttachment(deviceId: string, sessionKey: string, id: string) {
@@ -428,7 +427,7 @@ export function writeSyncedComposerDraft(
   deviceId: string,
   sessionKey: string,
   entry: SyncedComposerDraftCacheEntry | null,
-  options?: { immediate?: boolean },
+  options?: { immediate?: boolean; selection?: readonly RemoteSerializedAttachment[] },
 ): void {
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
@@ -436,11 +435,18 @@ export function writeSyncedComposerDraft(
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
   const prior = memoryCache.get(cKey);
   const previous = prior?.localUploads;
-  if (entry?.localUploads?.length) {
-    const { localUploads, attachments } = entry;
+  if (entry?.skippedHostAttachmentIds?.length) {
+    const { localUploads = [], attachments } = entry;
     const uploads = localUploads.filter(upload => !attachments.some(file => confirmsDraftUpload(upload, file)));
-    entry = { ...entry, localUploads: uploads.length ? rebaseDraftUploads(prior, attachments, uploads) : undefined,
-      attachments: attachments.filter(file => !uploads.some(upload => upload.id === file.id)) };
+    const host = attachments.filter(file => !uploads.some(upload => upload.id === file.id));
+    const ordered = orderReplacementAttachments(prior, [...host, ...uploads], options?.selection);
+    const local: DraftUpload[] = [];
+    const confirmed: ComposerDraftAttachment[] = [];
+    ordered.forEach((file, position) => {
+      if ('addedAt' in file) confirmed.push(file);
+      else local.push({ ...file, position });
+    });
+    entry = { ...entry, localUploads: local.length ? local : undefined, attachments: confirmed };
   }
   const released = previous?.filter(upload => !entry?.localUploads?.some(
     kept => kept.id === upload.id && kept.expiresAt === upload.expiresAt,
@@ -467,10 +473,15 @@ export function writeSyncedComposerDraft(
   updatePresenceIndex(accountKey, deviceId, sessionKey, entry);
   if (options?.immediate || previous?.length || entry.localUploads?.length) {
     flushEntryToStorage(accountKey, deviceId, sessionKey, entry);
-    for (const upload of released ?? []) {
-      const accepted = entry.attachments.find(item => confirmsDraftUpload(upload, item));
-      for (const listener of uploadListeners) listener(deviceId, sessionKey, upload.id, accepted);
+    const changes = new Map<string, ComposerDraftAttachment | undefined>();
+    const skipped = new Set(prior?.skippedHostAttachmentIds);
+    for (const id of entry.skippedHostAttachmentIds ?? []) {
+      if (!skipped.has(id)) changes.set(id, undefined);
     }
+    for (const upload of released ?? []) {
+      changes.set(upload.id, entry.attachments.find(item => confirmsDraftUpload(upload, item)));
+    }
+    if (changes.size) for (const listener of uploadListeners) listener(deviceId, sessionKey, changes);
     trimMemoryCache(cKey);
     return;
   }
