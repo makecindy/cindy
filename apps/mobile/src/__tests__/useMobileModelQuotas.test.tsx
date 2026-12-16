@@ -46,6 +46,7 @@ import { useSessionMixedBalance } from '@/session/useSessionMixedBalance';
 import { mixedBalanceKeyOfSourceRoute, routeQuotaReadingKey } from '@/session/mobileMixedBalance';
 import { useMixedBalanceSnapshot, useMobileMixedBalances } from '@/session/useMobileMixedBalances';
 import { useMobileModelQuotas } from "@/session/useMobileModelQuotas";
+import { resetMobileModelQuotaCacheForTests } from "@/session/mobileModelQuotaCache";
 import {
   mobileWeeklyQuota,
   quotaCountdown,
@@ -75,6 +76,7 @@ const window = (reset: number) => ({
   resetsAt: reset,
 });
 beforeEach(() => {
+  resetMobileModelQuotaCacheForTests();
   vi.useFakeTimers();
   vi.setSystemTime(0);
   h.app = "active";

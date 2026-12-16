@@ -13848,6 +13848,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               currentSelection: { agentKind: sessionAgentKind, activeModelId: currentSession.model, selectedProviderId: currentSession.providerId ?? null, selectedEffort: currentSession.effort ?? '', selectedFastMode: currentSession.fastMode ?? false,
                     },
               scope: JSON.stringify([auth.user?.id, deviceId, orcaRemoteAgentDeviceId]),
+              capabilitiesDeviceId: modelCapabilitiesDeviceId,
               catalogDeviceLabel: controlledComputerName || null,
               warningNotice: boundByokNeedsReselection ? t('session.common.boundByokReselect')
                 : composerSelectedSourceDisconnected ? t('models.unified.draftSourceUnavailable') : null,
