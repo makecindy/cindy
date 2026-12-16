@@ -612,7 +612,7 @@ export function createMessageHandler(
   }
 
   return function attachMessageHandler(im: TextChannelIM): () => void {
-    function enqueue(source: IMMessageEvent, prepare?: PrepareDurableImReceipt): Promise<void> | undefined {
+    function enqueue(source: IMMessageEvent, prepare?: PrepareDurableImReceipt): Promise<void | boolean> | undefined {
       return runInbound(channel, check => {
         const event = check ? { ...source, assertCurrent() { check(); source.assertCurrent?.(); } } : source;
       const accountGeneration = captureImAccountGeneration();
@@ -624,7 +624,7 @@ export function createMessageHandler(
       const answer = prepare || commandLike ? undefined : findImQuestionReply(im, event, () => adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority);
       if (answer || (!prepare && isExplicitImQuestionReply(event.text))) {
         event.delivery?.accept();
-        return answer?.().then(() => undefined).catch(() => log.warn('IM question reply failed'));
+        return answer?.().catch(() => log.warn('IM question reply failed'));
       }
       const key = `${event.contextId}:${event.senderId}:${threadScoped ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
