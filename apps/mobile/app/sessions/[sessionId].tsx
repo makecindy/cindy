@@ -8264,11 +8264,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .finally(() => setStopPending(false));
   };
 
+  const getLocalDraftAttachment = useCallback((id: string) =>
+    deviceId && isMobileAuthOwnerCurrent(outboxOwner) && deviceIdRef.current === deviceId && outboxSessionAliveRef.current === sessionId
+      ? localDraftAttachment(deviceId, sessionId, id) : undefined, [deviceId, outboxOwner, sessionId]);
   const composerAttachmentPreviews = useMemo(() => {
     let previews: Record<string, string> | undefined;
     for (const file of attachments) {
       if (file.category === 'image' && file.path.startsWith('file:') && !attachmentPreviews[file.id]
-        && deviceId && localDraftAttachment(deviceId, sessionId, file.id)?.path === file.path) {
+        && getLocalDraftAttachment(file.id)?.path === file.path) {
         previews ??= { ...attachmentPreviews };
         previews[file.id] = file.path;
       }
@@ -8277,7 +8280,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       previews[file.id] = `data:${file.mimeType};base64,${file.base64}`;
     }
     return previews ?? attachmentPreviews;
-  }, [attachments, attachmentPreviews, deviceId, sessionId]);
+  }, [attachments, attachmentPreviews, getLocalDraftAttachment]);
   const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';
@@ -14052,6 +14055,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             images={composerGalleryImages}
             selectedId={composerPreviewAttachmentId}
             annotation={composerAnnotations.trayAnnotation}
+            getLocalDraftAttachment={getLocalDraftAttachment}
             resolveRemoteMedia={resolveRemoteMedia}
             onClose={() => setComposerPreviewAttachmentId(null)}
           />

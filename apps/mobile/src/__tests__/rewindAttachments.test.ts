@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComposerDraftAttachment } from '@cindy/device-link';
 import { subscribeRemoteComposerDraftChanged } from '@/device-link/DeviceLinkContext';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { mergeMessageEditDraft } from '@/session/messageEdit';
 import {
@@ -26,6 +26,7 @@ import {
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import { buildMediaPayload } from '@/session/messagePayload';
 import { ComposerAttachmentPreview } from '@/session/ComposerAttachmentPreview';
+import { resolveMobileRemoteMedia } from '@/session/remoteMedia';
 import { canAnnotateImageMime } from '@/session/imageAnnotationModel';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import { buildQueuedMessageForEngine } from '@/session/inputProjection';
@@ -118,7 +119,7 @@ const bubble = callbacks('src/session/MessageRenderer.tsx', ['selectControlActio
 const page = callbacks('app/sessions/[sessionId].tsx', [
   'previewRewindAtMessage', 'confirmRewind', 'cancelRewind', 'applyComposerDocument',
   'composerAttachmentPreviews', 'composerGalleryImages', 'restoreMessageEditStash', 'exitQueueEdit', 'syncedComposerDraft',
-  'persistMessageEditDraft',
+  'persistMessageEditDraft', 'getLocalDraftAttachment',
 ]);
 const createdAt = '2026-01-01T00:00:00Z';
 const session: RemoteSession = {
@@ -136,9 +137,15 @@ const inline = {
   base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
 };
 
+function draftLookup(scope = {
+  deviceId: 'host', sessionId: session.id, deviceIdRef: { current: 'host' }, outboxSessionAliveRef: { current: session.id },
+}) {
+  return page('getLocalDraftAttachment', { ...scope, localDraftAttachment, isMobileAuthOwnerCurrent, outboxOwner: getMobileAuthOwner() });
+}
+
 function gallery(attachments: RemoteSerializedAttachment[], attachmentPreviews: Record<string, string> = {}) {
   const composerAttachmentPreviews = page('composerAttachmentPreviews', {
-    attachments, attachmentPreviews, ...rewindSource, deviceId: 'host', sessionId: 's1', localDraftAttachment,
+    attachments, attachmentPreviews, ...rewindSource, getLocalDraftAttachment: draftLookup(),
   })();
   const images: MobileMessageGalleryImage[] = page('composerGalleryImages', {
     attachments, composerAttachmentPreviews, buildMediaPayload, ...rewindSource, sessionId: session.id,
@@ -518,6 +525,50 @@ describe('reopening a rewound draft', () => {
       expect(writes).toEqual(['addAttachment', 'addAttachment']);
     },
   );
+
+  it.each(['pdf', 'txt'])('previews and shares a reopened local %s without fetching or consuming the send copy', async ext => {
+    const { pick, old, snapshot } = await startReplacement(19);
+    await pick('a.png');
+    await pick('b.' + ext);
+    leave();
+    const { b, render } = await open();
+    const getLocalDraftAttachment = draftLookup(b);
+    const resolveRemoteMedia = vi.fn((media: Parameters<typeof resolveMobileRemoteMedia>[0]) =>
+      resolveMobileRemoteMedia(media, { fetchRemoteMedia: vi.fn(), presignGet: vi.fn() }));
+    const preview = (file: RemoteSerializedAttachment) => ComposerAttachmentPreview({
+      attachments: [file], images: [], selectedId: file.id, annotation: { submitLabel: 'Save', onSubmit() {} },
+      getLocalDraftAttachment, resolveRemoteMedia, onClose() {},
+    })!.props.children.props;
+    const signal = new AbortController().signal;
+    const local = b.attachmentsRef.current[1];
+    const expected = { url: local.path, mimeType: local.mimeType, size: local.size };
+    expect(bytes.get(local.path)).toBe('x-b');
+    await expect(preview(local).resolve(signal)).resolves.toEqual(expected);
+    await render({ connected: true });
+    const current = preview(b.attachmentsRef.current[1]);
+    await expect(current.resolve(signal, true)).resolves.toEqual(expected);
+    await expect(current.resolveForShare(signal)).resolves.toEqual(expected);
+    expect(await deliver(await prepareDelivery(b.attachmentsRef.current))).toEqual(['a.png', local.name]);
+    expect(snapshot.attachments.slice(0, 19)).toEqual(old);
+    for (const change of [{ path: 'file:///outside' }, { url: 'file:///outside' }, { name: 'other.txt' }, { id: 'other' }]) {
+      await expect(preview({ ...local, ...change }).resolve(signal)).rejects.toThrow('MEDIA_SOURCE_MISSING');
+    }
+    b.deviceIdRef.current = 'other';
+    await expect(current.resolveForShare(signal)).rejects.toThrow('MEDIA_SOURCE_MISSING');
+    b.deviceIdRef.current = 'host';
+    b.outboxSessionAliveRef.current = 'other';
+    await expect(current.resolve(signal, true)).rejects.toThrow('MEDIA_SOURCE_MISSING');
+    b.outboxSessionAliveRef.current = 's1';
+    await expect(current.resolve(signal)).resolves.toEqual(expected);
+    await act(async () => {
+      if (ext === 'pdf') retireDraftUploads('host', 's1', [local.id]);
+      else await vi.advanceTimersByTimeAsync(86_400_000);
+    });
+    expect(bytes.has(local.path)).toBe(false);
+    await expect(current.resolve(signal)).rejects.toThrow('MEDIA_SOURCE_MISSING');
+    await expect(current.resolveForShare(signal)).rejects.toThrow('MEDIA_SOURCE_MISSING');
+    expect(resolveRemoteMedia).not.toHaveBeenCalled();
+  });
 
   it.each(['local', 'push', 'multiple'] as const)('keeps the remaining selection order after removal (%s)', async mode => {
     const { next, a, b, old, snapshot, pick } = await fillDraft(19, 'png');
