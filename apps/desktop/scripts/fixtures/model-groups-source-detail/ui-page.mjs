@@ -89,6 +89,9 @@ export default {
           await entry.getByText(await ui.t('modelGroups.alignment.pendingEntry', { count: 43 + ratioCount }), { exact: true }).waitFor();
           await entry.click();
           assert.equal(await dialog.locator('[data-alignment-ratio-moves]').count(), 0);
+          assert.equal(await disabled.locator('[data-alignment-source-changes] li').count(), 1);
+          assert.equal(await disabled.getByRole('heading').count(), 0);
+          assert.equal(await disabled.locator('[data-provider-task-planned-target]').count(), 0);
           await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.undo') }).click();
           await entry.getByText(await ui.t('modelGroups.alignment.entry', { count: 43 + ratioCount }), { exact: true }).waitFor();
         }

@@ -241,10 +241,10 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
             {ratioMoves.map(task => renderTask(task, 'proposed'))}
           </div>
         </section>}
-        {(disabledMoves.length > 0 || disabledSources.length > 0) && <section data-alignment-disabled-moves>
-          <h3 className="mb-1 px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.disabledMoves`, { count: disabledMoves.length })}</h3>
+        {(disabledMoves.length > 0 || disabledSources.length > 0) && <section data-alignment-disabled-moves className="flex flex-col gap-1.5">
+          {disabledMoves.length > 0 && <h3 className="px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.disabledMoves`, { count: disabledMoves.length })}</h3>}
           {disabledSources.length > 0 && <AlignmentSources sources={disabledSources} labels={sourceLabels} showRange={false} showAll />}
-          {disabledMoves.map(task => renderTask(task, 'proposed'))}
+          {disabledMoves.length > 0 && <div>{disabledMoves.map(task => renderTask(task, 'proposed'))}</div>}
         </section>}
         {hasPending && <section>
           <h3 className="mb-1 px-3 text-13 font-medium text-[var(--text-primary)]">{t(`${key}.pendingList`)}</h3>
