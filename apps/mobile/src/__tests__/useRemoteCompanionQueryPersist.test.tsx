@@ -13,6 +13,8 @@ const ioGate = vi.hoisted(() => ({
   releaseWrite: null as null | (() => void),
 }));
 const h = vi.hoisted(() => ({
+  appState: 'active',
+  stateListeners: new Set<(state: string) => void>(),
   accountGeneration: 1,
   online: true,
   connectionEpoch: 1,
@@ -20,7 +22,13 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
-  AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
+  AppState: {
+    get currentState() { return h.appState; },
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      h.stateListeners.add(listener);
+      return { remove: () => h.stateListeners.delete(listener) };
+    },
+  },
 }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({
   createHistoryDiskIO: () => ({
@@ -67,11 +75,17 @@ import type { ChatMessage } from '@/chat/chatServerClient';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+function changeAppState(state: string) {
+  h.appState = state;
+  for (const listener of h.stateListeners) listener(state);
+}
+
 describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', () => {
   let root: Root;
 
   beforeEach(async () => {
     files.clear();
+    h.appState = 'active';
     h.accountGeneration = 1;
     h.online = true;
     h.connectionEpoch = 1;
@@ -85,6 +99,95 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     act(() => root.unmount());
     await clearHistoryDisk();
     setMobileAuthOwner(null);
+  });
+
+  function useDirectThread() {
+    type Thread = { ok: boolean; thread: { id: string; messages: string[] } };
+    return useRemoteCompanionQuery<Thread>('pc', 'maker:bot-direct-message-thread:get', ['thread', 'bot'], {
+      persist: { key: 'direct-thread:thread:bot' },
+    });
+  }
+
+  it.each(['pull', 'foreground', 'foreground-error'] as const)(
+    'rereads a direct thread instead of publishing the pre-refresh response (%s)', async reason => {
+      const prior = Promise.withResolvers<unknown>();
+      const fresh = Promise.withResolvers<unknown>();
+      const thread = { ok: true, thread: { id: 'thread', messages: ['new reply'] } };
+      h.invoke.mockReturnValueOnce(prior.promise).mockReturnValueOnce(fresh.promise);
+      let latest!: ReturnType<typeof useDirectThread>;
+      function Probe() {
+        latest = useDirectThread();
+        return null;
+      }
+      await act(async () => root.render(createElement(Probe)));
+      if (reason === 'pull') {
+        act(() => { latest.refresh(); latest.refresh(); });
+      } else {
+        act(() => changeAppState('background'));
+        act(() => changeAppState('active'));
+      }
+      expect(h.invoke).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        if (reason === 'foreground-error') prior.reject(new Error('previous connection timed out'));
+        else prior.resolve({ ok: true, thread: { id: 'thread', messages: ['old reply'] } });
+      });
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+      expect(h.invoke.mock.calls[1]).toEqual(h.invoke.mock.calls[0]);
+      expect(latest.value).toBeNull();
+      expect(latest.error).toBe(false);
+      await act(async () => fresh.resolve(thread));
+      expect(latest.value).toEqual(thread);
+    },
+  );
+
+  it.each(['old reply', 'not found'])(
+    'keeps the last valid offline thread when an obsolete result arrives on resume (%s)', async result => {
+      const prior = Promise.withResolvers<unknown>();
+      const saved = { ok: true, thread: { id: 'thread', messages: ['last valid'] } };
+      h.invoke.mockResolvedValueOnce(saved).mockReturnValueOnce(prior.promise).mockRejectedValueOnce(new Error('timeout'));
+      let latest!: ReturnType<typeof useDirectThread>;
+      function Probe() {
+        latest = useDirectThread();
+        return null;
+      }
+      await act(async () => root.render(createElement(Probe)));
+      expect(latest.value).toEqual(saved);
+      act(() => latest.refresh());
+      act(() => changeAppState('background'));
+      act(() => changeAppState('active'));
+      await act(async () => prior.resolve(result === 'not found'
+        ? { ok: false, errorCode: 'NOT_FOUND' }
+        : { ok: true, thread: { id: 'thread', messages: [result] } }));
+      await act(async () => root.render(null));
+      setMobileAuthOwner('other');
+      setMobileAuthOwner('account-a');
+      h.online = false;
+      await act(async () => root.render(createElement(Probe)));
+      expect(latest.value).toEqual(saved);
+      expect(h.invoke).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('coalesces foreground reads for shared task cards and stops when both leave', async () => {
+    const prior = Promise.withResolvers<unknown>();
+    const next = Promise.withResolvers<unknown>();
+    h.invoke.mockReturnValueOnce(prior.promise).mockReturnValueOnce(next.promise);
+    function Cards() {
+      useRemoteCompanionQuery('pc', 'maker:bot-delegations:list', ['parent']);
+      useRemoteCompanionQuery('pc', 'maker:bot-delegations:list', ['parent']);
+      return null;
+    }
+    await act(async () => root.render(createElement(Cards)));
+    act(() => changeAppState('background'));
+    act(() => changeAppState('active'));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    await act(async () => prior.resolve({ ok: true, delegations: [] }));
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    act(() => changeAppState('background'));
+    act(() => changeAppState('active'));
+    act(() => root.render(null));
+    await act(async () => next.resolve({ ok: true, delegations: [] }));
+    expect(h.invoke).toHaveBeenCalledTimes(2);
   });
 
   it('persists companion direct thread queries and restores them offline without flashing an error', async () => {
