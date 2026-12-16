@@ -24488,8 +24488,7 @@
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
       "companionModel": "Buddy’s own model",
-      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
-      "viewProgress": "View progress",
+      "viewTeam": "View team",
       "retryFailed": "Retry failed members",
       "taskComputer": "Computer running this session",
       "append": {

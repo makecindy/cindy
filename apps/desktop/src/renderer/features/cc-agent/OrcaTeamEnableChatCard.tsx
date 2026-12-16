@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
-import { Bot, Check, Clock3, SquareTerminal, TriangleAlert } from 'lucide-react';
+import { Bot, Check, SquareTerminal, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { workerDeviceName } from './workerArchive';
 
@@ -92,19 +92,32 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const defaultDevice = workerDeviceName(t, leadRunsHere ? undefined : { deviceName: leadComputerName }, 'orca.teamChatCard.taskComputer');
 
   return (
-    <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 pb-3 pt-3.5" aria-label={title}>
-      <header className="mb-1.5 flex items-center justify-between gap-3" aria-live="polite">
-        <h3 className="flex min-w-0 items-center gap-2 text-14 font-semibold">
-          {running ? <Spinner size={15} className="shrink-0" /> : allReady
-            ? <Check size={15} className="shrink-0 text-[var(--status-success)]" aria-hidden />
-            : <TriangleAlert size={15} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
-          {title}
-        </h3>
-        <span className="shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
-          {t('orca.teamChatCard.count', { ready, total })}
-        </span>
+    <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3" aria-label={title}>
+      <header className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1" aria-live="polite">
+          <h3 className="flex min-w-0 items-center gap-2 text-14 font-semibold [overflow-wrap:anywhere]">
+            {running ? <Spinner size={15} className="shrink-0" /> : allReady
+              ? <Check size={15} className="shrink-0 text-[var(--status-success)]" aria-hidden />
+              : <TriangleAlert size={15} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+            <span className="min-w-0">{title}</span>
+          </h3>
+          <span className="min-w-0 text-12 tabular-nums text-[var(--text-secondary)]">
+            {t('orca.teamChatCard.count', { ready, total })}
+          </span>
+        </div>
+        {viewId !== null && <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+          <Button size="sm" variant="secondary" compact className="h-auto min-h-7 max-w-full whitespace-normal py-1 [overflow-wrap:anywhere]" onClick={() => orcaTeamEnableRuns.view(run, viewId)}>
+            {t('orca.teamChatCard.viewTeam')}
+          </Button>
+          {canRetry && <Button size="sm" variant="cta" palette="confirmation" compact className="h-auto min-h-7 max-w-full whitespace-normal py-1 [overflow-wrap:anywhere]" onClick={() => {
+            const ids = retryableFailures(run);
+            if (ids.length) void queue.retry(ids);
+          }}>
+            {t('orca.teamChatCard.retryFailed')}
+          </Button>}
+        </div>}
       </header>
-      <ul className="divide-y divide-[var(--border-default)] border-b border-[var(--border-default)]">
+      <ul className="divide-y divide-[var(--border-default)]">
         {snapshot.members.map(({ id, progress }, index) => {
           const member = run.members[index];
           const { form, pluginEngineName } = member;
@@ -144,20 +157,6 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
           );
         })}
       </ul>
-      <footer className="flex flex-wrap items-center justify-end gap-2 pt-3">
-        {ready > 0 && <span className="mr-auto inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-          <Clock3 size={13} className="shrink-0" aria-hidden />{t('orca.teamChatCard.leadMemberUpdates')}
-        </span>}
-        {viewId !== null && <Button size="sm" variant="secondary" compact onClick={() => orcaTeamEnableRuns.view(run, viewId)}>
-          {t('orca.teamChatCard.viewProgress')}
-        </Button>}
-        {canRetry && <Button size="sm" variant="cta" palette="confirmation" compact onClick={() => {
-          const ids = retryableFailures(run);
-          if (ids.length) void queue.retry(ids);
-        }}>
-          {t('orca.teamChatCard.retryFailed')}
-        </Button>}
-      </footer>
     </section>
   );
 }

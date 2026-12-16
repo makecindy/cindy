@@ -2959,7 +2959,7 @@ describe('CreateWorkerPopover', () => {
     expect(append.mock.calls.map(([request]) => request.label)).toEqual(collision
       ? [...plannedLabels, ...actualLabels] : actualLabels);
 
-    fireEvent.click(within(card).getByRole('button', { name: 'orca.teamChatCard.viewProgress' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'orca.teamChatCard.viewTeam' }));
     const progress = await screen.findByRole('dialog');
     const canvas = within(within(progress).getByTestId('worker-team-canvas'));
     const details = within(progress).getByRole('list', { hidden: true });

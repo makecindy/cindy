@@ -24766,8 +24766,7 @@
       "notStarted": "Não iniciado: {{reason}}",
       "branchUnavailable": "Branch indisponível",
       "companionModel": "Modelo próprio do amigo",
-      "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
-      "viewProgress": "Ver progresso",
+      "viewTeam": "Ver equipe",
       "retryFailed": "Tentar criar novamente os membros que falharam",
       "taskComputer": "Computador que executa a tarefa",
       "append": {

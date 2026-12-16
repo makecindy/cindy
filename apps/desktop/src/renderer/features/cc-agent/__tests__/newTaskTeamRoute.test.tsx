@@ -944,7 +944,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
     await user.keyboard('{Escape}');
 
-    await user.click(await screen.findByRole('button', { name: i18n.t('orca.teamChatCard.viewProgress') }));
+    await user.click(await screen.findByRole('button', { name: i18n.t('orca.teamChatCard.viewTeam') }));
     const preservedCanvas = within(await screen.findByTestId('worker-team-canvas'));
     const developer = preservedCanvas.getByRole('button', { name: i18n.t('orca.createWorker.templates.developer.name') });
     expect(developer.getAttribute('title')).toBe(initialTasksByRole.developer);

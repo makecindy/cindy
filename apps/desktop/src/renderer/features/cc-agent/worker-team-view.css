@@ -27,6 +27,7 @@
 }
 
 .worker-team-settings [data-testid='worker-permission-mode'] button[aria-haspopup],
+.worker-team-settings button[data-model-field],
 .worker-team-settings button[role='combobox'] {
   border-radius: calc(var(--radius-xl) - var(--radius-offset-sm));
 }

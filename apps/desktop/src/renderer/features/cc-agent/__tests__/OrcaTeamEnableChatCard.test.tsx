@@ -101,6 +101,7 @@ it('updates the same local card in the background and retries only a definite fa
   render(<LeadTimeline sessionId={lead} />);
   expect(screen.getByRole('heading', { name: '正在创建团队' })).toBeTruthy();
   expect(screen.getByText('已就绪 0 / 3 人')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '查看团队' }).closest('header')).toBeTruthy();
   const developer = within(screen.getByText('开发 2').closest('li')!);
   expect(screen.queryByText('developer-2')).toBeNull();
   expect(developer.getByText('Windows 工作站')).toBeTruthy();
@@ -120,12 +121,14 @@ it('updates the same local card in the background and retries only a definite fa
   expect(screen.getByText('已就绪 · 首条任务已发送')).toBeTruthy();
   expect(screen.getByText(/^待核实/)).toBeTruthy();
 
-  fireEvent.click(screen.getByRole('button', { name: '查看进度' }));
+  fireEvent.click(screen.getByRole('button', { name: '查看团队' }));
   expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
   await act(async () => orcaTeamEnableRuns.complete(run, viewId));
   expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: '重试创建失败的成员' }));
+    const retry = screen.getByRole('button', { name: '重试创建失败的成员' });
+    expect(retry.closest('header')).toBeTruthy();
+    fireEvent.click(retry);
     await run.queue.start();
   });
   expect(append.mock.calls.slice(2)).toEqual([[expect.objectContaining({ leadSessionId: lead, label: 'developer-2' })]]);
@@ -166,6 +169,11 @@ it('replaces an unresolved route with the actual model after the final member is
     await revalidateWorkersProjection(lead);
   });
 
+  const card = screen.getByRole('region', { name: '团队全部建好' });
+  expect(Array.from(card.children, ({ tagName }) => tagName)).toEqual(['HEADER', 'UL']);
+  expect(within(card).getByRole('listitem')).toBeTruthy();
+  expect(within(card).getByText('已就绪 1 / 1 人').closest('header')).toBeTruthy();
+  expect(within(card).getByRole('button', { name: '查看团队' }).closest('header')).toBeTruthy();
   expect(screen.getByText('GPT-6.2 Sol · 中')).toBeTruthy();
   expect(screen.queryByText('专家')).toBeNull();
 });

@@ -24351,8 +24351,7 @@
       "notStarted": "未開始：{{reason}}",
       "branchUnavailable": "ブランチを利用できません",
       "companionModel": "仲間のモデル",
-      "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
-      "viewProgress": "進捗を表示",
+      "viewTeam": "チームを見る",
       "retryFailed": "作成に失敗したメンバーを再試行",
       "taskComputer": "タスクを実行するコンピューター",
       "append": {

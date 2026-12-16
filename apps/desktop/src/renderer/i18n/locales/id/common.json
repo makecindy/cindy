@@ -24451,8 +24451,7 @@
       "notStarted": "Belum dimulai: {{reason}}",
       "branchUnavailable": "Cabang tidak tersedia",
       "companionModel": "Model bawaan rekan",
-      "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
-      "viewProgress": "Lihat progres",
+      "viewTeam": "Lihat tim",
       "retryFailed": "Coba lagi untuk anggota yang gagal dibuat",
       "taskComputer": "Komputer yang menjalankan tugas",
       "append": {

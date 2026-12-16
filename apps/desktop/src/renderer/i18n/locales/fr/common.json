@@ -24766,8 +24766,7 @@
       "notStarted": "Non démarré : {{reason}}",
       "branchUnavailable": "Branche indisponible",
       "companionModel": "Modèle de l’ami",
-      "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
-      "viewProgress": "Voir la progression",
+      "viewTeam": "Voir l’équipe",
       "retryFailed": "Réessayer pour les membres en échec",
       "taskComputer": "Ordinateur qui exécute la tâche",
       "append": {
