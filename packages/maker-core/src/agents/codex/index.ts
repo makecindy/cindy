@@ -2699,6 +2699,7 @@ export class CodexAgent extends BaseAgent {
       localAuthPolicy?: 'isolated' | 'legacy-shared';
       keyOverride?: string;
       hostPurpose?: 'control-plane' | 'review' | 'custom-context';
+      modelDiscoveryOnly?: boolean;
       nativeStorageOnly?: boolean;
       localToolCatalog?: string;
       customContextModel?: string;
@@ -2933,6 +2934,7 @@ assertRouteCurrent();
         opts.localToolCatalog,
         opts.customContextProviderId,
         opts.nativeSubscriptionAccount,
+        opts.modelDiscoveryOnly,
       ).finally(() => {
         const current = this.hostPromises.get(key);
         if (current?.promise === promise) this.hostPromises.delete(key);
@@ -3013,7 +3015,7 @@ assertRouteCurrent();
 
   private async withStartedAccountHost<T>(providerId: string | undefined, operation: (host: AppServerHost) => Promise<T>, startupTimeoutMs?: number): Promise<T> {
     const credentialMode = 'oauth-bearer';
-    const key = providerId ? `local-account:${providerId}:control-plane` : localControlPlaneHostKey(credentialMode);
+    const key = providerId ? `local-account:${providerId}:control-plane` : `${localControlPlaneHostKey(credentialMode)}:account`;
     return this.withHostOperation(async () => ({
       key,
       host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
@@ -3104,13 +3106,14 @@ assertRouteCurrent();
             ? { localAuthPolicy: 'isolated' as const } : {}),
           keyOverride: key,
           hostPurpose: 'control-plane',
+          ...(credentialMode === 'oauth-bearer' ? { modelDiscoveryOnly: true } : {}),
         })
         : (await this.getUtilityHost()).host,
     }), async (host) => {
       assertModelRefreshCurrent(options);
       const init = await host.ensureStarted();
       assertModelRefreshCurrent(options);
-      if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
+      if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth' && credentialMode !== 'oauth-bearer') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
       const seenCursors = new Set<string>();
@@ -3193,6 +3196,7 @@ assertRouteCurrent();
     localToolCatalog?: string,
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
+    modelDiscoveryOnly = false,
   ): Promise<AppServerHost> {
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
@@ -3310,6 +3314,7 @@ assertRouteCurrent();
                 ? { requestedCredentialMode: credentialMode }
                 : {}),
               ...(hostPurpose ? { hostPurpose } : {}),
+              ...(modelDiscoveryOnly ? { modelDiscoveryOnly } : {}),
               ...(nativeStorageOnly ? { nativeStorageOnly } : {}),
               ...(hostPurpose === 'review' && customContextModel
                 ? { customContextModel, customContextProviderId }

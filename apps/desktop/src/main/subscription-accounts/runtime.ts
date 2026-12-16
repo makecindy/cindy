@@ -230,6 +230,7 @@ interface CodexModelSnapshot {
   accountKey?: string;
   models: CatalogModel[];
   boundaryVersion?: number;
+  isolatedFromExternalConfig?: boolean;
   retainedDisplay?: { models: CatalogModel[]; confirmedAt: number };
   confirmedAt?: number;
   failedAt?: number;
@@ -2314,8 +2315,10 @@ export async function refreshSubscriptionPoolCodexModels(
         });
         const confirmedAt = Date.now();
         const reported = new Set(mapped.map(model => model.id));
-        const boundaryChanged = isolatedFromExternalConfig
-          || (restored !== undefined && restored.boundaryVersion !== CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION);
+        const boundaryChanged = restored
+          ? restored.boundaryVersion !== CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION
+            || restored.isolatedFromExternalConfig !== isolatedFromExternalConfig
+          : isolatedFromExternalConfig;
         let displayBaseline = boundaryChanged ? undefined : restored;
         if (!boundaryChanged && restored?.retainedDisplay) {
           const currentIds = new Set(restored.models.map(model => model.id));
@@ -2342,7 +2345,7 @@ export async function refreshSubscriptionPoolCodexModels(
             ? [...restored.models, ...mapped.filter(model => cached.has(model.id) && !restoredIds.has(model.id))]
             : mapped;
           state.codexModels.set(id, { auth, accountKey: info.accountKey, models: visible,
-            boundaryVersion: restored?.boundaryVersion, retainedDisplay,
+            boundaryVersion: restored?.boundaryVersion, isolatedFromExternalConfig, retainedDisplay,
             confirmedAt: restored?.confirmedAt, failedAt: confirmedAt });
           log.info('Codex model list differs from cached membership; awaiting confirmation', { refreshId,
             reportedCount: mapped.length, publishedCount: visible.length, confirmedAt: restored?.confirmedAt });
@@ -2350,13 +2353,14 @@ export async function refreshSubscriptionPoolCodexModels(
         }
         const snapshot: CodexModelSnapshot & { confirmedAt: number } = {
           auth, accountKey: info.accountKey, models: mapped,
-          boundaryVersion: CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION,
+          boundaryVersion: CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION, isolatedFromExternalConfig,
           confirmedAt, retainedDisplay,
         };
         state.codexModels.set(id, snapshot);
         if (info.accountKey && (!sameAccount || !isDeepStrictEqual(previous?.models, mapped)
           || previous?.confirmedAt === undefined || previous.failedAt !== undefined || previous.needsSave
           || previous?.boundaryVersion !== CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION
+          || previous.isolatedFromExternalConfig !== isolatedFromExternalConfig
           || !isDeepStrictEqual(previous.retainedDisplay, retainedDisplay))) {
           snapshot.needsSave = true;
           flight.saving = saveCodexModelSnapshot(id, info.accountKey, snapshot, isCurrent)
@@ -2374,7 +2378,7 @@ export async function refreshSubscriptionPoolCodexModels(
         const source = !retained ? 'unconfirmed' : retained === previous ? 'memory' : 'disk';
         const unreachable = isAccountServiceUnreachable(error);
         state.codexModels.set(id, { auth, accountKey: info.accountKey, models: retained?.models ?? [],
-          boundaryVersion: retained?.boundaryVersion,
+          boundaryVersion: retained?.boundaryVersion, isolatedFromExternalConfig: retained?.isolatedFromExternalConfig,
           retainedDisplay: retained?.retainedDisplay,
           confirmedAt: retained?.confirmedAt, failedAt: Date.now(), ...(unreachable ? { unreachable: true as const } : {}) });
         log.warn('subscription account model read failed', {
@@ -2509,7 +2513,8 @@ async function restoreConfirmedCodexModels(state: OwnerRuntime, id: string, info
   catch { log.warn('could not restore Codex model snapshot'); return; }
   if (!saved || !isCurrentRuntime(state) || state.cache.get(keyOf('openai', id)) !== info) return;
   state.codexModels.set(id, { auth: confirmed.auth, accountKey: confirmed.accountKey, models: saved.models,
-    boundaryVersion: saved.boundaryVersion, confirmedAt: saved.confirmedAt,
+    boundaryVersion: saved.boundaryVersion, isolatedFromExternalConfig: saved.isolatedFromExternalConfig,
+    confirmedAt: saved.confirmedAt,
     retainedDisplay: saved.retainedDisplay, failedAt: Date.now() });
 }
 

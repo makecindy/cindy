@@ -13,6 +13,7 @@ export interface SavedCodexModelCatalog {
   models: CatalogModel[];
   confirmedAt: number;
   boundaryVersion?: number;
+  isolatedFromExternalConfig?: boolean;
 }
 
 function snapshotPath(slot: string): string {
@@ -48,6 +49,7 @@ export async function saveCodexModelSnapshot(
     await writeFile(staging, JSON.stringify({
       accountKey,
       boundaryVersion: CODEX_MODEL_SNAPSHOT_BOUNDARY_VERSION,
+      isolatedFromExternalConfig: catalog.isolatedFromExternalConfig === true,
       ...serializeCatalog(catalog),
       retainedDisplay,
     }), {
@@ -89,7 +91,8 @@ export async function restoreCodexModelSnapshot(
       }
     : undefined;
   const models = filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog({ models: saved.entries })).models;
-  return { models, confirmedAt: saved.confirmedAt, boundaryVersion, retainedDisplay };
+  return { models, confirmedAt: saved.confirmedAt, boundaryVersion, retainedDisplay,
+    isolatedFromExternalConfig: saved.isolatedFromExternalConfig === true };
 }
 
 export async function readSavedCodexModelAccount(slot: string): Promise<string | undefined> {

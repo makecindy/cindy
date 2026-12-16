@@ -2491,6 +2491,42 @@ describe('owner-only subscription identity', () => {
     },
   );
 
+  it.each([true, false])('retains a clean catalog across repeated refreshes and restart until isolation changes from %s', async initial => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    let isolated = initial;
+    const full = ['gpt-6.2-sol', 'gpt-6.2-astra'];
+    let ids = full;
+    h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+    h.rpc.mockImplementation(async (_dir, _method, _params, _guard, _refreshId, onIsolatedProbe) => {
+      if (isolated) onIsolatedProbe?.(null);
+      return { data: ids.map(id => ({ id })), nextCursor: null };
+    });
+    const saved = () => JSON.parse([...h.savedModelFiles.values()][0]);
+    const display = () => readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id);
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+    expect(saved().isolatedFromExternalConfig).toBe(initial);
+    ids = full.slice(0, 1);
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(display()).toEqual(full);
+    expect(readSubscriptionPoolCodexModels()?.map(model => model.id)).toEqual(ids);
+    const owner = h.owner;
+    h.owner = 'another-owner';
+    readSubscriptionPoolCodexModels();
+    h.owner = owner;
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(display()).toEqual(full);
+    isolated = !initial;
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(display()).toEqual(ids);
+    expect(saved().isolatedFromExternalConfig).toBe(!initial);
+    expect(saved().retainedDisplay).toBeUndefined();
+    isolated = initial;
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(saved().isolatedFromExternalConfig).toBe(initial);
+  });
+
   it('drops pre-v2 dirty snapshots and filters third-party route-prefixed slugs during Codex discovery', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('second')] };
     h.rpc.mockResolvedValueOnce({ data: [{ id: 'gpt-6.2-sol' }], nextCursor: null });
