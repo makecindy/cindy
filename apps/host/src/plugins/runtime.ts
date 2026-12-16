@@ -22,6 +22,7 @@ import { isConnectionSecretReady } from '../../../desktop/src/main/cindy-brain/c
 import { handleGhostModelsRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostModelsEndpoint.js';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.js';
 import { configurePluginHarnessRegistry, countRunningPluginEngineTurns, onPluginEngineTurnIdle, PLUGIN_USAGE_WORKER_FAILURE, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
+import { createPluginHarnessUsagePersistence } from '../../../desktop/src/main/usage/usageSnapshotPersistenceCore.js';
 import { pluginEngineAccountRoot } from '../../../desktop/src/main/plugin-engine-accounts/paths.js';
 import { forgetPluginEngineAccountsOfPlugin } from '../../../desktop/src/main/plugin-engine-accounts/store.js';
 import { checkGhostSecret } from '../../../desktop/src/main/cindy-brain/runtime/ghostSecretCheck.js';
@@ -850,6 +851,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     accountRoot: (ghostId, harnessId) => (current() ? pluginEngineAccountRoot(ghostId, harnessId) : null),
     ownerScopeKey: activeOwnerScopeKey,
+    usagePersistence: createPluginHarnessUsagePersistence(() => current() && !pausedReason()),
     log,
   });
   function canStartResident(ghost: InstalledGhost): boolean {
