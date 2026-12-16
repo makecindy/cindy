@@ -14371,6 +14371,8 @@
         "stop": "Arrêter",
         "stopping": "Arrêt en cours…",
         "queued": "En attente de démarrage…",
+        "replyTo": "Réponse à {{person}}",
+        "replyingTo": "Répond à {{person}}",
         "stopMine": "Arrêter les miennes",
         "stopAll": "Tout arrêter",
         "stopAllHint": "Inclut les demandes des autres participants"
@@ -14754,7 +14756,6 @@
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
         "earlierOmitted": "(Messages plus anciens omis)",
-        "actingFor": "{{name}} · pour {{person}}",
         "checkout": {
           "preparing": "(Cindy) Le projet {{repo}} de ce groupe est en cours de téléchargement dans ce dossier sur cet ordinateur et devrait être prêt d'ici quelques minutes. D'ici là, le dossier peut être vide : réponds tout de suite s'il s'agit seulement de discuter ; pour un travail qui a besoin du code, attends que les fichiers du projet soient là.",
           "gitMissing": "(Cindy) Le projet {{repo}} du groupe n'est pas encore sur cet ordinateur : git n'est pas installé ici. {{guide}} Une fois installé, mentionnez à nouveau @Cindy et Cindy téléchargera le projet pour y travailler.",
@@ -18044,6 +18045,11 @@
       "cancel": "Annuler"
     },
     "pendingQueue": {
+      "steerWaiting": "En attente de confirmation…",
+      "steerDelivered": "Message ajouté au tour en cours",
+      "steerTurn": "Message envoyé dans un nouveau tour",
+      "steerQueued": "Toujours en attente. Inutile de renvoyer le message.",
+      "steerUnconfirmed": "Envoi non confirmé. Vérifiez le statut du message.",
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",
@@ -19110,7 +19116,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Dernier intervalle de génération. Hors outils et attentes.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Entrées non mises en cache, plus toutes les sorties de ce tour. Les lectures et écritures du cache sont exclues."
     },
     "shareImage": {
       "entry": "Partager en image",
@@ -19153,6 +19160,7 @@
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
       "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
       "chooseAnotherModel": "Choisir un autre modèle",
+      "imageOmitted": "L’image « {{name}} » a été ignorée car elle est endommagée. Votre texte a été conservé. Envoyez une autre image si nécessaire.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",

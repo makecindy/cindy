@@ -14249,6 +14249,8 @@
         "stop": "Stop",
         "stopping": "Stopping…",
         "queued": "Waiting to start…",
+        "replyTo": "Reply to {{person}}",
+        "replyingTo": "Replying to {{person}}",
         "stopMine": "Stop Mine",
         "stopAll": "Stop All",
         "stopAllHint": "Includes other people’s requests"
@@ -14627,7 +14629,6 @@
         "modelFallback": "The selected model isn't on this computer, so this reply uses {{model}}.",
         "modelFallbackUnnamed": "The selected model isn't on this computer, so this reply uses a model available here.",
         "earlierOmitted": "(Earlier messages omitted)",
-        "actingFor": "{{name}} · for {{person}}",
         "checkout": {
           "preparing": "(Cindy) The group's project {{repo}} is being downloaded into this folder on this computer and should be ready within a few minutes. Until then the folder may be empty: answer right away when it is just a conversation; when the work needs the code, wait until the project's files are here.",
           "gitMissing": "(Cindy) The group's project {{repo}} is not on this computer yet: git is not installed here. {{guide}} Once it is installed, @Cindy again and Cindy will download the project and work in it.",
@@ -17881,6 +17882,11 @@
       "cancel": "Cancel"
     },
     "pendingQueue": {
+      "steerWaiting": "Waiting for confirmation…",
+      "steerDelivered": "Message added to the current turn",
+      "steerTurn": "Message sent as a new turn",
+      "steerQueued": "Still queued. No need to send again.",
+      "steerUnconfirmed": "Could not confirm delivery. Check the message status.",
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
@@ -18959,7 +18965,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Latest generation interval. Excludes tools and waits.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Uncached input plus all output this turn. Cache reads and writes are excluded."
     },
     "shareImage": {
       "entry": "Share as Image",
@@ -19001,6 +19008,7 @@
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
+      "imageOmitted": "Skipped “{{name}}” because the image is damaged. Your text was kept. Send a replacement image if needed.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",

@@ -14181,6 +14181,8 @@
         "stop": "停止",
         "stopping": "正在停止…",
         "queued": "等待开始…",
+        "replyTo": "回复 {{person}}",
+        "replyingTo": "正在回复 {{person}}",
         "stopMine": "停止我发起的",
         "stopAll": "全部停止",
         "stopAllHint": "包括其他人发起的"
@@ -14559,7 +14561,6 @@
         "modelFallback": "这台电脑上没有选定的模型，这次改用 {{model}} 回答。",
         "modelFallbackUnnamed": "这台电脑上没有选定的模型，这次改用本机可用的模型回答。",
         "earlierOmitted": "（更早的消息略去）",
-        "actingFor": "{{name}} · 替 {{person}}",
         "checkout": {
           "preparing": "（Cindy）这个群的项目 {{repo}} 正在下载到这台电脑的当前目录，几分钟内会好。下载完成前目录可能是空的：只是闲谈、提问就直接回答；要用到代码时，等目录里出现项目文件再做。",
           "gitMissing": "（Cindy）这个群的项目 {{repo}} 还没下载到这台电脑：这台电脑还没有安装 git。{{guide}}装好后再 @Cindy，Cindy 会自动下载项目并在里面干活。",
@@ -17797,6 +17798,11 @@
       "cancel": "取消"
     },
     "pendingQueue": {
+      "steerWaiting": "正在等待插话确认…",
+      "steerDelivered": "已插话",
+      "steerTurn": "消息已作为新一轮发送",
+      "steerQueued": "消息仍在排队，尚未确认插话。无需重复发送。",
+      "steerUnconfirmed": "插话未获确认，请查看消息状态。",
       "waitingForDevice": "尚未发送，等另一台电脑恢复连接后发送",
       "stopping": "停止处理中",
       "queued": "排队中",
@@ -18860,7 +18866,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "最近一段生成速度，不含工具执行与等待。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "本轮未缓存的输入和全部输出之和，不含缓存读写。"
     },
     "shareImage": {
       "entry": "分享为图片",
@@ -18901,6 +18908,7 @@
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
       "turnPolicyUnsupported": "当前引擎不支持此对话所需的逐条权限确认。请换用其他引擎（如 Codex），再从原对话发送消息。",
       "chooseAnotherModel": "换个模型",
+      "imageOmitted": "图片“{{name}}”已损坏，已跳过。文字已保留，如有需要可重新发送其他图片。",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
       "retryTitle": "重新发送最后一条消息",

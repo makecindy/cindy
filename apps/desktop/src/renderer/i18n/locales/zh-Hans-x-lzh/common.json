@@ -14181,6 +14181,8 @@
         "stop": "止",
         "stopping": "方止…",
         "queued": "候始…",
+        "replyTo": "答 {{person}}",
+        "replyingTo": "方答 {{person}}",
         "stopMine": "止我所发",
         "stopAll": "尽止",
         "stopAllHint": "兼及他人所发"
@@ -14559,7 +14561,6 @@
         "modelFallback": "所择之模不在此机，今以 {{model}} 应之。",
         "modelFallbackUnnamed": "所择之模不在此机，今以本机可用之模应之。",
         "earlierOmitted": "（更早之言略之）",
-        "actingFor": "{{name}} · 代 {{person}}",
         "checkout": {
           "preparing": "（Cindy）此群之项目 {{repo}} 方载入此机今之目录，数分即成。未成之前，目录或空：但为言谈，即答之；需用其码者，待目录有其文再为之。",
           "gitMissing": "（Cindy）此群之项目 {{repo}} 未至此机：此机未装 git。{{guide}}装毕，再 @Cindy，Cindy 自取项目而治之。",
@@ -17797,6 +17798,11 @@
       "cancel": "罢"
     },
     "pendingQueue": {
+      "steerWaiting": "待回音…",
+      "steerDelivered": "已插言",
+      "steerTurn": "已另启一轮",
+      "steerQueued": "尚在队中，毋须重发。",
+      "steerUnconfirmed": "插言未明，请察消息。",
       "waitingForDevice": "尚未发，俟彼机复通乃发",
       "stopping": "方止",
       "queued": "方候",
@@ -18851,7 +18857,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "近一段生成之速，不计器具运行与等候。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "此轮未缓存之输入与全部输出之和，不含缓存读写。"
     },
     "shareImage": {
       "entry": "以图分享",
@@ -18892,6 +18899,7 @@
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
       "turnPolicyUnsupported": "此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。",
       "chooseAnotherModel": "另择模型",
+      "imageOmitted": "图「{{name}}」损，故略之。文已存，若需可另传图。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
       "retryTitle": "再遣末一讯",

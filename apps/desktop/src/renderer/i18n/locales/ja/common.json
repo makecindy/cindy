@@ -14181,6 +14181,8 @@
         "stop": "停止",
         "stopping": "停止中…",
         "queued": "開始待ち…",
+        "replyTo": "{{person}} への返信",
+        "replyingTo": "{{person}} に返信中",
         "stopMine": "自分の依頼を停止",
         "stopAll": "すべて停止",
         "stopAllHint": "他の人の依頼も含みます"
@@ -14559,7 +14561,6 @@
         "modelFallback": "選択したモデルはこのコンピューターにないため、今回は {{model}} で回答します。",
         "modelFallbackUnnamed": "選択したモデルはこのコンピューターにないため、今回はこのコンピューターで使えるモデルで回答します。",
         "earlierOmitted": "（それ以前のメッセージは省略）",
-        "actingFor": "{{name}} · {{person}} の代わり",
         "checkout": {
           "preparing": "（Cindy）このグループのプロジェクト {{repo}} をこのコンピュータの現在のフォルダにダウンロードしています。数分で完了します。完了までフォルダは空の場合があります。会話だけならすぐに答え、コードが必要な作業はプロジェクトのファイルが揃ってから行ってください。",
           "gitMissing": "（Cindy）このグループのプロジェクト {{repo}} はまだこのコンピュータにありません：git がインストールされていません。{{guide}}インストール後にもう一度 @Cindy すると、Cindy がプロジェクトをダウンロードしてその中で作業します。",
@@ -17797,6 +17798,11 @@
       "cancel": "キャンセル"
     },
     "pendingQueue": {
+      "steerWaiting": "送信の確認を待っています…",
+      "steerDelivered": "現在のターンに割り込みました",
+      "steerTurn": "新しいターンとして送信しました",
+      "steerQueued": "まだ送信待ちです。再送は不要です。",
+      "steerUnconfirmed": "割り込みを確認できません。メッセージの状態をご確認ください。",
       "waitingForDevice": "未送信 · もう一方のコンピュータが再接続したら送信します",
       "stopping": "停止処理中",
       "queued": "順番待ち",
@@ -18860,7 +18866,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "直近の生成区間の速度。ツール実行と待機は除きます。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "このターンのキャッシュされていない入力とすべての出力の合計です。キャッシュの読み書きは含みません。"
     },
     "shareImage": {
       "entry": "画像として共有",
@@ -18901,6 +18908,7 @@
       "acpModelNotOffered": "プラグインエンジンの起動時に、選択したモデルを利用できませんでした。",
       "turnPolicyUnsupported": "このエンジンは、このチャットで必要なメッセージごとの権限確認に対応していません。Codex など別のエンジンに切り替え、元のチャットから再送してください。",
       "chooseAnotherModel": "別のモデルを選ぶ",
+      "imageOmitted": "画像「{{name}}」は破損しているため除外しました。テキストは保持されています。必要に応じて別の画像を送信してください。",
       "replyFailed": "返信を完了できませんでした",
       "queuedSendRecovery": "直前のメッセージは送信されていません。「再試行」でそのまま送信できます。新しいメッセージを送ると、直前のメッセージは置き換わります。",
       "retryTitle": "最後のメッセージを再送信",
