@@ -1,18 +1,24 @@
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { createSessionModelChoiceStore, type StoredCodexSourceReselection } from '../localDb/sessionModelChoice.js';
+import { createLogger } from '../logger.js';
 import { accountProviderId } from './placement.js';
 import { readAccountBinding, readPool } from './store.js';
 
-interface CodexSourceReselection {
+interface CodexSourceReselection extends Omit<StoredCodexSourceReselection, 'dataOwnerId'> {
   owner: string;
-  model: string;
-  accountId: string;
-  accountProvider: string;
-  nativeSessionId: string | null;
   prepared: boolean;
+  persisted?: { raw: string; db: CurrentDbClientSnapshot };
 }
 
+const log = createLogger('codex-source-reselection');
 let ownerScope: string | undefined;
 const choices = new Map<string, CodexSourceReselection>();
+
+function ownerCurrent(owner: string, db?: CurrentDbClientSnapshot): boolean {
+  return !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
+    && (!db || db === getCurrentDbClientSnapshot());
+}
 
 function currentChoices() {
   const owner = activeOwnerScopeKey();
@@ -46,13 +52,25 @@ export function captureCodexSourceReselection(sessionId: string, model: string, 
   } satisfies CodexSourceReselection;
 }
 
+export function codexSourceReselectionReceipt(choice: CodexSourceReselection): StoredCodexSourceReselection | undefined {
+  const dataOwnerId = getActiveAppSession().dataOwnerId;
+  if (!dataOwnerId) return;
+  const { model, accountId, accountProvider, nativeSessionId } = choice;
+  return { dataOwnerId, model, accountId, accountProvider, nativeSessionId };
+}
+
 function matchesMovedAccount(sessionId: string, choice: CodexSourceReselection): boolean {
-  if (isAppSessionBoundaryPending() || choice.owner !== activeOwnerScopeKey()) return false;
+  if (!ownerCurrent(choice.owner, choice.persisted?.db)) return false;
   const account = movedAccount(sessionId, choice.nativeSessionId);
   return account?.accountId === choice.accountId && account.accountProvider === choice.accountProvider;
 }
 
-export function recordCodexSourceReselection(sessionId: string, choice: CodexSourceReselection): boolean {
+export function recordCodexSourceReselection(sessionId: string, choice: CodexSourceReselection, raw?: string): boolean {
+  if (raw) {
+    const db = getCurrentDbClientSnapshot();
+    if (!db) return false;
+    choice.persisted = { raw, db };
+  }
   if (!matchesMovedAccount(sessionId, choice)) return false;
   currentChoices().set(sessionId, choice);
   return true;
@@ -71,4 +89,56 @@ export function clearCodexSourceReselection(sessionId: string, choice?: CodexSou
   if (!choices.has(sessionId)) return;
   const scoped = currentChoices();
   if (choice === undefined || scoped.get(sessionId) === choice) scoped.delete(sessionId);
+}
+
+export async function restoreCodexSourceReselection(sessionId: string, model: string, nativeSessionId: string | null) {
+  const cached = currentChoices().get(sessionId);
+  const current = cached && readCodexSourceReselection(sessionId);
+  if (current && !current.persisted) return current;
+  if (!cached && !movedAccount(sessionId, nativeSessionId)) return;
+  const db = getCurrentDbClientSnapshot();
+  const owner = activeOwnerScopeKey();
+  if (!db || !ownerCurrent(owner, db)) return;
+  const store = createSessionModelChoiceStore(() => db.client);
+  const stored = await store.read(sessionId);
+  if (!ownerCurrent(owner, db) || current !== readCodexSourceReselection(sessionId))
+    throw new Error('The task subscription account changed');
+  const receipt = stored?.choice.kind === 'applied' ? stored.choice.codexSourceReselection : undefined;
+  if (!stored || !receipt || receipt.dataOwnerId !== getActiveAppSession().dataOwnerId) {
+    if (current) clearCodexSourceReselection(sessionId, current);
+    return;
+  }
+  if (receipt.model !== model) return;
+  if (current && stored.raw === current.persisted?.raw) return current;
+  const { accountId, accountProvider, nativeSessionId: oldThreadId } = receipt;
+  const choice: CodexSourceReselection = {
+    owner, model: receipt.model, accountId, accountProvider, nativeSessionId: oldThreadId,
+    prepared: false, persisted: { raw: stored.raw, db },
+  };
+  if (!recordCodexSourceReselection(sessionId, choice)) {
+    if (current) clearCodexSourceReselection(sessionId, current);
+    await finishCodexSourceReselection(sessionId, choice);
+    return;
+  }
+  return choice;
+}
+
+export async function assertCodexSourceReselectionCurrent(sessionId: string, choice: CodexSourceReselection): Promise<void> {
+  const record = choice.persisted;
+  if (!record) return;
+  if (!ownerCurrent(choice.owner, record.db)) throw new Error('The task subscription account changed');
+  const saved = await createSessionModelChoiceStore(() => record.db.client).read(sessionId);
+  if (saved?.raw !== record.raw || readCodexSourceReselection(sessionId) !== choice)
+    throw new Error('The task subscription account changed');
+}
+
+export async function finishCodexSourceReselection(sessionId: string, choice: CodexSourceReselection): Promise<void> {
+  clearCodexSourceReselection(sessionId, choice);
+  const record = choice.persisted;
+  if (!record || !ownerCurrent(choice.owner, record.db)) return;
+  try {
+    await createSessionModelChoiceStore(() => record.db.client).clear(sessionId, record.raw);
+  } catch {
+    log.warn('Codex source reselection could not be cleared', { code: 'CODEX_RESELECTION_CLEAR_FAILED' });
+  }
 }

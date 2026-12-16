@@ -1,4 +1,4 @@
-import type { SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { landedModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { sessions } from '../localDb/schema.js';
@@ -54,7 +54,7 @@ import type { createColdPiRehydrationForWindowVerification } from './coldPiRehyd
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
-import { captureCodexSourceReselection, clearCodexSourceReselection, readCodexSourceReselection, recordCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
+import { captureCodexSourceReselection, clearCodexSourceReselection, codexSourceReselectionReceipt, readCodexSourceReselection, recordCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
 
@@ -1521,6 +1521,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           && runtimeAgentKind === 'codex' && targetRouteProviderId === 'openai'
           && !transferStatus.remoteHostId && !transferStatus.agentDeviceId
           ? captureCodexSourceReselection(sessionId, model, transferStatus.sdkSessionId) : undefined;
+        const pendingCommit = internalOptions.modelChoiceCommit;
+        const reselectionReceipt = pendingCommit && codexReselection && internalOptions.applyingUserSelectionOnSend
+          ? codexSourceReselectionReceipt(codexReselection) : undefined;
+        const modelChoiceCommit = pendingCommit && reselectionReceipt
+          ? { ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit;
         const canTransferThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
           !transferStatus.remoteHostId && !!transferStatus.sdkSessionId;
         const assertTransferOwner = () => {
@@ -1857,8 +1862,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             assertRuntimeOwnerCurrent();
             assertSharedTaskCurrent.admit();
             await applyModelChoicePermission();
-            await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
-              ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
+            await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined);
             persistedRoute = true;
           } catch (persistenceError) {
             admission?.assertCurrent();
@@ -2101,7 +2105,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           !internalOptions.runtimeSource && !internalOptions.configStaged && !internalOptions.preserveModelGroupBinding) {
           if (codexReselection && persistedRoute) {
             assertRuntimeOwnerCurrent();
-            commitSubscriptionHandoff = () => recordCodexSourceReselection(sessionId, codexReselection);
+            const receipt = modelChoiceCommit?.codexSourceReselection ? landedModelChoice(modelChoiceCommit) : undefined;
+            commitSubscriptionHandoff = () => recordCodexSourceReselection(sessionId, codexReselection, receipt);
           } else if ((targetRouteProviderId !== currentProviderId || model !== currentModelId) &&
             readCodexSourceReselection(sessionId)) {
             assertRuntimeOwnerCurrent();

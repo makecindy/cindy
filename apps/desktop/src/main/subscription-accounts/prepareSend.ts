@@ -7,7 +7,7 @@ import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyPoolMember } from './apiKeyMembers.js';
 import { accountProviderId } from './placement.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
-import { clearCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
+import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection, restoreCodexSourceReselection } from './codexSourceReselection.js';
 
 interface PrepareAccountSendDeps {
   readSession(id: string): Promise<SessionRowSnapshot | null>;
@@ -23,12 +23,12 @@ async function prepareCodexSourceReselection(
   deps: PrepareAccountSendDeps,
 ): Promise<boolean> {
   if (row.status !== 'active' || row.agentKind !== 'codex' || row.providerId !== 'openai'
-    || row.remoteHostId || row.agentDeviceId) return false;
-  const choice = readCodexSourceReselection(sessionId);
+    || row.remoteHostId || row.agentDeviceId || !row.model) return false;
+  const choice = await restoreCodexSourceReselection(sessionId, row.model, row.sdkSessionId ?? null);
   if (!choice || choice.model !== row.model) return false;
   if ((row.sdkSessionId && row.sdkSessionId !== choice.nativeSessionId)
     || await readModelGroupRoutedAccount(sessionId, 'openai')) {
-    clearCodexSourceReselection(sessionId, choice);
+    await finishCodexSourceReselection(sessionId, choice);
     return false;
   }
   const assertChoice = () => {
@@ -53,6 +53,8 @@ async function prepareCodexSourceReselection(
       || latest.providerId !== row.providerId || latest.model !== row.model
       || latest.sdkSessionId !== row.sdkSessionId || latest.remoteHostId || latest.agentDeviceId)
       throw new Error('The task route changed');
+    await assertCodexSourceReselectionCurrent(sessionId, choice);
+    assertCurrent();
     const taskKey = `task:${sessionId}`;
     if (!readAccountBinding(taskKey, 'openai')) {
       await writeAccountBindings([taskKey], 'openai', choice.accountId, 'openai', assertCurrent);

@@ -19,7 +19,7 @@ import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
 import type { ProviderGroupBinding } from '../provider-group/bindings.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
-import { clearCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
+import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import {
@@ -713,7 +713,10 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               const engineId = startOptions.providerId ?? engineProviderId(
                 sessionProvider, current.accountId, target.kind === 'codex' && !options.deviceHosted,
               );
+              if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
+              assertReselection?.();
               handle = await target.startSession(startOptions);
+              if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               const nativeKey = `native:${handle.id}`;
               await current.bind([...keys, nativeKey], reselection ? () => {
                 assertReselection?.();
@@ -724,7 +727,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                   throw new Error('The Codex thread is already bound');
                 }
               } : undefined);
-              if (reselection && reselectionTask) clearCodexSourceReselection(reselectionTask, reselection);
+              if (reselection && reselectionTask) await finishCodexSourceReselection(reselectionTask, reselection);
               return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model,
                 target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? target.kind : undefined,
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {

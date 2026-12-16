@@ -1,5 +1,6 @@
 import type { AgentSwitchWriteAdmission } from '../localDb/agentSwitchRows.js';
 import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { clearCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
 import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import type { AgentInputProjection } from '../../shared/agentInputQueue.js';
 
@@ -569,6 +570,7 @@ export function createPendingAgentSwitchRegistry(
   };
   const forget = (sessionId: string) => {
     const snapshot = state();
+    clearCodexSourceReselection(sessionId);
     snapshot.pending.delete(sessionId);
     snapshot.revisions.set(sessionId, (snapshot.revisions.get(sessionId) ?? 0) + 1);
   };
@@ -603,9 +605,11 @@ export function createPendingAgentSwitchRegistry(
       if (intent) {
         if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding && !intent.modelGroupPickedKey) {
           cancelPendingModelGroupAlignment(sessionId);
+          clearCodexSourceReselection(sessionId);
         }
         snapshot.pending.set(sessionId, intent);
       } else {
+        clearCodexSourceReselection(sessionId);
         snapshot.pending.delete(sessionId);
       }
       snapshot.revisions.set(sessionId, revision + 1);
@@ -628,12 +632,21 @@ export function createPendingAgentSwitchRegistry(
           sessionId, { kind: 'manual', intent }, intent.persistedModelChoice ?? previous?.raw ?? null,
         );
       } else if (current?.persistedModelChoice) {
-        const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
+        let cleared = await persistence.clear(sessionId, current.persistedModelChoice);
+        if (!cleared && !intent) {
+          const saved = await persistence.read(sessionId);
+          assertCurrent();
+          if (saved?.choice.kind === 'applied' && saved.choice.codexSourceReselection
+            && saved.revision === parseSessionModelChoice(current.persistedModelChoice)?.revision) {
+            cleared = await persistence.clear(sessionId, saved.raw);
+          }
+        }
         if (!cleared && expectedRevision !== undefined) return null;
       } else if (!intent && expectedRevision === undefined) {
         const saved = await persistence.read(sessionId);
         assertCurrent();
-        if (saved?.choice.kind === 'manual' && !await persistence.clear(sessionId, saved.raw)) {
+        if (saved && (saved.choice.kind === 'manual' || (saved.choice.kind === 'applied' && saved.choice.codexSourceReselection))
+          && !await persistence.clear(sessionId, saved.raw)) {
           throwIpcError('PRECONDITION_FAILED', 'Model selection changed while canceling');
         }
       } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
@@ -2377,7 +2390,8 @@ export function applyPendingAgentSwitchIfIdle(
         await noteLandedUserRouteSelection(deps, sessionId, intent);
         if (result.commitSubscriptionHandoff) assertSelectionCurrent();
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          await deps.pendingSwitches.clear(sessionId);
+          if (result.commitSubscriptionHandoff && deps.pendingSwitches.forget) deps.pendingSwitches.forget(sessionId);
+          else await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
         if (result.commitSubscriptionHandoff &&
