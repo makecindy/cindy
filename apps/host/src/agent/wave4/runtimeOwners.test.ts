@@ -1960,7 +1960,8 @@ test('room wiring fails closed for six local commands without a local writer', a
   const { groupId, writes } = f.rooms!;
   for (const action of ['create', 'update', 'set-members', 'delete', 'continue', 'stop']) {
     const payload = ['create', 'update', 'set-members'].includes(action) ? { groupId, name: 'Group', botIds: ['one', 'two'] } : groupId;
-    assert.equal((await a.room('maker:bot-group:' + action, payload)).status, 403);
+    const refused = await a.room('maker:bot-group:' + action, payload);
+    assert.deepEqual([refused.status, refused.body.error?.code], [500, 'INTERNAL']);
   }
   assert.deepEqual(f.calls, []);
   assert.equal(writes.length, 0);

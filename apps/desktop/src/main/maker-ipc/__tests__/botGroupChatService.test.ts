@@ -2055,6 +2055,23 @@ describe('local group room port', () => {
     await waitForIdle(harness, groupId);
   });
 
+  it('exposes the round, plan and runtime closures of the same instance', async () => {
+    const harness = createHarness(() => null);
+    const groupId = await createGroup(harness);
+    expect(harness.localRooms.runtime(groupId)).toBeUndefined();
+    harness.localRooms.startRound({ groupId, responders: ['mimi', 'abu'], mentions: NONE, parallelFirstCircle: true, scope: undefined });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(2));
+    expect([...harness.localRooms.runtime(groupId)?.round?.speakers.keys() ?? []].sort()).toEqual(['abu', 'mimi']);
+    expect(harness.localRooms.cancelPlanning(groupId)).toBe(false);
+    expect(await harness.localRooms.haltStep(groupId)).toBeNull();
+    expect(await harness.localRooms.stopPlan(groupId)).toBe(false);
+    expect(await harness.service.stopRound(groupId)).toEqual({ ok: true });
+    await waitForIdle(harness, groupId);
+    expect(harness.localRooms.runtime(groupId)?.round).toBeNull();
+    harness.localRooms.forgetRuntime(groupId);
+    expect(harness.localRooms.runtime(groupId)).toBeUndefined();
+  });
+
   it.each(['dispose', 'drain'] as const)('%s prevents a queued message from starting planning', async mode => {
     const decidePlan = vi.fn(async () => THREE_STEPS);
     const harness = createHarness(() => null, { decidePlan });

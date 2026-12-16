@@ -1726,9 +1726,11 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     };
   };
 
+  const runtimeOf = (groupId: string) => runtimes.get(groupId);
+  const forgetRuntime = (groupId: string) => { runtimes.delete(groupId); };
   const { createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound } = createLocalGroupRoomCommands({
     db: getDbClient, now, createId, captureScope, emit, serialize, readGroup, readMembers, latestMessages,
-    runtime: groupId => runtimes.get(groupId), forgetRuntime: groupId => { runtimes.delete(groupId); },
+    runtime: runtimeOf, forgetRuntime,
     cancelRound, cancelPlanning, haltStep, stopPlan, startRound,
     get validateProjectDir() { return deps.validateProjectDir; }, get closeLanes() { return deps.closeLanes; },
     trashGroupFolder: id => deps.workDir?.trashGroupFolder(id) ?? Promise.resolve(), log: deps.log,
@@ -1922,7 +1924,8 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     while (pending.size > 0) await Promise.allSettled(pending);
   };
 
-  const localRooms = Object.freeze({ serialize, createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound, cancelRound, drain });
+  const localRooms = Object.freeze({ serialize, createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound, cancelRound, drain,
+    runtime: runtimeOf, forgetRuntime, cancelPlanning, haltStep, stopPlan, startRound });
   return { localRooms, service: {
     listGroups,
     getGroup,
