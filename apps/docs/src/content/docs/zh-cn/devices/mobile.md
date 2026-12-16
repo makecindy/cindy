@@ -27,7 +27,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-16
-verifiedRevision: 39e46ddbe330b10f4d98a08785b8f67a698928d5
+verifiedRevision: 0d9685bd50db3e5050e6de056c9913c79a881475
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。

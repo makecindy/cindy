@@ -27,7 +27,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-16
-verifiedRevision: 39e46ddbe330b10f4d98a08785b8f67a698928d5
+verifiedRevision: 0d9685bd50db3e5050e6de056c9913c79a881475
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
