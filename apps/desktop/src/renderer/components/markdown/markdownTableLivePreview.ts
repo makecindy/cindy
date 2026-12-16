@@ -1,4 +1,4 @@
-import { Facet, RangeSetBuilder, StateField, type ChangeSpec } from '@codemirror/state';
+import { Facet, RangeSetBuilder, StateField, type ChangeSpec, type Text as CodeMirrorText } from '@codemirror/state';
 import { redo, undo } from '@codemirror/commands';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 
@@ -7,6 +7,7 @@ import {
   selectDocSearchRangesWithin,
   type DocSearchRange,
 } from './docSearchRanges';
+import { computeFenceLineRoles } from './markdownFenceLines';
 
 export type TableMenuLabels = Record<TableAction, string>;
 
@@ -81,29 +82,12 @@ function buildMarkdownTableDecorations(
   searchRanges: DocSearchRange[],
 ) {
   const builder = new RangeSetBuilder<Decoration>();
-  let line = doc.line(1);
-  while (line.number <= doc.lines) {
-    const block = findMarkdownTableAtLineInDoc(doc, line.number);
-    if (block) {
-      const widget = new MarkdownTableWidget(
-        block,
-        selectDocSearchRangesWithin(searchRanges, block.from, block.to),
-      );
-      builder.add(
-        block.from,
-        block.to,
-        Decoration.replace({
-          block: true,
-          widget,
-        }),
-      );
-      line = doc.lineAt(block.to);
-      if (line.to >= doc.length) break;
-      line = doc.line(line.number + 1);
-      continue;
-    }
-    if (line.to >= doc.length) break;
-    line = doc.line(line.number + 1);
+  for (const block of markdownTableIndex(doc).blocks) {
+    const widget = new MarkdownTableWidget(
+      block,
+      selectDocSearchRangesWithin(searchRanges, block.from, block.to),
+    );
+    builder.add(block.from, block.to, Decoration.replace({ block: true, widget }));
   }
   return builder.finish();
 }
@@ -119,37 +103,46 @@ export function findMarkdownTableAtLineInDoc(
   doc: EditorView['state']['doc'],
   lineNumber: number,
 ): MarkdownTableBlock | null {
-  if (lineNumber < 1 || lineNumber > doc.lines) return null;
+  return markdownTableIndex(doc).byLine.get(lineNumber) ?? null;
+}
 
-  let start = lineNumber;
-  while (start > 1 && isPotentialTableRow(doc.line(start - 1).text)) {
-    start--;
-  }
+interface MarkdownTableIndex {
+  blocks: MarkdownTableBlock[];
+  byLine: Map<number, MarkdownTableBlock>;
+}
 
-  let end = lineNumber;
-  while (end < doc.lines && isPotentialTableRow(doc.line(end + 1).text)) {
-    end++;
-  }
+const tableIndexes = new WeakMap<CodeMirrorText, MarkdownTableIndex>();
 
-  for (let headerLine = start; headerLine < end; headerLine++) {
-    const separatorLine = headerLine + 1;
-    if (!isMarkdownTableSeparator(doc.line(separatorLine).text)) continue;
+function markdownTableIndex(doc: CodeMirrorText): MarkdownTableIndex {
+  const cached = tableIndexes.get(doc);
+  if (cached) return cached;
 
-    let blockEnd = separatorLine;
-    while (blockEnd < doc.lines && isPotentialTableRow(doc.line(blockEnd + 1).text)) {
-      blockEnd++;
+  const fences = computeFenceLineRoles(doc);
+  const blocks: MarkdownTableBlock[] = [];
+  const byLine = new Map<number, MarkdownTableBlock>();
+  for (let header = 1; header < doc.lines; header++) {
+    if (fences.has(header) || fences.has(header + 1)) continue;
+    const line = doc.line(header);
+    if (!isPotentialTableRow(line.text) || !isMarkdownTableSeparator(doc.line(header + 1).text)) continue;
+    if (splitMarkdownTableRowWithRanges(line.text, line.from).length < 2) continue;
+
+    let end = header + 1;
+    while (end < doc.lines && !fences.has(end + 1) && isPotentialTableRow(doc.line(end + 1).text)) {
+      end++;
     }
-    if (lineNumber < headerLine || lineNumber > blockEnd) continue;
-
-    const from = doc.line(headerLine).from;
-    const to = doc.line(blockEnd).to;
+    const from = line.from;
+    const to = doc.line(end).to;
     const text = doc.sliceString(from, to);
     const model = parseMarkdownTable(text);
-    if (!model) return null;
-    return { from, to, text, model };
+    if (!model) continue;
+    const block = { from, to, text, model };
+    blocks.push(block);
+    for (let number = header; number <= end; number++) byLine.set(number, block);
+    header = end;
   }
-
-  return null;
+  const index = { blocks, byLine };
+  tableIndexes.set(doc, index);
+  return index;
 }
 
 function isPotentialTableRow(text: string): boolean {
@@ -178,21 +171,7 @@ export function collectMarkdownTableHiddenRanges(
 export function collectMarkdownTableBlocks(
   doc: EditorView['state']['doc'],
 ): MarkdownTableBlock[] {
-  const blocks: MarkdownTableBlock[] = [];
-  let line = doc.line(1);
-  while (line.number <= doc.lines) {
-    const block = findMarkdownTableAtLineInDoc(doc, line.number);
-    if (block) {
-      blocks.push(block);
-      const blockEndLine = doc.lineAt(block.to).number;
-      if (blockEndLine >= doc.lines) break;
-      line = doc.line(blockEndLine + 1);
-      continue;
-    }
-    if (line.to >= doc.length) break;
-    line = doc.line(line.number + 1);
-  }
-  return blocks;
+  return markdownTableIndex(doc).blocks.slice();
 }
 
 function complementOfCellTextRanges(
