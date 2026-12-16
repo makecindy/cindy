@@ -367,7 +367,7 @@ import {
   useShareSelectionCount,
   useShareSelectionRevision,
 } from '@/session/shareSelectionStore';
-import { ComposerRichInput, type ComposerDraftDetachOutcome, type ComposerRichInputHandle } from '@/session/ComposerRichInput';
+import { ComposerRichInput, type ComposerDraftDetachOutcome, type ComposerLateDraftDetachOutcome, type ComposerRichInputHandle } from '@/session/ComposerRichInput';
 import { createComposerDraftSource, useComposerVoiceDraftWriter, type ComposerDraftSource } from '@/session/composerDraftSource';
 import {
   createComposerVoiceDictationMarks,
@@ -7408,7 +7408,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
       }, holdBackgroundConnection, beginBackgroundWork);
     }
-    let detachWebDraftAtClick: ((onLateDetach?: (outcome: 'detached' | 'not-detached') => void) => Promise<ComposerDraftDetachOutcome>) | undefined;
+    let detachWebDraftAtClick: ((onLateDetach?: (outcome: ComposerLateDraftDetachOutcome) => void) => Promise<ComposerDraftDetachOutcome>) | undefined;
     if (detachDraftAtClick) {
       visibleDocument = draftAtClick;
     } else if (!independent && options.documentOverride === undefined && options.draftOverride === undefined
@@ -7877,8 +7877,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               try {
                 const detachedRecord = record;
                 const discardUnconfirmed = () => discardUnconfirmedWebComposerSend(sessionId, detachedRecord.item.clientId, guardDraft);
-                const onLateDetach = (outcome: 'detached' | 'not-detached') => {
-                  if (outcome === 'not-detached') {
+                const onLateDetach = (outcome: ComposerLateDraftDetachOutcome) => {
+                  if (outcome === 'not-detached' || outcome === 'webview-rebuilt') {
                     void discardUnconfirmed().catch((error: unknown) => {
                       if (sendScopeStillAlive() && isMobileAuthOwnerCurrent(ownerAtSend)) setError(formatRemoteError(error));
                     });
@@ -7895,7 +7895,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   });
                 };
                 const outcome = sendScopeStillAlive() ? await detachWebDraftAtClick(onLateDetach) : 'not-detached';
-                if (outcome === 'not-detached') {
+                if (outcome === 'not-detached' || outcome === 'webview-rebuilt') {
                   await discardUnconfirmed();
                   mobileDurableOutbox.dismissLocalSave(record);
                 } else if (outcome === 'detached') {

@@ -267,6 +267,38 @@ it.each(['snapshot', 'change', 'negative-snapshot'] as const)('resolves a late d
   await expect(pendingRead).resolves.toEqual(latest);
 });
 
+it.each([false, true])('reports an actual WebView rebuild for a detach, after both timers=%s', async (timedOut) => {
+  vi.useFakeTimers();
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A from click');
+  let detachId = 0;
+  Object.assign(page, {
+    captureDraftForSend: (requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+      document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }),
+    detachDraftAfterEdits: (requestId: number) => { detachId = requestId; },
+    reconcileDraftDetach: () => {},
+  });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const onLateDetach = vi.fn();
+  const result = captured.detachWithOutcome!(onLateDetach);
+  if (timedOut) {
+    await vi.advanceTimersByTimeAsync(6000);
+    await expect(result).resolves.toBe('unknown');
+  }
+  const oldMessage = bridge.onMessage;
+  const oldTermination = bridge.onContentProcessDidTerminate;
+  const oldDocumentId = page.id;
+  act(() => { oldTermination(); oldTermination(); });
+  expect(bridge.mounts).toBe(2);
+  await expect(result).resolves.toBe(timedOut ? 'unknown' : 'webview-rebuilt');
+  if (timedOut) expect(onLateDetach).toHaveBeenCalledExactlyOnceWith('webview-rebuilt');
+  else expect(onLateDetach).not.toHaveBeenCalled();
+  act(() => oldMessage({ nativeEvent: { data: JSON.stringify({ type: 'snapshot', requestId: detachId,
+    documentId: oldDocumentId, document: textComposerDocument(''), editRevision: 2, pendingPaste: false }) } }));
+  expect(onLateDetach).toHaveBeenCalledTimes(timedOut ? 1 : 0);
+});
+
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
   const { ref, page, send, onChangeDocument, renderDocument } = mount();
   send({ type: 'ready' });

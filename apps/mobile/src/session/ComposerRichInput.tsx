@@ -35,15 +35,15 @@ interface ComposerInputSnapshot {
   send?: { document: ComposerDocument; revision: number };
 }
 
-type ConfirmedComposerDraftDetachOutcome = 'detached' | 'not-detached';
-export type ComposerDraftDetachOutcome = ConfirmedComposerDraftDetachOutcome | 'unknown';
+export type ComposerLateDraftDetachOutcome = 'detached' | 'not-detached' | 'webview-rebuilt';
+export type ComposerDraftDetachOutcome = ComposerLateDraftDetachOutcome | 'unknown';
 
 export interface ComposerRichInputHandle {
   flushDocument?(isCurrent?: () => boolean): Promise<ComposerDocument>;
   captureDraftForSend?(clickedAt: number, isCurrent: () => boolean): Promise<{
     document: ComposerDocument;
     detach(): Promise<boolean>;
-    detachWithOutcome?(onLateDetach?: (outcome: ConfirmedComposerDraftDetachOutcome) => void): Promise<ComposerDraftDetachOutcome>;
+    detachWithOutcome?(onLateDetach?: (outcome: ComposerLateDraftDetachOutcome) => void): Promise<ComposerDraftDetachOutcome>;
   }>;
   detachDraftForSend?(expected: ComposerDocument): Promise<boolean>;
   captureDraftDetachForSend?(expected: ComposerDocument, clickedAt: number): () => Promise<boolean>;
@@ -145,7 +145,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       requestId: number;
       documentId: number;
       generation: number;
-      resolve(outcome: ConfirmedComposerDraftDetachOutcome): void;
+      resolve(outcome: ComposerLateDraftDetachOutcome): void;
     } | null>(null);
     const pendingSnapshotRef = useRef<{
       requestId: number;
@@ -193,8 +193,12 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       webViewRef.current?.injectJavaScript(`try { ${script} } catch (_) {} true;`);
     }, []);
     const recovery = useComposerWebViewRecovery(inject, () => {
-      rejectSnapshot();
       readyRef.current = false;
+      const timedOutDetach = timedOutDetachRef.current;
+      timedOutDetachRef.current = null;
+      if (timedOutDetach) queueMicrotask(() => timedOutDetach.resolve('webview-rebuilt'));
+      rejectSnapshot(pendingSnapshotRef.current?.intent === 'detach'
+        ? new Error('COMPOSER_WEBVIEW_REBUILT') : undefined);
       pendingFocusRef.current = false;
       pendingKeyboardRef.current = undefined;
       if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
@@ -270,7 +274,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         injectSnapshot: (requestId: number, expiresAt: number) => void,
         isCurrent?: () => boolean,
         intent?: 'capture' | 'detach',
-        onLateDetach?: (outcome: ConfirmedComposerDraftDetachOutcome) => void,
+        onLateDetach?: (outcome: ComposerLateDraftDetachOutcome) => void,
       ): Promise<ComposerInputSnapshot> => {
         if (!readyRef.current || disposedRef.current) return Promise.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
         rejectSnapshot();
@@ -298,7 +302,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           injectSnapshot(requestId, expiresAt);
         });
       };
-      const prepareDetach = (expected: ComposerDocument, id: number, revision: number, clickedAt: number) => async (onLateDetach?: (outcome: ConfirmedComposerDraftDetachOutcome) => void): Promise<ComposerDraftDetachOutcome> => {
+      const prepareDetach = (expected: ComposerDocument, id: number, revision: number, clickedAt: number) => async (onLateDetach?: (outcome: ComposerLateDraftDetachOutcome) => void): Promise<ComposerDraftDetachOutcome> => {
         if (webDocumentRef.current.id !== id || !readyRef.current || disposedRef.current) return 'not-detached';
         try {
           await requestSnapshot(
@@ -307,7 +311,11 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           );
           return 'detached';
         } catch (error) {
-          return error instanceof Error && error.message === 'COMPOSER_DRAFT_NOT_DETACHED' ? 'not-detached' : 'unknown';
+          if (error instanceof Error) {
+            if (error.message === 'COMPOSER_DRAFT_NOT_DETACHED') return 'not-detached';
+            if (error.message === 'COMPOSER_WEBVIEW_REBUILT') return 'webview-rebuilt';
+          }
+          return 'unknown';
         }
       };
       const handle: ComposerRichInputHandle = {
