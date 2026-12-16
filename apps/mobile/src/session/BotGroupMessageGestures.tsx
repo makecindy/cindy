@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
+import { Dimensions, I18nManager, Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
 import { Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
@@ -11,6 +11,7 @@ import { ChatReplyIcon } from '@/components/ChatReplyIcon';
 import { getCachedReduceMotionEnabled, useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import { playHaptic } from '@/platform/haptics';
+import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { BlurBackdrop } from './BlurBackdrop';
 import { BotGroupChildLongPressContext, BotGroupMessageLongPressTriggerContext, BotGroupSwipeSuppressionContext } from './botGroupMessageGestureContext';
@@ -31,6 +32,9 @@ const OVERLAY_CLOSE_MS = 140;
 const SWIPE_RETURN_MS = 140;
 const SWIPE_ARM_MS = 110;
 const SWIPE_BADGE_SIZE = 36;
+const REACTION_SHORTCUT_WIDTH = 40;
+const REACTION_MORE_WIDTH = 36;
+const GROUP_ACTION_CARD_WIDTH = 236;
 
 export type BotGroupMessageAnchorRect = { x: number; y: number; width: number; height: number };
 
@@ -287,7 +291,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const quickReactions = useQuickGroupReactions();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const pane = usePaneViewport();
 
   const [renderedTarget, setRenderedTarget] = useState<BotGroupMessageOverlayTarget | null>(target);
   const presentation = useNativeSheetPresentation({ kind: 'sheet-modal', name: 'group-message-menu', visible: !!renderedTarget, awaitDismiss: Platform.OS === 'ios' });
@@ -397,6 +402,30 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   ];
 
   const showQuickBar = canReact && !readOnly;
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  let horizontalPadding: ViewStyle | undefined;
+  if (screen && Math.min(screen.width, screen.height) >= 600
+    && anchorRect && Number.isFinite(anchorRect.x) && Number.isFinite(anchorRect.width)) {
+    const minLeft = Math.max(insets.left, pane.x) + spacing.lg;
+    const minRight = Math.max(insets.right, windowWidth - pane.x - pane.width) + spacing.lg;
+    const availableWidth = windowWidth - minLeft - minRight;
+    if (availableWidth > 0) {
+      const quickBarWidth = showQuickBar
+        ? (REACTION_SHORTCUT_WIDTH + spacing.xs) * quickReactions.length
+          + REACTION_MORE_WIDTH + spacing.sm * 2 + StyleSheet.hairlineWidth * 2
+        : 0;
+      const menuWidth = Math.min(availableWidth, Math.max(GROUP_ACTION_CARD_WIDTH, quickBarWidth));
+      const physicalRight = alignRight !== I18nManager.isRTL;
+      horizontalPadding = physicalRight ? {
+        paddingLeft: minLeft,
+        paddingRight: Math.min(windowWidth - minLeft - menuWidth,
+          Math.max(minRight, windowWidth - anchorRect.x - anchorRect.width)),
+      } : {
+        paddingLeft: Math.min(windowWidth - minRight - menuWidth, Math.max(minLeft, anchorRect.x)),
+        paddingRight: minRight,
+      };
+    }
+  }
   const estimatedHeight = (showQuickBar ? 56 : 0) + actions.length * 44;
   const minTop = Math.max(insets.top, spacing.xl) + spacing.sm;
   const maxTop = Math.max(minTop, windowHeight - Math.max(insets.bottom, spacing.xl) - estimatedHeight - spacing.sm);
@@ -421,7 +450,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           paddingTop: anchoredTop ?? Math.max(insets.top, spacing.xl),
           paddingBottom: Math.max(insets.bottom, spacing.xl),
           alignItems: alignRight ? 'flex-end' : 'flex-start',
-        }]}>
+        }, horizontalPadding]}>
           <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
             {showQuickBar ? (
               <GlassCard pill style={styles.quickBarWrap} testID="botGroup.messageMenu.quickReactions">
@@ -538,13 +567,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   solidShell: { overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   quickBarWrap: { maxWidth: '100%' },
   quickBar: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
-  quickEmojiButton: { width: 40, height: 40, borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
+  quickEmojiButton: { width: REACTION_SHORTCUT_WIDTH, height: 40, borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   quickEmojiSelected: { backgroundColor: `${colors.botUnread}24`, borderColor: `${colors.botUnread}80` },
   quickEmojiPressed: { backgroundColor: colors.surfaceChip },
   quickButtonPressed: { transform: [{ scale: 0.9 }] },
   quickEmoji: { fontSize: typeScale.title, lineHeight: lineHeight.subtitle },
-  quickMoreButton: { width: 36, height: 36, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
-  actionCard: { width: 236, maxWidth: '100%' },
+  quickMoreButton: { width: REACTION_MORE_WIDTH, height: 36, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
+  actionCard: { width: GROUP_ACTION_CARD_WIDTH, maxWidth: '100%' },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.borderTranslucent },
   actionRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
   actionIconSlot: { width: iconSize.lg, alignItems: 'center', justifyContent: 'center' },

@@ -20,6 +20,9 @@ const testThemeContext = createContext('light');
 
 const h = vi.hoisted(() => ({
   window: { width: 390, height: 844, fontScale: 1, scale: 3 },
+  menuScreen: null as null | { width: number; height: number; fontScale: number; scale: number },
+  menuPane: null as null | { x: number; width: number; height: number },
+  menuAnchor: null as null | { x: number; y: number; width: number; height: number },
   processRead: vi.fn(),
   processSubscribe: vi.fn(async () => {}),
   processUnsubscribe: vi.fn(async () => {}),
@@ -161,6 +164,9 @@ vi.mock('react-native', () => {
               const offset = native.staleOffset ?? native.offset;
               native.staleOffset = undefined;
               callback(0, native.viewportY + native.contentY - offset, native.invalid ? 0 : 402, native.height);
+            } else if (h.menuAnchor) {
+              const { x, y, width, height } = h.menuAnchor;
+              callback(x, y, width, height);
             } else callback(0, 62, 402, 812);
           };
           node.measureLayout = (_cell: unknown, callback: any) => {
@@ -228,7 +234,8 @@ vi.mock('react-native', () => {
     ActionSheetIOS: { showActionSheetWithOptions: h.actionSheet },
     Linking: { openURL: h.linkingOpenURL },
     useWindowDimensions: () => h.window,
-    Dimensions: { get: () => h.window, addEventListener: () => ({ remove() {} }) },
+    Dimensions: { get: (name: string) => name === 'screen' && h.menuScreen ? h.menuScreen : h.window, addEventListener: () => ({ remove() {} }) },
+    I18nManager: { isRTL: false },
     AppState: { get currentState() { return h.appState; }, addEventListener: (_event: string, listener: (state: string) => void) => {
       h.appStateListeners.add(listener); return { remove: () => h.appStateListeners.delete(listener) };
     } },
@@ -532,7 +539,7 @@ import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
-import { GeometryContext } from '@/platform/AdaptiveWindowContext';
+import { GeometryContext, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { HEADER_BLUR_FADE_OUTSIDE } from '@/session/edgeBlurMask';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
 
@@ -611,8 +618,9 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
     ...h.chat,
     state: kind === 'ready' ? { kind, group: data } : kind === 'error' ? { kind, message: 'x' } : { kind },
   };
+  const screen = el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId });
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
-    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
+    h.menuPane ? el(PaneViewportProvider, { value: h.menuPane }, screen) : screen)));
 }
 
 beforeEach(() => {
@@ -4550,6 +4558,32 @@ describe('mobile group threads', () => {
     await render(data, 'ready', undefined, '');
     expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 270, animated: false });
     expect(h.chat.markRead).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['left in two panes', 1100, 730, 800, 392, 648, 520, 390, false, 'paddingLeft', '520px'],
+    ['right in narrow split', 550, 740, 768, 120, 410, 170, 270, true, 'paddingRight', '110px'],
+    ['compact Android phone', 430, 800, 800, 0, 430, 112, 250, false, 'paddingLeft', ''],
+  ] as const)('positions a tablet group message menu from the long-press anchor: %s', async (
+    _case, width, height, screenHeight, paneX, paneWidth, anchorX, anchorWidth, isSelf, edge, expected,
+  ) => {
+    const previousWindow = h.window;
+    h.platform.OS = 'android';
+    h.window = { ...previousWindow, width, height };
+    h.menuScreen = { ...h.window, width: width === 430 ? 430 : 1100, height: screenHeight };
+    h.menuPane = { x: paneX, width: paneWidth, height };
+    h.menuAnchor = { x: anchorX, y: 145, width: anchorWidth, height: 56 };
+    try {
+      const target = message(rootId, 1, { authorKind: 'user', isSelf, content: 'Hold to open actions' });
+      await render(threadGroup({ messages: [target] }), 'ready', undefined, '');
+      await openTopicMenu(rootId);
+      const layout = byId(`botGroup.thread.context.${rootId}`)?.parentElement?.parentElement;
+      expect(layout?.style[edge]).toBe(expected);
+      expect(byId(`botGroup.thread.context.${rootId}.action.copy`)).not.toBeNull();
+    } finally {
+      h.window = previousWindow;
+      h.menuScreen = null; h.menuPane = null; h.menuAnchor = null;
+    }
   });
 
   it.each([true, false])('opens the group topic from the reply summary without an inline reminder (unread: %s)', async unread => {
