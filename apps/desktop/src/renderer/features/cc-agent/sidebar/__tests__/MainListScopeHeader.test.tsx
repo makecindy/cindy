@@ -64,6 +64,8 @@ vi.mock('../SidebarFilterPopover', () => ({
 const DEVICE_VIEW_KEY = 'sidebar.deviceView.v1:owner-1';
 
 beforeEach(() => {
+  const listMode = renderHook(useTaskListMode);
+  act(() => listMode.result.current.setMode('tasks'));
   mocks.devices = [];
   mocks.selectedDeviceId = 'all';
   mocks.storage.clear();
@@ -149,15 +151,24 @@ describe('MainListScopeHeader device view', () => {
     expect(chipStrip()).toBeNull();
   });
 
-  it('offers the device bar for several devices and defaults to hidden', () => {
+  it('never shows device tabs alongside inbox statuses', () => {
     mocks.devices = [device('mbp')];
-    renderScopeHeader();
-    expect(viewSwitch()).not.toBeNull();
-    expect(oneList().getAttribute('aria-checked')).toBe('true');
+    mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
+    renderHeader('inbox', {});
     expect(chipStrip()).toBeNull();
   });
 
+  it('offers the device bar for several devices and defaults to visible', () => {
+    mocks.devices = [device('mbp')];
+    renderScopeHeader();
+    expect(viewSwitch()).not.toBeNull();
+    expect(byDevice().getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(within(chipStrip()!).getByRole('button', { name: 'ccAgent.sidebar.machineSwitcher.allMachines' }));
+    expect(mocks.select).toHaveBeenCalledWith('all');
+  });
+
   it('switching to the device view lands on the open task device and remembers the choice', () => {
+    mocks.storage.set(DEVICE_VIEW_KEY, 'list');
     mocks.devices = [device('mbp'), device('studio')];
     mocks.taskDevices.set('task-1', 'studio');
     renderScopeHeader({}, '/cc-agent/task-1');
@@ -165,11 +176,12 @@ describe('MainListScopeHeader device view', () => {
     expect(mocks.select).toHaveBeenCalledWith(['studio']);
     expect(mocks.storage.get(DEVICE_VIEW_KEY)).toBe('devices');
     expect(within(chipStrip()!).getAllByRole('button').map((chip) => chip.textContent)).toEqual([
-      'ccAgent.sidebar.machineSwitcher.localMachine', 'mbp', 'studio',
+      'ccAgent.sidebar.machineSwitcher.allMachines', 'ccAgent.sidebar.machineSwitcher.localMachine', 'mbp', 'studio',
     ]);
   });
 
   it('lands on this computer when the open task device cannot be selected', () => {
+    mocks.storage.set(DEVICE_VIEW_KEY, 'list');
     mocks.devices = [device('mbp'), device('gone', { status: 'rejected' })];
     mocks.taskDevices.set('task-1', 'gone');
     renderScopeHeader({}, '/cc-agent/task-1');
@@ -209,7 +221,7 @@ describe('MainListScopeHeader device view', () => {
     expect(mocks.toastWarning).toHaveBeenCalledWith('settings.remoteControl.accessRevokedByPeer');
     expect(mocks.select).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'nas' }).closest('[data-tip]')?.getAttribute('data-tip')).toBe(
-      'ccAgent.sidebar.deviceGroup.offline',
+      'nas · ccAgent.sidebar.deviceGroup.offline',
     );
   });
 
@@ -219,16 +231,16 @@ describe('MainListScopeHeader device view', () => {
     mocks.selectedDeviceId = ['c', 'f'];
     renderScopeHeader();
     const labels = within(chipStrip()!).getAllByRole('button').map((chip) => chip.textContent);
-    expect(labels).toEqual(['ccAgent.sidebar.machineSwitcher.localMachine', 'a', 'c', 'f', '+3']);
+    expect(labels).toEqual(['ccAgent.sidebar.machineSwitcher.allMachines', 'c', 'f', 'sidebar.navigation.more']);
   });
 
-  it('shows all selected devices even when they outnumber the usual labels', () => {
+  it('counts additional selected devices without wrapping the strip', () => {
     mocks.devices = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => device(id));
     mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
     mocks.selectedDeviceId = ['b', 'c', 'd', 'e', 'f'];
     renderScopeHeader();
     const labels = within(chipStrip()!).getAllByRole('button').map((chip) => chip.textContent);
-    expect(labels).toEqual(['b', 'c', 'd', 'e', 'f', '+2']);
+    expect(labels).toEqual(['ccAgent.sidebar.machineSwitcher.allMachines', 'b', 'c', 'sidebar.navigation.more +3']);
   });
 
   it('a modifier pick in the +N menu adds the device and keeps the menu open', async () => {

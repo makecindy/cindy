@@ -11,15 +11,16 @@ import {
   type SessionLampContext,
 } from '../lib/sessionLampAggregation';
 
-export const DEVICE_CHIP_INLINE_LIMIT = 5;
+export const DEVICE_CHIP_INLINE_LIMIT = 3;
 
 export function splitDeviceChips<T extends { id: string }>(
   chips: readonly T[],
   selection: MachineSelection,
+  limit = DEVICE_CHIP_INLINE_LIMIT,
 ): { inline: T[]; overflow: T[] } {
-  if (chips.length <= DEVICE_CHIP_INLINE_LIMIT) return { inline: [...chips], overflow: [] };
-  const slots = DEVICE_CHIP_INLINE_LIMIT - 1;
-  const kept = new Set(chips.filter((chip) => isMachineSelected(selection, chip.id)));
+  if (chips.length <= limit) return { inline: [...chips], overflow: [] };
+  const slots = Math.max(1, limit - 1);
+  const kept = new Set(chips.filter((chip) => isMachineSelected(selection, chip.id)).slice(0, slots));
   for (const chip of chips) {
     if (kept.size >= slots) break;
     kept.add(chip);

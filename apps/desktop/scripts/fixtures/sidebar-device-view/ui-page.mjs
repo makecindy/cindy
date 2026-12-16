@@ -18,6 +18,8 @@ const lamps = {
   mbp: { running: true, dotTone: 'awaiting' },
   studio: { running: false, dotTone: 'done' },
 };
+const longName = 'Production workstation for integration testing 07';
+const sixDevices = [...three, device('cloud', 'Cloud computer'), device('ci', 'Build machine')];
 
 export default {
   name: 'sidebar-device-view',
@@ -70,25 +72,35 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
     default: {
       about:
         'Several devices with the device bar hidden: the header stays as it was and shows no labels',
-      data: { devices: three, lamps, taskDevice: 'studio' },
+      data: { devices: three, lamps, taskDevice: 'studio', stored: { 'sidebar.deviceView.v1': 'list' } },
     },
     devices: {
-      about: 'Device view: one device selected, lamps on the others, an offline device',
+      about: 'Three computers fit on one row with All and their existing lamps',
       data: {
-        devices: three,
+        devices: three.slice(0, 2),
+        width: 360,
         lamps,
         selection: ['mbp'],
-        stored: { 'sidebar.deviceView.v1': 'devices' },
       },
+    },
+    six: {
+      about: 'Six computers: the current one stays visible and the menu has no search yet',
+      data: { devices: sixDevices, selection: ['ci'], lamps, width: 360 },
+    },
+    seven: {
+      about: 'Seven computers: the overflow menu becomes searchable',
+      data: { devices: [...sixDevices, device('imac', 'iMac')], selection: ['ci'], lamps, width: 360 },
+    },
+    long: {
+      about: 'The selected long name keeps its suffix and full accessible label in a narrow sidebar',
+      data: { devices: [device('long', longName)], selection: ['long'] },
     },
     many: {
       about:
-        'Nine devices: four labels stay, the rest sit under +N and the selected one is promoted',
+        'Nine computers in a narrow sidebar: the selected one stays visible beside More',
       data: {
         devices: [
-          ...three,
-          device('cloud', 'Cloud computer'),
-          device('ci', 'Build machine'),
+          ...sixDevices,
           device('imac', 'iMac'),
           device('win', 'Windows test machine', { status: 'rejected' }),
           device('cloud2', 'Cloud computer 2'),
@@ -130,12 +142,23 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
     }
 
     await inside(labels, 'device labels');
+    assert.ok(await labels.evaluate(node => node.scrollWidth <= node.clientWidth));
+    const all = await ui.t('ccAgent.sidebar.machineSwitcher.allMachines');
+    if (ui.case === 'long') {
+      const selected = labels.getByRole('button', { name: longName });
+      assert.equal(await selected.getAttribute('aria-pressed'), 'true');
+      const suffix = selected.getByText('07', { exact: true });
+      const button = await selected.boundingBox();
+      const end = await suffix.boundingBox();
+      assert.ok(end.x + end.width <= button.x + button.width);
+      return;
+    }
     if (ui.case === 'devices') {
       assert.deepEqual(await labels.getByRole('button').allTextContents(), [
+        all,
         local,
         'MacBook Pro',
         'Mac Studio',
-        'Home PC',
       ]);
       await labels.getByRole('button', { name: local }).click();
       assert.equal(
@@ -147,15 +170,16 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
         'false',
       );
       await ui.capture('local-selected');
+      await labels.getByRole('button', { name: all, exact: true }).click();
+      assert.equal(await labels.getByRole('button', { name: all, exact: true }).getAttribute('aria-pressed'), 'true');
       return;
     }
 
     assert.deepEqual(await labels.getByRole('button').allTextContents(), [
-      local,
-      'MacBook Pro',
-      'Mac Studio',
+      all,
+      ...(ui.case === 'many' ? [] : [local]),
       'Build machine',
-      '+5',
+      await ui.t('sidebar.navigation.more'),
     ]);
     await labels
       .getByRole('button', { name: await ui.t('ccAgent.sidebar.deviceView.moreDevices') })
@@ -167,7 +191,15 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
       menuBox.x >= 0 && menuBox.x + menuBox.width <= ui.viewport.width,
       'overflow menu stays inside the window',
     );
-    assert.equal(await menu.getByRole('menuitem').count(), 5);
+    assert.equal(await menu.getByRole('menuitem').count(), { six: 4, seven: 5, many: 8 }[ui.case]);
+    const search = menu.getByRole('searchbox');
+    assert.equal(await search.count(), ui.case === 'six' ? 0 : 1);
     await ui.capture('more-devices');
+    if (ui.case !== 'six') {
+      await search.fill('IMAC');
+      assert.equal(await menu.getByRole('menuitem').count(), 1);
+      await menu.getByRole('menuitem', { name: 'iMac' }).click();
+      assert.equal(await labels.getByRole('button', { name: 'iMac' }).getAttribute('aria-pressed'), 'true');
+    }
   },
 };

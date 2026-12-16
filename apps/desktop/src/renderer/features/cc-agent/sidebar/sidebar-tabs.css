@@ -1,0 +1,24 @@
+.sidebar-tabs {
+  container-type: scroll-state;
+}
+
+@container scroll-state(stuck: top) {
+  .sidebar-tabs::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-color: var(--surface-translucent-sidebar, var(--surface));
+    backdrop-filter: blur(16px);
+  }
+
+  html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .sidebar-tabs::before {
+    background-color: color-mix(in srgb, var(--surface) var(--wallpaper-glass-opacity), transparent);
+  }
+}
+
+html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .sidebar-tabs
+  :is(.cindy-segmented-plate, button[aria-pressed='true']) {
+  background-color: color-mix(in srgb, var(--segmented-selected-bg) var(--wallpaper-glass-opacity), transparent);
+}

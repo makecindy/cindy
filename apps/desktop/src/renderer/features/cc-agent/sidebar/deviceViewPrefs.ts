@@ -12,7 +12,7 @@ export type SidebarDeviceView = 'list' | 'devices';
 const KEY = 'sidebar.deviceView.v1';
 
 export function readSidebarDeviceView(ownerId: string | null): SidebarDeviceView {
-  return readSidebarOwnerStorage(KEY, ownerId) === 'devices' ? 'devices' : 'list';
+  return readSidebarOwnerStorage(KEY, ownerId) === 'list' ? 'list' : 'devices';
 }
 
 let cached: { ownerId: string | null; view: SidebarDeviceView } | null = null;

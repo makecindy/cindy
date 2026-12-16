@@ -163,7 +163,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
+import { usePreserveActiveTaskScroll } from './lib/scrollIntoNearestView';
 import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
@@ -1708,9 +1708,11 @@ function ExpandedView({
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+  const { mode: taskListMode } = useTaskListMode();
   const deviceView = useSidebarDeviceView();
+  const showDeviceLamps = taskListMode === 'tasks' && deviceView === 'devices' && switcherDevices.length > 0;
   const deviceLampSessions = useMemo(() => {
-    if (deviceView !== 'devices') return EMPTY_DEVICE_LAMP_SESSIONS;
+    if (!showDeviceLamps) return EMPTY_DEVICE_LAMP_SESSIONS;
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
     const scoped = selectVisibleSessions(sessions, remoteProjectSessions, MACHINE_ALL)
       .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
@@ -1725,7 +1727,7 @@ function ExpandedView({
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [deviceView, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
+  }, [showDeviceLamps, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
     hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceLamps = useMemo(
@@ -1767,15 +1769,14 @@ function ExpandedView({
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
-  const { mode: taskListMode } = useTaskListMode();
   const hideEmptyProjectRows = Boolean(filter.hideEmptyProjects) && canHideEmptyProjects(filter, taskListMode);
   const includeEmptyLocalProjects = !hideEmptyProjectRows;
   const includeEmptyRemoteProjects =
     !hideEmptyProjectRows && !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
 
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
-  useMarkActiveTaskUnpinned(
-    activeSessionId,
+  usePreserveActiveTaskScroll(
+    { sessionId: activeSessionId, mode: taskListMode },
     pinnedSourceSessions.some((session) => session.id === activeSessionId && session.pinnedAt != null),
   );
   const allGroups = useProjectGroups(

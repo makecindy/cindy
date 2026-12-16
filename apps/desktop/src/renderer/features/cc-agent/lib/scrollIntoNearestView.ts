@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import type { TaskListMode } from '@/hooks/useTaskListMode';
 
 import { noteSidebarProgrammaticScroll } from './sidebarScrollAnchor';
 
@@ -42,20 +43,23 @@ export function scrollProjectGroupIntoView(
   container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior() });
 }
 
-let activeTaskUnpinnedInCommit: string | null = null;
+let preservedTaskInCommit: string | null = null;
 
-export function useMarkActiveTaskUnpinned(sessionId: string | undefined, pinned: boolean): void {
-  const previous = useRef({ sessionId, pinned });
+export function usePreserveActiveTaskScroll(
+  { sessionId, mode }: { sessionId: string | undefined; mode: TaskListMode },
+  pinned: boolean,
+): void {
+  const previous = useRef({ sessionId, mode, pinned });
   useLayoutEffect(() => {
     const was = previous.current;
-    previous.current = { sessionId, pinned };
-    if (sessionId && was.sessionId === sessionId && was.pinned && !pinned) {
-      activeTaskUnpinnedInCommit = sessionId;
+    previous.current = { sessionId, mode, pinned };
+    if (sessionId && was.sessionId === sessionId && (was.mode !== mode || (was.pinned && !pinned))) {
+      preservedTaskInCommit = sessionId;
     }
-  }, [sessionId, pinned]);
+  }, [sessionId, mode, pinned]);
   useEffect(() => {
-    activeTaskUnpinnedInCommit = null;
-  }, [sessionId, pinned]);
+    preservedTaskInCommit = null;
+  }, [sessionId, mode, pinned]);
 }
 
 export function useScrollActiveRowIntoView(
@@ -70,7 +74,7 @@ export function useScrollActiveRowIntoView(
     const row = ref.current;
     if (!row || !isActive || navigationOnly || (mounting && inboxMode)) return;
     const sessionId = row.getAttribute('data-session-id');
-    if (mounting && sessionId != null && sessionId === activeTaskUnpinnedInCommit) return;
+    if (mounting && sessionId != null && sessionId === preservedTaskInCommit) return;
     const focusedRow = row.ownerDocument.activeElement?.closest('[data-sidebar-session-row="true"]');
     if (focusedRow && focusedRow !== row &&
         focusedRow.getAttribute('data-session-id') === sessionId) return;

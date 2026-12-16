@@ -36,7 +36,7 @@ function DeviceViewPage({ data }: { data: Record<string, unknown> }) {
       </DeviceLampsContext.Provider>
     </div>
   );
-  return <AppFrame sidebar={sidebar} />;
+  return <AppFrame sidebar={sidebar} sidebarWidth={Number(data.width ?? 260)} />;
 }
 
 void mountPage({

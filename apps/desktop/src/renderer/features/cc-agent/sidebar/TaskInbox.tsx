@@ -1,6 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import './sidebar-tabs.css';
+import { AttentionDot } from '@/components/sidebar/AttentionDot';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useTranslation } from 'react-i18next';
 import {
+  LIVE_TASK_PRIORITY,
   taskInboxSection,
   taskInboxSignalsFromRank,
   taskSnoozeUntil,
@@ -168,6 +172,13 @@ export function TaskInbox({
     }
   }, [settleMarkedRead]);
   const expansion = useTaskInboxSectionExpansion();
+  const tabId = useId();
+  const [activeSection, setActiveSection] = useState<TaskInboxSection>('inbox');
+  const rootRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const saved = rootRef.current?.closest('.overflow-y-auto')?.getAttribute('data-inbox-tab');
+    setActiveSection(TASK_INBOX_SECTIONS.find(section => section === saved) ?? 'inbox');
+  }, []);
   const runningRecencyContext = useMemo<MainListPriorityContext | undefined>(() => {
     if (!inboxContext.runningActivityAtByRow?.size) return undefined;
     return {
@@ -187,20 +198,20 @@ export function TaskInbox({
     () => sortSessionsForMainList(sessions, 'recency', runningRecencyContext),
     [sessions, runningRecencyContext],
   );
-  const { groups, workingByRow } = useMemo(() => {
+  const { groups, workingByRow, unreadSections } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(TASK_INBOX_SECTIONS.map((key) => [key, []]));
+    const unreadSections = new Set<TaskInboxSection>();
     const workingByRow = new Map<string, boolean>();
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
       const rowKey = sessionRowKey(session);
+      const naturalRank = sessionNaturalPriorityRank(session, inboxContext);
       const section = taskInboxSection(
         session,
         {
           ...taskInboxSignalsFromRank(
-            settledWhileOpen.has(rowKey)
-              ? sessionNaturalPriorityRank(session, inboxContext)
-              : sessionPriorityRank(session, inboxContext),
-            sessionNaturalPriorityRank(session, inboxContext),
+            settledWhileOpen.has(rowKey) ? naturalRank : sessionPriorityRank(session, inboxContext),
+            naturalRank,
           ),
           following: followingSessions.has(session),
           quietRun: !session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id),
@@ -215,12 +226,14 @@ export function TaskInbox({
         now,
       );
       workingByRow.set(rowKey, section === 'working');
-      if (section) result.get(section)!.push(session);
+      if (!section) continue;
+      result.get(section)!.push(session);
+      if (naturalRank === LIVE_TASK_PRIORITY.unread && !completing.has(rowKey)) unreadSections.add(section);
     }
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
-    return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
+    return { groups: result, workingByRow, unreadSections };
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies, completing]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});
@@ -240,7 +253,6 @@ export function TaskInbox({
     }
     lastPendingCount.current = pendingCount;
   }, [pendingCount]);
-  const rootRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
   const shown = useMemo(
@@ -292,6 +304,52 @@ export function TaskInbox({
         }
       }}
     >
+      <div className="sidebar-tabs sticky top-0 z-raised py-1">
+        <SegmentedControl
+          role="tablist"
+          aria-label={t('ccAgent.sidebar.taskListMode.inbox')}
+          value={activeSection}
+          density="sm"
+          fullWidth
+          optionClassName="!min-w-0 !flex-auto !gap-0.5 !pl-1 !pr-2 !text-11"
+          options={TASK_INBOX_SECTIONS.map((section) => {
+            const live = groups.get(section)!;
+            const count = completing.size ? live.filter(task => !completing.has(sessionRowKey(task))).length : live.length;
+            const label = t(`ccAgent.sidebar.inbox.${section}`);
+            const unread = unreadSections.has(section);
+            const title = label + ' ' + count + (unread ? ' · ' + t('bots.glance.unread') : '');
+            return {
+              value: section,
+              'aria-label': title,
+              id: `${tabId}-${section}-tab`,
+              'aria-controls': `${tabId}-${section}-panel`,
+              title,
+              'data-testid': 'inbox-tab-' + section,
+              label: (
+                <>
+                  <span className="min-w-0 truncate">{label}</span>
+                  <span className="relative shrink-0 tabular-nums">
+                    {unread && <AttentionDot size={5} className="inbox-tab-unread pointer-events-none absolute left-full -top-0.5 ml-px" />}
+                    {count}
+                  </span>
+                </>
+              ),
+            };
+          })}
+          onValueChange={(section) => {
+            if (section === activeSection) return;
+            const root = rootRef.current;
+            const scroller = root?.closest<HTMLElement>('.overflow-y-auto');
+            if (root && scroller) {
+              scroller.dataset.inboxTab = section;
+              const tabsTop = root.getBoundingClientRect().top + parseFloat(getComputedStyle(root).paddingTop);
+              const hidden = scroller.getBoundingClientRect().top + scroller.clientTop - tabsTop;
+              if (hidden > 0) scroller.scrollTop = Math.max(0, scroller.scrollTop - hidden);
+            }
+            setActiveSection(section);
+          }}
+        />
+      </div>
       {healthAlerts && healthAlerts.length > 0 && onHealthAlertAction && onDismissHealthAlert && (
         <EnvironmentHealthStrip
           alerts={healthAlerts}
@@ -301,10 +359,8 @@ export function TaskInbox({
         />
       )}
       {TASK_INBOX_SECTIONS.map((section) => {
-        const live = groups.get(section)!;
         const placed = shown.get(section)!;
         const isVisible = (session: Session) => !completing.has(sessionRowKey(session));
-        const count = completing.size ? live.filter(isVisible).length : live.length;
         const items = completing.size ? placed.filter(isVisible) : placed;
         return (
           <TaskInboxSectionList
@@ -313,11 +369,12 @@ export function TaskInbox({
             label={t(`ccAgent.sidebar.inbox.${section}`)}
             items={items}
             itemKey={sessionRowKey}
-            count={count}
-            collapsedByDefault={section !== 'inbox'}
+            panel={{ prefix: tabId, active: activeSection === section }}
             sessionVariant={rows.sessionVariant}
             expansion={expansion}
-            empty={section !== 'inbox' ? null : contentFiltered ? (
+            empty={section !== 'inbox' ? (
+              <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.sidebar.noDialogues')}</p>
+            ) : contentFiltered ? (
               <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
             ) : (
               <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />

@@ -51,6 +51,7 @@ export interface TaskInboxSectionPreview {
 }
 
 export interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
+  panel?: { prefix: string; active: boolean };
   id: string;
   label: string;
   items: readonly T[];
@@ -66,7 +67,7 @@ export interface TaskInboxSectionListProps<T> extends TaskInboxSectionPreview {
 }
 
 export function TaskInboxSectionList<T>({
-  id, label, items, itemKey, renderItem, expansion, count = items.length, testId, headerAction,
+  id, label, items, itemKey, renderItem, expansion, count = items.length, testId, headerAction, panel,
   collapsedByDefault = false, collapse, sessionVariant, previewLimit = 20, moreLabel, lessLabel, empty,
 }: TaskInboxSectionListProps<T>) {
   const { t } = useTranslation();
@@ -96,8 +97,15 @@ export function TaskInboxSectionList<T>({
     </button>
   );
   return (
-    <section data-task-inbox-section={id} data-testid={testId}>
-      {headerAction ? <div className="flex items-center gap-1">{header}{headerAction}</div> : header}
+    <section
+      data-task-inbox-section={id}
+      data-testid={testId}
+      hidden={panel && !panel.active}
+      role={panel && 'tabpanel'}
+      id={panel && panel.prefix + '-' + id + '-panel'}
+      aria-labelledby={panel && panel.prefix + '-' + id + '-tab'}
+    >
+      {!panel && (headerAction ? <div className="flex items-center gap-1">{header}{headerAction}</div> : header)}
       <SectionCollapse collapsed={collapsed}>
         {items.length === 0 ? empty : (
           <div className="flex flex-col gap-0.5 pt-0.5">
