@@ -14175,6 +14175,8 @@
         "stop": "止",
         "stopping": "方止…",
         "queued": "候始…",
+        "replyTo": "答 {{person}}",
+        "replyingTo": "方答 {{person}}",
         "stopMine": "止我所發",
         "stopAll": "盡止",
         "stopAllHint": "兼及他人所發"
@@ -14553,7 +14555,6 @@
         "modelFallback": "所擇之模不在此機，今以 {{model}} 應之。",
         "modelFallbackUnnamed": "所擇之模不在此機，今以本機可用之模應之。",
         "earlierOmitted": "（更早之言略之）",
-        "actingFor": "{{name}} · 代 {{person}}",
         "checkout": {
           "preparing": "（Cindy）此群之項目 {{repo}} 方載入此機今之目錄，數分即成。未成之前，目錄或空：但為言談，即答之；需用其碼者，待目錄有其文再為之。",
           "gitMissing": "（Cindy）此群之項目 {{repo}} 未至此機：此機未裝 git。{{guide}}裝畢，再 @Cindy，Cindy 自取項目而治之。",

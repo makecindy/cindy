@@ -14365,6 +14365,8 @@
         "stop": "Parar",
         "stopping": "Parando…",
         "queued": "Aguardando para iniciar…",
+        "replyTo": "Resposta a {{person}}",
+        "replyingTo": "Respondendo a {{person}}",
         "stopMine": "Parar minhas solicitações",
         "stopAll": "Parar tudo",
         "stopAllHint": "Inclui solicitações de outras pessoas"
@@ -14748,7 +14750,6 @@
         "modelFallback": "O modelo selecionado não está neste computador, então esta resposta usa {{model}}.",
         "modelFallbackUnnamed": "O modelo selecionado não está neste computador, então esta resposta usa um modelo disponível aqui.",
         "earlierOmitted": "(Mensagens anteriores omitidas)",
-        "actingFor": "{{name}} · por {{person}}",
         "checkout": {
           "preparing": "(Cindy) O projeto {{repo}} deste grupo está sendo baixado para esta pasta neste computador e deve ficar pronto em alguns minutos. Até lá a pasta pode estar vazia: responda na hora se for só conversa; para trabalho que precise do código, espere os arquivos do projeto aparecerem.",
           "gitMissing": "(Cindy) O projeto {{repo}} do grupo ainda não está neste computador: o git não está instalado. {{guide}} Depois de instalar, mencione @Cindy de novo e o Cindy baixará o projeto e trabalhará nele.",
