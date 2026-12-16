@@ -189,22 +189,61 @@ function parsePreviousCanonicalSessionId(payloadJson: string): string | null {
   }
 }
 
+export const BOT_CANONICAL_ROTATION_CANDIDATES_SQL = `SELECT bp.id AS botId,
+       s.id AS sessionId,
+       s.cleared_at AS clearedAt,
+       s.created_at AS createdAt,
+       s.updated_at AS updatedAt,
+       s.last_activity_at AS lastActivityAt
+  FROM bot_profiles bp
+  INNER JOIN bot_session_links bsl
+    ON bsl.bot_id = bp.id AND bsl.role = 'canonical'
+  INNER JOIN sessions s
+    ON s.id = bsl.session_id
+ WHERE bp.status = 'active'
+   AND s.status = 'active'
+   AND s.source = 'bot'
+   AND s.sdk_session_id IS NOT NULL
+   AND TRIM(s.sdk_session_id) != ''
+ ORDER BY bp.id ASC, s.id ASC`;
+
+export const BOT_CANONICAL_ROTATION_BOUNDARY_SQL = `SELECT MAX(created_at) AS boundaryAt
+  FROM messages
+ WHERE session_id = ?
+   AND created_at > ?
+   AND (role = 'context_rebuild' OR (role = 'agent_switch' AND rewind_at IS NULL))`;
+
+export const BOT_CANONICAL_ROTATION_STATS_SQL = `SELECT COUNT(*) AS messageCount,
+       COALESCE(SUM(octet_length(content)), 0) AS contentBytes,
+       MIN(created_at) AS firstMessageAt,
+       MAX(created_at) AS lastMessageAt
+  FROM messages
+ WHERE session_id = ?
+   AND rewind_at IS NULL
+   AND created_at > ?`;
+
 interface NativeRotationCandidateRow {
   botId: string;
   sessionId: string;
-  sdkSessionId: string;
   clearedAt: number | null;
-  agentKind: string | null;
-  model: string | null;
-  providerId: string | null;
   createdAt: number;
   updatedAt: number;
   lastActivityAt: number | null;
-  boundaryAt: number;
-  messageCount: number;
-  contentBytes: number;
+}
+
+interface NativeRotationBoundaryRow {
+  boundaryAt: number | null;
+}
+
+interface NativeRotationStatsRow {
+  messageCount: number | null;
+  contentBytes: number | null;
   firstMessageAt: number | null;
   lastMessageAt: number | null;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 interface RotatedBotCandidateRow {
@@ -533,73 +572,42 @@ export async function rotateOversizedBotCanonicalSessions(
   const now = (ports.now ?? Date.now)();
   const policy = ports.policy ?? DEFAULT_BOT_CANONICAL_ROTATION_POLICY;
 
-  const rows = await ports.client.query<NativeRotationCandidateRow>(
-    `WITH latest_boundary AS (
-       SELECT s.id AS sessionId,
-              MAX(
-                COALESCE(s.cleared_at, 0),
-                COALESCE((
-                  SELECT MAX(m2.created_at)
-                    FROM messages m2
-                   WHERE m2.session_id = s.id
-                     AND (m2.role = 'context_rebuild' OR (m2.role = 'agent_switch' AND m2.rewind_at IS NULL))
-                ), 0)
-              ) AS boundaryAt
-         FROM bot_profiles bp
-         INNER JOIN bot_session_links bsl
-           ON bsl.bot_id = bp.id AND bsl.role = 'canonical'
-         INNER JOIN sessions s
-           ON s.id = bsl.session_id
-        WHERE bp.status = 'active'
-          AND s.status = 'active'
-          AND s.source = 'bot'
-          AND s.sdk_session_id IS NOT NULL
-          AND TRIM(s.sdk_session_id) != ''
-     )
-     SELECT bp.id AS botId,
-            s.id AS sessionId,
-            s.sdk_session_id AS sdkSessionId,
-            s.cleared_at AS clearedAt,
-            s.agent_kind AS agentKind,
-            s.model AS model,
-            s.provider_id AS providerId,
-            s.created_at AS createdAt,
-            s.updated_at AS updatedAt,
-            s.last_activity_at AS lastActivityAt,
-            lb.boundaryAt AS boundaryAt,
-            COUNT(m.id) AS messageCount,
-            COALESCE(SUM(length(CAST(m.content AS BLOB))), 0) AS contentBytes,
-            MIN(m.created_at) AS firstMessageAt,
-            MAX(m.created_at) AS lastMessageAt
-       FROM latest_boundary lb
-       INNER JOIN bot_session_links bsl
-         ON bsl.session_id = lb.sessionId AND bsl.role = 'canonical'
-       INNER JOIN bot_profiles bp
-         ON bp.id = bsl.bot_id
-       INNER JOIN sessions s
-         ON s.id = lb.sessionId
-       LEFT JOIN messages m
-         ON m.session_id = s.id
-        AND m.rewind_at IS NULL
-        AND m.created_at > lb.boundaryAt
-      GROUP BY bp.id, s.id, s.sdk_session_id, s.cleared_at, s.agent_kind, s.model, s.provider_id,
-               s.created_at, s.updated_at, s.last_activity_at, lb.boundaryAt`,
+  const candidates = await ports.client.query<NativeRotationCandidateRow>(
+    BOT_CANONICAL_ROTATION_CANDIDATES_SQL,
   );
+  ports.assertCurrent();
 
   const rotated: BotCanonicalRotationOutcome[] = [];
-  for (const row of rows) {
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (index > 0) {
+      await yieldToEventLoop();
+    }
     ports.assertCurrent();
-    const messageCount = Number(row.messageCount ?? 0);
-    const contentBytes = Number(row.contentBytes ?? 0);
-    const boundaryAt = Number(row.boundaryAt ?? 0);
+    const row = candidates[index];
+    const clearedAt = Math.max(0, Number(row.clearedAt ?? 0));
+    const boundaryRow = await ports.client.queryOne<NativeRotationBoundaryRow>(
+      BOT_CANONICAL_ROTATION_BOUNDARY_SQL,
+      [row.sessionId, clearedAt],
+    );
+    ports.assertCurrent();
+    const boundaryAt = Math.max(clearedAt, Number(boundaryRow?.boundaryAt ?? 0));
+    const statsRow = await ports.client.queryOne<NativeRotationStatsRow>(
+      BOT_CANONICAL_ROTATION_STATS_SQL,
+      [row.sessionId, boundaryAt],
+    );
+    ports.assertCurrent();
+
+    const messageCount = Number(statsRow?.messageCount ?? 0);
+    const contentBytes = Number(statsRow?.contentBytes ?? 0);
+    const firstMessageAt = statsRow?.firstMessageAt ?? null;
     const epochStartedAt =
-      row.firstMessageAt !== null && Number(row.firstMessageAt) > 0
-        ? Number(row.firstMessageAt)
+      firstMessageAt !== null && Number(firstMessageAt) > 0
+        ? Number(firstMessageAt)
         : boundaryAt > 0
           ? boundaryAt
           : Number(row.createdAt ?? 0);
     const lastActivityAt = Math.max(
-      Number(row.lastMessageAt ?? 0),
+      Number(statsRow?.lastMessageAt ?? 0),
       Number(row.lastActivityAt ?? 0),
       Number(row.updatedAt ?? 0),
       Number(row.createdAt ?? 0),
