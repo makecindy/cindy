@@ -1291,7 +1291,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         return;
       }
       if (this.hasInboundAdmission && await this.admitInbound(event)) return;
-      this.emitInbound(event);
+      this.emitInbound({ ...event, verifiedOwnerRespondentId: acceptedContext.ownerUserId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord inbound message failed: ${msg}`);
@@ -1384,6 +1384,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
 
     event.actorId = i.user.id;
+    event.actorIsOwner = i.user.id === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);

@@ -177,6 +177,10 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
 }
 
 #[cfg(target_os = "windows")]
+#[path = "../../../desktop/native/remote-desktop/windows-cursor.rs"]
+mod cursor_icon;
+
+#[cfg(target_os = "windows")]
 mod platform {
     use super::*;
     use base64::Engine;
@@ -284,20 +288,6 @@ mod platform {
             );
         }
         state.displays
-    }
-
-    struct IconGuard(ICONINFO);
-    impl Drop for IconGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if !self.0.hbmMask.is_null() {
-                    DeleteObject(self.0.hbmMask.cast());
-                }
-                if !self.0.hbmColor.is_null() {
-                    DeleteObject(self.0.hbmColor.cast());
-                }
-            }
-        }
     }
 
     struct CursorSurface {
@@ -494,36 +484,9 @@ mod platform {
                 let cached = if let Some(hit) = self.cursor_cache.get(&handle_key) {
                     hit.clone()
                 } else {
-                    let mut icon = IconGuard(mem::zeroed());
-                    if GetIconInfo(cursor.hCursor, &mut icon.0) == 0 {
-                        return None;
-                    }
-                    let monochrome = icon.0.hbmColor.is_null();
-                    let bitmap = if monochrome {
-                        icon.0.hbmMask
-                    } else {
-                        icon.0.hbmColor
-                    };
-                    let mut info: BITMAP = mem::zeroed();
-                    if GetObjectW(
-                        bitmap.cast(),
-                        mem::size_of::<BITMAP>() as i32,
-                        (&mut info as *mut BITMAP).cast(),
-                    ) == 0
-                    {
-                        return None;
-                    }
-                    let cw = info.bmWidth;
-                    let ch = if monochrome {
-                        info.bmHeight / 2
-                    } else {
-                        info.bmHeight
-                    };
-                    if !(1..=256).contains(&cw)
-                        || !(1..=256).contains(&ch)
-                        || icon.0.xHotspot >= cw as u32
-                        || icon.0.yHotspot >= ch as u32
-                    {
+                    let cursor_icon::Geometry { width: cw, height: ch, hot_x, hot_y } =
+                        cursor_icon::geometry(cursor.hCursor)?;
+                    if cw > 256 || ch > 256 {
                         return None;
                     }
                     let surface = CursorSurface::new(cw, ch)?;
@@ -537,8 +500,8 @@ mod platform {
                     let entry = CachedCursorImage {
                         width: cw,
                         height: ch,
-                        hot_x: icon.0.xHotspot,
-                        hot_y: icon.0.yHotspot,
+                        hot_x,
+                        hot_y,
                         png_base64: base64::engine::general_purpose::STANDARD.encode(png),
                         shape: standard_cursor_shape(cursor.hCursor),
                     };
@@ -585,7 +548,6 @@ mod platform {
                 }
 
                 let (w, h) = compute_scaled_even_dimensions(width, height, self.max_edge);
-                let scale = f64::from(w) / f64::from(width);
                 let source = GetDC(ptr::null_mut());
                 if source.is_null() {
                     return Err(anyhow!("DESKTOP_CAPTURE_DC_FAILED"));
@@ -642,23 +604,8 @@ mod platform {
                 if !self.cursor_overlay && ok != 0 {
                     let mut cursor: CURSORINFO = mem::zeroed();
                     cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
-                    if GetCursorInfo(&mut cursor) != 0 && cursor.flags == CURSOR_SHOWING {
-                        let mut icon = IconGuard(mem::zeroed());
-                        if GetIconInfo(cursor.hCursor, &mut icon.0) != 0 {
-                            let _ = DrawIconEx(
-                                target,
-                                ((cursor.ptScreenPos.x - x - icon.0.xHotspot as i32) as f64 * scale)
-                                    as i32,
-                                ((cursor.ptScreenPos.y - y - icon.0.yHotspot as i32) as f64 * scale)
-                                    as i32,
-                                cursor.hCursor,
-                                (f64::from(GetSystemMetrics(SM_CXCURSOR)) * scale) as i32,
-                                (f64::from(GetSystemMetrics(SM_CYCURSOR)) * scale) as i32,
-                                0,
-                                ptr::null_mut(),
-                                DI_NORMAL,
-                            );
-                        }
+                    if GetCursorInfo(&mut cursor) != 0 {
+                        cursor_icon::draw(target, &cursor, self.rect, (w, h));
                     }
                 }
 

@@ -30,6 +30,8 @@ import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQ
 import { creditsBackupOf, mergeCreditsBackups, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
 import type { UsageCardAccount, UsageCardExpiring } from '@/components/status/usageCardModel';
 import { useModelGroupCandidateNames } from '@/features/model-groups/modelGroupsClient';
@@ -407,14 +409,45 @@ export interface LiveSourceQuota {
   traces: RouteTraces;
 }
 
+const EMPTY_LIVE_SOURCE_QUOTA: LiveSourceQuota = {
+  quota: new Map(),
+  names: new Map(),
+  traces: new Map(),
+};
+const liveSourceQuotaCache = createOwnerScopedLruCache<string, LiveSourceQuota>(64);
+
 export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKey: unknown = null, passive = false, collectTraces = false): LiveSourceQuota {
-  const [live, setLive] = useState<LiveSourceQuota>(() => ({ quota: new Map(), names: new Map(), traces: new Map() }));
   const routesKey = routes
     .map((route) => `${route.id}\u0001${route.candidates.map((candidate) => modelGroupCandidateKey(candidate)).join('\u0002')}`)
     .join('\u0003');
   const foreground = useLiveQuotaForeground(routesKey.length > 0);
-  const targetResolve = useModelGroupsTarget()?.resolve;
+  const target = useModelGroupsTarget();
+  const targetResolve = target?.resolve;
+  const cacheKey = routesKey.length > 0 && !targetResolve
+    ? JSON.stringify([routesKey, passive, collectTraces])
+    : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const [liveState, setLiveState] = useState<{ cacheKey: string | null; value: LiveSourceQuota }>(() => ({
+    cacheKey,
+    value: (cacheKey ? liveSourceQuotaCache.get(cacheKey, ownerForCache) : undefined) ?? EMPTY_LIVE_SOURCE_QUOTA,
+  }));
+  const live = liveState.cacheKey === cacheKey
+    ? liveState.value
+    : ((cacheKey ? liveSourceQuotaCache.get(cacheKey, ownerForCache) : undefined) ?? EMPTY_LIVE_SOURCE_QUOTA);
   useEffect(() => {
+    const owner = getDataOwnerGeneration();
+    const setLive = (updater: (previous: LiveSourceQuota) => LiveSourceQuota) => {
+      setLiveState((previous) => {
+        const base = previous.cacheKey === cacheKey
+          ? previous.value
+          : ((cacheKey ? liveSourceQuotaCache.get(cacheKey, owner) : undefined) ?? EMPTY_LIVE_SOURCE_QUOTA);
+        const next = updater(base);
+        if (cacheKey && isDataOwnerGenerationCurrent(owner)) {
+          liveSourceQuotaCache.set(cacheKey, next, owner);
+        }
+        return { cacheKey, value: next };
+      });
+    };
     let cancelled = false;
     const ids = routesKey ? routesKey.split('\u0003').map((entry) => entry.split('\u0001')[0]) : [];
     let settled = false;
@@ -514,7 +547,7 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     void read(true);
     if (!passive) void read(false);
     return () => { cancelled = true; offPresence?.(); };
-  }, [routesKey, refreshKey, foreground, passive, collectTraces, targetResolve]);
+  }, [routesKey, refreshKey, foreground, passive, collectTraces, targetResolve, cacheKey]);
   return live;
 }
 

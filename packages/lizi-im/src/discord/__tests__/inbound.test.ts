@@ -527,6 +527,7 @@ describe('DiscordIM inbound pipeline', () => {
     const releaseFirstFetch = deferred();
     const allReceived = deferred();
     const received: string[] = [];
+    const respondents: Array<string | undefined> = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -540,6 +541,7 @@ describe('DiscordIM inbound pipeline', () => {
     );
     im.onMessage((event) => {
       received.push(event.messageId);
+      respondents.push(event.verifiedOwnerRespondentId);
       if (received.length === 2) allReceived.resolve();
     });
 
@@ -570,6 +572,7 @@ describe('DiscordIM inbound pipeline', () => {
     await firstEmit;
 
     expect(received).toEqual(['dm-1|msg-1', 'dm-1|msg-2']);
+    expect(respondents).toEqual([im.getOwnerUserId(), im.getOwnerUserId()]);
     expect(media.cacheImage).toHaveBeenCalledWith(
       expect.objectContaining({ integration: 'discord', token: 'att-1', mimeType: 'image/png' }),
     );

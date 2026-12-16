@@ -211,6 +211,50 @@ it('preserves quoted log format delimiters before a server in an included file (
   expect(h.files.get(site)).toBe(format + originalSite);
 });
 
+const conditionalRedirect = 'if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }';
+
+it.each([
+  [conditionalRedirect, ''],
+  ['if ( $https != "on" ) { return 302 /secure; }', ''],
+  ['include snippets/redirect.conf;', 'if ($scheme = http) { return 308 https://$host$request_uri; }'],
+  ['if ($http_x_forwarded_proto != https) { include snippets/redirect.conf; }', 'return https://private.example.test;'],
+])('rejects a server redirect before applying HTTP-01 configuration (%s)', (rule, snippet) => {
+  h.files.set(site, `server { listen 80 default_server; ${rule} }`);
+  if (snippet) h.files.set('/etc/nginx/snippets/redirect.conf', snippet);
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(
+    new Error('A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.'),
+  );
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('preserves unrelated conditions, location redirects and other HTTP sites', () => {
+  const other = `server { listen 80; server_name other.example.test; ${conditionalRedirect} }`;
+  const rules = `if ($http_x_forwarded_proto = https) { return 301 /secure; }
+    if ($scheme != http) { return 302 /other; }
+    if ($uri = /legacy) { return 308 /current; }
+    if ($scheme = http) { return 403; }
+    location / { ${conditionalRedirect} }`;
+  const source = `server { listen 80 default_server; ${rules} }\n${other}`;
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain(rules);
+  expect(h.files.get(site)).toContain(other);
+  expect(h.files.get(site)).toContain('proxy_pass http://127.0.0.1:47822;');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+});
+
+it('leaves conditional HTTP redirects alone when reusing a trusted certificate', () => {
+  const source = originalSite.replace('return 301 https://$host$request_uri;', conditionalRedirect);
+  h.files.set(site, source);
+  expect(prepare(true).existingCertificate).toBe(true);
+  expect(h.files.get(site)).toContain(conditionalRedirect);
+  expect(h.files.get(site)).not.toContain('cindy_relay_existing_acme');
+});
+
 it('preserves the original website and ACME webroot through certificate rotation, upgrade and removal', () => {
   const prepared = prepare();
   expect(prepared).toEqual({
@@ -218,6 +262,7 @@ it('preserves the original website and ACME webroot through certificate rotation
     challengePort: 47822,
     existingCertificate: false,
   });
+  expect(h.files.get(site)).toContain('if ($uri !~ "^/.well-known/acme-challenge/") { return 301 https://$host$request_uri; }');
   expect(h.files.get(site)).toContain('location @cindy_relay_existing_acme {  root /var/www/acme; try_files $uri =404;');
   expect(h.files.get(site)).toContain('ssl_certificate /website/cert.pem;');
   material('key-one');

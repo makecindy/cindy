@@ -101,6 +101,39 @@ function message(
   };
 }
 
+it('keeps a local write failure out of dispatch and retries the original ID once', async () => {
+  const storage = disk();
+  const setItem = vi.fn(storage.setItem)
+    .mockRejectedValueOnce(new Error('disk busy'));
+  const store = createDurableOutbox({ ...storage, setItem });
+  await store.activate('alice');
+  const record = message();
+  store.showLocalSave(record);
+  expect(store.getSnapshot()).toEqual([]);
+  expect(store.getLocalSaves()).toEqual([{ record, error: null }]);
+  await expect(store.add(record)).rejects.toThrow('disk busy');
+  store.noteLocalSaveFailure(record, 'disk busy');
+  const failed = store.getLocalSaves()[0]!;
+  expect(failed.error).toBe('disk busy');
+  await Promise.all([store.retryLocalSave(failed), store.retryLocalSave(failed)]);
+  expect(store.getSnapshot().map(({ item }) => item.clientId)).toEqual([record.item.clientId]);
+  expect(store.getLocalSaves()).toEqual([]);
+  expect(setItem).toHaveBeenCalledTimes(2);
+});
+
+it('does not re-create a failed recovery bubble once its original ID is in the durable ledger', async () => {
+  const { store, storage } = await setup();
+  const recovery = message();
+  store.restoreLocalSave(recovery, 'restored failure');
+  store.restoreLocalSave({ ...recovery }, 'restored failure');
+  expect(store.getLocalSaves()).toHaveLength(1);
+  await store.retryLocalSave(store.getLocalSaves()[0]!);
+  const { store: restarted } = await setup(storage);
+  restarted.restoreLocalSave({ ...recovery }, 'stale recovery');
+  expect(restarted.getLocalSaves()).toEqual([]);
+  expect(restarted.getSnapshot().map(({ item }) => item.clientId)).toEqual([recovery.item.clientId]);
+});
+
 describe('cancelled worktree draft recovery across restarts', () => {
   it('retains one durable record and its attachments while successive retries rotate remote IDs', async () => {
     const storage = disk();
@@ -486,6 +519,65 @@ it('stops at a known refusal and does not dispatch the next message', async () =
   expect(store.getSnapshot()[1].state).toBe('queued');
   expect(deps.history).not.toHaveBeenCalled();
   expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-1']);
+});
+
+it('retries two durable delivery refusals in order and reconciles both lost retry replies without another enqueue', async () => {
+  const { store, storage, deps } = await setup();
+  const first = message('first');
+  const second = { ...message('second'), createdAt: 2 };
+  first.item.text = '甲';
+  second.item.text = '你好';
+  await store.add(first);
+  await store.add(second);
+  const reloaded = createDurableOutbox(storage);
+  await reloaded.activate('alice');
+  expect(reloaded.getSnapshot().map(({ item }) => [item.clientId, item.text]))
+    .toEqual([['first', '甲'], ['second', '你好']]);
+
+  const refused = new Error('receiver refused before enqueue');
+  const attempted = new Set<string>();
+  const received: Array<[string, string]> = [];
+  const wasReceived = (clientId: string) => received.some(([id]) => id === clientId);
+  deps.enqueue.mockImplementation(async ({ item }) => {
+    if (!attempted.has(item.clientId)) {
+      attempted.add(item.clientId);
+      throw refused;
+    }
+    received.push([item.clientId, item.text]);
+    throw new DeviceLinkError('INVOKE_TIMEOUT', 'receiver committed but the reply was lost');
+  });
+  deps.projection.mockImplementation(async ({ item }) => ({
+    ...projection(item.clientId, wasReceived(item.clientId) ? 'accepted' : 'unknown'),
+    sessionId: item.sessionId,
+  }));
+  const runner = createDurableOutboxDelivery({
+    ...deps, store: reloaded, isEnqueueRefusal: error => error === refused,
+    history: async ({ item }) => wasReceived(item.clientId),
+  });
+
+  await runner.run();
+  expect(reloaded.getSnapshot().map(({ state }) => state)).toEqual(['failed', 'queued']);
+  expect(received).toEqual([]);
+  await reloaded.update(reloaded.getSnapshot()[0]!, { state: 'queued', error: undefined });
+  runner.wake();
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(received).toEqual([['first', '甲']]);
+  const failedSecond = reloaded.getSnapshot().find(({ item }) => item.clientId === 'second')!;
+  expect(failedSecond).toMatchObject({ state: 'failed', item: second.item });
+
+  await reloaded.update(failedSecond, { state: 'queued', error: undefined });
+  runner.wake();
+  await runner.run();
+  runner.wake();
+  await runner.run();
+  expect(reloaded.getSnapshot().every(({ state }) => state === 'host-owned')).toBe(true);
+  expect(received).toEqual([['first', '甲'], ['second', '你好']]);
+  expect(deps.enqueue.mock.calls.map(([{ item }]) => item.clientId))
+    .toEqual(['first', 'first', 'second', 'second']);
 });
 
 it.each([false, true])('stops a delayed enqueue after archive (first request already written: %s)', async written => {
@@ -1003,6 +1095,46 @@ describe("durable mobile outbox ownership", () => {
     await again.reconcileDrafts();
     expect(recover).toHaveBeenCalledTimes(2);
     expect(again.getSnapshot()[0]?.draftHandoff).toBeUndefined();
+  });
+  it('reconciles only persisted detached drafts in the requested offline session and device', async () => {
+    const storage = disk();
+    const reconcile = vi.fn(async (_record: DurableOutboxRecord) => {});
+    const store = createDurableOutbox(storage, reconcile);
+    await store.activate('alice');
+    const handoff = {
+      before: { version: 1 as const, nodes: [{ type: 'text' as const, text: 'sent' }] },
+      after: { version: 1 as const, nodes: [] },
+    };
+    const detached = { ...handoff, detached: true as const };
+    const eligible = { ...message('offline-a'), draftHandoff: detached };
+    const normal = { ...message('normal'), draftHandoff: handoff };
+    const otherDevice = { ...message('other-device'), deviceId: 'mac-b', draftHandoff: detached };
+    const otherSession = { ...message('other-session', 'session-b'), draftHandoff: detached };
+    const failedLocalSave = { ...message('failed-local-save'), draftHandoff: detached };
+    await store.add(eligible);
+    await store.add(normal);
+    await store.add(otherDevice);
+    await store.add(otherSession);
+    store.showLocalSave(failedLocalSave);
+    store.noteLocalSaveFailure(failedLocalSave, 'outbox storage busy');
+
+    reconcile.mockRejectedValueOnce(new Error('draft storage busy'));
+    await expect(store.reconcileDrafts('session-a', { detachedForDevice: 'mac-a' })).rejects.toThrow('draft storage busy');
+    expect(store.getSnapshot().find(({ item }) => item.clientId === 'offline-a')?.draftHandoff).toEqual(detached);
+
+    await store.reconcileDrafts('session-a', { detachedForDevice: 'mac-a' });
+    await store.reconcileDrafts('session-a', { detachedForDevice: 'mac-a' });
+    expect(reconcile.mock.calls.map(([record]) => record.item.clientId)).toEqual(['offline-a', 'offline-a']);
+    expect(store.getLocalSaves()).toEqual([{ record: failedLocalSave, error: 'outbox storage busy' }]);
+
+    const restarted = createDurableOutbox(storage);
+    await restarted.activate('alice');
+    expect(restarted.getSnapshot().map(({ item, state, draftHandoff }) => [item.clientId, state, draftHandoff])).toEqual([
+      ['offline-a', 'queued', undefined],
+      ['normal', 'queued', handoff],
+      ['other-device', 'queued', detached],
+      ['other-session', 'queued', detached],
+    ]);
   });
   it('does not send before draft reconciliation succeeds or block a different task on its failure', async () => {
     const { deps, storage } = await setup();

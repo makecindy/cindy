@@ -4537,7 +4537,8 @@ export class Scheduler extends EventEmitter {
       attempt.startedAt += gap;
       shifted += 1;
     }
-    const cause = this.didSystemSuspendSince?.(last) === false ? 'event-loop-stall' : 'system-suspend';
+    const suspended = this.didSystemSuspendSince?.(last);
+    const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
     const meta = {
       schedulerInstanceId: this.schedulerInstanceId,
       processId: this.processId,
@@ -4547,8 +4548,10 @@ export class Scheduler extends EventEmitter {
     };
     if (cause === 'event-loop-stall') {
       this.logger?.warn?.('scheduler: absorbed event-loop stall gap into stall accounting', meta);
-    } else {
+    } else if (cause === 'system-suspend') {
       this.logger?.info?.('scheduler: absorbed system-suspend gap into stall accounting', meta);
+    } else {
+      this.logger?.info?.('scheduler: absorbed unobserved gap into stall accounting', meta);
     }
   }
 
