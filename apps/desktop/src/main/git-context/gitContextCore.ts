@@ -5,7 +5,7 @@ import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
-import { optionalNullableString, requireBoundedString, requireString } from '../utils/ipcValidate.js';
+import { optionalNullableString, requireBoundedString, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   GitContextService,
@@ -34,6 +34,8 @@ export const GIT_CONTEXT_CORE_INVOKE = {
 } as const;
 
 export const GIT_CONTEXT_CHANGED_CHANNEL = 'git-context:changed';
+
+const MAX_WATCHES_PER_CONTROLLER = 64;
 
 export interface GitContextCoreDeps {
   onChanged: (snapshot: GitContextSnapshot) => void;
@@ -140,6 +142,19 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
   });
   const checkDeviceLink = deps.isDeviceLinkInvoke ?? isDeviceLinkInvoke;
 
+  function countControllerWatches(controllerId: string): number {
+    let count = 0;
+    const named = namedWatches.get(controllerId);
+    if (named) {
+      for (const set of named.values()) count += set.size;
+    }
+    const anonymous = anonWatches.get(controllerId);
+    if (anonymous) {
+      for (const list of anonymous.values()) count += list.length;
+    }
+    return count;
+  }
+
   function removeAnonConsumer(controllerId: string, key: string, consumerId: string): void {
     const map = anonWatches.get(controllerId);
     const list = map?.get(key);
@@ -232,6 +247,10 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       if (hasExplicitConsumer) {
         const label = requireBoundedString(consumer, 'watch consumer', 128);
         const consumerId = `remote:${controllerId}:c:${label}`;
+        const existingNamed = namedWatches.get(controllerId)?.get(key)?.has(consumerId) ?? false;
+        if (!existingNamed && countControllerWatches(controllerId) >= MAX_WATCHES_PER_CONTROLLER) {
+          throwIpcError('PRECONDITION_FAILED', 'Too many Git context watches');
+        }
         let map = namedWatches.get(controllerId);
         if (!map) {
           map = new Map<string, Set<string>>();
@@ -255,6 +274,9 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         return;
       }
 
+      if (countControllerWatches(controllerId) >= MAX_WATCHES_PER_CONTROLLER) {
+        throwIpcError('PRECONDITION_FAILED', 'Too many Git context watches');
+      }
       const consumerId = `remote:${controllerId}#${++watchSeq}`;
       let map = anonWatches.get(controllerId);
       if (!map) {

@@ -13,6 +13,7 @@ import {
   DL_SUBSCRIBE_CHANNEL,
   GIT_REVIEW_REMOTE_OP_CHANNEL,
   PROTOCOL_VERSION,
+  sharedTaskGuestPeer,
 } from '@cindy/device-link';
 import { createHostDeviceLink } from './device-link.ts';
 import {
@@ -84,20 +85,21 @@ function createInMemoryDb(rows) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(',')})`);
   }
   const insertSession = sqlite.prepare(
-    'INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,worktree_path,remote_host_id,workspace_kind,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,1)',
+    'INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,worktree_path,remote_host_id,workspace_kind,hidden_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,1)',
   );
   for (const row of rows) {
     insertSession.run(
       row.id,
       row.title ?? row.id,
-      'desktop',
-      'active',
+      row.source ?? 'desktop',
+      row.status ?? 'active',
       'pi',
       'fixture-model',
       row.workingDir ?? null,
       row.worktreePath ?? null,
       row.remoteHostId ?? null,
       'project',
+      row.hiddenAt ?? null,
     );
   }
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
@@ -113,12 +115,24 @@ test('Node Host wires read-only git-review:remote-op and git-context watch/push/
     JSON.stringify({ remoteControlEnabled: true, revokedControllers: [] }),
   );
   const { repoDir, nonGitDir, gitGlobalConfig } = createTempGitFixture(tempRoot);
+  const outsideRepo = path.join(tempRoot, 'outside-repo');
+  fs.mkdirSync(outsideRepo);
+  runGit(outsideRepo, ['init', '-b', 'secret-work'], gitGlobalConfig);
+  fs.writeFileSync(path.join(outsideRepo, 'secret.txt'), 'secret\n');
+  runGit(outsideRepo, ['add', '.'], gitGlobalConfig);
+  runGit(outsideRepo, ['commit', '-m', 'secret'], gitGlobalConfig);
+  fs.symlinkSync(outsideRepo, path.join(nonGitDir, 'escape'));
+  const disguisedDir = path.join(tempRoot, 'disguised');
+  fs.mkdirSync(disguisedDir);
+  fs.writeFileSync(path.join(disguisedDir, '.git'), `gitdir: ${path.join(outsideRepo, '.git')}\n`);
 
   configureAppDataDir(profileDir);
   configureHostOwner({ userDataDir: profileDir, ownerId: 'host-git-ops-owner' });
   commitVolatileAppSession('cloud', 'host-git-ops-owner', true);
   const { sqlite, db } = createInMemoryDb([
     { id: 'sess-local', workingDir: repoDir },
+    { id: 'sess-plain', workingDir: nonGitDir },
+    { id: 'sess-disguised', workingDir: disguisedDir },
     { id: 'sess-ssh', workingDir: '/srv/remote-repo', remoteHostId: 'ssh-host-1' },
   ]);
   setCurrentDbClient(db, 'host-git-ops-owner');
@@ -267,7 +281,7 @@ test('Node Host wires read-only git-review:remote-op and git-context watch/push/
       args: [{ op: writeOp, payload: { sessionId: 'sess-local', message: 'nope' } }],
     });
     assert.equal(writeOpRes.ok, true);
-    assert.deepEqual(writeOpRes.result, { ok: false, message: `unknown op: ${writeOp}` });
+    assert.deepEqual(writeOpRes.result, { ok: false, message: 'Unsupported Git review operation' });
   }
 
   const badPathRes = await ctrlA.client.invoke('host', {
@@ -286,6 +300,73 @@ test('Node Host wires read-only git-review:remote-op and git-context watch/push/
     ok: false,
     message: 'SSH workspace review is unavailable on the controlled device',
   });
+
+  sqlite.prepare(
+    "INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,hidden_at,created_at,updated_at) VALUES ('sess-hidden','Hidden','desktop','active','pi','fixture-model',?,'project',123,1,1)",
+  ).run(repoDir);
+  sqlite.prepare(
+    "INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at) VALUES ('sess-bot','Bot','bot','active','pi','fixture-model',?,'project',1,1)",
+  ).run(repoDir);
+  sqlite.prepare("INSERT INTO bot_profiles(id,status,hidden_at) VALUES ('bot-1','archived',NULL)").run();
+  sqlite.prepare("INSERT INTO bot_session_links(session_id,bot_id) VALUES ('sess-bot','bot-1')").run();
+  for (const sessionId of ['sess-hidden', 'sess-bot']) {
+    const res = await ctrlA.client.invoke('host', {
+      channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
+      args: [{ op: 'summary', payload: { sessionId } }],
+    });
+    assert.equal(res.ok, false, sessionId);
+    assert.match(res.error.message, /\[NOT_FOUND\]/, sessionId);
+  }
+
+  const turnSetDir = path.join(profileDir, 'turn-change-sets', 'sess-local');
+  fs.mkdirSync(turnSetDir, { recursive: true });
+  sqlite.prepare("INSERT INTO messages(session_id,role,client_id,rewind_at) VALUES ('sess-local','user','anchor-1',NULL)").run();
+  const turnEntries = [];
+  for (const owner of ['host-git-ops-owner', 'foreign-account']) {
+    const id = `turn-${owner}`;
+    const files = [{ id: 'hello', path: 'hello.txt', oldPath: null, status: 'modified', additions: 1, deletions: 1 }];
+    const record = {
+      id,
+      sessionId: 'sess-local',
+      anchorClientId: 'anchor-1',
+      provider: 'codex',
+      providerTurnId: id,
+      cwd: repoDir,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files,
+    };
+    turnEntries.push({
+      ...record,
+      workspaceState: 'applied',
+      isReversible: false,
+      fileCount: 1,
+      additions: 1,
+      deletions: 1,
+    });
+    const unifiedDiff = 'diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-line 1\n+' + owner + '\n';
+    fs.writeFileSync(
+      path.join(turnSetDir, `${id}.json`),
+      JSON.stringify({ ...record, version: 1, dataOwnerId: owner, unifiedDiff }),
+    );
+  }
+  fs.writeFileSync(path.join(turnSetDir, 'index.json'), JSON.stringify({ version: 3, entries: turnEntries }));
+  const turnList = await ctrlA.client.invoke('host', {
+    channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
+    args: [{ op: 'turn-list', payload: { sessionId: 'sess-local' } }],
+  });
+  assert.equal(turnList.ok, true, JSON.stringify(turnList));
+  assert.equal(turnList.result.ok, true, JSON.stringify(turnList.result));
+  assert.deepEqual(turnList.result.result.map((entry) => entry.id), ['turn-host-git-ops-owner']);
+  const turnGet = await ctrlA.client.invoke('host', {
+    channel: GIT_REVIEW_REMOTE_OP_CHANNEL,
+    args: [{ op: 'turn-get', payload: { sessionId: 'sess-local', ids: ['turn-host-git-ops-owner', 'turn-foreign-account'] } }],
+  });
+  assert.equal(turnGet.ok, true, JSON.stringify(turnGet));
+  assert.equal(turnGet.result.ok, true, JSON.stringify(turnGet.result));
+  assert.deepEqual(turnGet.result.result.map((entry) => entry.id), ['turn-host-git-ops-owner']);
 
   const ctxGet = await ctrlA.client.invoke('host', {
     channel: 'git-context:get',
@@ -328,6 +409,52 @@ test('Node Host wires read-only git-review:remote-op and git-context watch/push/
   });
   assert.equal(ctxSsh.ok, true);
   assert.deepEqual(ctxSsh.result, { workdir: null, head: null, source: null });
+
+  const ctxDisguised = await ctrlA.client.invoke('host', {
+    channel: 'git-context:get-for-session',
+    args: [{ sessionId: 'sess-disguised' }],
+  });
+  assert.equal(ctxDisguised.ok, true, JSON.stringify(ctxDisguised));
+  assert.equal(ctxDisguised.result.head, null);
+  assert.notEqual(ctxDisguised.result.head?.branch, 'secret-work');
+
+  for (const [label, target] of [
+    ['outside', outsideRepo],
+    ['symlink', path.join(nonGitDir, 'escape')],
+    ['disguised', disguisedDir],
+  ]) {
+    const res = await ctrlA.client.invoke('host', {
+      channel: 'git-context:get',
+      args: [target],
+    });
+    assert.equal(res.ok, false, `git-context:get ${label}`);
+    assert.match(res.error.message, /\[PERMISSION_DENIED\]/, `git-context:get ${label}`);
+  }
+  const relativeGet = await ctrlA.client.invoke('host', {
+    channel: 'git-context:get',
+    args: ['repo'],
+  });
+  assert.equal(relativeGet.ok, false);
+  assert.match(relativeGet.error.message, /\[INVALID_PARAMS\]/);
+
+  for (const [label, args] of [
+    ['outside', [outsideRepo]],
+    ['symlink', [path.join(nonGitDir, 'escape')]],
+    ['disguised', [disguisedDir]],
+  ]) {
+    const res = await ctrlA.client.invoke('host', {
+      channel: 'git-context:watch',
+      args,
+    });
+    assert.equal(res.ok, false, `git-context:watch ${label}`);
+    assert.match(res.error.message, /\[PERMISSION_DENIED\]/, `git-context:watch ${label}`);
+  }
+  const relativeWatch = await ctrlA.client.invoke('host', {
+    channel: 'git-context:watch',
+    args: ['repo'],
+  });
+  assert.equal(relativeWatch.ok, false);
+  assert.match(relativeWatch.error.message, /\[INVALID_PARAMS\]/);
 
   assert.equal(
     (await ctrlA.client.invoke('host', { channel: 'git-context:watch', args: [repoDir] })).ok,
@@ -458,6 +585,20 @@ test('git-context watcher refcounts isolate consumers and release on controller 
   const dotGit = path.join(dir, '.git');
   fs.mkdirSync(dotGit, { recursive: true });
   fs.writeFileSync(path.join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+  const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-git-refcount-')));
+  const profileDir = path.join(tempRoot, 'profile');
+  fs.mkdirSync(profileDir, { recursive: true });
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: 'host-git-refcount-owner' });
+  commitVolatileAppSession('cloud', 'host-git-refcount-owner', true);
+  const { sqlite, db } = createInMemoryDb([{ id: 'sess-refcount', workingDir: dir }]);
+  setCurrentDbClient(db, 'host-git-refcount-owner');
+  t.after(() => {
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
 
   let releasePendingSubscribe;
   let notifySubscribeStarted;
@@ -488,6 +629,17 @@ test('git-context watcher refcounts isolate consumers and release on controller 
   const gitOps = registerHostDeviceLinkGitOps({
     registry,
     worktrees: { getForSession: async () => null },
+    dispatch: {
+      captureInboundController: () => () => true,
+      remoteInvokeEpoch: () => '1',
+    },
+    access: {
+      isControllerAccessAllowed: () => true,
+      deviceAccessGeneration: () => 0,
+      remoteControlAccessGeneration: () => 0,
+    },
+    readDeviceLinkSettings: () => ({ remoteControlEnabled: true }),
+    controllerAllowed: () => true,
     assertCurrent: () => {},
     refuseWhileHeld: () => {},
     emitScoped: () => {},
@@ -500,6 +652,19 @@ test('git-context watcher refcounts isolate consumers and release on controller 
       { controllerDeviceId, channel: 'git-context:watch', sharedTask: false },
       fn,
     );
+
+  await assert.rejects(
+    registry.dispatch('git-context:watch', [dir]),
+    { code: 'PERMISSION_DENIED' },
+  );
+  await assert.rejects(
+    registry.dispatch('git-context:unwatch', [dir]),
+    { code: 'PERMISSION_DENIED' },
+  );
+  await assert.rejects(
+    registry.dispatch(GIT_REVIEW_REMOTE_OP_CHANNEL, [{ op: 'summary', payload: { sessionId: 'sess-refcount' } }]),
+    { code: 'PERMISSION_DENIED' },
+  );
 
   await asController('ctrl-a', () => registry.dispatch('git-context:watch', [dir, 'tab-1']));
   await asController('ctrl-a', () => registry.dispatch('git-context:watch', [dir, 'tab-1']));
@@ -537,4 +702,178 @@ test('git-context watcher refcounts isolate consumers and release on controller 
   t.mock.timers.tick(2_000);
   await Promise.resolve();
   assert.equal(unsubscribes, 2);
+
+  for (let i = 0; i < 64; i += 1) {
+    await asController('ctrl-limit', () => registry.dispatch('git-context:watch', [dir, `tab-${i}`]));
+  }
+  await assert.rejects(
+    asController('ctrl-limit', () => registry.dispatch('git-context:watch', [dir, 'tab-64'])),
+    { code: 'PRECONDITION_FAILED' },
+  );
+});
+
+
+test('device-link git review enforces shared-task, owner and visibility gates through assembleDeviceGitReviewReads', async (t) => {
+  const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-git-review-')));
+  const profileDir = path.join(tempRoot, 'profile');
+  fs.mkdirSync(profileDir, { recursive: true });
+  const { repoDir } = createTempGitFixture(tempRoot);
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: 'review-owner' });
+  commitVolatileAppSession('cloud', 'review-owner', true);
+  const { sqlite, db } = createInMemoryDb([{ id: 'task', workingDir: repoDir }]);
+  setCurrentDbClient(db, 'review-owner');
+  let gitOps;
+  t.after(async () => {
+    await gitOps?.dispose();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  sqlite.prepare("INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,hidden_at,created_at,updated_at) VALUES ('hidden-task','Hidden','desktop','active','pi','fixture-model',?,'project',123,1,1)").run(repoDir);
+  sqlite.prepare("INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at) VALUES ('bot-task','Bot','bot','active','pi','fixture-model',?,'project',1,1)").run(repoDir);
+  sqlite.prepare("INSERT INTO bot_profiles(id,status,hidden_at) VALUES ('bot-1','archived',NULL)").run();
+  sqlite.prepare("INSERT INTO bot_session_links(session_id,bot_id) VALUES ('bot-task','bot-1')").run();
+  sqlite.prepare("INSERT INTO messages(session_id,role,client_id,rewind_at) VALUES ('task','user','anchor-1',NULL)").run();
+
+  const turnSetDir = path.join(profileDir, 'turn-change-sets', 'task');
+  fs.mkdirSync(turnSetDir, { recursive: true });
+  const turnEntries = [];
+  for (const owner of ['review-owner', 'foreign-account']) {
+    const id = `turn-${owner}`;
+    const files = [{ id: 'hello', path: 'hello.txt', oldPath: null, status: 'modified', additions: 1, deletions: 1 }];
+    const record = {
+      id,
+      sessionId: 'task',
+      anchorClientId: 'anchor-1',
+      provider: 'codex',
+      providerTurnId: id,
+      cwd: repoDir,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files,
+    };
+    turnEntries.push({
+      ...record,
+      workspaceState: 'applied',
+      isReversible: false,
+      fileCount: 1,
+      additions: 1,
+      deletions: 1,
+    });
+    const unifiedDiff = 'diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-line 1\n+' + owner + '\n';
+    fs.writeFileSync(
+      path.join(turnSetDir, `${id}.json`),
+      JSON.stringify({ ...record, version: 1, dataOwnerId: owner, unifiedDiff }),
+    );
+  }
+  fs.writeFileSync(path.join(turnSetDir, 'index.json'), JSON.stringify({ version: 3, entries: turnEntries }));
+
+  const ownerPeer = 'owner-device';
+  const guestPeer = sharedTaskGuestPeer('share', 'member', 'guest-device');
+  const state = {
+    allowed: true,
+    enabled: true,
+    deviceGeneration: 0,
+    remoteGeneration: 0,
+    shareCurrent: true,
+    fileRead: true,
+    connection: {},
+  };
+  const worktrees = { getForSession: async () => null };
+  const registry = createInvokeRegistry();
+  gitOps = registerHostDeviceLinkGitOps({
+    registry,
+    worktrees,
+    getSshPool: () => null,
+    dispatch: {
+      captureInboundController: () => {
+        const connection = state.connection;
+        return () => state.connection === connection;
+      },
+      remoteInvokeEpoch: () => '1',
+    },
+    access: {
+      isControllerAccessAllowed: () => state.allowed,
+      deviceAccessGeneration: () => state.deviceGeneration,
+      remoteControlAccessGeneration: () => state.remoteGeneration,
+    },
+    readDeviceLinkSettings: () => ({ remoteControlEnabled: state.enabled }),
+    controllerAllowed: (peer) => peer === ownerPeer && state.allowed,
+    assertCurrent: () => {},
+    refuseWhileHeld: () => {},
+    emitScoped: () => {},
+    subscribeFn: async () => ({ async unsubscribe() {} }),
+  });
+
+  const ownerOrigin = { controllerDeviceId: ownerPeer, channel: GIT_REVIEW_REMOTE_OP_CHANNEL };
+  const sharedTask = {
+    author: { sharedTaskId: 'share', sessionId: 'task', memberId: 'member', accountId: 'guest-account', displayName: 'Guest' },
+    isCurrent: () => state.shareCurrent,
+    authorize: (operation) => operation === 'file.read' && state.fileRead,
+  };
+  const guestOrigin = { ...ownerOrigin, controllerDeviceId: guestPeer, sharedTask };
+  const invoke = (op, payload, origin = ownerOrigin) =>
+    runDeviceLinkInvokeContext(
+      origin,
+      () => registry.dispatch(GIT_REVIEW_REMOTE_OP_CHANNEL, [{ op, payload }]),
+    );
+
+  const summary = await invoke('summary', { sessionId: 'task' });
+  assert.equal(summary.ok, true, JSON.stringify(summary));
+  assert.equal(summary.result.dirty, true);
+
+  await assert.rejects(invoke('summary', { sessionId: 'hidden-task' }), { code: 'NOT_FOUND' });
+  await assert.rejects(invoke('summary', { sessionId: 'bot-task' }), { code: 'NOT_FOUND' });
+
+  const turnList = await invoke('turn-list', { sessionId: 'task' });
+  assert.equal(turnList.ok, true, JSON.stringify(turnList));
+  assert.deepEqual(turnList.result.map((entry) => entry.id), ['turn-review-owner']);
+  const turnGet = await invoke('turn-get', { sessionId: 'task', ids: ['turn-review-owner', 'turn-foreign-account'] });
+  assert.equal(turnGet.ok, true, JSON.stringify(turnGet));
+  assert.deepEqual(turnGet.result.map((entry) => entry.id), ['turn-review-owner']);
+
+  const guestDiff = await invoke('file-diff', { sessionId: 'task', source: 'unstaged', path: 'hello.txt' }, guestOrigin);
+  assert.equal(guestDiff.ok, true, JSON.stringify(guestDiff));
+  assert.equal(guestDiff.result.diff.path, 'hello.txt');
+  await assert.rejects(invoke('summary', { sessionId: 'task' }, guestOrigin), { code: 'PERMISSION_DENIED' });
+  await assert.rejects(
+    invoke('file-diff', { sessionId: 'task', source: 'staged', path: 'hello.txt' }, { ...guestOrigin, sharedTask: undefined }),
+    { code: 'PERMISSION_DENIED' },
+  );
+
+  state.fileRead = false;
+  await assert.rejects(
+    invoke('file-diff', { sessionId: 'task', source: 'unstaged', path: 'hello.txt' }, guestOrigin),
+    { code: 'PERMISSION_DENIED' },
+  );
+  state.fileRead = true;
+  state.shareCurrent = false;
+  await assert.rejects(
+    invoke('file-diff', { sessionId: 'task', source: 'unstaged', path: 'hello.txt' }, guestOrigin),
+    { code: 'PERMISSION_DENIED' },
+  );
+  state.shareCurrent = true;
+  state.enabled = false;
+  await assert.rejects(invoke('summary', { sessionId: 'task' }), { code: 'PERMISSION_DENIED' });
+  state.enabled = true;
+  state.allowed = false;
+  await assert.rejects(invoke('summary', { sessionId: 'task' }), { code: 'PERMISSION_DENIED' });
+  state.allowed = true;
+
+  worktrees.getForSession = async () => {
+    state.deviceGeneration += 1;
+    return null;
+  };
+  await assert.rejects(invoke('summary', { sessionId: 'task' }), { code: 'PERMISSION_DENIED' });
+  worktrees.getForSession = async () => null;
+
+  await assert.rejects(
+    registry.dispatch(GIT_REVIEW_REMOTE_OP_CHANNEL, [{ op: 'summary', payload: { sessionId: 'task' } }]),
+    { code: 'PERMISSION_DENIED' },
+  );
 });

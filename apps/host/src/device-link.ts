@@ -2115,6 +2115,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   gitOps = registerHostDeviceLinkGitOps({
     registry,
     worktrees,
+    dispatch,
+    access,
+    readDeviceLinkSettings: () => ({
+      remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
+    }),
+    controllerAllowed,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
     assertCurrent,
     refuseWhileHeld,
     emitScoped,
