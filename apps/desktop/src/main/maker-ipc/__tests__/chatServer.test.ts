@@ -9651,6 +9651,45 @@ describe('Chat Server result delivery and refresh', () => {
       expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
     });
 
+    it.each([['admin', true], ['member', false]] as const)('locks a topic for a phone through the computer only with the direct authority (%s)', async (role, allowed) => {
+      const { createBotGroupRemoteResourceProvider } = await import('../botGroupRemoteResourceCore.js');
+      const members = [makeMember(selfId, 'human', 'Self', role), makeMember(peerId, 'human', 'Peer', role === 'admin' ? 'member' : 'owner')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const topicRoot = makeMessage(rootMsgId, 1, peerId, { entry_mode: 'topic', title: 'Open Topic' });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicLock: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [topicRoot], cursor: '1' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [topicRoot] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'GET') return { body: topicRoot };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/lock` && method === 'PATCH') return { body: { locked: true } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const provider = createBotGroupRemoteResourceProvider(() => service, {
+        captureScope: () => () => true,
+        remoteVisibility: async botIds => new Map(botIds.map(botId => [botId, true])),
+        topicLockManagement: true,
+      });
+      const ref = { collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID, kind: groupChatContract.BOT_GROUP_REMOTE_RESOURCE_KIND, id: roomId };
+      const phone = { protocolVersion: 1, primitives: [groupChatContract.BOT_GROUP_CHAT_PRIMITIVE], locale: 'zh-CN' };
+      const resource = await provider.get!({ controllerDeviceId: 'phone-1' }, { client: phone, ref });
+      const data = resource.blocks?.[0]?.data as groupChatContract.BotGroupRemoteChatData;
+      expect(data.supportsTopicLockManagement).toBe(true);
+      expect(data.messages.find(message => message.id === rootMsgId)?.canLock).toBe(allowed ? true : undefined);
+      const lock = provider.invoke!({ controllerDeviceId: 'phone-1' }, { client: phone, collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID,
+        actionId: 'lockTopic', resourceRef: ref, input: { messageId: rootMsgId, locked: true } });
+      const lockCalls = () => fixture.handle.mock.calls.filter(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/lock` && m === 'PATCH');
+      if (allowed) {
+        await expect(lock).resolves.toEqual({ effects: [{ kind: 'refresh-resource', ref }] });
+        expect(lockCalls()).toHaveLength(1);
+        expect(lockCalls()[0]?.[2]).toMatchObject({ locked: true });
+      } else {
+        await expect(lock).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_LOCK_FORBIDDEN' });
+        expect(lockCalls()).toHaveLength(0);
+      }
+    });
+
     it('isolates 429 SLOWMODE_LIMITED from global rate-limit retry and surfaces TOPIC_LOCKED on thread replies', async () => {
       const members = [makeMember(selfId, 'human', 'MemberSelf', 'member')];
       const topicRoom = { ...room(roomId), chat_mode: 'topic', slowmode_seconds: 30, topic_post_slowmode_seconds: 300 };

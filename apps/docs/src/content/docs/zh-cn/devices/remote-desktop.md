@@ -5,6 +5,7 @@ sidebar:
   order: 2
 sources:
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
@@ -24,7 +25,7 @@ sources:
   - "apps/desktop/src/main/remote-desktop/externalRemoteAssertions.ts"
   - "docs/faq.md"
 verified: 2026-12-16
-verifiedRevision: 07a38012e09238dd8a8156600fc0e19d7db96728
+verifiedRevision: c1cda52271abd25dae55d2e4bf4d1916c6edb6c4
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -37,6 +38,8 @@ verifiedRevision: 07a38012e09238dd8a8156600fc0e19d7db96728
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
+
+从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
 
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
 

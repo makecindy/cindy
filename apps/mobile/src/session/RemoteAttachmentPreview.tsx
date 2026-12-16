@@ -25,7 +25,10 @@ import * as Sharing from "expo-sharing";
 import { useTranslation } from "react-i18next";
 import { attachmentPreviewKind } from "@cindy/maker-shared/attachment-preview";
 import { Text } from "@/components/AppText";
-import { spacing, textStyles, useTheme } from "@/theme";
+import { FileWarning } from "lucide-react-native";
+import { attachmentFailureKey, attachmentRetryKey } from "./attachmentFailure";
+import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
+import { iconSize, iconStroke, radius, spacing, textStyles, useTheme } from "@/theme";
 import {
   PreviewHeader,
   PreviewFooter,
@@ -95,7 +98,7 @@ export function RemoteAttachmentPreview(props: {
           expiresAt: "",
           previewable: true,
           mimeType: "application/octet-stream",
-          ...(await resolve(options?.signal)),
+          ...(await resolve(options?.signal, options?.forceRefresh)),
         })}
         onClose={props.onClose}
       />
@@ -122,7 +125,7 @@ export function RemoteAttachmentPreview(props: {
           expiresAt: "",
           previewable: true,
           mimeType: "application/octet-stream",
-          ...(await resolve(options?.signal)),
+          ...(await resolve(options?.signal, options?.forceRefresh)),
         })}
         onShareImage={async (_image, uri, mimeType) => {
           const copy = await downloadRemoteMediaShareTemp(
@@ -181,7 +184,7 @@ function RemoteAttachmentBody({
   shareResolver.current = resolveForShare;
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<ReturnType<typeof attachmentFailureKey> | null>(null);
   const [nativeFailed, setNativeFailed] = useState(false);
   const [webFailed, setWebFailed] = useState(false);
   const lastAudioPhase = useRef<AudioAttachmentPhase>('idle');
@@ -210,7 +213,7 @@ function RemoteAttachmentBody({
   const reload = (forceRefresh = false) => {
     refreshOnRetry.current = forceRefresh;
     setFile(null);
-    setFailed(false);
+    setFailure(null);
     setRetry((value) => value + 1);
   };
   useEffect(() => {
@@ -220,7 +223,7 @@ function RemoteAttachmentBody({
     let releaseSource: (() => void) | undefined;
     setFile(null);
     setLocal(null);
-    setFailed(false);
+    setFailure(null);
     setNativeFailed(false);
     setWebFailed(false);
     videoRetriedRef.current = false;
@@ -249,9 +252,9 @@ function RemoteAttachmentBody({
         }
         setLocal(owned);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (abort.signal.aborted) return;
-        setFailed(true);
+        setFailure(attachmentFailureKey(error));
         reportAudioPhase('error');
         if (mediaKind === 'audio') mobileDebugLog('warn', 'files', 'audio attachment fetch failed', { retry: retry > 0 });
       });
@@ -333,24 +336,29 @@ function RemoteAttachmentBody({
             key={retry}
             name={name}
             source={file}
-            readFailed={failed}
+            readFailed={!!failure}
+            failureText={failure ? t(failure) : undefined}
             onStatusChange={handleAudioStatus}
             onRetry={() => reload(true)}
           />
-        ) : failed ? (
+        ) : failure ? (
           <View style={styles.center}>
-            <Text style={[textStyles.body, { color: colors.textSecondary }]}>
+            <View style={[styles.symbol, { backgroundColor: colors.surfaceChip }]}>
+              <FileWarning color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />
+            </View>
+            <Text accessibilityRole="header" style={[textStyles.body, { color: colors.textPrimary }]}>
               {t("files.preview.readFailed")}
+            </Text>
+            <Text accessibilityLiveRegion="polite" style={[textStyles.footnote, styles.reason, { color: colors.textSecondary }]}>
+              {t(failure)}
             </Text>
             <Pressable
               accessibilityRole="button"
-              onPress={() => reload()}
-              style={styles.retry}
+              onPress={() => reload(true)}
+              style={({ pressed }) => [styles.retry, styles.primary, { backgroundColor: colors.cta }, pressed && mobileInteractionStyles.pressed]}
               testID="message.attachmentPreviewRetry"
             >
-              <Text style={[textStyles.body, { color: colors.textPrimary }]}>
-                {t("message.attachmentPreview.retry")}
-              </Text>
+              <Text style={[textStyles.body, { color: colors.ctaText }]}>{t(attachmentRetryKey(failure))}</Text>
             </Pressable>
           </View>
         ) : !file ? (
@@ -397,6 +405,7 @@ function RemoteAttachmentBody({
           </View>
         ) : kind === "video" && !nativeFailed ? (
           <NativeVideoPlayer
+            key={file.url}
             url={file.url}
             visible
             onError={() => setNativeFailed(true)}
@@ -450,6 +459,9 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.md,
   },
+  symbol: { width: 56, height: 56, borderRadius: radius.pill, alignItems: "center", justifyContent: "center" },
+  reason: { textAlign: "center", maxWidth: 320 },
+  primary: { borderRadius: radius.pill, minWidth: 124, alignItems: "center", marginTop: spacing.md },
   retry: {
     minHeight: 48,
     paddingHorizontal: spacing.lg,

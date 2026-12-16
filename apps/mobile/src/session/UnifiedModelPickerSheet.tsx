@@ -1,3 +1,4 @@
+import { ModelSwitchFailure } from "./ModelSwitchFailure";
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { knownMobileDeviceName } from "@/device-link/deviceName";
@@ -451,6 +452,7 @@ export interface UnifiedMobilePickerViewProps {
   busy: boolean;
   selectingModelKey?: string;
   error: string | null;
+  errorDisclosure?: { label: string; onPress(): void; expanded: boolean };
   loading: boolean;
   emptyHint: string;
   onSelect(row: UnifiedMobileRow): void;
@@ -627,7 +629,10 @@ function UnifiedModelPickerSheetBody(
   const [pendingAction, setPendingAction] = useState<{ modelKey?: string } | null>(null);
   const lock = p.lockRef;
   const opening = useRef(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | ModelSwitchFailure | null>(null);
+  const [expandedFailure, setExpandedFailure] = useState<ModelSwitchFailure | null>(null);
+  const failure = error instanceof ModelSwitchFailure ? error : null;
+  const expanded = !!failure && failure === expandedFailure;
   const customModelGroupManaged = !!p.unified.modelGroups?.managedMeta && !p.unified.modelGroups.managedMeta.isSourceRoute;
   const modelGroupActive = customModelGroupManaged
     || (!!p.unified.modelGroups?.rows.some((row) => row.selected) && !p.unified.modelGroups?.managedMeta);
@@ -2353,12 +2358,15 @@ function UnifiedModelPickerSheetBody(
     const generation = opening.current;
     const isCurrent = () => generation === opening.current;
     setPendingAction({ modelKey: options?.modelKey });
+    setExpandedFailure(null);
     setError(null);
     setNotice(null);
     try {
       await action(isCurrent);
-    } catch {
-      if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
+    } catch (cause) {
+      if (cause instanceof ModelSwitchFailure) {
+        if (isCurrent()) setError(cause);
+      } else if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
     } finally {
       lock.current = false;
       setPendingAction(null);
@@ -3801,7 +3809,14 @@ function UnifiedModelPickerSheetBody(
         : {})}
       busy={!!pendingAction || !!p.disabled}
       selectingModelKey={pendingAction?.modelKey}
-      error={error ?? (
+      errorDisclosure={failure?.detail ? {
+        label: t(expanded ? "session.tail.hideErrorDetails" : "session.tail.showErrorDetails"),
+        onPress: () => setExpandedFailure(expanded ? null : failure),
+        expanded,
+      } : undefined}
+      error={error instanceof ModelSwitchFailure
+        ? expanded && error.detail ? error.message + "\n\n" + error.detail : error.message
+        : error ?? (
         selectedDeviceId === null
         && !modelGroupActive
         && !shownMergedSourceId

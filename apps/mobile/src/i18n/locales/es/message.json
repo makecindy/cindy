@@ -376,6 +376,8 @@
     "loadingOriginal": "Cargando imagen original…",
     "sourceMissing": "La imagen de origen ya no está en esta computadora. Vuelve a importar el archivo original.",
     "deviceOffline": "La computadora está desconectada. Vuelve a conectarte y vuelve a intentarlo.",
+    "agentNetUnavailable": "Comprueba que Agent-Net esté activado en el teléfono y en la computadora. Vuelve a conectarlos e inténtalo de nuevo.",
+    "checkAgentNet": "Revisa Agent-Net",
     "cancelAnnotation": "Cancelar anotación",
     "cancel": "Cancelar",
     "undoLastStroke": "Deshacer el último trazo",
