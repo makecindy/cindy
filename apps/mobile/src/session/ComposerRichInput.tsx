@@ -7,7 +7,6 @@ import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reani
 import { File, Paths } from 'expo-file-system';
 import * as Clipboard from 'expo-clipboard';
 import {
-  normalizeComposerDocument,
   composerDocumentProjectedText,
   composerDocumentsEqual,
   composerCaretPosition,
@@ -70,6 +69,7 @@ export interface ComposerRichInputProps {
   caretHidden?: boolean;
   maxHeight: number;
   onBlur?: () => void;
+  onCaretPosition?: (position: { x: number; y: number }, typing: boolean) => void;
   onChangeDocument(document: ComposerDocument): void;
   onFocus?: () => void;
   onHardwareSubmit?: () => void;
@@ -586,9 +586,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           }
           editRevisionRef.current = message.editRevision;
         }
-        const next = parseStoredComposerDocument(message.document);
-        if (!next) { if (pending) rejectSnapshot(); return; }
-        const normalized = normalizeComposerDocument(next);
+        const normalized = parseStoredComposerDocument(message.document);
+        if (!normalized) { if (pending) rejectSnapshot(); return; }
         if (pending) {
           pendingSnapshotRef.current = null;
           clearTimeout(pending.timer);

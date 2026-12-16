@@ -240,7 +240,7 @@ export interface ProviderGroupService {
   ): Promise<void>;
   beforeSend(sessionId: string, options?: ProviderGroupBeforeSendOptions): Promise<void>;
   claimGuestStartSwitch(sessionId: string): boolean;
-  prepareGuestStartSwitch(sessionId: string, options?: { directOnly?: true; signal?: AbortSignal }): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
+  prepareGuestStartSwitch(sessionId: string, options?: { directOnly?: true; offerOnly?: true; signal?: AbortSignal }): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
   trackGuestStartRecovery(sessionId: string): { signal: AbortSignal; isCurrent(): boolean; dispose(): void };
   noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
@@ -2536,7 +2536,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       const dispose = () => { recovery?.dispose?.(); done(); };
       try {
         if (!isCurrent() || (options?.directOnly && !recovery)) return null;
-        if ((options?.directOnly || !deps.guestSwitch?.hasOffer(sessionId)) && recovery) {
+        if (!options?.offerOnly && (options?.directOnly || !deps.guestSwitch?.hasOffer(sessionId)) && recovery) {
           const row = await deps.readSessionRow(sessionId);
           if (!isCurrent() || row?.agentDeviceId !== recovery.ownerRoute) return null;
           const token = await recovery.requestSwitch().catch(() => undefined);

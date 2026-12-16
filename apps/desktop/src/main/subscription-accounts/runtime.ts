@@ -17,7 +17,7 @@ import { hardenLocalCredentialDirectory } from '../security/localCredentialDirPr
 import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
 import type { AgentKind } from '@cindy/model-providers';
 import { readAccountBeforeSend } from './remotePreflight.js';
-import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
+import { matchScopedWindowForModel, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
   bindNativeProviderAuth,
@@ -28,7 +28,12 @@ import {
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates, type RouteWeightStep, type SchedulableMember } from '../provider-group/scheduler.js';
 import { concurrencyLimitPatch, effectiveConcurrencyLimit } from '../../shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../shared/routeStrategy.js';
-import { providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
+import {
+  FIVE_HOURS_MS,
+  providerGroupMemberUsageState,
+  providerGroupUsageSnapshot,
+  PROVIDER_GROUP_USAGE_MAX_AGE_MS,
+} from '../provider-group/usage.js';
 import {
   coolingScope,
   currentCooling,
@@ -41,7 +46,7 @@ import { decideProviderGroupFailure, providerGroupFailureSignals } from '../prov
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
-import { codexLimitBucketKey } from '@cindy/maker-shared/codex-usage-buckets';
+import { codexLimitBucketKey, GENERIC_BUCKET_KEYS, matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   mergeClaudeSubscriptionUsageSnapshot,
   mergeClaudeSubscriptionUsageDuringRead,
@@ -161,11 +166,31 @@ const CODEX_MODEL_MAX_ITEMS = 1_000;
 const OVERLOAD_PROACTIVE_HOLD_BASE_MS = 15 * 60_000;
 const OVERLOAD_PROACTIVE_HOLD_MAX_MS = 60 * 60_000;
 const OVERLOAD_PROACTIVE_DECAY_MS = 2 * 60 * 60_000;
+const USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT = 5;
+const COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS = 5 * 60_000;
 
 interface OverloadProbationEntry {
   until: number;
   count: number;
   lastAt: number;
+}
+
+interface CoolingScopeMeta {
+  recordedAt?: number;
+  explicitReset?: boolean;
+  dedicatedBucket?: string;
+  requiresScopedWindow?: boolean;
+}
+
+interface CoolingScopeProvenance {
+  dedicatedBucket?: string;
+  requiresScopedWindow?: boolean;
+}
+
+interface ReconcileUsageWindow {
+  usedPercent: number;
+  resetAtMs: number | null;
+  longWindow: boolean;
 }
 
 type Usage = {
@@ -253,6 +278,8 @@ interface OwnerRuntime {
     refreshedActivitySeq: number;
   }>;
   quotaCooling: Map<string, Record<string, number>>;
+  quotaCoolingLoadedAt: number;
+  quotaCoolingMeta: Map<string, Record<string, CoolingScopeMeta>>;
   authCoolingUntil: Map<string, number>;
   overloadProbation: Map<string, Record<string, OverloadProbationEntry>>;
   codexModels: Map<string, CodexModelSnapshot>;
@@ -376,6 +403,8 @@ function currentRuntime(): OwnerRuntime {
       storedLoginReadSeq: 0,
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
+      quotaCoolingLoadedAt: Date.now(),
+      quotaCoolingMeta: new Map(),
       authCoolingUntil: new Map(),
       overloadProbation: new Map(),
       codexModels: new Map(),
@@ -548,7 +577,10 @@ function accountCoolingScopes(
     const key = keyOf(provider, accountId);
     const scopes = currentCooling(state.quotaCooling.get(key), now);
     if (Object.keys(scopes).length) state.quotaCooling.set(key, scopes);
-    else state.quotaCooling.delete(key);
+    else {
+      state.quotaCooling.delete(key);
+      state.quotaCoolingMeta.delete(key);
+    }
     for (const [scope, until] of Object.entries(scopes)) {
       merged[scope] = Math.max(merged[scope] ?? 0, until);
     }
@@ -561,6 +593,182 @@ function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id:
   if (!scopes) return undefined;
   const until = Math.max(scopes[''] ?? 0, scopes[scope] ?? 0);
   return until ? { until, modelLimited: Boolean(scope && scopes[scope]) } : undefined;
+}
+function isFreshUsageTimestamp(updatedAt: unknown, now: number): updatedAt is number {
+  return typeof updatedAt === 'number'
+    && Number.isFinite(updatedAt)
+    && updatedAt > 0
+    && now - updatedAt <= PROVIDER_GROUP_USAGE_MAX_AGE_MS
+    && updatedAt - now <= 60_000;
+}
+function reconcileClaudeWindow(
+  window: { utilization: number; resetsAt?: number | null } | null | undefined,
+  longWindow: boolean,
+  now: number,
+): ReconcileUsageWindow | null {
+  if (!window || typeof window.utilization !== 'number' || !Number.isFinite(window.utilization)) return null;
+  const resetAtMs = window.resetsAt != null && Number.isFinite(window.resetsAt) && window.resetsAt > 0
+    ? window.resetsAt * 1000
+    : null;
+  if (resetAtMs !== null && resetAtMs <= now) return null;
+  return { usedPercent: Math.min(100, Math.max(0, window.utilization)), resetAtMs, longWindow };
+}
+function claudeScopedWindowsForScope(
+  usage: Usage | undefined,
+  scope: string,
+): NonNullable<NonNullable<Usage['claudeUsage']>['scoped']> {
+  const scoped = usage?.claudeUsage?.scoped;
+  if (!scoped?.length) return [];
+  if (scope.startsWith('claude:')) {
+    const family = scope.slice('claude:'.length);
+    return scoped.filter(window => scopedWindowBelongsToFamily(window, family));
+  }
+  if (scope.startsWith('model:')) {
+    const matched = matchScopedWindowForModel(scoped, scope.slice('model:'.length));
+    return matched ? [matched] : [];
+  }
+  return [];
+}
+function coolingScopeProvenanceForUsages(
+  provider: SubscriptionProvider,
+  scope: string,
+  usages: readonly (Usage | undefined)[],
+  now: number,
+): CoolingScopeProvenance {
+  if (!scope) return {};
+  if (provider === 'anthropic') {
+    const requiresScopedWindow = usages.some(usage =>
+      claudeScopedWindowsForScope(usage, scope).some(window => reconcileClaudeWindow(window, true, now) !== null),
+    );
+    return requiresScopedWindow ? { requiresScopedWindow: true } : {};
+  }
+  if (!scope.startsWith('model:')) return {};
+  const modelId = scope.slice('model:'.length);
+  for (const usage of usages) {
+    const entry = matchCodexBucketEntryForModel(usage?.codexUsage?.appServerBuckets, modelId, now);
+    if (entry && !GENERIC_BUCKET_KEYS.has(entry[0])) return { dedicatedBucket: entry[0] };
+  }
+  return {};
+}
+function liveCoolingUsageForScope(
+  provider: SubscriptionProvider,
+  usage: Usage | undefined,
+  scope: string,
+  now: number,
+  provenance?: CoolingScopeProvenance,
+): { updatedAt: number; liveWindows: ReconcileUsageWindow[] } | null {
+  if (provider === 'anthropic') {
+    const claudeUsage = usage?.claudeUsage;
+    if (!claudeUsage || !isFreshUsageTimestamp(claudeUsage.updatedAt, now)) return null;
+    if (claudeUsage.usingOverage === true || claudeUsage.rateLimitStatus?.trim().toLowerCase() === 'rejected') {
+      return null;
+    }
+    if (!scope.startsWith('claude:') && !scope.startsWith('model:')) return null;
+    const liveScopedWindows = claudeScopedWindowsForScope(usage, scope)
+      .map(window => reconcileClaudeWindow(window, true, now))
+      .filter((window): window is ReconcileUsageWindow => window !== null);
+    if (provenance?.requiresScopedWindow && liveScopedWindows.length === 0) return null;
+    const liveWindows: ReconcileUsageWindow[] = [
+      ...[
+        reconcileClaudeWindow(claudeUsage.fiveHour, false, now),
+        reconcileClaudeWindow(claudeUsage.sevenDay, true, now),
+      ].filter((window): window is ReconcileUsageWindow => window !== null),
+      ...liveScopedWindows,
+    ];
+    return { updatedAt: claudeUsage.updatedAt, liveWindows };
+  }
+  if (!scope.startsWith('model:')) return null;
+  const modelId = scope.slice('model:'.length);
+  const entry = matchCodexBucketEntryForModel(usage?.codexUsage?.appServerBuckets, modelId, now);
+  if (!entry) return null;
+  const [bucketKey, bucket] = entry;
+  if (!isFreshUsageTimestamp(bucket.updatedAt, now)) return null;
+  if (provenance?.dedicatedBucket && bucketKey !== provenance.dedicatedBucket) return null;
+  const liveWindows: ReconcileUsageWindow[] = [];
+  for (const window of [bucket.primary, bucket.secondary]) {
+    if (!window || typeof window.usedPercent !== 'number' || !Number.isFinite(window.usedPercent)) continue;
+    const resetAtMs = window.resetsAt !== null && Number.isFinite(window.resetsAt) && window.resetsAt > 0
+      ? window.resetsAt * 1000
+      : null;
+    if (resetAtMs !== null && resetAtMs <= now) continue;
+    const longWindow = window.windowMinutes !== null && window.windowMinutes * 60_000 > FIVE_HOURS_MS;
+    liveWindows.push({ usedPercent: Math.min(100, Math.max(0, window.usedPercent)), resetAtMs, longWindow });
+  }
+  return { updatedAt: bucket.updatedAt, liveWindows };
+}
+function reconcileCoolingWithUsage(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  usage: Usage | undefined,
+  priorUsages: readonly (Usage | undefined)[],
+  usageReadStartedAt: number,
+  now: number,
+): boolean {
+  let clearedAny = false;
+  for (const peerId of accountProfilePeers(state, provider, id)) {
+    const key = keyOf(provider, peerId);
+    const scopes = currentCooling(state.quotaCooling.get(key), now);
+    const entries = Object.entries(scopes);
+    if (!entries.length) continue;
+    let metaByScope = state.quotaCoolingMeta.get(key);
+    const peerUsage = peerId !== id ? state.cache.get(key)?.usage : undefined;
+    const cleared: string[] = [];
+    for (const [scope, until] of entries) {
+      if (!scope) continue;
+      let meta = metaByScope?.[scope];
+      const observed = coolingScopeProvenanceForUsages(provider, scope, [usage, ...priorUsages, peerUsage], now);
+      const nextDedicatedBucket = observed.dedicatedBucket ?? meta?.dedicatedBucket;
+      const nextRequiresScopedWindow = observed.requiresScopedWindow || meta?.requiresScopedWindow;
+      if (nextDedicatedBucket !== meta?.dedicatedBucket || nextRequiresScopedWindow !== meta?.requiresScopedWindow) {
+        const nextMetaByScope = metaByScope ?? {};
+        meta = {
+          ...meta,
+          ...(nextDedicatedBucket ? { dedicatedBucket: nextDedicatedBucket } : {}),
+          ...(nextRequiresScopedWindow ? { requiresScopedWindow: true } : {}),
+        };
+        nextMetaByScope[scope] = meta;
+        metaByScope = nextMetaByScope;
+        state.quotaCoolingMeta.set(key, nextMetaByScope);
+      }
+      const inSession = meta?.recordedAt !== undefined;
+      if (inSession && !meta?.explicitReset) continue;
+      const resolved = liveCoolingUsageForScope(provider, usage, scope, now, meta);
+      if (!resolved || resolved.liveWindows.length === 0) continue;
+      const fresher = inSession
+        ? usageReadStartedAt > meta!.recordedAt! && resolved.updatedAt > meta!.recordedAt!
+        : usageReadStartedAt >= state.quotaCoolingLoadedAt && resolved.updatedAt >= state.quotaCoolingLoadedAt;
+      if (!fresher) continue;
+      if (!resolved.liveWindows.every(window => 100 - window.usedPercent >= USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT)) {
+        continue;
+      }
+      const baseAt = meta?.recordedAt ?? state.quotaCoolingLoadedAt;
+      const longCooldown = until > baseAt + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+      const matchedWindow = resolved.liveWindows.some(window =>
+        window.resetAtMs !== null && Math.abs(until - window.resetAtMs) <= COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS,
+      );
+      const windowAnchored = inSession ? (longCooldown || matchedWindow) : longCooldown;
+      if (!windowAnchored) continue;
+      const hasShortWindow = resolved.liveWindows.some(window => !window.longWindow);
+      const hasLongWindow = resolved.liveWindows.some(window => window.longWindow);
+      const hasCoveringWindows = until - baseAt > FIVE_HOURS_MS + COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS
+        ? hasLongWindow
+        : hasShortWindow && hasLongWindow;
+      if (!matchedWindow && !hasCoveringWindows) continue;
+      cleared.push(scope);
+    }
+    if (!cleared.length) continue;
+    clearedAny = true;
+    for (const scope of cleared) {
+      delete scopes[scope];
+      if (metaByScope) delete metaByScope[scope];
+    }
+    if (Object.keys(scopes).length > 0) state.quotaCooling.set(key, scopes);
+    else state.quotaCooling.delete(key);
+    if (metaByScope && Object.keys(metaByScope).length === 0) state.quotaCoolingMeta.delete(key);
+    void clearSubscriptionAccountCooling(provider, peerId, cleared);
+  }
+  return clearedAny;
 }
 function overloadProbationScope(provider: SubscriptionProvider, model?: string): string {
   return coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
@@ -1228,6 +1436,9 @@ async function snapshot(
     const startedAt = Date.now();
     let result: AccountSnapshot;
     let observedUsage = false;
+    let readSucceeded = false;
+    let usageReadStartedAt = 0;
+    let restoredUsage: Usage | undefined;
     if (id === 'default' && !defaultAccountBound(provider)) {
       result = { auth: { authenticated: false }, at: Date.now() };
     } else {
@@ -1313,6 +1524,7 @@ async function snapshot(
           if (afterRestore?.auth.authenticated) previousFingerprint = usageFingerprint(provider, afterRestore);
           previousFingerprint ??= typeof savedUsage?.accountFingerprint === 'string' ? savedUsage.accountFingerprint : undefined;
           const restored = restoreUsage(provider, confirmed, savedUsage, fingerprint);
+          if (restored.usage) restoredUsage = restored.usage;
           current = afterRestore !== beforeRestore ? afterRestore ?? restored : restored;
         }
         if (fingerprint && previousFingerprint !== fingerprint
@@ -1357,13 +1569,15 @@ async function snapshot(
           state.cache.set(key, earlySnapshot);
           early.resolve(earlySnapshot);
         }
-        let readSucceeded = false;
         let storedLoginResets = sameAccount(current) ? current?.storedLoginResets : undefined;
         let storedLoginResetsSeq = sameAccount(current) ? current?.storedLoginResetsSeq : undefined;
-        let usage = auth.authenticated
-          ? reuseUsage
-            ? current?.usage
-            : await readNativeAccountUsage(provider, directory).catch(() => undefined).then(value => {
+        let usage: Usage | undefined;
+        if (auth.authenticated) {
+          if (reuseUsage) {
+            usage = current?.usage;
+          } else {
+            usageReadStartedAt = Date.now();
+            usage = await readNativeAccountUsage(provider, directory).catch(() => undefined).then(value => {
                 if (!value || (provider === 'anthropic' && value.claudeUsage === null)) {
                   if (claudeThrottle) {
                     const failedNow = Date.now();
@@ -1387,6 +1601,10 @@ async function snapshot(
                 }
                 readSucceeded = true;
                 observedUsage = true;
+                const probeStartedAt = 'probeStartedAt' in value ? value.probeStartedAt : undefined;
+                if (typeof probeStartedAt === 'number' && Number.isFinite(probeStartedAt) && probeStartedAt > 0) {
+                  usageReadStartedAt = probeStartedAt;
+                }
                 if (provider === 'anthropic') {
                   if (claudeThrottle) {
                     claudeThrottle.backoffMs = 0;
@@ -1400,9 +1618,14 @@ async function snapshot(
                   storedLoginResets = claudeQuotaWindowResets(value.claudeUsage);
                   storedLoginResetsSeq = ++state.storedLoginReadSeq;
                 }
+                if ('probeStartedAt' in value) {
+                  const { probeStartedAt: _probeStartedAt, ...usageValue } = value;
+                  return usageValue;
+                }
                 return value;
-              })
-          : undefined;
+              });
+          }
+        }
         const latest = state.cache.get(key);
         if (earlySnapshot && latest?.auth !== earlySnapshot.auth) {
           assertOwner(state);
@@ -1504,6 +1727,22 @@ async function snapshot(
     const previous = earlySnapshot && latestEntry?.quotaPending && latestEntry.auth === earlySnapshot.auth
       ? beforeEarly : latestEntry;
     state.cache.set(key, result);
+    const previousUsage = previous
+      && previous.auth.identity === result.auth.identity
+      && (provider !== 'openai' || (!!result.accountKey && previous.accountKey === result.accountKey))
+      ? previous.usage
+      : undefined;
+    const coolingCleared = readSucceeded && result.auth.authenticated && !result.unavailable
+      ? reconcileCoolingWithUsage(
+        state,
+        provider,
+        id,
+        result.usage,
+        [previousUsage, restoredUsage],
+        usageReadStartedAt,
+        Date.now(),
+      )
+      : false;
     if (!result.auth.authenticated && !result.unavailable && (!previous || previous.auth.authenticated)) {
       await writeStoredAccountUsage(provider, id, null, () => accountStillPresent(state, provider, id)
         && state.cache.get(key) === result).catch(() => log.warn('Account quota persistence unavailable'));
@@ -1517,6 +1756,7 @@ async function snapshot(
     if (provider === 'anthropic') publishClaudeCatalogChange(state);
     else if (!availabilityChanged) publishCodexCatalogChange(state);
     if (availabilityChanged) changed(provider);
+    else if (coolingCleared) changed(provider, undefined, 'usage');
     noteSignInEvidence(state, provider, previous, result);
     return result;
   })();
@@ -3787,13 +4027,42 @@ export async function acquireSubscriptionAccount(
         ? coolingScope(provider === 'openai' ? failedModel?.replace(/^chatgpt\//, '') : failedModel)
         : '';
       const scopes = currentCooling(state.quotaCooling.get(key), now);
+      const hasExplicitReset = usageLimit && resetAt !== null && resetAt > now;
       const until = !usageLimit
         ? now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS
-        : resetAt !== null && resetAt > now ? resetAt : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+        : hasExplicitReset ? resetAt : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
       const previous = scopes[scope] ?? 0;
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
-      state.quotaCooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+      const trimmed = Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP));
+      state.quotaCooling.set(key, trimmed);
+      const prevMeta = state.quotaCoolingMeta.get(key) ?? {};
+      const nextMeta: Record<string, CoolingScopeMeta> = {};
+      const peerUsages = accountProfilePeers(state, provider, selected)
+        .map(peerId => state.cache.get(keyOf(provider, peerId))?.usage);
+      const cachedProvenance = coolingScopeProvenanceForUsages(provider, scope, peerUsages, now);
+      for (const keptScope of Object.keys(trimmed)) {
+        if (keptScope === scope) {
+          const previousExplicit = prevMeta[keptScope]?.explicitReset
+            ?? previous > state.quotaCoolingLoadedAt + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
+          const dedicatedBucket = cachedProvenance.dedicatedBucket ?? prevMeta[keptScope]?.dedicatedBucket;
+          const requiresScopedWindow = cachedProvenance.requiresScopedWindow || prevMeta[keptScope]?.requiresScopedWindow;
+          nextMeta[keptScope] = {
+            recordedAt: now,
+            explicitReset: until > previous
+              ? hasExplicitReset
+              : until === previous
+                ? hasExplicitReset || previousExplicit
+                : previousExplicit,
+            ...(dedicatedBucket ? { dedicatedBucket } : {}),
+            ...(requiresScopedWindow ? { requiresScopedWindow: true } : {}),
+          };
+        } else if (prevMeta[keptScope] !== undefined) {
+          nextMeta[keptScope] = prevMeta[keptScope];
+        }
+      }
+      if (Object.keys(nextMeta).length > 0) state.quotaCoolingMeta.set(key, nextMeta);
+      else state.quotaCoolingMeta.delete(key);
       if (decision.cause === 'auth') {
         state.authCoolingUntil.set(key, Math.max(state.authCoolingUntil.get(key) ?? 0, until));
       }
@@ -4095,6 +4364,7 @@ export async function runSubscriptionAccountCommand(
       await writeStoredAccountUsage(provider, id, null);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, id));
+      state.quotaCoolingMeta.delete(keyOf(provider, id));
       state.authCoolingUntil.delete(keyOf(provider, id));
       state.overloadProbation.delete(keyOf(provider, id));
       await clearSubscriptionAccountCooling(provider, id);
@@ -4281,6 +4551,7 @@ export async function runSubscriptionAccountCommand(
       await clearSubscriptionAccountCooling(provider, accountId);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, accountId));
+      state.quotaCoolingMeta.delete(keyOf(provider, accountId));
       state.authCoolingUntil.delete(keyOf(provider, accountId));
       state.overloadProbation.delete(keyOf(provider, accountId));
       if (createdProviderId && verified.auth.identity?.trim()) {
@@ -4506,6 +4777,7 @@ async function changeAccountPlacement(
     await writeStoredAccountUsage(kind, id, null);
     assertOwner(state);
     state.quotaCooling.delete(keyOf(kind, id));
+    state.quotaCoolingMeta.delete(keyOf(kind, id));
     state.authCoolingUntil.delete(keyOf(kind, id));
     state.overloadProbation.delete(keyOf(kind, id));
     await clearSubscriptionAccountCooling(kind, id);

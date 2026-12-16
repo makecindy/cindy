@@ -867,9 +867,15 @@ describe('mobile composer rich input HTML', () => {
     expect(children).toHaveLength(1);
     expect(children[0]).toMatchObject({ nodeType: 3, nodeValue: 'hello' });
     expect(messages).toContainEqual({ type: 'ready' });
-    root.scrollHeight = 500;
+    let measurements = 0;
+    let measuredHeight = 500;
+    Object.defineProperty(root, 'scrollHeight', {
+      get() { measurements += 1; return measuredHeight; },
+      set(value) { measuredHeight = value; },
+    });
     const beforeResize = messages.length;
     for (let frame = 0; frame < 100; frame += 1) onResize();
+    expect(measurements).toBe(100);
     expect(messages.slice(beforeResize)).toEqual([
       { type: 'height', height: 264 },
       { type: 'scroll-edge', atTop: true, atBottom: false },

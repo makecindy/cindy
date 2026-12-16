@@ -1445,7 +1445,8 @@
     "privacyScreen": "連線時開啟隱私畫面",
     "privacyScreenHint": "遠端控制時遮住這台電腦的螢幕。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
     "privacyActive": "隱私畫面已開啟。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
-    "privacyFailed": "未能開啟隱私畫面，電腦螢幕可能仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
+    "privacyFailed": "未能開啟隱私畫面，電腦螢幕可能仍可見。",
+    "privacyPermissionRequired": "未能開啟隱私畫面，電腦螢幕可能仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
     "hostMute": "被控端靜音",
     "hostMuteHint": "連線期間將被控電腦靜音",
     "hostMuteFailed": "無法修改被控端靜音狀態",
@@ -2491,6 +2492,22 @@
       "deviceUnavailable": "暫不可用"
     },
     "appearance": {
+      "userBubble": {
+        "title": "我的訊息氣泡顏色",
+        "presets": "顏色",
+        "default": "預設",
+        "peach": "初稿",
+        "yellow": "晨光",
+        "sage": "靈感",
+        "blue": "夢境",
+        "lavender": "夜貓",
+        "red": "項圈",
+        "custom": "自訂顏色",
+        "preview": "訊息預覽",
+        "sampleUser": "幫我整理一下今天的靈感。",
+        "sampleAssistant": "好的，我們一起把想法梳理清楚。",
+        "hint": "深淺模式下自動調整明暗，確保文字清晰。僅儲存在此裝置。"
+      },
       "chatLayout": {
         "label": "對話版面",
         "standard": "標準",
@@ -24351,6 +24368,7 @@
       "appendMembers_other": "新增 {{count}} 人",
       "localComputerDescription": "本機 · 這台電腦",
       "leadAssignsWork": "都由 Lead 分派工作",
+      "unassignedByLead": "未填任務的成員由 Lead 分派工作",
       "anotherComputerHint": "選擇電腦新增成員",
       "onlyThisComputer": "只有一台電腦可用，成員都在同一台電腦上執行",
       "emptyTeam": "尚無成員",
@@ -24474,15 +24492,18 @@
       "templateLabel": "讓 Worker 做什麼",
       "templates": {
         "developer": {
-          "name": "開發"
+          "name": "開發",
+          "example": "例如：實作登入功能"
         },
         "reviewer": {
           "name": "審查",
-          "task": "看一下 Lead 的工作，給出一些建議。"
+          "task": "看一下 Lead 的工作，給出一些建議。",
+          "example": "例如：檢查這次改動有無遺漏"
         },
         "tester": {
           "name": "測試",
-          "task": "測試 Lead 目前的成果，回報未通過的地方與重現步驟。"
+          "task": "測試 Lead 目前的成果，回報未通過的地方與重現步驟。",
+          "example": "例如：為新功能補上測試"
         }
       },
       "removePreset": "移除 {{role}}",
@@ -24546,6 +24567,8 @@
         "error": "發生錯誤"
       },
       "worker": "Worker",
+      "reorderWorker": "調整 {{name}} 的順序",
+      "reorderListHint": "拖曳排序。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 執行中",
       "statusAria": "狀態 {{status}}",
@@ -24558,6 +24581,7 @@
       "layoutMenuLabel": "Worker 列表顯示方式",
       "layoutTabs": "平鋪",
       "layoutDropdown": "下拉",
+      "reorderHint": "拖曳排序。順序會記在這台電腦上。",
       "scrollWorkersLeft": "向左查看更多 Worker",
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左側的 Worker",
@@ -27541,10 +27565,10 @@
       "activityDays_other": "{{count}} 天",
       "entry_other": "{{count}} 個任務可依新設定調整 · 查看",
       "title_other": "依新設定調整 {{count}} 個任務",
-      "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的任務維持原樣。",
+      "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的排最後，當前這一輪照常完成。停用來源上的任務不受天數限制。",
       "plannedTarget": "套用後 → {{target}}",
       "pendingEntry_other": "{{count}} 個任務待換 · 查看",
-      "otherComputers_other": "不含其他電腦上的 {{count}} 個任務",
+      "otherComputers_other": "不含在其他電腦上建立的 {{count}} 個任務。",
       "pendingTitle": "待換任務",
       "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
       "error": "無法更新對齊。請核對最新方案後再試。",
@@ -27556,6 +27580,7 @@
       "pendingList": "待換的任務",
       "waiting": "等待下一則訊息",
       "taskCount_other": "{{count}} 個",
+      "unchangedSources_other": "其餘 {{count}} 個來源不變",
       "unchanged": "不移動的 {{count}} 個（{{reasons}}）",
       "older_other": "較早的 {{count}} 個任務這次不調整。",
       "sourceUnknown": "來源已無法使用",

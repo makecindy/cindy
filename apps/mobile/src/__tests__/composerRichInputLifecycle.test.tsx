@@ -162,7 +162,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   root = createRoot(document.createElement('div'));
   let currentPasteHandlers = pasteHandlers;
   const renderDocument = (document: ComposerDocument, maxHeight = 264) => act(() => root!.render(createElement(ComposerRichInput, {
-    ref, document, hidden, editable, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
+    ref, document, hidden, editable, preserveEditsBeforeSendClear: true, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
     accessibilityLabel: 'input', placeholder: '', height: 40, maxHeight, onHeightChange,
     theme: { background: '#fff', border: '#aaa', chip: '#ddd', focus: '#555', placeholder: '#777', text: '#111', textSecondary: '#333' },
   })));

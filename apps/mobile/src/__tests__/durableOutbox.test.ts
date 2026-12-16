@@ -1096,6 +1096,46 @@ describe("durable mobile outbox ownership", () => {
     expect(recover).toHaveBeenCalledTimes(2);
     expect(again.getSnapshot()[0]?.draftHandoff).toBeUndefined();
   });
+  it('reconciles only persisted detached drafts in the requested offline session and device', async () => {
+    const storage = disk();
+    const reconcile = vi.fn(async (_record: DurableOutboxRecord) => {});
+    const store = createDurableOutbox(storage, reconcile);
+    await store.activate('alice');
+    const handoff = {
+      before: { version: 1 as const, nodes: [{ type: 'text' as const, text: 'sent' }] },
+      after: { version: 1 as const, nodes: [] },
+    };
+    const detached = { ...handoff, detached: true as const };
+    const eligible = { ...message('offline-a'), draftHandoff: detached };
+    const normal = { ...message('normal'), draftHandoff: handoff };
+    const otherDevice = { ...message('other-device'), deviceId: 'mac-b', draftHandoff: detached };
+    const otherSession = { ...message('other-session', 'session-b'), draftHandoff: detached };
+    const failedLocalSave = { ...message('failed-local-save'), draftHandoff: detached };
+    await store.add(eligible);
+    await store.add(normal);
+    await store.add(otherDevice);
+    await store.add(otherSession);
+    store.showLocalSave(failedLocalSave);
+    store.noteLocalSaveFailure(failedLocalSave, 'outbox storage busy');
+
+    reconcile.mockRejectedValueOnce(new Error('draft storage busy'));
+    await expect(store.reconcileDrafts('session-a', { detachedForDevice: 'mac-a' })).rejects.toThrow('draft storage busy');
+    expect(store.getSnapshot().find(({ item }) => item.clientId === 'offline-a')?.draftHandoff).toEqual(detached);
+
+    await store.reconcileDrafts('session-a', { detachedForDevice: 'mac-a' });
+    await store.reconcileDrafts('session-a', { detachedForDevice: 'mac-a' });
+    expect(reconcile.mock.calls.map(([record]) => record.item.clientId)).toEqual(['offline-a', 'offline-a']);
+    expect(store.getLocalSaves()).toEqual([{ record: failedLocalSave, error: 'outbox storage busy' }]);
+
+    const restarted = createDurableOutbox(storage);
+    await restarted.activate('alice');
+    expect(restarted.getSnapshot().map(({ item, state, draftHandoff }) => [item.clientId, state, draftHandoff])).toEqual([
+      ['offline-a', 'queued', undefined],
+      ['normal', 'queued', handoff],
+      ['other-device', 'queued', detached],
+      ['other-session', 'queued', detached],
+    ]);
+  });
   it('does not send before draft reconciliation succeeds or block a different task on its failure', async () => {
     const { deps, storage } = await setup();
     const recover = vi.fn(async () => { throw new Error('draft busy'); });

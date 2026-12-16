@@ -58,6 +58,8 @@ const status = 'maker:memory:tidy-status';
 const policy = 'worktree:get-auto-cleanup-policy';
 const setPolicy = 'worktree:set-auto-cleanup-policy';
 const apply = 'maker:turn-change-set:apply';
+const recycleList = 'worktree-recycle:list';
+const recycleControl = 'worktree-recycle:control';
 const cleanupIdle = 'worktree:cleanup-idle';
 const lastResult = 'local-db:maintenance:last-result';
 const migrationStatus = 'local-db:bots:workspace-migration:status';
@@ -428,9 +430,9 @@ test('undo and reapply in one window reach the event stream of the other window 
   const id = await f.seed();
   const main = f.openWindow('main'), secondary = (await f.connect())('secondary');
   const owner = getActiveDataOwnerPushStamp();
-  const update = (state: string) => (event: Record<string, unknown>) => {
+  const update = (state: string, afterSequence = 0) => (event: Record<string, unknown>) => {
     const payload = event.payload as { sessionId?: string; summary?: { id?: string; workspaceState?: string } } | undefined;
-    return event.type === 'plugin_push' && event.channel === 'maker:turn-change-set:updated'
+    return Number(event.seq) > afterSequence && event.type === 'plugin_push' && event.channel === 'maker:turn-change-set:updated'
       && payload?.sessionId === 'task' && payload.summary?.id === id && payload.summary.workspaceState === state;
   };
   assert.equal((await main.send<{ changed: boolean }>(apply, ['task', id, 'undo'])).changed, true);
@@ -438,7 +440,7 @@ test('undo and reapply in one window reach the event stream of the other window 
   assert.deepEqual(undone.ownerStamp, owner);
   assert.equal(await f.note(), 'old\n');
   assert.equal((await secondary.send<{ changed: boolean }>(apply, ['task', id, 'reapply'])).changed, true);
-  const reapplied = await main.heard(update('applied'));
+  const reapplied = await main.heard(update('applied', Number(undone.seq)));
   assert.deepEqual(reapplied.ownerStamp, owner);
   assert.equal(await f.note(), 'new\n');
 });
@@ -477,19 +479,20 @@ test('only the original registered document can use its own maintenance ticket',
   await assert.rejects(fs.stat(f.tidyFile), { code: 'ENOENT' });
 });
 
-test('nine maintenance contracts enforce native-only local rules and reject missing streams, device requests and a held writer', async t => {
+test('eleven maintenance contracts enforce native-only local rules and reject missing streams, device requests and a held writer', async t => {
   const f = await fixture(t);
   const id = await f.seed();
   const a = f.openWindow('main');
   const commands: Array<[string, unknown[]]> = [
     [cadence, ['off']], [setPolicy, [patch]], [apply, ['task', id, 'undo']], [policy, []], [status, []],
+    [recycleList, []], [recycleControl, [{ id: 'a'.repeat(64), generation: 'gen-1', action: 'keep' }]],
   ];
   const entries = HOST_IPC_FAMILIES['wave4-maintenance'];
   const allChannels = [
     cadence, status, policy, setPolicy, apply,
-    cleanupIdle, lastResult, migrationStatus, migrationCancel,
+    recycleList, recycleControl, cleanupIdle, lastResult, migrationStatus, migrationCancel,
   ].sort();
-  const writeChannels = new Set([cadence, setPolicy, apply, cleanupIdle, migrationCancel]);
+  const writeChannels = new Set([cadence, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
   assert.deepEqual(entries.map(e => e.channel), allChannels);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);

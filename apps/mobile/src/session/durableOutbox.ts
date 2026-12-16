@@ -596,7 +596,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       }
     },
     getAccountId: () => accountId,
-    async reconcileDrafts(sessionId?: string): Promise<void> {
+    async reconcileDrafts(sessionId?: string, options?: { detachedForDevice?: string }): Promise<void> {
       const owner = accountId;
       const epoch = generation;
       await store.ready();
@@ -605,7 +605,9 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         const guard = () => assertOwner(owner, epoch);
         guard();
         for (const record of records) {
-          if (!record.draftHandoff || (sessionId !== undefined && record.item.sessionId !== sessionId)) continue;
+          if (!record.draftHandoff || (sessionId !== undefined && record.item.sessionId !== sessionId)
+            || (options?.detachedForDevice !== undefined
+              && (record.deviceId !== options.detachedForDevice || !record.draftHandoff.detached))) continue;
           await reconcileDraft(record, guard);
           guard();
           const next = { ...record, draftHandoff: undefined };

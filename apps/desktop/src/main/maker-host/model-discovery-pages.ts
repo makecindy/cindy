@@ -5,6 +5,7 @@ export interface CollectedModelDiscoveryPages {
   complete: boolean;
 }
 
+const MAX_MODELS = 10_000;
 const NEXT_HINT = /^(next.*|has_?(more|next).*|.*cursor.*|.*page_?token.*)$/i;
 const PAGE_COUNT = /^(total_?pages|page_?count|pages|last_?page|num_?pages)$/i;
 const TOTAL = /^(total|total_?count|total_?items|total_?results|count_?total)$/i;
@@ -44,10 +45,12 @@ export async function collectModelDiscoveryPagesWithStatus(
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
   const openRouterIds = isOpenRouterModelsUrl(endpoint) ? new Set<string>() : undefined;
-  const recordId = openRouterIds ? (id: string) => openRouterIds.add(id) : undefined;
+  const recordId = openRouterIds && ((id: string) => {
+    if (openRouterIds.size < MAX_MODELS && id.trim()) openRouterIds.add(id);
+  });
   const append = (parsed: DiscoveredModel[]) => {
     for (const model of parsed) {
-      if (models.size >= 10_000) break;
+      if (models.size >= MAX_MODELS) break;
       const previous = models.get(model.id);
       models.set(model.id, previous ? {
         ...previous,
@@ -70,7 +73,7 @@ export async function collectModelDiscoveryPagesWithStatus(
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
     append(parsed);
     const collected = openRouterIds?.size ?? models.size;
-    if (collected >= 10_000) return partial();
+    if (models.size >= MAX_MODELS || collected >= MAX_MODELS) return partial();
     if (!page || typeof page !== 'object' || Array.isArray(page)) { complete = true; break; }
     const data = page as Record<string, unknown>;
     const next = new URL(current);

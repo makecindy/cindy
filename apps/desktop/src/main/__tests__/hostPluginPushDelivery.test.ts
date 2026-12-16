@@ -15,7 +15,7 @@ type Overrides = Partial<{
   channel: string;
   payload: unknown;
   ownerStamp: unknown;
-  activeOwner: typeof activeOwner;
+  activeOwner: { dataOwnerId: string | null; ownerGeneration: number };
   boundaryPending: boolean;
 }>;
 
@@ -145,6 +145,8 @@ describe('deliverHostPluginPush', () => {
     expect(deliver(windows, { ...event, ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 7 } })).toBe(0);
     expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
     expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    const signedOut = { dataOwnerId: null, ownerGeneration: activeOwner.ownerGeneration };
+    expect(deliver(windows, { ...event, activeOwner: signedOut, ownerStamp: signedOut })).toBe(0);
     expect(deliver(windows, event)).toBe(2);
     expect(main.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(secondary.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);

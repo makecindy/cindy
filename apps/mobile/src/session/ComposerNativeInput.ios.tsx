@@ -1,5 +1,5 @@
 import { requireNativeView, requireOptionalNativeModule } from "expo";
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useTheme } from '@/theme';
@@ -57,9 +57,10 @@ type Props = ViewProps & {
   inputLabel: string;
   inputHint: string;
   inputID?: string;
+  trackCaretPosition?: boolean;
   onDocumentChange(event: Event<{ document: unknown; revision: number }>): void;
   onSelectionChange(
-    event: Event<{ start: number; end: number; revision: number }>,
+    event: Event<{ start: number; end: number; revision: number; caret?: { x: number; y: number }; typing?: boolean }>,
   ): void;
   onFocusChange(event: Event<{ focused: boolean }>): void;
   onContentHeight(event: Event<{ height: number }>): void;
@@ -79,6 +80,7 @@ const nativeComposerModule = requireOptionalNativeModule<{
   keyboardRecovery?: boolean;
   detachDraftForSend?: boolean;
   detachDraftAfterEdits?: boolean;
+  caretPosition?: boolean;
 }>("CindyComposer");
 export const nativeComposerAvailable = !!nativeComposerModule;
 export const nativeComposerEarlyEditsAvailable = nativeComposerModule?.detachDraftAfterEdits === true;
@@ -196,8 +198,8 @@ export const ComposerNativeInput = forwardRef<
       rememberedSelection.current = null;
       void native.current?.setDocument(
         payload(document),
-        nativeComposerNodes(document).reduce(
-          (n, x) => n + (x.node.type === "text" ? x.node.text.length : 1),
+        document.nodes.reduce(
+          (n, node) => n + (node.type === "text" ? node.text.length : 1),
           0,
         ),
         true,
@@ -228,11 +230,16 @@ export const ComposerNativeInput = forwardRef<
       );
     },
   }), []);
-  if (!NativeInput) return null;
   const remembered = rememberedSelection.current;
-  const documentPayload = payload(props.document);
-  if (remembered && remembered.draft === composerDocumentProjectedText(props.document))
-    documentPayload.caret = composerOffsetToNative(props.document, remembered.end);
+  const caret = remembered && remembered.draft === composerDocumentProjectedText(props.document)
+    ? composerOffsetToNative(props.document, remembered.end) : undefined;
+  const ack = revision.current;
+  const documentPayload = useMemo<Payload>(() => ({
+    ack,
+    nodes: nativeComposerNodes(props.document),
+    ...(caret === undefined ? {} : { caret }),
+  }), [ack, caret, props.document]);
+  if (!NativeInput) return null;
   return (
     <Animated.View
       onTouchCancel={keyboardRecovery.onTouchCancel}
@@ -250,6 +257,9 @@ export const ComposerNativeInput = forwardRef<
         inputHint={props.accessibilityHint ?? ""}
         inputLabel={props.accessibilityLabel}
         inputID={props.testID}
+        {...(nativeComposerModule?.caretPosition ? {
+          trackCaretPosition: !!props.onCaretPosition && !props.hidden && !props.caretHidden,
+        } : {})}
         textColor={props.theme.text}
         caretColor={props.caretHidden ? "transparent" : props.theme.focus}
         chipColor={props.theme.chip}
@@ -263,8 +273,11 @@ export const ComposerNativeInput = forwardRef<
           props.onChangeDocument(document);
         }}
         onSelectionChange={({ nativeEvent }) => {
-          if (nativeEvent.revision >= revision.current)
-            selection.current = nativeEvent;
+          if (nativeEvent.revision < revision.current) return;
+          selection.current = { start: nativeEvent.start, end: nativeEvent.end };
+          if (nativeEvent.caret && !props.hidden && !props.caretHidden) {
+            props.onCaretPosition?.(nativeEvent.caret, nativeEvent.typing === true);
+          }
         }}
         onFocusChange={({ nativeEvent }) => {
           if (nativeEvent.focused) {

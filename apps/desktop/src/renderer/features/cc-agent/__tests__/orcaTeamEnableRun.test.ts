@@ -8,6 +8,8 @@ import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaM
 import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
 import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
+import type { WorkerInfo } from '../hooks/workerProjectionStore';
+import { getWorkerDisplayOrder, parseWorkerOrder, workerOrderKey, writeWorkerOrder } from '../lib/workerOrderStore';
 import { startNewTaskTeam } from '../startNewTaskTeam';
 import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
@@ -37,11 +39,30 @@ function teamWithFirst(): OrcaActiveTeamCreationState {
 function hostCreation() {
   vi.stubEnv('DEV', true);
   vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  vi.spyOn(creationState, 'readOrcaCreationRoster').mockResolvedValue(null);
   const createWorker = vi.fn(async () => ({
     workerId: 'next-worker', workerSessionId: 'next-session', dispatched: false,
   }));
   vi.stubGlobal('window', { electronAPI: { localDb: { orcaWorkflows: { createWorker } } } });
   return createWorker;
+}
+
+function workerOrderStorage(leadSessionId: string) {
+  const storage = new Map<string, string>();
+  const setItem = vi.fn((key: string, value: string) => storage.set(key, value));
+  const localStorage = { getItem: (key: string) => storage.get(key) ?? null, setItem };
+  vi.stubGlobal('localStorage', localStorage);
+  Object.assign(window, { dispatchEvent: vi.fn(), localStorage });
+  const key = workerOrderKey({ leadSessionId, dataOwnerId: null });
+  return { setItem, key, read: () => parseWorkerOrder(localStorage.getItem(key)) };
+}
+
+function orderWorker(workerId: string, day: number): WorkerInfo {
+  return {
+    workerId, createdAt: new Date(Date.UTC(2026, 11, day)).toISOString(),
+    sessionId: workerId, role: 'reviewer', agent: 'codex', status: 'idle',
+    effort: null, label: null, focused: false, idleSince: null,
+  };
 }
 
 afterEach(() => {
@@ -52,6 +73,170 @@ afterEach(() => {
 });
 
 describe('Orca team enable progress', () => {
+  it.each([true, false])('attempts to save a new team in panel order once when storage succeeds: %s', async storageAvailable => {
+    hostCreation();
+    const leadSessionId = 'new-team-order';
+    const { read, setItem } = workerOrderStorage(leadSessionId);
+    const logToMain = vi.fn();
+    if (!storageAvailable) setItem.mockImplementationOnce(() => { throw new Error('Storage unavailable'); });
+    Object.assign(window.electronAPI, { logToMain, maker: { enableOrca: vi.fn(async () => firstCreated(leadSessionId)) } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam).mockResolvedValue(teamWithFirst());
+    const roster = vi.spyOn(creationState, 'readOrcaCreationRoster').mockResolvedValue({
+      teamId: 'old-team', workers: [orderWorker('next-worker', 2), orderWorker('first-worker', 1)],
+    });
+
+    await startNewTaskTeam(leadSessionId, { version: 1, draft, members }, 'First note to Lead');
+    const completed = await orcaTeamEnableRuns.getSnapshot().runs[0].queue.start();
+
+    await vi.waitFor(() => expect(setItem).toHaveBeenCalledOnce());
+    expect(completed.members.map(({ progress }) => progress.status)).toEqual(['created', 'created']);
+    expect(roster).toHaveBeenCalledExactlyOnceWith(leadSessionId, null);
+    expect(read()).toEqual(storageAvailable ? ['first-worker', 'next-worker'] : []);
+    expect(logToMain.mock.calls.filter(([level, scope]) => level === 'warn' && scope === 'orcaTeamEnableRun'))
+      .toHaveLength(storageAvailable ? 0 : 1);
+  });
+
+  it('finishes team creation and only logs a warning when the roster read rejects', async () => {
+    hostCreation();
+    const leadSessionId = 'unreadable-team-order-roster';
+    const { setItem } = workerOrderStorage(leadSessionId);
+    const logToMain = vi.fn();
+    Object.assign(window.electronAPI, { logToMain, maker: { enableOrca: vi.fn(async () => firstCreated(leadSessionId)) } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam).mockResolvedValue(teamWithFirst());
+    const roster = Promise.withResolvers<Awaited<ReturnType<typeof creationState.readOrcaCreationRoster>>>();
+    const readRoster = vi.spyOn(creationState, 'readOrcaCreationRoster').mockReturnValue(roster.promise);
+
+    await startNewTaskTeam(leadSessionId, { version: 1, draft, members }, 'First note to Lead');
+    const completed = await orcaTeamEnableRuns.getSnapshot().runs[0].queue.start();
+    expect(completed.status).toBe('finished');
+    expect(completed.members.map(({ progress }) => progress.status)).toEqual(['created', 'created']);
+    expect(readRoster).toHaveBeenCalledExactlyOnceWith(leadSessionId, null);
+    roster.reject(new Error('Roster read failed'));
+
+    await vi.waitFor(() => expect(logToMain).toHaveBeenCalledExactlyOnceWith(
+      'warn', 'orcaTeamEnableRun', 'Could not save the created team Worker order',
+    ));
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it('keeps a manual reorder made while the completed team is waiting for its roster', async () => {
+    hostCreation();
+    const leadSessionId = 'team-order-after-drag';
+    const { key, read, setItem } = workerOrderStorage(leadSessionId);
+    Object.assign(window.electronAPI, { maker: { enableOrca: vi.fn(async () => firstCreated(leadSessionId)) } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam).mockResolvedValue(teamWithFirst());
+    const roster = Promise.withResolvers<Awaited<ReturnType<typeof creationState.readOrcaCreationRoster>>>();
+    const readRoster = vi.spyOn(creationState, 'readOrcaCreationRoster').mockReturnValue(roster.promise);
+
+    await startNewTaskTeam(leadSessionId, { version: 1, draft, members }, 'First note to Lead');
+    const completed = await orcaTeamEnableRuns.getSnapshot().runs[0].queue.start();
+    expect(completed.status).toBe('finished');
+    expect(readRoster).toHaveBeenCalledExactlyOnceWith(leadSessionId, null);
+    const manualOrder = ['next-worker', 'first-worker'];
+    expect(writeWorkerOrder(key, manualOrder, new Set(manualOrder))).toBe(true);
+    roster.resolve({
+      teamId: 'old-team', workers: [orderWorker('next-worker', 2), orderWorker('first-worker', 1)],
+    });
+    await roster.promise;
+
+    expect(read()).toEqual(manualOrder);
+    expect(setItem).toHaveBeenCalledOnce();
+  });
+
+  it.each(['local', 'remote'] as const)('prepends successful additions in panel order when %s finishes first, without reordering retries', async first => {
+    hostCreation();
+    const leadSessionId = 'appended-team-order';
+    const { read, setItem, key } = workerOrderStorage(leadSessionId);
+    setItem(key, JSON.stringify(['first-worker', 'recent-worker']));
+    setItem.mockClear();
+    const older = orderWorker('first-worker', 1);
+    const recent = orderWorker('recent-worker', 2);
+    const local = orderWorker('local', 5);
+    const remote = orderWorker('remote', 4);
+    const otherRemote = orderWorker('other-remote', 3);
+    const fullRoster = [local, remote, otherRemote, recent, older];
+    const roster = vi.spyOn(creationState, 'readOrcaCreationRoster').mockResolvedValue({
+      teamId: 'old-team', workers: fullRoster,
+    });
+    const planned = [
+      { id: 'remote', deviceId: 'remote-device' },
+      { id: 'local', deviceId: null },
+      { id: 'failed', deviceId: null },
+      { id: 'other-remote', deviceId: 'other-device' },
+    ];
+    const appendTeam = { id: 'old-team', existingMembers: [] };
+    const receipts = planned.map(() => Promise.withResolvers<OrcaMemberCreationResult>());
+    const created = (workerId: string): OrcaMemberCreationResult => ({
+      ...firstCreated(leadSessionId), workerId, workerSessionId: workerId,
+    });
+    const append = vi.fn()
+      .mockImplementationOnce(() => receipts[0].promise)
+      .mockImplementationOnce(() => receipts[1].promise)
+      .mockImplementationOnce(() => receipts[2].promise)
+      .mockImplementationOnce(() => receipts[3].promise)
+      .mockResolvedValue(created('retried'));
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId, expectedTeamId: appendTeam.id, translate: key => key, append,
+      readActiveTeamState: async () => ({ teamId: appendTeam.id, hardLimit: 8, workers: [older, recent] }),
+      members: planned.map(({ id, deviceId }) => ({
+        id, displayName: id, form: { ...form, executionDeviceId: deviceId ?? undefined },
+      })),
+    }, {
+      ...draft,
+      members: planned.map(({ id, deviceId }) => ({
+        id, values: { ...createWorkerDraft(false), executionDeviceId: deviceId },
+      })),
+    }, undefined, {
+      viewId, appendTeam,
+      canvas: {
+        lead: { name: 'Lead' }, members: {},
+        devices: ['other-device', 'remote-device'].map(deviceId => ({
+          deviceId, name: deviceId, platform: null, online: true, supported: true,
+        })),
+      },
+    })!;
+    await vi.waitFor(() => expect(append).toHaveBeenCalledTimes(4));
+    const firstIndex = first === 'local' ? 1 : 0;
+    receipts[firstIndex].resolve(created(first));
+    await vi.waitFor(() => expect(run.queue.getSnapshot().members[firstIndex].progress.status).toBe('created'));
+    expect(roster).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    receipts[1 - firstIndex].resolve(created(first === 'local' ? 'remote' : 'local'));
+    receipts[2].resolve({ status: 'not-created', leadSessionId, error: { code: 'BUSY', cause: new Error('Host busy') } });
+    receipts[3].resolve(created('other-remote'));
+    await run.queue.start();
+
+    const expected = ['local', 'other-remote', 'remote', 'first-worker', 'recent-worker'];
+    await vi.waitFor(() => expect(read()).toEqual(expected));
+    const retried = await run.queue.retry(['failed']);
+    expect(retried.members[2].progress).toMatchObject({ status: 'created', workerId: 'retried' });
+    expect(roster).toHaveBeenCalledOnce();
+    expect(setItem).toHaveBeenCalledOnce();
+    expect(getWorkerDisplayOrder([orderWorker('retried', 6), ...fullRoster], read()).map(({ workerId }) => workerId))
+      .toEqual(['retried', ...expected]);
+  });
+
+  it('leaves the display order alone when the queue creates a single Worker', async () => {
+    hostCreation();
+    const leadSessionId = 'single-worker-order';
+    const { setItem } = workerOrderStorage(leadSessionId);
+    const roster = vi.spyOn(creationState, 'readOrcaCreationRoster');
+    const appendTeam = { id: 'old-team', existingMembers: [] };
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId, expectedTeamId: appendTeam.id, single: true, translate: key => key,
+      members: members.slice(0, 1), readActiveTeamState: async () => teamWithFirst(),
+      append: async () => ({ ...firstCreated(leadSessionId), workerId: 'single-worker' }),
+    }, draft, undefined, { appendTeam })!;
+
+    const completed = await run.queue.start();
+    expect(completed.members[0].progress).toMatchObject({ status: 'created', workerId: 'single-worker' });
+    expect(roster).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
   it('remembers the last confirmed permission in receipt order when starting a saved team', async () => {
     const createWorker = hostCreation();
     const leadId = 'new-task-saved-permissions';
@@ -73,9 +258,10 @@ describe('Orca team enable progress', () => {
     const developer = Promise.withResolvers<Awaited<ReturnType<typeof createWorker>>>();
     createWorker.mockImplementationOnce(() => tester.promise).mockImplementationOnce(() => developer.promise);
     const planned = [
-      { id: 'first', form: { ...form, workerPermissionMode: 'auto' } },
-      { id: 'tester', form: { ...form, role: 'tester', workerPermissionMode: 'bypassPermissions' } },
-      { id: 'developer', form: { ...form, role: 'developer', workerPermissionMode: 'auto' } },
+      { id: 'first', form: { ...form, workerPermissionMode: 'auto', modelGroup: 'src:luna', routeTaskEffort: 'low' } },
+      { id: 'tester', form: { ...form, role: 'tester', workerPermissionMode: 'bypassPermissions', modelGroup: 'coding', routeTaskEffort: 'medium' } },
+      { id: 'developer', form: { ...form, role: 'developer', workerPermissionMode: 'auto', modelGroup: 'coding', routeTaskEffort: null,
+        executionDeviceId: 'team-computer' } },
     ];
     const team = readNewTaskTeamDraft(JSON.parse(JSON.stringify({
       version: 1, members: planned, draft: {
@@ -85,6 +271,12 @@ describe('Orca team enable progress', () => {
     expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
     await startNewTaskTeam(leadId, team, 'First note to Lead');
     await vi.waitFor(() => expect(createWorker).toHaveBeenCalledTimes(2));
+    expect(window.electronAPI.maker.enableOrca).toHaveBeenCalledWith(leadId,
+      expect.objectContaining({ modelGroup: 'src:luna', routeTaskEffort: 'low' }));
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ modelGroup: 'coding', routeTaskEffort: 'medium' }));
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({
+      modelGroup: 'coding', routeTaskEffort: null, executionDeviceId: 'team-computer',
+    }));
     expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory).toEqual({ reviewer: { permission: 'auto' } });
     developer.resolve({ workerId: 'developer', workerSessionId: 'developer-session', dispatched: false });
     await vi.waitFor(() => expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory.developer?.permission).toBe('auto'));
