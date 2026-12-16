@@ -111,6 +111,7 @@ export type ResolveRemoteMediaFn = (
   },
   opts?: {
     front?: boolean;
+    prefetch?: boolean;
     signal?: AbortSignal;
     forceRefresh?: boolean;
     cachedOnly?: boolean;

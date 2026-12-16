@@ -507,7 +507,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
     options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
-      onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
+      cancelWhileQueued?: AbortSignal; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const queuedAt = performance.now();
@@ -620,7 +620,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     };
     const send = () => executeWire(payload, timeoutMs, directGuards, directGuards, () => options?.preSend?.());
     return (bypassInvokeScheduling(payload) ? send() : this.scheduler.run(dst, priority, slotBudgetMs, send,
-      { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' })).catch(logAdmissionError);
+      { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' },
+      options?.cancelWhileQueued)).catch(logAdmissionError);
   }
 
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }

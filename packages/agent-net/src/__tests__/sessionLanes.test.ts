@@ -502,12 +502,27 @@ it('keeps a foreground phone history head ahead of older pages and background pr
       30_000, { diagnosticSource: 'mobile', background, beforeDispatch: () => dispatched.push(label) }));
   }
   expect(dispatched).toEqual(['visible']);
+  const abandoned = new AbortController();
+  const previous = links.invoke('peer', { channel: 'local-db:messages:view', args: ['previous', {}] }, 30_000,
+    { diagnosticSource: 'mobile', cancelWhileQueued: abandoned.signal, beforeDispatch: () => dispatched.push('previous') });
+  pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: ['current', {}] }, 30_000,
+    { diagnosticSource: 'mobile', beforeDispatch: () => dispatched.push('current') }));
+  const reason = new Error('left the previous conversation');
+  abandoned.abort(reason);
+  const withdrawn = vi.fn();
+  void previous.catch(withdrawn);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(withdrawn).toHaveBeenCalledWith(reason);
+  callee.respond(requests[12], { ok: true, result: { ok: true, result: null } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dispatched).toEqual(['visible', 'current']);
   for (let i = 0; i < pending.length; ++i) {
+    if (i === 12) continue;
     callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
     await vi.advanceTimersByTimeAsync(0);
   }
   await Promise.all(pending);
-  expect(dispatched).toEqual(['visible', 'older', 'prefetch']);
+  expect(dispatched).toEqual(['visible', 'current', 'older', 'prefetch']);
   links.stop();
 });
 

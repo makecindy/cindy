@@ -8,9 +8,12 @@ function createTrace(deviceId: string, sessionId: string, start: number) {
   const now = () => Math.round(performance.now() - start);
   let visible = false;
   let receipt: object | undefined;
-  const times: Partial<Record<'linkOpenAtMs' | 'linkReadyAtMs' | 'requestAtMs' | 'queuedAtMs' | 'dispatchAtMs' | 'responseAtMs' | 'snapshotAtMs' | 'cacheAtMs', number>> = {};
+  const times: Partial<Record<'linkOpenAtMs' | 'linkReadyAtMs' | 'cacheAtMs', number>> = {};
+  type ReadTimes = Partial<Record<'requestAtMs' | 'queuedAtMs' | 'dispatchAtMs' | 'responseAtMs' | 'snapshotAtMs', number>>;
+  let pending: ReadTimes | undefined;
+  let published: ReadTimes | undefined;
   function record(stage: 'tap' | 'visible' | 'latest' | 'left') {
-    mobileDebugLog('debug', 'performance', 'session open', { openId, stage, elapsedMs: now(), ...times });
+    mobileDebugLog('debug', 'performance', 'session open', { openId, stage, elapsedMs: now(), ...times, ...(published ?? pending) });
   }
   record('tap');
   const trace = {
@@ -26,21 +29,20 @@ function createTrace(deviceId: string, sessionId: string, start: number) {
       if (current === trace) times.cacheAtMs ??= now();
     },
     request() {
-      if (current !== trace || receipt) return;
-      times.requestAtMs = now();
-      delete times.queuedAtMs;
-      delete times.dispatchAtMs;
-      delete times.responseAtMs;
+      if (current !== trace) return;
+      const read: ReadTimes = { requestAtMs: now() };
+      pending = read;
       return {
-        queued() { times.queuedAtMs ??= now(); },
-        dispatch() { times.dispatchAtMs ??= now(); },
-        response() { times.responseAtMs = now(); },
+        queued() { read.queuedAtMs ??= now(); },
+        dispatch() { read.dispatchAtMs ??= now(); },
+        response() { read.responseAtMs = now(); },
       };
     },
     published(next?: object) {
-      if (current !== trace || !next || times.responseAtMs === undefined) return;
+      if (current !== trace || !next || pending?.responseAtMs === undefined) return;
       receipt = next;
-      times.snapshotAtMs ??= now();
+      published = { ...pending, snapshotAtMs: now() };
+      pending = undefined;
     },
     shown(rendered?: object) {
       if (current !== trace) return;
@@ -69,16 +71,16 @@ export function sessionOpenFor(deviceId?: string | null, sessionId?: string | nu
 export function observeSessionTail(
   deviceId: string | undefined, sessionId: string | undefined,
   key: string | undefined, receipt: object | undefined,
-  visibility: { subscribe(key: string, listener: () => void): () => void; isVisible(key: string): boolean },
+  visibility: { subscribe(key: string, listener: () => void): () => void; isOnScreen(key: string): boolean },
 ) {
   const trace = sessionOpenFor(deviceId, sessionId);
   if (!trace || !key) return;
   let frame: number | undefined;
   const check = () => {
-    if (current !== trace || frame !== undefined || !visibility.isVisible(key)) return;
+    if (current !== trace || frame !== undefined || !visibility.isOnScreen(key)) return;
     frame = requestAnimationFrame(() => {
       frame = undefined;
-      if (visibility.isVisible(key)) trace.shown(receipt);
+      if (visibility.isOnScreen(key)) trace.shown(receipt);
     });
   };
   const unsubscribe = visibility.subscribe(key, check);

@@ -127,7 +127,18 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
       maxCollapsedDetailChars: MOBILE_MAX_COLLAPSED_DETAIL_CHARS,
       publishLatestBeforeGap: true,
       fallbackOnGapError: true,
-      page: (before) => entry.reader.readHistoryView(sessionId, before),
+      page: async (before) => {
+        if (before != null) return entry.reader.readHistoryView(sessionId, before);
+        const pending = new AbortController();
+        const unsubscribe = entry.view.subscribe(() => {
+          if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));
+        });
+        try {
+          return await entry.reader.readHistoryView(sessionId, before, pending.signal);
+        } finally {
+          unsubscribe();
+        }
+      },
       details: (ref, after) => entry.reader.readWorkDetails(sessionId, ref, after),
       expanded: (refs) => entry.reader.setHistoryExpanded(sessionId, refs),
       diagnostic: (event) => {

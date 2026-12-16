@@ -1992,6 +1992,7 @@ export class DeviceLinkClient {
     options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       onRequestWritten?: () => void;
       cancelBeforeWrite?: AbortSignal;
+      cancelWhileQueued?: AbortSignal;
       assertScheduledModelCurrent?: () => void;
       skipScheduledModelRetry?: true;
       allowClosedTargetTransport?: boolean },
@@ -2198,7 +2199,7 @@ export class DeviceLinkClient {
     return (bypassInvokeScheduling(payload) ? send() : this.invokeScheduler.run(
       dst, priority,
       slotBudgetMs, send, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
-      options?.cancelBeforeWrite,
+      options?.cancelBeforeWrite ?? options?.cancelWhileQueued,
     ))
       .catch(logAdmissionError)
       .finally(() => {

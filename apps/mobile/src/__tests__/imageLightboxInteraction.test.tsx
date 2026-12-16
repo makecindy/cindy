@@ -1138,6 +1138,37 @@ describe('gallery prefetch boundaries', () => {
     }
   });
 
+  it('drops queued originals left behind on a rapid swipe and reopens the selected page', async () => {
+    const images = ['a', 'b', 'c', 'd'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-image://cache/${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    const done = Promise.withResolvers<MobileResolvedRemoteMedia>();
+    const queue = createRemoteMediaResolveQueue({ resolve: () => done.promise }, { maxConcurrent: 1 });
+    const block = queue.request({ kind: 'image', url: 'busy' });
+    const props = { images, initialUrl: images[0].url, onResolveRemoteMedia: queue.request };
+    await act(async () => { mount(props); });
+    const swipe = (index: number) => act(() => {
+      runtime.renderPageIndex = index;
+      runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: index * 400 } } });
+    });
+    swipe(1);
+    swipe(2);
+    swipe(3);
+    expect(queue.stats()).toEqual({ inFlight: 1, queued: 2 });
+    await act(async () => root.render(null));
+    expect(queue.stats().queued).toBe(0);
+    await act(async () => { mount({ ...props, initialUrl: images[3].url }); });
+    expect(queue.stats().queued).toBe(1);
+    await act(async () => {
+      done.resolve({ url: 'file:///d.png', ossKey: '', mimeType: 'image/png', size: 1,
+        expiresAt: '2099-01-01', previewable: true });
+      await block;
+    });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///d.png');
+  });
+
   it('withdraws the gallery request on exit without requiring a session teardown', async () => {
     const url = 'xdt-image://cache/gallery.png';
     const image: ImageLightboxProps['images'][number] = { key: url, title: 'gallery', url,
@@ -1147,7 +1178,8 @@ describe('gallery prefetch boundaries', () => {
       if (options?.signal) signals.push(options.signal);
       return new Promise<never>(() => {});
     } }); });
-    expect(signals.map(signal => signal.aborted)).toEqual([false]);
+    expect(signals.map(signal => signal.aborted)).toEqual([false, false]);
+    expect(signals[0]).toBe(signals[1]);
     await act(async () => root.render(null));
     expect(signals[0]!.aborted).toBe(true);
   });

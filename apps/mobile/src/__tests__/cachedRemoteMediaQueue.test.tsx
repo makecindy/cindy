@@ -89,3 +89,39 @@ it('serves a lightbox original and its preview from disk with all transfer slots
   }
   expect(h.fetch).toHaveBeenCalledTimes(2);
 });
+
+it('isolates already loaded originals when the account or computer changes while mounted', async () => {
+  const { createCachedRemoteMediaQueue, remoteMediaDiskSource } = await import('@/session/cachedRemoteMediaQueue');
+  let owner = 'owner-1';
+  let device = 'computer-1';
+  const { queue } = createCachedRemoteMediaQueue(() => ({
+    apiFetch: vi.fn(), fetchRemoteMedia: h.fetch,
+    diskSource: url => remoteMediaDiskSource(owner, device, url),
+  }));
+  const image = { ...thumb, url: 'xdt-image://group/owner.png', thumbnail: false };
+  const one = await queue.request(image);
+  owner = 'owner-2';
+  expect(queue.peekFresh(image.url)).toBeNull();
+  const two = await queue.request(image);
+  device = 'computer-2';
+  expect(queue.peekFresh(image.url)).toBeNull();
+  const three = await queue.request(image);
+  expect(new Set([one.url, two.url, three.url]).size).toBe(3);
+});
+
+it('does not start a transfer for a different account after waiting for the local image lookup', async () => {
+  const { createCachedRemoteMediaQueue, remoteMediaDiskSource } = await import('@/session/cachedRemoteMediaQueue');
+  let owner = 'owner-before';
+  const fetchRemoteMedia = vi.fn(h.fetch);
+  const { queue } = createCachedRemoteMediaQueue(() => ({
+    apiFetch: vi.fn(), fetchRemoteMedia, diskSource: url => remoteMediaDiskSource(owner, 'computer', url),
+  }));
+  const image = { ...thumb, url: 'xdt-image://group/late.png', thumbnail: false };
+  const pending = queue.request(image);
+  owner = 'owner-after';
+  await expect(pending).rejects.toThrow();
+  expect(fetchRemoteMedia).not.toHaveBeenCalled();
+  owner = 'owner-before';
+  await queue.request(image);
+  expect(fetchRemoteMedia).toHaveBeenCalledOnce();
+});

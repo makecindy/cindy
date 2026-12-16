@@ -1,3 +1,4 @@
+import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -128,7 +129,7 @@ export type RemoteInvoke = <T = unknown>(
 
 export interface MobileMakerTransportDeps {
   deviceId: string;
-  invoke: RemoteInvoke;
+  invoke: DeviceLinkContextValue['invoke'];
   isCurrent?: () => boolean;
 }
 
@@ -527,6 +528,7 @@ export interface MobileMakerTransport {
   readHistoryView(
     sessionId: string,
     before?: string,
+    cancelWhileQueued?: AbortSignal,
   ): Promise<HistoryViewPage<RemoteMessage>>;
   readWorkDetails(
     sessionId: string,
@@ -989,10 +991,12 @@ export function createMobileMakerTransport({
     const { createPeerFileCache } = await import('./peerFileCache');
     return createPeerFileCache(fileCacheOwner);
   };
-  const call = <T>(channel: string, args: unknown[] = []): Promise<T> => {
+  const call = <T>(channel: string, args: unknown[] = [], cancelWhileQueued?: AbortSignal): Promise<T> => {
     if (!deviceId)
       return Promise.reject(new Error("remote device id is required"));
-    return invoke<T>(deviceId, channel, args);
+    return cancelWhileQueued
+      ? invoke<T>(deviceId, channel, args, { cancelWhileQueued })
+      : invoke<T>(deviceId, channel, args);
   };
   const fetchComposerPlugins = async (
     workingDir: string | undefined,
@@ -1327,8 +1331,8 @@ export function createMobileMakerTransport({
       call("maker:regenerate-title", [{ sessionId }]),
     listMessages: (sessionId, opts) =>
       call("local-db:messages:list", [sessionId, opts]),
-    readHistoryView: (sessionId, before) =>
-      call("local-db:messages:view", [sessionId, { before, lazyDetails: true, workLines: true }]),
+    readHistoryView: (sessionId, before, cancelWhileQueued) =>
+      call("local-db:messages:view", [sessionId, { before, lazyDetails: true, workLines: true }], cancelWhileQueued),
     readWorkDetails: (sessionId, ref, after) =>
       call("local-db:messages:work-details", [sessionId, ref, { after }]),
     setHistoryExpanded: (sessionId, refs) =>

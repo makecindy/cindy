@@ -13,13 +13,14 @@ export interface RemoteMediaRequest {
   videoCompat?: FilePeerVideoCompat;
 }
 
-function requestKeyOf(media: RemoteMediaRequest): string {
+function requestKeyOf(media: RemoteMediaRequest, source: string): string {
   const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
-  return prefix + media.url;
+  return prefix + source;
 }
 
 export interface RemoteMediaResolveHooks {
   imageOpen?: MessageImageOpen;
+  diskChecked?: boolean;
   onLocalCopy(media: MobileResolvedRemoteMedia): void;
 }
 
@@ -29,6 +30,7 @@ export interface RemoteMediaResolveQueueDeps {
     opts?: { skipCache?: boolean },
     hooks?: RemoteMediaResolveHooks,
   ): Promise<MobileResolvedRemoteMedia>;
+  sourceKey?(url: string): string;
   lookupDiskImage?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
   now?(): number;
@@ -43,6 +45,7 @@ export interface RemoteMediaResolveQueueOptions {
 
 export interface RemoteMediaRequestOptions {
   front?: boolean;
+  prefetch?: boolean;
   signal?: AbortSignal;
   forceRefresh?: boolean;
   cachedOnly?: boolean;
@@ -68,9 +71,13 @@ interface QueueEntry {
     reject: (err: unknown) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
+    cachedOnly?: boolean;
     imageOpen?: MessageImageOpen;
   }>;
   inFlight: boolean;
+  diskPending?: boolean;
+  diskChecked?: boolean;
+  prefetch?: boolean;
   skipCache: boolean;
   forcedFollowUp?: QueueEntry['waiters'];
 }
@@ -93,6 +100,9 @@ export function createRemoteMediaResolveQueue(
   const pendingOrder: string[] = [];
   let inFlightCount = 0;
   let released = false;
+  const sourceKey = deps.sourceKey ?? ((url: string) => url);
+  const keyOf = (media: RemoteMediaRequest) => requestKeyOf(media, sourceKey(media.url));
+  const cacheMiss = () => new Error(i18n.t('composer.attachments.mediaCacheMiss'));
 
   function estimateCacheBytes(media: MobileResolvedRemoteMedia): number {
     const inlineBytes = media.inlineBase64 ? media.inlineBase64.length * 2 : 0;
@@ -164,12 +174,44 @@ export function createRemoteMediaResolveQueue(
     setCacheEntry(key, local);
   }
 
+  function probeDisk(key: string, entry: QueueEntry): void {
+    if (!deps.lookupDiskImage || entry.diskPending || entry.diskChecked || entry.skipCache || entry.inFlight) return;
+    entry.diskPending = true;
+    void deps.lookupDiskImage(entry.media).catch(() => null).then(hit => {
+      if (entries.get(key) !== entry) return;
+      entry.diskPending = false;
+      entry.diskChecked = true;
+      if (keyOf(entry.media) !== key || (!hit && entry.waiters.every(waiter => waiter.cachedOnly))) {
+        pendingOrder.splice(pendingOrder.indexOf(key), 1);
+        settleEntry(key, entry, null, cacheMiss());
+      } else if (!entry.skipCache && hit) {
+        for (const { imageOpen } of entry.waiters) {
+          if (imageOpen) imageOpen.details.cache = 'disk';
+        }
+        const previous = cache.get(key);
+        if (previous?.ossKey && previous.ossKey !== hit.ossKey) retire(previous);
+        setCacheEntry(key, hit);
+        pendingOrder.splice(pendingOrder.indexOf(key), 1);
+        settleEntry(key, entry, hit);
+      }
+      pump();
+    });
+  }
+
   function pump(): void {
     while (inFlightCount < maxConcurrent && pendingOrder.length > 0) {
-      const key = pendingOrder.shift();
-      if (!key) break;
+      const index = pendingOrder.findIndex(key => {
+        const candidate = entries.get(key);
+        return !candidate?.diskPending && (!candidate?.prefetch || inFlightCount < Math.max(1, maxConcurrent - 1));
+      });
+      if (index < 0) break;
+      const [key] = pendingOrder.splice(index, 1);
       const entry = entries.get(key);
       if (!entry || entry.inFlight || entry.waiters.length === 0) continue;
+      if (keyOf(entry.media) !== key || entry.waiters.every(waiter => waiter.cachedOnly)) {
+        settleEntry(key, entry, null, cacheMiss());
+        continue;
+      }
       entry.inFlight = true;
       inFlightCount += 1;
       const imageOpen = entry.waiters.find(waiter => waiter.imageOpen)?.imageOpen;
@@ -177,9 +219,14 @@ export function createRemoteMediaResolveQueue(
       void deps.resolve(
         entry.media,
         entry.skipCache ? { skipCache: true } : undefined,
-        { imageOpen, onLocalCopy: (local) => upgradeToLocalCopy(key, local) },
+        { imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local) },
       )
         .then((resolved) => {
+          if (keyOf(entry.media) !== key) {
+            if (entry.forcedFollowUp?.length) entry.waiters.push(...entry.forcedFollowUp);
+            settleEntry(key, entry, null, abortError());
+            return;
+          }
           if (released) {
             if (entry.forcedFollowUp?.length) {
               entry.waiters.push(...entry.forcedFollowUp);
@@ -209,7 +256,7 @@ export function createRemoteMediaResolveQueue(
             entry.waiters.push(...entry.forcedFollowUp);
             entry.forcedFollowUp = undefined;
           }
-          if (!released) {
+          if (!released && keyOf(entry.media) === key) {
             errorCache.set(key, {
               message: err instanceof Error ? err.message : String(err),
               until: now() + errorTtlMs,
@@ -234,6 +281,7 @@ export function createRemoteMediaResolveQueue(
   function promoteQueued(key: string): void {
     const entry = entries.get(key);
     if (!entry || entry.inFlight) return;
+    entry.prefetch = false;
     const index = pendingOrder.indexOf(key);
     if (index > 0) {
       pendingOrder.splice(index, 1);
@@ -244,9 +292,9 @@ export function createRemoteMediaResolveQueue(
   function request(
     media: RemoteMediaRequest,
     opts: RemoteMediaRequestOptions = {},
-    checkedDisk = false,
   ): Promise<MobileResolvedRemoteMedia> {
-    const key = requestKeyOf(media);
+    if (released || opts.signal?.aborted) return Promise.reject(abortError());
+    const key = keyOf(media);
     const { imageOpen } = opts;
     const cached = cache.get(key);
     if (cached && !opts.forceRefresh && isFresh(cached, now())) {
@@ -255,20 +303,14 @@ export function createRemoteMediaResolveQueue(
       return Promise.resolve(cached);
     }
     const existing = entries.get(key);
-    if (!checkedDisk && media.kind === 'image' && !opts.forceRefresh && !existing && !errorCache.has(key) && deps.lookupDiskImage &&
-      ((opts.cachedOnly && media.thumbnail) || (opts.front && !opts.cachedOnly && inFlightCount >= maxConcurrent))) {
-      return deps.lookupDiskImage(media).catch(() => null).then(hit => {
-        if (released || opts.signal?.aborted) throw abortError();
-        if (hit && !entries.has(key) && !cache.has(key) && !errorCache.has(key)) {
-          if (imageOpen) imageOpen.details.cache = 'disk';
-          return hit;
-        }
-        return request(media, opts, true);
-      });
-    }
-    if (opts.cachedOnly && !(media.kind === 'image' && media.thumbnail && existing?.inFlight && !opts.forceRefresh)) {
-      if (opts.front) promoteQueued(key);
-      return Promise.reject(new Error(i18n.t('composer.attachments.mediaCacheMiss')));
+    const preview = opts.cachedOnly && media.kind === 'image' && media.thumbnail && !opts.forceRefresh;
+    if (opts.cachedOnly && !(preview && (existing || deps.lookupDiskImage))) {
+      if (opts.front && existing) {
+        promoteQueued(key);
+        if (media.kind === 'image' && inFlightCount >= maxConcurrent) probeDisk(key, existing);
+        pump();
+      }
+      return Promise.reject(cacheMiss());
     }
 
     const negative = errorCache.get(key);
@@ -278,14 +320,10 @@ export function createRemoteMediaResolveQueue(
       return Promise.reject(new Error(negative.message));
     }
 
-    if (opts.signal?.aborted) {
-      return Promise.reject(abortError());
-    }
-
     return new Promise<MobileResolvedRemoteMedia>((resolve, reject) => {
       let entry = entries.get(key);
       if (!entry) {
-        entry = { media, waiters: [], inFlight: false, skipCache: !!opts.forceRefresh };
+        entry = { media, waiters: [], inFlight: false, skipCache: !!opts.forceRefresh, prefetch: opts.prefetch };
         entries.set(key, entry);
         if (opts.front) pendingOrder.unshift(key);
         else pendingOrder.push(key);
@@ -293,9 +331,10 @@ export function createRemoteMediaResolveQueue(
         entry.skipCache = true;
       }
       if (opts.front) promoteQueued(key);
+      if (preview || (opts.front && media.kind === 'image' && inFlightCount >= maxConcurrent)) probeDisk(key, entry);
 
       if (imageOpen && entry.inFlight) imageOpen.details.cache = 'shared';
-      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen };
+      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly };
       if (opts.signal) {
         waiter.onAbort = () => {
           const current = entries.get(key);
@@ -332,15 +371,17 @@ export function createRemoteMediaResolveQueue(
   return {
     request,
     peekFresh(url) {
-      const cached = cache.get(url);
+      const key = sourceKey(url);
+      const cached = cache.get(key);
       if (!cached || !isFresh(cached, now())) return null;
-      touchCacheEntry(url, cached);
+      touchCacheEntry(key, cached);
       return cached;
     },
     evict(url) {
-      const cached = deleteCacheEntry(url);
+      const key = sourceKey(url);
+      const cached = deleteCacheEntry(key);
       retire(cached);
-      errorCache.delete(url);
+      errorCache.delete(key);
       return cached;
     },
     releaseAll() {

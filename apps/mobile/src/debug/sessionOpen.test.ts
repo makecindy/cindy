@@ -53,3 +53,78 @@ it('counts the visible remote tail only after a matching frame, ignoring stale v
     setMobileDebugSink(undefined);
   }
 });
+
+it.each([false, true])('times the read whose tail appeared when the ACK read has finished = %s', async secondFinished => {
+  vi.useFakeTimers();
+  const events: unknown[] = [];
+  setMobileDebugSink((_level, _scope, [event, fields]) => {
+    if (event === 'session open') events.push(fields);
+  });
+  try {
+    startSessionOpen({ deviceId: 'a', sessionId: 's' });
+    const trace = sessionOpenFor('a', 's')!;
+    const first = {};
+    const second = {};
+    const early = trace.request()!;
+    early.queued();
+    early.dispatch();
+    await vi.advanceTimersByTimeAsync(100);
+    early.response();
+    trace.published(first);
+    await vi.advanceTimersByTimeAsync(10);
+    const followUp = trace.request();
+    followUp?.queued();
+    await vi.advanceTimersByTimeAsync(30);
+    followUp?.dispatch();
+    await vi.advanceTimersByTimeAsync(150);
+    if (secondFinished) {
+      followUp?.response();
+      trace.published(second);
+      trace.shown(first);
+      expect(events).toHaveLength(2);
+    }
+    trace.shown(secondFinished ? second : first);
+    expect(events.at(-1)).toMatchObject({
+      stage: 'latest', elapsedMs: 290, queuedAtMs: secondFinished ? 110 : 0,
+      dispatchAtMs: secondFinished ? 140 : 0, responseAtMs: secondFinished ? 290 : 100,
+      snapshotAtMs: secondFinished ? 290 : 100,
+    });
+  } finally {
+    sessionOpenFor('a', 's')?.leave();
+    vi.useRealTimers();
+    setMobileDebugSink(undefined);
+  }
+});
+
+it('includes oversized tails in timing without admitting the entire row for heavy rendering', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 16));
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+  const events: unknown[] = [];
+  setMobileDebugSink((_level, _scope, [event, fields]) => {
+    if (event === 'session open') events.push(fields);
+  });
+  const visibility = new MessageListVisibility();
+  try {
+    startSessionOpen({ deviceId: 'a', sessionId: 's' });
+    const receipt = {};
+    const trace = sessionOpenFor('a', 's')!;
+    trace.request()!.response();
+    trace.published(receipt);
+    const cleanup = observeSessionTail('a', 's', 'long', receipt, visibility);
+    visibility.updateOversized('long', true);
+    visibility.updateOversized('long', false);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events).toHaveLength(1);
+    visibility.updateOversized('long', true);
+    expect(visibility.isVisible('long')).toBe(false);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events.at(-1)).toMatchObject({ stage: 'latest', elapsedMs: 32 });
+    cleanup?.();
+  } finally {
+    sessionOpenFor('a', 's')?.leave();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setMobileDebugSink(undefined);
+  }
+});

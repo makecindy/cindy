@@ -445,7 +445,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable },
-      { front, forceRefresh, signal: request.signal, imageOpen: timing },
+      { front, ...(!front && { prefetch: true }), forceRefresh, signal: request.signal, imageOpen: timing },
     )
       .then((resolved) => {
         if (request.signal.aborted) return;
@@ -464,7 +464,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     if (!forceRefresh && !resolveOpaqueSource) {
       void onResolveRemoteMedia(
         { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: true },
-        { front: false, cachedOnly: true },
+        { front: false, cachedOnly: true, signal: request.signal },
       )
         .then((thumb) => {
           if (request.signal.aborted || !thumb.previewable || !thumb.url) return;
@@ -513,8 +513,16 @@ export const ImageLightbox = memo(function ImageLightbox({
 
   useEffect(() => {
     const active = images[activeIndex];
+    if (!resolveOpaqueSource) {
+      for (const [url, request] of resolvingImagesRef.current) {
+        if (url === active?.url || url === images[activeIndex - 1]?.url || url === images[activeIndex + 1]?.url) continue;
+        if (images.find(item => item.url === url)?.payload.media.kind !== 'image') continue;
+        request.abort();
+        resolvingImagesRef.current.delete(url);
+      }
+    }
     if (active) resolveImage(active, true);
-  }, [activeIndex, images, resolveImage]);
+  }, [activeIndex, images, resolveImage, resolveOpaqueSource]);
 
   useEffect(() => {
     const active = images[activeIndex];

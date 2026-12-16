@@ -624,3 +624,80 @@ it('joins an in-flight thumbnail for a preview without starting another request'
   expect(await row).toBeNull();
   expect(resolve).toHaveBeenCalledTimes(1);
 });
+
+it('returns an already queued thumbnail to both row and viewer without taking another transfer slot', async () => {
+  const { pending, resolve } = manualResolver();
+  const hit = resolvedMedia('cached-thumb.webp');
+  const lookupDiskImage = vi.fn(async () => hit);
+  const queue = createRemoteMediaResolveQueue({ resolve, lookupDiskImage }, { maxConcurrent: 1 });
+  const blocker = queue.request(imageRequest('busy.png'));
+  const thumb = { ...imageRequest('row.png'), thumbnail: true };
+  const row = queue.request(thumb);
+  const first = queue.request(thumb, { cachedOnly: true });
+  const second = queue.request(thumb, { cachedOnly: true });
+  await expect(Promise.all([first, second, row])).resolves.toEqual([hit, hit, hit]);
+  await expect(queue.request(thumb, { cachedOnly: true })).resolves.toBe(hit);
+  expect(lookupDiskImage).toHaveBeenCalledTimes(1);
+  pending[0]!.resolve(resolvedMedia('busy.png'));
+  await blocker;
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a slot available while prefetching the two neighbors and promotes the selected one', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const left = queue.request(imageRequest('left.png'), { prefetch: true });
+  const right = queue.request(imageRequest('right.png'), { prefetch: true });
+  expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
+  await queue.request(imageRequest('right.png'), { front: true, cachedOnly: true }).catch(() => undefined);
+  expect(pending.map(item => item.media.url)).toEqual([imageRequest('left.png').url, imageRequest('right.png').url]);
+  pending[0]!.resolve(resolvedMedia('left.png'));
+  pending[1]!.resolve(resolvedMedia('right.png'));
+  await Promise.all([left, right]);
+});
+
+it('keeps the last tap ahead of a slow disk miss and shares a probe on immediate reopen', async () => {
+  const { pending, resolve } = manualResolver();
+  const late = Promise.withResolvers<null>();
+  const lookupDiskImage = vi.fn(async (media: RemoteMediaRequest) => media.url.endsWith('old.png') ? late.promise : null);
+  const queue = createRemoteMediaResolveQueue({ resolve, lookupDiskImage }, { maxConcurrent: 1 });
+  const first = queue.request(imageRequest('block.png'));
+  const old = queue.request(imageRequest('old.png'), { front: true });
+  const current = queue.request(imageRequest('new.png'), { front: true });
+  const reopened = queue.request(imageRequest('new.png'), { front: true });
+  late.resolve(null);
+  await flush();
+  expect(lookupDiskImage).toHaveBeenCalledTimes(2);
+  pending[0]!.resolve(resolvedMedia('block.png'));
+  await first;
+  await flush();
+  expect(pending[1]!.media.url).toBe(imageRequest('new.png').url);
+  pending[1]!.resolve(resolvedMedia('new.png'));
+  await Promise.all([current, reopened]);
+  await flush();
+  pending[2]!.resolve(resolvedMedia('old.png'));
+  await old;
+});
+
+it('does not deliver the previous account’s pending disk or transfer result after switching accounts', async () => {
+  const { pending, resolve } = manualResolver();
+  const hit = Promise.withResolvers<MobileResolvedRemoteMedia>();
+  let owner = 'a';
+  const queue = createRemoteMediaResolveQueue({
+    resolve, sourceKey: url => owner + url, lookupDiskImage: () => hit.promise,
+  }, { maxConcurrent: 1 });
+  const image = imageRequest('first.png');
+  const network = queue.request(image);
+  const disk = queue.request({ ...image, thumbnail: true }, { cachedOnly: true });
+  owner = 'b';
+  const current = queue.request(image);
+  const stale = resolvedMedia('stale.png');
+  hit.resolve(stale);
+  pending[0]!.resolve(stale);
+  expect((await Promise.allSettled([network, disk])).map(result => result.status)).toEqual(['rejected', 'rejected']);
+  await flush();
+  expect(queue.peekFresh(image.url)).toBeNull();
+  const fresh = resolvedMedia('fresh.png');
+  pending[1]!.resolve(fresh);
+  await expect(current).resolves.toBe(fresh);
+});

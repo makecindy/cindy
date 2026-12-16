@@ -396,6 +396,7 @@ export interface DeviceLinkConnectionState {
 }
 
 export interface DeviceLinkInvokeOptions {
+  cancelWhileQueued?: AbortSignal;
   preSend?: () => void;
   noResultCache?: boolean;
   background?: boolean;
@@ -2941,6 +2942,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const reconnect = waitForReconnectingPeer(deviceId);
     const preSend = () => {
       reconnect?.assertCurrent();
+      if (opts?.cancelWhileQueued?.aborted) throw opts.cancelWhileQueued.reason;
       if (presenceAvailableByDeviceRef.current.get(deviceId) === false) {
         const disabled = presenceUnavailableVerdictsRef.current.get(deviceId)?.kind === 'disabled';
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');
@@ -2989,8 +2991,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           } else {
             await recoverLinkBeforeSend(client, deviceId, check);
           }
-          tail?.queued();
           return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
+            cancelWhileQueued: opts?.cancelWhileQueued, onQueued: tail?.queued,
             beforeDispatch: tail?.dispatch, preSend: check, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten, viaTransport,
           }).catch((err) => {
             noteSharedTaskPeerOffline(client, deviceId, err);
@@ -3809,6 +3811,8 @@ async function sendOpenLink(
 }
 
 interface SendInvokeOptions {
+  cancelWhileQueued?: AbortSignal;
+  onQueued?: () => void;
   beforeDispatch?: () => void;
   requestTimeoutMs?: number;
   cancelBeforeWrite?: AbortSignal;
@@ -3856,11 +3860,12 @@ async function sendInvoke<T>(
   let result: InvokeResultPayload;
   let preSendFailed = false;
   try {
+    opts?.onQueued?.();
     const handOff = () => client.invoke(
       deviceId,
       { channel, args },
       requestTimeoutMs,
-      { diagnosticSource: 'mobile', beforeDispatch: opts?.beforeDispatch,
+      { diagnosticSource: 'mobile', beforeDispatch: opts?.beforeDispatch, cancelWhileQueued: opts?.cancelWhileQueued,
         cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
         try {
           opts?.preSend?.();
