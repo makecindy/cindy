@@ -176,7 +176,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const bindings = {
     getDbClient: () => ({ drizzle: { select: () => query } }),
     botSessionLinks: {}, eq: noop, isShadowedCompanionSession: () => false, isCompanionShadowed: noop,
-    assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false,
+    assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,

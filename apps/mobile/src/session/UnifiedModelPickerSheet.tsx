@@ -3034,7 +3034,17 @@ function UnifiedModelPickerSheetBody(
       const ext = extractedMembers[index];
       const wm = weightedMemberOf(index);
       const resetSoon = overview.members[index].resetSoon;
-      const cycleResetsAt = overviewInputs[index]!.resetsAt;
+      const showCycleCountdown = resetSoon || !weightedPool.shortThrottled;
+      let memberResetsAt = member.resetsAt;
+      let countdownWindowMinutes = member.windowMinutes;
+      if (showCycleCountdown) {
+        memberResetsAt = overviewInputs[index]!.resetsAt;
+        countdownWindowMinutes = ext?.mainWindow?.windowMinutes ?? (member.shortThrottled ? null : member.windowMinutes);
+      } else if (ext?.shortWindow && ext.lockedByShortPercent > 0) {
+        const { resetsAtMs, windowMinutes } = ext.shortWindow;
+        memberResetsAt = resetsAtMs === null ? null : resetsAtMs / 1000;
+        countdownWindowMinutes = windowMinutes;
+      }
       const memberRemaining = overview.members[index].remaining === null ? null : shownRemaining[index]!;
       const memberCycle = !weightedPool.shortThrottled || memberRemaining !== 0
         ? undefined
@@ -3056,9 +3066,9 @@ function UnifiedModelPickerSheetBody(
           memberRemaining === null ? '—' : t('session.menu.usage.remaining', { percent: memberRemaining }),
           memberCycle !== undefined ? t('models.unified.mixed.cycleRemaining', { percent: memberCycle }) : null,
           resetSoon ? t('models.unified.quotaResetSoon') : null,
-          resetSoon && cycleResetsAt
-            ? formatQuotaResetCountdown(cycleResetsAt, now, t)
-            : member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
+          memberResetsAt
+            ? formatQuotaResetCountdown(memberResetsAt, now, t, countdownWindowMinutes)
+            : null,
         ].filter(Boolean).join(' · '),
       };
     });

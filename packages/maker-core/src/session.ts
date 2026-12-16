@@ -1842,6 +1842,10 @@ export class Session {
     return this.handle.getCodexContextWindowInfo?.() ?? null;
   }
 
+  readCurrentContext() {
+    return this.handle.readCurrentContext?.();
+  }
+
   getUsageSnapshot(): UsageSnapshot {
     return this.handle.getUsageSnapshot();
   }

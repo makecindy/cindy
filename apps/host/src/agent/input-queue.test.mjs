@@ -6565,6 +6565,85 @@ for (const [scenario, rebuild] of [
   });
 }
 
+for (const requestedPlan of [true, false]) {
+  test(`Claude invalid-image retry retains a zero-progress Plan request: ${requestedPlan}`, async t => {
+    t = lifoCleanup(t);
+    let planModeEnabled = requestedPlan;
+    const h = createHarness({
+      hasAssistantProgressAfter: async () => false,
+      readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'fixture-model',
+        workingDir: os.tmpdir(), permissionMode: 'bypassPermissions', planModeEnabled }),
+    });
+    t.after(() => h.queue.dispose());
+    await enqueue(h, 'media-plan', { clientId: 'first', text: 'Plan this request before editing' });
+    const session = h.maker.getSession('media-plan');
+    assert.equal(session.sendOptions[0].planMode, requestedPlan);
+    planModeEnabled = false;
+    session.emit({ type: 'error', data: {
+      message: 'API Error: 400 The image data you provided does not represent a valid image.',
+    }, sessionTurnGeneration: session.generation });
+    await waitFor(() => Boolean(h.queue.projection('media-plan').error));
+    await h.queue.retryLastError('media-plan');
+    await waitFor(() => session.sendOptions.length === 2);
+    assert.equal(session.sendOptions[1].planMode, requestedPlan);
+    assert.equal(session.options.permissionMode, 'bypassPermissions');
+  });
+}
+
+test('pre-send recovery: background preparation does not recover Claude invalid-image history', async t => {
+  const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
+  await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: {
+    message: 'API Error: 400 The image data you provided does not represent a valid image.',
+  } });
+  assert.equal(await r.h.queue.contextRecoveryRollover().prepareUnhealthySession(r.id), false);
+  assert.equal(r.close.mock.callCount(), 0);
+  assert.equal(r.markers().length, 0);
+  assert.deepEqual(r.first.sent, ['first']);
+});
+
+test('pre-send recovery: Claude invalid-image history rebuilds only on user input and retains completed work', async t => {
+  const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
+  const error = 'API Error: 400 The image data you provided does not represent a valid image.';
+  await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: { message: error } });
+  assert.equal(r.close.mock.callCount(), 0);
+  assert.equal(r.markers().length, 0);
+  await r.send('next');
+  await waitFor(() => r.h.maker.getSession(r.id)?.sent.some(text => text.endsWith('next')));
+  const live = r.h.maker.getSession(r.id);
+  assert.notEqual(live, r.first);
+  assert.equal(live.options.resumeSessionId, undefined);
+  assert.equal(r.markers().length, 1);
+  const handoff = JSON.parse(r.markers()[0].content).handoff;
+  assert.match(handoff, /\[Image recovery\]/);
+  assert.match(handoff, /first/);
+  assert.match(handoff, /previous answer to retain/);
+  assert.equal(r.db.errorRows(r.id).length, 1);
+  await r.done(live);
+  r.db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('healthy-after-media-recovery', r.id);
+  await r.send('again');
+  await waitFor(() => live.sent.length === 2);
+  assert.equal(live.sent[1], 'again');
+  assert.equal(r.markers().length, 1);
+});
+
+test('pre-send recovery: Claude media recovery cannot replace a concurrently changed native session', async t => {
+  const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
+  await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: {
+    message: 'API Error: 400 The image data you provided does not represent a valid image.',
+  } });
+  const close = r.h.maker.closeSession.bind(r.h.maker);
+  r.h.maker.closeSession = async (...args) => {
+    await close(...args);
+    r.db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('newer-native', r.id);
+  };
+  await r.send('next');
+  await waitFor(() => Boolean(r.h.queue.projection(r.id).error));
+  assert.deepEqual(r.first.sent, ['first']);
+  assert.equal(r.markers().length, 0);
+  assert.equal(await r.pendingHandoff.peek(r.id), null);
+  assert.equal(r.db.db.prepare('SELECT sdk_session_id AS id FROM sessions WHERE id = ?').get(r.id).id, 'newer-native');
+});
+
 test('pre-send recovery: a live oversized-history error stays on the ordinary terminal path', async t => {
   const r = await preSendRecovery(lifoCleanup(t));
   await r.send('second');
