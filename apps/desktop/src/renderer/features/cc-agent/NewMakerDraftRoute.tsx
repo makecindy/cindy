@@ -3668,7 +3668,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       flags: { deviceChanged: boolean; workingDirChanged: boolean },
     ): { draftFields: Partial<NewMakerDraft>; afterPatch?: () => void } => {
       if (!flags.deviceChanged && !flags.workingDirChanged) {
-        clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+        if (!req.remoteHostId || !pendingWorkdirRestoreRef.current) {
+          clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+        }
         return { draftFields: {} };
       }
       clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });

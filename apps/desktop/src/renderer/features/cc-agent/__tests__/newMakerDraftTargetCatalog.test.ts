@@ -234,6 +234,39 @@ function harness(options: {
 }
 
 describe('remote project draft catalog ownership', () => {
+  it('keeps a pending SSH model restore when New task targets the same project again', () => {
+    const target = { deviceId: null, remoteHostId: 'studio', workingDir: '/work' };
+    const choice = { kind: 'builtin', vendor: 'pi', model: 'remote-model', providerId: 'source-pi', effort: 'high' };
+    const pendingWorkdirRestoreRef = { current: null };
+    const setPendingWorkdirModelRestore = vi.fn();
+    const setRestoredWorkdirModel = vi.fn();
+    const bindings = {
+      ...workdirMemory, pendingWorkdirRestoreRef, setPendingWorkdirModelRestore, setRestoredWorkdirModel,
+      dirPickBeforeSignatureRef: { current: null }, shownModelSignature: 'cc', setAlternateModel: vi.fn(),
+      effectiveAgentDeviceId: null, isDeviceLinkDraft: false,
+      getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
+      getWorkdirModelChoice: () => choice,
+      workdirModelSelectabilityContext: {
+        availableAgentsLoaded: false, availableVendors: new Set(['cc', 'pi']),
+        providers: [sshProvider('source-pi', [sshModel('remote-model')], 'pi')],
+      },
+    };
+    const prepare = callback<(req: typeof target, flags: object) => void>('prepareWorkdirModelRestore', {
+      ...bindings, clearPendingLocalWorkdirModelRestore: callback('clearPendingLocalWorkdirModelRestore', bindings),
+    });
+    prepare(target, { deviceChanged: true, workingDirChanged: true });
+    expect(setPendingWorkdirModelRestore).toHaveBeenLastCalledWith(true);
+    prepare(target, { deviceChanged: false, workingDirChanged: false });
+    expect(setPendingWorkdirModelRestore).toHaveBeenLastCalledWith(true);
+    bindings.workdirModelSelectabilityContext.availableAgentsLoaded = true;
+    effect('const pending = pendingWorkdirRestoreRef.current', {
+      ...bindings, effectiveWorkingDir: target.workingDir, effectiveRemoteHostId: target.remoteHostId,
+      buildRestoredWorkdirChoicePlan: (_key: string, host: string, builtin: object) => ({ host, builtin }),
+    })();
+    expect(setRestoredWorkdirModel).toHaveBeenCalledWith({ host: target.remoteHostId, builtin: choice });
+    expect(setPendingWorkdirModelRestore).toHaveBeenLastCalledWith(false);
+  });
+
   function sshProject({
     currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
     piRoute = 'enabled', restoring, restored = false, retryAvailableAgents, retrySshLocalAgents,
