@@ -16215,7 +16215,10 @@ function SessionComposerInput({
     }),
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
     inputFocused: composerFocused,
-    onHoldStart: onHoldToTalkStart,
+    onHoldStart: () => {
+      composerPillOpen.finishOpening();
+      onHoldToTalkStart();
+    },
     onAction: action => onHoldToTalkAction(action, composerPillOpen.openForEdit),
     onHoldActiveChange: onHoldToTalkActiveChange,
     onShortPress: composerPillOpen.onCollapsedPress ?? focusComposer,
