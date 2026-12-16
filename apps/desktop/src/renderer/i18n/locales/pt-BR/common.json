@@ -2594,6 +2594,10 @@
         "sampleAssistant": "Claro, vamos organizar suas ideias juntos.",
         "hint": "Adapta-se aos modos claro e escuro para manter o texto legível. Salvo apenas neste dispositivo."
       },
+      "answersOnly": {
+        "label": "Mostrar só perguntas e respostas",
+        "hint": "Oculta as mensagens internas e as etapas de execução. Desative esta opção para ver o histórico completo."
+      },
       "chatLayout": {
         "label": "Layout do chat",
         "standard": "Padrão",

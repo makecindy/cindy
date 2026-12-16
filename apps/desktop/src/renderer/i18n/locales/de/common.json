@@ -2546,6 +2546,10 @@
         "sampleAssistant": "Klar, lass uns deine Ideen gemeinsam durchgehen.",
         "hint": "Passt sich an den hellen und dunklen Modus an, damit der Text lesbar bleibt. Wird nur auf diesem Gerät gespeichert."
       },
+      "answersOnly": {
+        "label": "Nur Fragen und Antworten anzeigen",
+        "hint": "Interne Nachrichten und Arbeitsschritte ausblenden. Deaktiviere die Option, um den vollständigen Verlauf zu sehen."
+      },
       "chatLayout": {
         "label": "Chat-Layout",
         "standard": "Standard",

@@ -235,6 +235,7 @@ import {
   RENDER_WINDOW_INITIAL_ITEMS,
   type InlinePlanVisibility,
 } from '@/components/chat/MessageStream';
+import { useAnswersOnly } from '@/components/chat/useAnswersOnly';
 import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
@@ -6536,13 +6537,17 @@ function CCAgentSessionContent({
   const openVoiceTask = useCallback((clientId: string) => {
     if (sessionId) requestChatTaskFocus(sessionId, clientId);
   }, [sessionId]);
+  const answersOnly = useAnswersOnly();
   const pendingMessages = useMemo(() => [
     ...(unsentInputs ?? []).map(({ item, receivedAt }) => ({
       ...item.chatMessage,
       unsentInputReceivedAt: receivedAt ?? Date.parse(item.chatMessage.createdAt ?? ''),
     })),
-    ...pendingQueue.map((entry) => entry.chatMessage),
-  ], [pendingQueue, unsentInputs]);
+    ...pendingQueue
+      .filter(entry => !answersOnly || !entry.origin || entry.held || entry.remoteDelivery ||
+        entry.chatMessage.blockedByGhost || entry.chatMessage.askUserStatus === 'pending')
+      .map(entry => entry.chatMessage),
+  ], [pendingQueue, unsentInputs, answersOnly]);
   const queueStopIndex = findStopIndex(visiblePendingQueue);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
   const pendingAskUserRequestIds = useMemo(() => {

@@ -76,6 +76,15 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.appearance.sidebarAndPanels',
     sectionKey: 'settings.appearance.sidebarAndPanels',
   },
+  answersOnly: {
+    id: 'appearance.answersOnly',
+    tab: 'appearance',
+    targetId: 'settings-chat-answers-only',
+    titleKey: 'settings.appearance.answersOnly.label',
+    descriptionKey: 'settings.appearance.answersOnly.hint',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    aliases: ['clean chat', 'hide internal messages', '纯净对话', '回信胶囊'],
+  },
   chatLayout: {
     id: 'appearance.chatLayout',
     tab: 'appearance',

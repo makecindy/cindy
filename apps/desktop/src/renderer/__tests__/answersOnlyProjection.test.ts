@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { projectAnswersOnly } from '../components/chat/answersOnlyProjection';
+import type { MessageRenderItem, RenderItem } from '../components/chat/messageWorkGroups';
+import type { ChatMessage } from '../lib/makerChatStore';
+
+function row(clientId: string, role: ChatMessage['role'], fields: Partial<ChatMessage> = {}): MessageRenderItem {
+  return { type: 'message', key: clientId, message: { clientId, role, content: clientId, ...fields } };
+}
+
+const question = row('question', 'user');
+const reply = row('reply', 'assistant', { replyToClientId: 'question', turnCompleted: true });
+const internal = row('internal', 'user', { automationOrigin: { kind: 'session' } });
+const receipt = row('receipt', 'assistant', { replyToClientId: 'internal', turnCompleted: true });
+
+describe('answers-only timeline', () => {
+  it('removes seven letters, their responses and work rows without replacing them with placeholders', () => {
+    const items: RenderItem[] = [question, reply];
+    for (let i = 0; i < 7; i++) {
+      items.push(
+        row('task-' + i, 'user', { automationOrigin: { kind: 'session' } }),
+        { type: 'work_group', key: 'group-' + i, children: [], isStreaming: false },
+        row('receipt-' + i, 'assistant', { turnCompleted: true }),
+      );
+    }
+    expect(projectAnswersOnly(items, false)).toEqual([question, reply]);
+    expect(items).toHaveLength(23);
+  });
+
+  it('keeps real steers and the final answer when a machine reply arrives during a user turn', () => {
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const machine = { ...internal, message: { ...internal.message, delivery: 'steer' as const } };
+    const result = projectAnswersOnly([question, machine, steer, receipt, reply], false);
+    expect(result).toEqual([question, steer, reply]);
+  });
+
+  it('does not hide a human interruption and its answer inside a background turn', () => {
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const answer = row('answer', 'assistant', { replyToClientId: 'steer', assistantPhase: 'final_answer' });
+    expect(projectAnswersOnly([internal, steer, receipt, answer], false)).toEqual([steer, answer]);
+  });
+
+  it('does not leak queued letters or progress into a streaming answer', () => {
+    const answer = row('answer', 'assistant', { assistantPhase: 'final_answer', isStreaming: true });
+    const queued = { ...question, pending: true as const };
+    const items: RenderItem[] = [
+      row('in progress', 'assistant', { assistantPhase: 'commentary' }),
+      row('reasoning', 'thinking'),
+      row('partial', 'assistant', { isStreaming: true }),
+      answer,
+      { ...internal, pending: true },
+      queued,
+    ];
+    expect(projectAnswersOnly(items, true)).toEqual([answer, queued]);
+  });
+
+  it('restores a final linked to the original task after a human steers that turn', () => {
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const final = row('final', 'assistant', { replyToClientId: 'internal', assistantPhase: 'final_answer' });
+    expect(projectAnswersOnly([internal, steer, final], false)).toEqual([steer, final]);
+    expect(projectAnswersOnly([internal, final], false)).toEqual([]);
+    const direct = row('direct', 'assistant', { replyToClientId: 'steer', turnCompleted: true });
+    expect(projectAnswersOnly([internal, steer, final, direct], false)).toEqual([steer, direct]);
+  });
+
+  it('keeps confirmations during internal turns and preserves text resembling an internal label', () => {
+    const confirmation = row('confirm', 'ask_user', { askUserStatus: 'pending' });
+    const human = row('human', 'user', { content: '[scheduler]' });
+    const scheduled = row('schedule', 'user', { automationOrigin: { kind: 'scheduler' } });
+    expect(projectAnswersOnly([scheduled, confirmation, receipt, human], false)).toEqual([confirmation, human]);
+  });
+
+  it('uses the last unmarked answer for older completed history and leaves the live tail unresolved', () => {
+    const history = row('history', 'assistant');
+    const items = [question, row('progress', 'assistant'), history, internal, receipt, row('latest', 'user')];
+    expect(projectAnswersOnly([...items, row('live', 'assistant')], true)).toEqual([question, history, items.at(-1)]);
+  });
+
+  it('leaves the original assistant metadata intact when hiding task attachments', () => {
+    const botStartedTasks = [{ sessionId: 'task', title: 'task', created: true }];
+    const answer = row('answer', 'assistant', { turnCompleted: true, botStartedTasks });
+    expect(projectAnswersOnly([question, answer], false)).toEqual([question, row('answer', 'assistant', { turnCompleted: true })]);
+    expect(answer.message.botStartedTasks).toBe(botStartedTasks);
+  });
+});

@@ -2546,6 +2546,10 @@
         "sampleAssistant": "Sure, let’s work through your ideas together.",
         "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
       },
+      "answersOnly": {
+        "label": "Show questions and answers only",
+        "hint": "Hide internal messages and work in progress. Turn this off to see the full history."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",

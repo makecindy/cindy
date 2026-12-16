@@ -2508,6 +2508,10 @@
         "sampleAssistant": "善，且与君一同理清思绪。",
         "hint": "深浅模式下自调明暗，以保文字清晰。仅存于此设备。"
       },
+      "answersOnly": {
+        "label": "惟见问答",
+        "hint": "隐内讯及行事之详。关之则复见全录。"
+      },
       "chatLayout": {
         "label": "对谈布置",
         "standard": "常式",

@@ -2543,6 +2543,10 @@
         "sampleAssistant": "Baik, ayo susun idenya bersama.",
         "hint": "Menyesuaikan terang-gelap untuk mode terang dan gelap agar teks tetap jelas. Hanya disimpan di perangkat ini."
       },
+      "answersOnly": {
+        "label": "Hanya tampilkan tanya jawab",
+        "hint": "Sembunyikan pesan internal dan langkah kerja. Nonaktifkan opsi ini untuk melihat riwayat lengkap."
+      },
       "chatLayout": {
         "label": "Tata letak obrolan",
         "standard": "Standar",

@@ -2594,6 +2594,10 @@
         "sampleAssistant": "Claro, trabajemos juntos en tus ideas.",
         "hint": "Se ajusta al modo claro y oscuro para que el texto siga siendo legible. Guardado solo en este dispositivo."
       },
+      "answersOnly": {
+        "label": "Mostrar solo preguntas y respuestas",
+        "hint": "Oculta los mensajes internos y los pasos de ejecución. Desactiva esta opción para ver el historial completo."
+      },
       "chatLayout": {
         "label": "Diseño del chat",
         "standard": "Estándar",

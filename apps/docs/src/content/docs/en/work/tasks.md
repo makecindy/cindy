@@ -24,6 +24,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useAnswersOnly.ts"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
   - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
@@ -42,7 +44,7 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verifiedRevision: 1639f73723041edba0368ed63647687c6d50a818
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -101,6 +103,10 @@ Open the archived task and select **Restore worktree** in the banner. If Cindy c
 ## Return to an earlier question
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
+
+## Show only your questions and the final answers
+
+On desktop, open **Settings → Appearance → Sidebar & panels** and turn on **Show questions and answers only**. Cindy hides internal messages and intermediate steps on this computer. Turn the switch off to see the full history again.
 
 ## See where a message came from
 

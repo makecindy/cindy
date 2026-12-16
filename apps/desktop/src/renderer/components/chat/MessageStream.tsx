@@ -2,6 +2,8 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { appendPendingQueueItems } from './pendingQueueItems';
+import { projectAnswersOnly } from './answersOnlyProjection';
+import { useAnswersOnly } from './useAnswersOnly';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
@@ -3059,6 +3061,7 @@ export function MessageStream({
   const isSessionStreaming = !section && tailStreaming;
   const [connecting, setConnecting] = useState(false);
   const pendingMessages = section ? undefined : tailPendingMessages;
+  const answersOnly = useAnswersOnly();
   const fullHistorySnapshot = useSyncExternalStore(
     historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
     historyView?.getSnapshot ?? NOOP_HISTORY_VIEW_SNAPSHOT,
@@ -3271,7 +3274,8 @@ export function MessageStream({
   }, [rawMetadataMessages, remoteCardDeviceId, sessionId]);
 
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
-  const { enabled: navRailEnabled } = useMessageNavRailPreference();
+  const { enabled: navRailPreference } = useMessageNavRailPreference();
+  const navRailEnabled = navRailPreference && !answersOnly;
 
   const visibleMessages = useMemo(
     () => (navRailEnabled ? visibleMessagesProjection(displayMessages) : EMPTY_CHAT_MESSAGES),
@@ -3432,6 +3436,12 @@ export function MessageStream({
     [displayMessages, simplifiedBotConversation],
   );
   const allRenderItems = useMemo(() => {
+    if (answersOnly) {
+      return projectAnswersOnly(
+        appendPendingQueueItems(ungroupedRenderItems, pendingMessages ?? EMPTY_PENDING_MESSAGES, messages),
+        isSessionStreaming,
+      );
+    }
     const grouped = insertForkOriginItem(
       workGroupProjection(
         ungroupedRenderItems,
@@ -3450,6 +3460,7 @@ export function MessageStream({
       messages,
     );
   }, [
+    answersOnly,
     ungroupedRenderItems,
     isSessionStreaming,
     forkOrigin,
