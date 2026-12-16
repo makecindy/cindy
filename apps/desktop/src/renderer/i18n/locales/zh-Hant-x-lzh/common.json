@@ -1445,7 +1445,8 @@
     "privacyScreen": "連時啟隱私畫面",
     "privacyScreenHint": "遠端控制時覆此機之屏。有人於機前點按或按鍵，先問斷連與否。",
     "privacyActive": "隱私畫面已啟。有人於機前點按或按鍵，先問斷連與否。",
-    "privacyFailed": "未能啟隱私畫面，機屏或仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
+    "privacyFailed": "未能啟隱私畫面，機屏或仍可見。",
+    "privacyPermissionRequired": "未能啟隱私畫面，機屏或仍可見。如果被控電腦是 Mac，請在那台電腦上檢查執行中的 Cindy 是否有控制權限。",
     "hostMute": "受控者噤聲",
     "hostMuteHint": "連線之間令被控之機靜音",
     "hostMuteFailed": "不能改被控端之靜音",
@@ -15432,7 +15433,7 @@
       },
       "remove": "除",
       "removeAria": "除 {{platform}}",
-      "empty": "增君已有之機器人，或於下方接個人微信，{{name}} 即於彼處回覆。",
+      "empty": "往「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收訊即以表情應之。",
@@ -15452,6 +15453,41 @@
         "mode": {
           "mention": "僅 @",
           "always": "盡應"
+        }
+      },
+      "plugin": {
+        "disabled": "法器已停",
+        "uninstalled": "法器已卸",
+        "settings": "法器設定",
+        "find": "尋法器",
+        "removeDescription": "此舉斷法器與 {{name}} 之聯，舊談悉存。",
+        "platforms": "法器諸臺",
+        "privateChatConfigured": "私談已授權",
+        "privateChatUnconfigured": "私談未授權",
+        "bind": {
+          "action": "聯接",
+          "title": "可將{{platform}}聯於 {{name}}？",
+          "description": "聯後，法器可傳外訊於 {{name}}，仍於原談作答。",
+          "privateAccess": "可不填。唯填己之私談，俾 {{name}} 於此談用個人所記及本機諸能。餘私談與群談仍有限。",
+          "senderLabel": "汝之名籍號",
+          "senderPlaceholder": "於法器規制中查個人名籍號",
+          "routeLabel": "私談識號",
+          "routePlaceholder": "自法器規制抄取私談識號",
+          "pairRequired": "兩項須同填或同空。",
+          "invalid": "請查名籍號與私談識號之格式。",
+          "failed": "未能聯接{{platform}}。",
+          "unavailable": "此法器已不可聯。",
+          "openSettings": "啟法器規制",
+          "candidatesLabel": "擇所授之私談",
+          "noPrivateAccess": "暫不啟私談之權",
+          "manualToggle": "手書以填",
+          "hideManualToggle": "斂手書欄"
+        },
+        "edit": {
+          "title": "更訂 {{platform}} 之聯",
+          "description": "兩項皆空，即撤私談之權。",
+          "action": "存",
+          "failed": "未能存 {{platform}} 之規制。"
         }
       },
       "lanes": {
@@ -15603,7 +15639,13 @@
       "handedOver": "{{apps}} 已於設定中付 {{name}} 應答。",
       "handedOverSeparator": "、",
       "manageInSettings": "往設定理之",
-      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。"
+      "handedOverHint": "下文所添乃 {{name}} 獨用之機器人，與設定中者各行不悖。",
+      "emptyTitle": "尚未接入訊息平台",
+      "manageMoreInSettings": "往「設定 → IM 機器人」理之或增設",
+      "remoteEmpty": "於 {{device}} 之「設定 → IM 機器人」接入平台，付 {{name}} 應答。",
+      "remoteShared": {
+        "title": "{{device}} 上之他平台"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -18760,6 +18802,7 @@
       "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "claudeSessionLoginMismatch": "今所登入者不可續此 Claude Code 差事。請復用初建時之帳號或 API 金鑰，或另開差事。",
       "requestBudgetExceeded": "此請逾可用之資。",
       "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
@@ -18855,6 +18898,13 @@
       "providerSafetyRefusal": "模型供方之安策阻此覆。可修所請，或易他模型復試",
       "switchModelAndRetry": "易模型復試",
       "switchModelAndRetryTitle": "擇他模型復試此輪",
+      "claudeSessionOwnerSwitchBack": "歸 {{computer}} 以續",
+      "claudeSessionOwnerSwitchBackLocal": "歸此機以續",
+      "claudeSessionOwnerSwitchBackFailed": "未能歸原機。請察其在線，而後再試。",
+      "claudeSessionOwnerContinueInCopy": "以今帳號續於副本",
+      "claudeSessionOwnerCopyConfirmTitle": "以今之 Claude 帳號續於副本乎？",
+      "claudeSessionOwnerCopyConfirmDescription": "新副本將以今所登之 Claude 帳號，傳此前之言談於 Claude。原差事仍存。未發之信置於副本之輸入框，俟君審而後發。",
+      "claudeSessionOwnerCopyConfirm": "立副本",
       "silentStopContinue": "續",
       "silentStopContinueTitle": "續此差事",
       "piTransportClosed": "遠端 Pi 連線已斷（SSH 通道已闔）。遠端差事仍在行，重連後可續。",
@@ -20596,7 +20646,8 @@
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
         "teammates": "同伴之務",
-        "im": "即時通訊之務"
+        "im": "即時通訊之務",
+        "emptyProjects": "空案"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已擇 {{count}} 位",
@@ -24127,8 +24178,8 @@
       "executionResultUnavailable": "未得行之結果，自動接續已止。可請助手察既有之結果。",
       "malformedToolMarkup": "模型所返工具之召，格式有誤，本輪諸器未行。請復發此訊以重試",
       "unexecutedToolMarkup": "模型以文字述工具之呼叫，未能核其執行結果，此輪未竟。",
-      "outputLimit": "模型已達輸出之限，此答或有不全。可遣新訊以續；若屢至此限，宜減思之深淺，或先壓縮言談錄。",
-      "outputLimitReasoning": "思考已耗本次輸出預算之大半，此答或有不全。宜減思之深淺，或先壓縮言談錄，而後續之。",
+      "outputLimit": "模型已達輸出之限，此答或有不全。可發「繼續」，或請分段作答。",
+      "outputLimitReasoning": "思考已耗輸出之大半，此答或有不全。可分事為數步，請先行其一。",
       "outputLimitUsage": "本次模型請求已輸出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用於思考。",
       "outputLimitOutputUsage": "本次模型請求已輸出 {{outputTokens}} tokens。",
       "permissionTightenInterruptFailed": "收緊權柄時未能止方行之差事，其或將免確認而行至終；如有需要，請手止之。",
@@ -24324,6 +24375,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本機 · 此機",
       "leadAssignsWork": "皆由 Lead 分事",
+      "unassignedByLead": "未書首事者，由 Lead 分事",
       "anotherComputerHint": "擇機增員",
       "onlyThisComputer": "今惟一機可用，諸員皆運行於其上",
       "emptyTeam": "尚無成員",
@@ -24413,6 +24465,7 @@
       "submitDeviceOffline": "{{name}} 已離線",
       "submitDeviceNeedsUpdate": "{{name}} 須更新",
       "lead": "Lead · {{name}}",
+      "chooseRole": "請選角色",
       "changeRole": "更 {{name}} 之職",
       "start_one": "啟協作 · {{count}} 員",
       "start_other": "啟協作 · {{count}} 員",
@@ -24446,15 +24499,18 @@
       "templateLabel": "Worker 所司何事",
       "templates": {
         "developer": {
-          "name": "開發"
+          "name": "開發",
+          "example": "如：設登入之法"
         },
         "reviewer": {
           "name": "審查",
-          "task": "覽 Lead 之所為，略陳建言。"
+          "task": "覽 Lead 之所為，略陳建言。",
+          "example": "如：察此次所改有無疏漏"
         },
         "tester": {
           "name": "測試",
-          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。"
+          "task": "測試 Lead 迄今之成果，報其未過者與重現之步。",
+          "example": "如：為新功能補試"
         }
       },
       "removePreset": "除 {{role}}",
@@ -24465,6 +24521,7 @@
         "cancel": "罷"
       },
       "addRole": "增角色",
+      "useCustomRole": "用此職",
       "moreSettings": "其餘規制",
       "executionDeviceLabel": "行於何機",
       "thisComputer": "此機",
@@ -24539,6 +24596,7 @@
       "deviceUnreachable": "暫不得其狀",
       "unknownDevice": "他機",
       "archiveRemoteWorkerConfirmDesc": "此將自本協同中移除之，並止 {{device}} 上方行之此輪。{{device}} 上之差事、記錄與卷皆存，標以「協同已結束」，可於彼機續覽。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "此將自本協同中移除之，並止 {{device}} 上方行之此輪。worktree 中未提交之變動先存為快照，乃回收其目錄。其後可於 {{device}} 上復此為常任務。",
       "editWorkerAria": "修 Worker {{name}}"
     },
     "split": {
@@ -25219,7 +25277,8 @@
     },
     "providers": {
       "alipay": "支付寶",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "微信支付"
     },
     "currentSubscription": {
       "title": "今之訂閱",
@@ -26599,6 +26658,14 @@
     "fullscreen": "滿屏"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "第 {{line}} 行",
+      "invalid": "{{field}} 有誤",
+      "missing": "缺 {{field}}",
+      "limit": "{{field}} 逾限",
+      "duplicate": "{{field}} 重出",
+      "more": "另有 {{count}} 行不可析"
+    },
     "invalidImageReference": "圖之引用無效，未能示之。",
     "requestImageAgain": "請重示此圖",
     "requestImageAgainMessage": "請重示此既有之圖（{{name}}，引用：{{source}}）。核原工具之果或原檔，以實址示之，勿另生新圖；若未能辨其所指，先問於我。",
@@ -27718,6 +27785,7 @@
       "poolCreditsNote": "帳號組循組規使用 credits，此處不可另設",
       "useSource": "令此路用 {{name}}",
       "sourceOffAlignmentHint": "閉則新事不用；舊事待調齊而換。源不可用，則仍自換。",
+      "sourceOffAlignmentManualHint": "閉則新事不用。源尚可用，舊事待調齊而換。",
       "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
       "try": {

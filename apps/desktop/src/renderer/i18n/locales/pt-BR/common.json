@@ -1475,7 +1475,8 @@
     "privacyScreen": "Tela de privacidade durante a conexão",
     "privacyScreenHint": "Cobre a tela deste computador durante o controle remoto. Se alguém clicar ou pressionar uma tecla no computador, pergunta antes de desconectar.",
     "privacyActive": "A tela de privacidade está ativada. Se alguém clicar ou pressionar uma tecla no computador, pergunta antes de desconectar.",
-    "privacyFailed": "Não foi possível ativar a tela de privacidade. A tela do computador ainda pode estar visível. Se o computador remoto for um Mac, verifique nele a permissão de controle da cópia da Cindy em execução.",
+    "privacyFailed": "Não foi possível ativar a tela de privacidade. A tela do computador ainda pode estar visível.",
+    "privacyPermissionRequired": "Não foi possível ativar a tela de privacidade. A tela do computador ainda pode estar visível. Se o computador remoto for um Mac, verifique nele a permissão de controle da cópia da Cindy em execução.",
     "hostMute": "Silenciar computador controlado",
     "hostMuteHint": "Silenciar o computador controlado enquanto estiver conectado",
     "hostMuteFailed": "Não foi possível alterar o estado de áudio do computador controlado",
@@ -15637,7 +15638,7 @@
       },
       "remove": "Remover",
       "removeAria": "Remover {{platform}}",
-      "empty": "Adicione um bot que você já tem ou conecte seu WeChat pessoal abaixo, e {{name}} responderá por lá.",
+      "empty": "Conecte plataformas em Configurações → Bots de mensagens e entregue a {{name}}.",
       "feishuReply": {
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
@@ -15657,6 +15658,41 @@
         "mode": {
           "mention": "Somente @",
           "always": "Sempre"
+        }
+      },
+      "plugin": {
+        "disabled": "Plugin desativado",
+        "uninstalled": "Plugin desinstalado",
+        "settings": "Configurações do plugin",
+        "find": "Encontrar plugin",
+        "removeDescription": "O plugin será desconectado de {{name}}. O histórico das conversas será mantido.",
+        "platforms": "Plataformas de plugins",
+        "privateChatConfigured": "Acesso à conversa privada ativado",
+        "privateChatUnconfigured": "Acesso à conversa privada desativado",
+        "bind": {
+          "action": "Conectar",
+          "title": "Conectar {{platform}} a {{name}}?",
+          "description": "Depois de conectado, o plugin pode encaminhar mensagens para {{name}} e responder na conversa original.",
+          "privateAccess": "Opcional. Informe apenas os dados da sua própria conversa privada. Assim, {{name}} pode usar a memória pessoal e os recursos deste dispositivo nessa conversa. As outras conversas privadas e em grupo continuam com acesso limitado.",
+          "senderLabel": "ID da sua conta",
+          "senderPlaceholder": "ID da conta nas configurações do plugin",
+          "routeLabel": "ID da conversa privada",
+          "routePlaceholder": "ID da conversa privada copiado das configurações do plugin",
+          "pairRequired": "Preencha os dois campos ou deixe ambos em branco.",
+          "invalid": "Confira o formato do ID da conta e do ID da conversa privada.",
+          "failed": "Não foi possível conectar {{platform}}.",
+          "unavailable": "Este plugin não está mais disponível para conexão.",
+          "openSettings": "Abrir configurações do plugin",
+          "candidatesLabel": "Escolha uma conversa direta para autorizar",
+          "noPrivateAccess": "Não autorizar conversa privada",
+          "manualToggle": "Inserir manualmente",
+          "hideManualToggle": "Ocultar campos manuais"
+        },
+        "edit": {
+          "title": "Editar conexão com {{platform}}",
+          "description": "Deixe os dois campos em branco para desativar o acesso à conversa privada.",
+          "action": "Salvar",
+          "failed": "Não foi possível salvar as configurações de {{platform}}."
         }
       },
       "lanes": {
@@ -15810,7 +15846,13 @@
       "handedOver": "{{apps}}: nas Configurações, {{name}} responde aqui.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gerenciar nas Configurações",
-      "handedOverHint": "Os bots adicionados abaixo pertencem somente a {{name}} e ficam separados dos bots em Configurações."
+      "handedOverHint": "Os bots adicionados abaixo pertencem somente a {{name}} e ficam separados dos bots em Configurações.",
+      "emptyTitle": "Nenhuma plataforma conectada",
+      "manageMoreInSettings": "Gerenciar ou adicionar em Configurações → Bots de mensagens",
+      "remoteEmpty": "Conecte plataformas em Configurações → Bots de mensagens em {{device}} e entregue a {{name}}.",
+      "remoteShared": {
+        "title": "Outras plataformas em {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -19021,6 +19063,7 @@
       "acpImagePromptTooLarge": "Sua mensagem não foi enviada. Envie menos imagens de cada vez ou reduza o tamanho delas e tente novamente.",
       "piRetryHistoryTooLarge": "A mensagem não foi enviada. Ao ler o histórico para tentar novamente, o Pi encontrou um quadro que excedia o limite local de 16 MiB. Você pode continuar em uma nova tarefa.",
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
+      "claudeSessionLoginMismatch": "O Claude Code não pode retomar esta tarefa com o login atual. Use a conta ou a chave de API original ou inicie uma nova tarefa.",
       "requestBudgetExceeded": "Esta solicitação excede o orçamento disponível.",
       "upstreamServerError": "O serviço do provedor de modelos retornou um erro (server_error). Esta resposta não foi concluída.",
       "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
@@ -19116,6 +19159,13 @@
       "providerSafetyRefusal": "A política de segurança do provedor de modelos bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "switchModelAndRetry": "Trocar modelo e tentar novamente",
       "switchModelAndRetryTitle": "Escolher outro modelo e tentar este turno novamente",
+      "claudeSessionOwnerSwitchBack": "Voltar para {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Voltar para este computador",
+      "claudeSessionOwnerSwitchBackFailed": "Não foi possível voltar para o computador original. Confirme se ele está online e tente novamente.",
+      "claudeSessionOwnerContinueInCopy": "Continuar em uma cópia com esta conta",
+      "claudeSessionOwnerCopyConfirmTitle": "Continuar em uma cópia com a conta atual do Claude?",
+      "claudeSessionOwnerCopyConfirmDescription": "A cópia envia ao Claude a conversa até este ponto com a conta conectada agora. A tarefa original é mantida. As mensagens não enviadas ficam na caixa de entrada da cópia para você revisar e enviar.",
+      "claudeSessionOwnerCopyConfirm": "Criar cópia",
       "silentStopContinue": "Continuar",
       "silentStopContinueTitle": "Continuar a tarefa atual",
       "piTransportClosed": "Conexão remota do Pi interrompida (canal SSH fechado). A tarefa remota continua em execução — reconecte para continuar.",
@@ -20926,7 +20976,8 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
-        "im": "Tarefas de IM"
+        "im": "Tarefas de IM",
+        "emptyProjects": "Projetos vazios"
       },
       "filterCreatorsNone": "Ocultar tudo",
       "filterSelectedCreators": "{{count}} selecionadas",
@@ -24540,8 +24591,8 @@
       "executionResultUnavailable": "Não foi possível obter o resultado da execução. A continuação automática foi interrompida. Peça ao assistente para verificar o resultado da execução existente.",
       "malformedToolMarkup": "O modelo retornou uma chamada de ferramenta malformada, então nenhuma ferramenta foi executada neste turno. Reenvie sua mensagem para tentar novamente.",
       "unexecutedToolMarkup": "O modelo escreveu uma chamada de ferramenta como texto. Não foi possível confirmar a execução, por isso este turno não foi concluído.",
-      "outputLimit": "O modelo atingiu o limite de saída, então esta resposta pode estar incompleta. Envie uma nova mensagem para continuar. Se isso se repetir, reduza o esforço de raciocínio ou compacte primeiro o histórico da conversa.",
-      "outputLimitReasoning": "O raciocínio consumiu a maior parte do orçamento de saída desta solicitação, então a resposta pode estar incompleta. Reduza o esforço de raciocínio ou compacte o histórico da conversa antes de continuar.",
+      "outputLimit": "O modelo atingiu o limite de saída e a resposta pode estar incompleta. Envie “Continue” ou peça uma resposta em partes.",
+      "outputLimitReasoning": "O raciocínio consumiu a maior parte do limite de saída e a resposta pode estar incompleta. Divida a tarefa em etapas e peça apenas a primeira.",
       "outputLimitUsage": "Esta solicitação ao modelo usou {{outputTokens}} tokens de saída, incluindo {{reasoningTokens}} tokens de raciocínio.",
       "outputLimitOutputUsage": "Esta solicitação ao modelo usou {{outputTokens}} tokens de saída.",
       "permissionTightenInterruptFailed": "Falha ao interromper a tarefa em execução ao restringir as permissões; ela pode continuar sem solicitar aprovação até terminar. Interrompa-a manualmente se necessário.",
@@ -24745,6 +24796,7 @@
       "appendMembers_other": "Adicionar {{count}} membros",
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
+      "unassignedByLead": "Lead atribui trabalho aos membros sem tarefa",
       "anotherComputerHint": "Escolha onde adicionar um membro",
       "onlyThisComputer": "Há apenas um computador disponível. Todos os membros são executados nele.",
       "emptyTeam": "Ainda não há membros",
@@ -24836,6 +24888,7 @@
       "submitDeviceOffline": "{{name}} está offline",
       "submitDeviceNeedsUpdate": "{{name}} precisa ser atualizado",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Escolha uma função",
       "changeRole": "Alterar a função de {{name}}",
       "start_one": "Iniciar colaboração · {{count}} membro",
       "start_many": "Iniciar colaboração · {{count}} membros",
@@ -24870,15 +24923,18 @@
       "templateLabel": "O que o Worker faz",
       "templates": {
         "developer": {
-          "name": "Desenvolver"
+          "name": "Desenvolver",
+          "example": "Por exemplo, implementar o login"
         },
         "reviewer": {
           "name": "Revisar",
-          "task": "Dê uma olhada no trabalho do Lead e faça algumas sugestões."
+          "task": "Dê uma olhada no trabalho do Lead e faça algumas sugestões.",
+          "example": "Por exemplo, verificar se faltou algo nas alterações"
         },
         "tester": {
           "name": "Testar",
-          "task": "Teste o trabalho do Lead até agora e relate as falhas com os passos para reproduzi-las."
+          "task": "Teste o trabalho do Lead até agora e relate as falhas com os passos para reproduzi-las.",
+          "example": "Por exemplo, adicionar testes para o novo recurso"
         }
       },
       "removePreset": "Remover {{role}}",
@@ -24889,6 +24945,7 @@
         "cancel": "Cancelar"
       },
       "addRole": "Adicionar função",
+      "useCustomRole": "Usar função",
       "moreSettings": "Mais configurações",
       "executionDeviceLabel": "Executar em",
       "thisComputer": "Local",
@@ -24964,6 +25021,7 @@
       "deviceUnreachable": "Status indisponível",
       "unknownDevice": "Outro computador",
       "archiveRemoteWorkerConfirmDesc": "Remove-o desta colaboração e interrompe a rodada atual em {{device}}. A tarefa, o histórico e os arquivos em {{device}} são mantidos e marcados como “Colaboração encerrada”, para que você possa continuar visualizando-os lá.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Remove este Worker da colaboração e interrompe a rodada atual em {{device}}. As alterações sem commit no worktree são salvas em um snapshot antes de remover a pasta. Você pode restaurá-lo como uma tarefa comum em {{device}}.",
       "editWorkerAria": "Editar Worker {{name}}",
       "workerCountSummary_many": "{{totalCount}} Workers · {{activeCount}} em execução"
     },
@@ -25649,7 +25707,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Assinatura atual",
@@ -27050,6 +27109,14 @@
     "fullscreen": "Tela cheia"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Linha {{line}}",
+      "invalid": "{{field}} inválido",
+      "missing": "Falta {{field}}",
+      "limit": "Limite de {{field}} excedido",
+      "duplicate": "{{field}} duplicado",
+      "more": "Outras linhas rejeitadas: {{count}}"
+    },
     "invalidImageReference": "A referência desta imagem é inválida.",
     "requestImageAgain": "Pedir para mostrar novamente",
     "requestImageAgainMessage": "Mostre novamente esta imagem existente ({{name}}, referência: {{source}}). Confira o resultado original da ferramenta ou o arquivo e use o endereço real. Não gere outra imagem; pergunte-me antes se não conseguir identificar a imagem.",
@@ -28223,6 +28290,7 @@
       "poolCreditsNote": "Os grupos de contas usam credits de acordo com as próprias regras. Não é possível configurar isso separadamente aqui.",
       "useSource": "Permitir que esta rota use {{name}}",
       "sourceOffAlignmentHint": "Novas tarefas ignoram esta origem. As atuais continuam nela até você aplicar o alinhamento, a menos que a origem fique indisponível.",
+      "sourceOffAlignmentManualHint": "Novas tarefas ignoram esta origem. Enquanto ela estiver disponível, as tarefas que já a utilizam continuam nela até você aplicar o alinhamento.",
       "sourceOffHint": "Ao desligar, novas tarefas deixam de usá-la. As tarefas que já a usam não são interrompidas e trocam automaticamente para outra fonte a partir da próxima mensagem.",
       "sourceOffHintNoAlternative": "No momento, nenhuma outra fonte pode substituí-la. Ao desligar, as tarefas que a usam continuam com ela por enquanto e trocam automaticamente quando outra fonte estiver disponível; novas tarefas usam o modelo que você escolheu originalmente.",
       "try": {

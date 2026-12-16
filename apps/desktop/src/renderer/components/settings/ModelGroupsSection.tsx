@@ -24,6 +24,7 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import {
   saveModelGroups,
   useModelGroupCandidateNames,
@@ -585,6 +586,11 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       />
     );
   } else if (route) {
+    const alignmentHint = !target && modelGroupUsesAlignment(route.strategy)
+      ? modelGroupAutoSwitchOn(route)
+        ? t('modelGroups.settings.sourceOffAlignmentHint')
+        : t('modelGroups.settings.sourceOffAlignmentManualHint')
+      : null;
     const mergedOf = (candidate: ModelGroupCandidate) => {
       const merged = candidate.merged;
       if (!merged) return null;
@@ -841,6 +847,9 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   const label = candidateLabel(candidate);
                   const key = modelGroupCandidateKey(candidate);
                   const merged = mergedOf(candidate);
+                  const localSource = merged
+                    ? merged.owner && merged.child?.candidates.length && merged.child.candidates.every(member => !member.agentDeviceId)
+                    : !candidate.agentDeviceId;
                   const displayMember = merged?.child?.candidates.find((item) => !item.off)
                     ?? merged?.child?.candidates[0]
                     ?? candidate;
@@ -954,16 +963,20 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           <span className="flex shrink-0 items-center gap-1">
                             <RowIconButton label={t('modelGroups.settings.remove')}
                               onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                            <Switch
-                              data-setting-id={modelGroupsSettings.routes.id}
-                              checked={!candidate.off}
-                              aria-label={t('modelGroups.settings.useSource', { name: label })}
-                              onCheckedChange={(on) => void patchCandidate(key, (item) => {
-                                const { off: _off, ...rest } = item;
-                                void _off;
-                                return on ? rest : { ...rest, off: true };
-                              })}
-                            />
+                            <Tip text={localSource ? alignmentHint : null}>
+                              <span className="inline-flex">
+                                <Switch
+                                  data-setting-id={modelGroupsSettings.routes.id}
+                                  checked={!candidate.off}
+                                  aria-label={t('modelGroups.settings.useSource', { name: label })}
+                                  onCheckedChange={(on) => void patchCandidate(key, (item) => {
+                                    const { off: _off, ...rest } = item;
+                                    void _off;
+                                    return on ? rest : { ...rest, off: true };
+                                  })}
+                                />
+                              </span>
+                            </Tip>
                           </span>
                         </span>
                       }

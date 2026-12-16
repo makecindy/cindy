@@ -131,6 +131,7 @@ import * as workspaceData from '../useBotWorkspaceData';
 import { TeammatesSection, localCompanionAvatarProps } from '../TeammatesSection';
 import { companionSnapshot } from '../../../../main/companion-cloud/homes';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { BotIconStripActiveTasks, BotSidebarNestedTasks } from '../BotSidebarNestedTasks';
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
@@ -241,6 +242,40 @@ afterEach(() => {
   cleanup();
   sessionsStore.reset();
   vi.useRealTimers();
+});
+
+it.each(['icons', 'partner', 'group'] as const)('expands all 22 tasks and returns to three for %s', mode => {
+  const tasks = Array.from({ length: 22 }, (_, index) => ({
+    id: `task-${index}`, title: `Task ${index}`, status: 'active',
+    createdAt: '2026-12-15T00:00:00.000Z',
+  } as Session));
+  const summary = workspaceData.classifyBotWorkspaceTasks(tasks, new Set(), new Map(), new Map());
+  render(mode === 'icons'
+    ? <BotIconStripActiveTasks
+        entries={summary.sidebarTasks.map(item => ({
+          partnerKey: 'partner', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
+        }))}
+        expanded activeTaskId={null} onToggleExpand={vi.fn()}
+      />
+    : <BotSidebarNestedTasks
+        bot={mode === 'partner' ? { id: 'partner', name: 'Partner' } : null}
+        partnerRoute={null} partnerSelected={false} cloudHome={false}
+        summary={summary} expanded activeTaskId={null}
+      />);
+  const rowId = mode === 'icons' ? 'bot-icons-task-row' : 'bot-nested-task-row';
+  const more = screen.getByTestId(mode === 'icons' ? 'bot-icons-view-all' : 'bot-nested-view-all');
+  expect(screen.getAllByTestId(rowId)).toHaveLength(3);
+  const previewLabel = more.textContent;
+  fireEvent.click(more);
+  expect(screen.getAllByTestId(rowId).map(row => row.querySelector('[title]')?.getAttribute('title')))
+    .toEqual(summary.sidebarTasks.map(item => item.session.title));
+  expect(previewLabel).toBe(mode === 'partner'
+    ? translate('bots.workspace.viewAllTasks', { count: 22 })
+    : translate('bots.workspace.showMoreCount', { count: 19 }));
+  expect(more.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(more);
+  expect(screen.getAllByTestId(rowId)).toHaveLength(3);
+  expect(more.getAttribute('aria-expanded')).toBe('false');
 });
 
 describe('local companion avatar props', () => {
@@ -2828,6 +2863,42 @@ it('opens local Cindy directly to canonical chat from the merged device row', as
   expect(mocks.navigate).toHaveBeenCalledWith('/bots/cindy-default/session/cindy-default-chat', {
     state: { botDirectEntry: true },
   });
+});
+
+it.each(['icons', 'list'] as const)('opens a remote partner task from the %s sidebar', async mode => {
+  const remoteBot = {
+    id: 'remote/partner', deviceId: 'desk east', deviceName: 'Desk', name: 'Remote partner',
+    avatar: '🧭', avatarColor: 'violet', description: '', preview: '', activityAt: 1,
+    sessionId: 'remote-partner-chat', online: true,
+  };
+  mocks.remoteBots = [remoteBot];
+  const task = {
+    id: 'remote-partner-child', title: 'Remote partner task', status: 'active',
+    createdAt: '2026-12-15T00:00:00.000Z',
+  } as Session;
+  const summary = workspaceData.classifyBotWorkspaceTasks(
+    [task], new Set([task.id]), new Map(), new Map(),
+  );
+  const tasks = vi.spyOn(workspaceData, 'useBotNestedTasksMap')
+    .mockReturnValue(new Map([['desk east:remote/partner', summary]]));
+  const glanceModule = await import('@/features/right-sidebar/lib/openBotGlanceTab');
+  const openGlance = vi.spyOn(glanceModule, 'openBotGlanceTab').mockResolvedValue('glance-tab');
+  writeTeammatesViewMode('fixture-owner', mode);
+  try {
+    await renderSidebar();
+    fireEvent.click(screen.getByTestId(mode === 'icons' ? 'bot-icons-active-toggle' : 'bot-nested-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: task.title! }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk%20east/remote%2Fpartner');
+    expect(openGlance).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: remoteBot.sessionId,
+      bot: expect.objectContaining({ id: remoteBot.id, deviceId: remoteBot.deviceId }),
+      selectedTaskId: task.id,
+      userInitiated: true,
+    }));
+  } finally {
+    tasks.mockRestore();
+    openGlance.mockRestore();
+  }
 });
 
 it('hides partner tasks when collapsing the teammates section across icons and list modes', async () => {

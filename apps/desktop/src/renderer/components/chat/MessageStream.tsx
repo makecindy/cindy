@@ -2540,11 +2540,13 @@ export function reuseGeneratedFilesRenderItems(
   cache: Map<string, GeneratedFilesRenderItemRef>,
 ): RenderItem[] {
   const seen = new Set<string>();
-  let swapped = false;
-  const next = items.map((item) => {
-    if (item.type !== 'generated_files') return item;
+  let next: RenderItem[] | undefined;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.type !== 'generated_files') continue;
     seen.add(item.key);
     const previous = cache.get(item.key);
+    if (previous === item) continue;
     if (
       previous &&
       generatedFilesCheckKey(
@@ -2554,16 +2556,16 @@ export function reuseGeneratedFilesRenderItems(
         previous.turnSealed,
       ) === generatedFilesCheckKey(item.files, item.turnStartMs, item.turnEndMs, item.turnSealed)
     ) {
-      if (previous !== item) swapped = true;
-      return previous;
+      next ??= items.slice();
+      next[index] = previous;
+    } else {
+      cache.set(item.key, item);
     }
-    cache.set(item.key, item);
-    return item;
-  });
+  }
   for (const key of cache.keys()) {
     if (!seen.has(key)) cache.delete(key);
   }
-  return swapped ? next : items;
+  return next ?? items;
 }
 
 function collectWorkGroupClientIds(children: readonly RenderItem[]): string[] {

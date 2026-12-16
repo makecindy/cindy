@@ -111,7 +111,7 @@ vi.mock('@/voice-input/useFieldVoiceInput', async () => {
 });
 
 function Editor(props: WorkerTeamEditorProps) {
-  return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
+  return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
 function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
@@ -927,7 +927,7 @@ describe('team planner device layout', () => {
     expect(screen.getByDisplayValue('Keep this draft.')).toBeTruthy();
   });
 
-  it('keeps one moving Lead particle while any device is creating and removes it on completion', () => {
+  it('keeps the Lead connector active across devices and restores it after creation', () => {
     const devices: WorkerTeamDevice[] = ['Mini', 'Studio', 'Other'].map(name => ({
       deviceId: name, name, platform: 'darwin', supported: true, online: true,
     }));
@@ -940,7 +940,7 @@ describe('team planner device layout', () => {
     for (const { name } of devices) fireEvent.click(screen.getByRole('button', { name: `${name} orca.createWorker.deviceOnline` }));
     const canvas = screen.getByTestId('worker-team-canvas');
     const line = canvas.querySelector('.worker-team-lead-line');
-    expect(line?.querySelector('.worker-team-creation-particle')).toBeNull();
+    expect(line?.hasAttribute('data-team-creating')).toBe(false);
 
     view.rerender(planner(new Set([null, 'Mini', 'Studio'])));
     const creating = ['orca.createWorker.thisComputer', 'Mini', 'Studio'];
@@ -948,22 +948,19 @@ describe('team planner device layout', () => {
       .toEqual(['true', 'true', 'true']);
     expect(screen.getByRole('region', { name: 'Other' }).hasAttribute('data-creating')).toBe(false);
     expect(line?.getAttribute('height')).toBe('40');
-    const particles = line?.querySelectorAll<SVGGElement>('.worker-team-creation-particle');
-    expect(particles).toHaveLength(1);
-    const particle = particles?.[0];
-    expect(particle?.style.offsetPath).toBe(`path("${line?.firstElementChild?.getAttribute('d')}")`);
-    expect(particle?.querySelector('path')?.getAttribute('fill-opacity')).toBe('0.22');
-    expect(particle?.querySelector('circle')?.getAttribute('r')).toBe('3');
+    expect(line?.getAttribute('data-team-creating')).toBe('true');
+    expect(line?.querySelector('path')?.getAttribute('d')).toBe('M1 0v40');
 
     view.rerender(planner(new Set([null, 'Mini', 'Studio'])));
     view.rerender(planner(new Set(['Studio'])));
-    expect(line?.querySelector('.worker-team-creation-particle')).toBe(particle);
+    expect(canvas.querySelector('.worker-team-lead-line')).toBe(line);
+    expect(line?.getAttribute('data-team-creating')).toBe('true');
 
     view.rerender(planner(new Set()));
-    expect(canvas.querySelector('.worker-team-creation-particle')).toBeNull();
+    expect(line?.hasAttribute('data-team-creating')).toBe(false);
   });
 
-  it.each(['system', 'Cindy'])('keeps creation status without particles with %s reduced motion', setting => {
+  it.each(['system', 'Cindy'])('keeps the creation connector visible with %s reduced motion', setting => {
     if (setting === 'system') {
       vi.stubGlobal('matchMedia', vi.fn(() => ({
         matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -978,7 +975,7 @@ describe('team planner device layout', () => {
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     expect(canvas.getByTestId('worker-team-local-device')).toBeTruthy();
     expect(within(canvas.getByTestId('worker-team-local-device')).getByText('orca.teamProgress.status.creating')).toBeTruthy();
-    expect(screen.getByTestId('worker-team-canvas').querySelector('.worker-team-creation-particle')).toBeNull();
+    expect(screen.getByTestId('worker-team-canvas').querySelector('.worker-team-lead-line')?.getAttribute('data-team-creating')).toBe('true');
   });
 });
 

@@ -1475,7 +1475,8 @@
     "privacyScreen": "Écran de confidentialité pendant la connexion",
     "privacyScreenHint": "Masque l'écran de cet ordinateur pendant la prise en main à distance. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
-    "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible. Si l’ordinateur distant est un Mac, vérifiez sur celui-ci l’autorisation de contrôle de la copie de Cindy en cours d’exécution.",
+    "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
+    "privacyPermissionRequired": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible. Si l’ordinateur distant est un Mac, vérifiez sur celui-ci l’autorisation de contrôle de la copie de Cindy en cours d’exécution.",
     "hostMute": "Couper le son de l'ordinateur contrôlé",
     "hostMuteHint": "Couper le son de l'ordinateur contrôlé pendant la connexion",
     "hostMuteFailed": "Impossible de modifier le son de l'ordinateur contrôlé",
@@ -15637,7 +15638,7 @@
       },
       "remove": "Retirer",
       "removeAria": "Retirer {{platform}}",
-      "empty": "Ajoutez un bot que vous possédez déjà, ou connectez votre WeChat personnel ci-dessous, et {{name}} y répondra.",
+      "empty": "Connectez des plateformes dans Réglages → Bots de messagerie et confiez-les à {{name}}.",
       "feishuReply": {
         "reactions": "Réactions par émoji",
         "reactionsHint": "Réagir automatiquement aux messages reçus avec un émoji.",
@@ -15657,6 +15658,41 @@
         "mode": {
           "mention": "@ uniquement",
           "always": "Toujours"
+        }
+      },
+      "plugin": {
+        "disabled": "Extension désactivée",
+        "uninstalled": "Extension désinstallée",
+        "settings": "Paramètres de l’extension",
+        "find": "Trouver l’extension",
+        "removeDescription": "Cela déconnectera l’extension de {{name}}. L’historique des conversations est conservé.",
+        "platforms": "Plateformes des extensions",
+        "privateChatConfigured": "Accès à la conversation privée activé",
+        "privateChatUnconfigured": "Accès à la conversation privée désactivé",
+        "bind": {
+          "action": "Connecter",
+          "title": "Connecter {{platform}} à {{name}} ?",
+          "description": "Une fois connectée, l’extension peut transmettre les messages à {{name}} et répondre dans la conversation d’origine.",
+          "privateAccess": "Facultatif. Renseignez uniquement votre propre conversation privée. {{name}} pourra y utiliser sa mémoire personnelle et les fonctions de cet appareil. Les autres conversations privées et les groupes garderont un accès limité.",
+          "senderLabel": "Identifiant de votre compte",
+          "senderPlaceholder": "Identifiant du compte dans les paramètres de l’extension",
+          "routeLabel": "Identifiant de la conversation privée",
+          "routePlaceholder": "Identifiant à copier depuis les paramètres de l’extension",
+          "pairRequired": "Renseignez les deux champs ou laissez-les vides.",
+          "invalid": "Vérifiez le format de l’identifiant du compte et de celui de la conversation privée.",
+          "failed": "Impossible de connecter {{platform}}.",
+          "unavailable": "Cette extension ne peut plus être connectée.",
+          "openSettings": "Ouvrir les paramètres de l’extension",
+          "candidatesLabel": "Choisir une discussion directe à autoriser",
+          "noPrivateAccess": "Ne pas autoriser de discussion privée",
+          "manualToggle": "Saisir manuellement",
+          "hideManualToggle": "Masquer les champs manuels"
+        },
+        "edit": {
+          "title": "Modifier la connexion à {{platform}}",
+          "description": "Laissez les deux champs vides pour désactiver cet accès.",
+          "action": "Enregistrer",
+          "failed": "Impossible d’enregistrer les paramètres de {{platform}}."
         }
       },
       "lanes": {
@@ -15810,7 +15846,13 @@
       "handedOver": "{{apps}} : dans les Réglages, {{name}} répond ici.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Gérer dans les Réglages",
-      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres."
+      "handedOverHint": "Les bots ajoutés ci-dessous appartiennent uniquement à {{name}} et restent distincts de ceux des Paramètres.",
+      "emptyTitle": "Aucune plateforme de messagerie",
+      "manageMoreInSettings": "Gérer ou ajouter des plateformes dans Réglages → Bots de messagerie",
+      "remoteEmpty": "Connectez des plateformes dans Réglages → Bots de messagerie sur {{device}} et confiez-les à {{name}}.",
+      "remoteShared": {
+        "title": "Autres plateformes sur {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -19021,6 +19063,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
@@ -19116,6 +19159,13 @@
       "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "switchModelAndRetry": "Changer de modèle et réessayer",
       "switchModelAndRetryTitle": "Choisir un autre modèle et réessayer ce tour",
+      "claudeSessionOwnerSwitchBack": "Revenir à {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Revenir à cet ordinateur",
+      "claudeSessionOwnerSwitchBackFailed": "Impossible de revenir à l'ordinateur d'origine. Vérifiez qu'il est en ligne, puis réessayez.",
+      "claudeSessionOwnerContinueInCopy": "Continuer dans une copie avec ce compte",
+      "claudeSessionOwnerCopyConfirmTitle": "Continuer dans une copie avec le compte Claude actuel ?",
+      "claudeSessionOwnerCopyConfirmDescription": "La copie envoie à Claude la conversation jusqu'à ce point avec le compte actuellement connecté. La tâche d'origine est conservée. Les messages non envoyés sont placés dans la zone de saisie de la copie pour que vous puissiez les vérifier et les envoyer.",
+      "claudeSessionOwnerCopyConfirm": "Créer la copie",
       "silentStopContinue": "Continuer",
       "silentStopContinueTitle": "Continuer la tâche en cours",
       "piTransportClosed": "Connexion Pi distante interrompue (canal SSH fermé). La tâche distante est toujours en cours d'exécution : reconnectez-vous pour continuer.",
@@ -20926,7 +20976,8 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
-        "im": "Tâches IM"
+        "im": "Tâches IM",
+        "emptyProjects": "Projets vides"
       },
       "filterCreatorsNone": "Tout masquer",
       "filterSelectedCreators": "{{count}} sélectionnés",
@@ -24540,8 +24591,8 @@
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
       "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "unexecutedToolMarkup": "Le modèle a écrit un appel d’outil sous forme de texte. L’exécution n’a pas pu être confirmée ; ce tour n’est donc pas terminé.",
-      "outputLimit": "Le modèle a atteint sa limite de sortie ; cette réponse peut être incomplète. Envoyez un nouveau message pour continuer. Si cela se répète, réduisez l’effort de raisonnement ou compactez d’abord l’historique de la conversation.",
-      "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie de cette requête ; la réponse peut être incomplète. Réduisez l’effort de raisonnement ou compactez l’historique de la conversation avant de continuer.",
+      "outputLimit": "Le modèle a atteint sa limite de sortie. La réponse est peut-être incomplète. Envoyez « Continue » ou demandez une réponse en plusieurs parties.",
+      "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie. La réponse est peut-être incomplète. Décomposez la tâche en étapes et demandez uniquement la première.",
       "outputLimitUsage": "Cette requête au modèle a utilisé {{outputTokens}} jetons de sortie, dont {{reasoningTokens}} jetons de raisonnement.",
       "outputLimitOutputUsage": "Cette requête au modèle a utilisé {{outputTokens}} jetons de sortie.",
       "permissionTightenInterruptFailed": "Impossible d'arrêter la tâche en cours lors du durcissement des autorisations ; elle risque de continuer sans demande d'approbation jusqu'à la fin. Arrêtez-la manuellement si nécessaire.",
@@ -24745,6 +24796,7 @@
       "appendMembers_other": "Ajouter {{count}} membres",
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
+      "unassignedByLead": "Lead attribue du travail aux membres sans tâche",
       "anotherComputerHint": "Choisir où ajouter un membre",
       "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
@@ -24836,6 +24888,7 @@
       "submitDeviceOffline": "{{name}} est hors ligne",
       "submitDeviceNeedsUpdate": "{{name}} doit être mis à jour",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Choisir un rôle",
       "changeRole": "Modifier le rôle de {{name}}",
       "start_one": "Démarrer la collaboration · {{count}} membre",
       "start_many": "Démarrer la collaboration · {{count}} membres",
@@ -24870,15 +24923,18 @@
       "templateLabel": "Ce que fait le Worker",
       "templates": {
         "developer": {
-          "name": "Développer"
+          "name": "Développer",
+          "example": "Par exemple, mettre en place la connexion"
         },
         "reviewer": {
           "name": "Revue",
-          "task": "Jetez un œil au travail du Lead et faites quelques suggestions."
+          "task": "Jetez un œil au travail du Lead et faites quelques suggestions.",
+          "example": "Par exemple, vérifier que rien n’a été oublié dans ces modifications"
         },
         "tester": {
           "name": "Tester",
-          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire."
+          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire.",
+          "example": "Par exemple, ajouter des tests pour la nouvelle fonctionnalité"
         }
       },
       "removePreset": "Retirer {{role}}",
@@ -24889,6 +24945,7 @@
         "cancel": "Annuler"
       },
       "addRole": "Ajouter un rôle",
+      "useCustomRole": "Utiliser le rôle",
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
@@ -24964,6 +25021,7 @@
       "deviceUnreachable": "État indisponible",
       "unknownDevice": "Un autre ordinateur",
       "archiveRemoteWorkerConfirmDesc": "Le retire de cette collaboration et arrête le tour en cours sur {{device}}. La tâche, l'historique et les fichiers sur {{device}} sont conservés et marqués « Collaboration terminée », vous pouvez donc continuer à les consulter là-bas.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Retire ce Worker de la collaboration et arrête le tour en cours sur {{device}}. Les modifications non validées du worktree sont enregistrées dans un instantané avant la suppression du dossier. Vous pouvez le restaurer comme tâche ordinaire sur {{device}}.",
       "editWorkerAria": "Modifier le Worker {{name}}",
       "workerCountSummary_many": "{{totalCount}} Workers · {{activeCount}} en cours d'exécution"
     },
@@ -25649,7 +25707,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Abonnement actuel",
@@ -27050,6 +27109,14 @@
     "fullscreen": "Plein écran"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Ligne {{line}}",
+      "invalid": "{{field}} non valide",
+      "missing": "{{field}} manquant",
+      "limit": "Limite dépassée pour {{field}}",
+      "duplicate": "{{field}} en double",
+      "more": "Autres lignes rejetées : {{count}}"
+    },
     "invalidImageReference": "La référence de cette image est invalide.",
     "requestImageAgain": "Demander de réafficher l’image",
     "requestImageAgainMessage": "Réaffiche cette image existante ({{name}}, référence : {{source}}). Vérifie le résultat d’origine de l’outil ou le fichier et utilise son adresse réelle. Ne génère pas de nouvelle image ; demande-moi d’abord si tu ne peux pas identifier l’image.",
@@ -28222,6 +28289,7 @@
       "poolCreditsNote": "Les groupes de comptes utilisent les credits selon leurs propres règles. Ce réglage ne peut pas être modifié ici.",
       "useSource": "Autoriser cette route à utiliser {{name}}",
       "sourceOffAlignmentHint": "Les nouvelles tâches ignorent cette source. Les tâches existantes y restent jusqu’à l’application de l’alignement, sauf si la source devient indisponible.",
+      "sourceOffAlignmentManualHint": "Les nouvelles tâches ignorent cette source. Tant qu’elle reste disponible, les tâches qui l’utilisent la conservent jusqu’à l’application de l’alignement.",
       "sourceOffHint": "Une fois désactivée, les nouvelles tâches ne l’utilisent plus. Les tâches qui l’utilisent ne sont pas interrompues et passent automatiquement à une autre source dès leur prochain message.",
       "sourceOffHintNoAlternative": "Aucune autre source ne peut la remplacer pour l’instant. Une fois désactivée, les tâches qui l’utilisent continuent avec elle pour le moment et changent automatiquement dès qu’une autre source est disponible ; les nouvelles tâches utilisent le modèle que vous aviez choisi.",
       "try": {

@@ -11,6 +11,7 @@ import { ProjectNode } from '../../../src/renderer/features/cc-agent/sidebar/sec
 import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/useSidebarFilter';
 import { filterSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/sidebarTaskFilters';
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
+import { pinnedProjectRow } from '../../../src/renderer/features/cc-agent/lib/pinnedSidebarOrder';
 import { TaskInbox } from '../../../src/renderer/features/cc-agent/sidebar/TaskInbox';
 import { useEnvironmentHealthAlerts } from '../../../src/renderer/features/cc-agent/sidebar/useEnvironmentHealthAlerts';
 import { useTaskListMode } from '../../../src/renderer/hooks/useTaskListMode';
@@ -76,7 +77,11 @@ const priorityContext = {
   attentionSessionIds: new Set(['ready', 'waiting']),
 };
 declare global {
-  interface Window { __replyToReady?: () => void }
+  interface Window {
+    __replyToReady?: () => void;
+    __hideEmptyProjects?: (hide: boolean) => void;
+    __addPinnedChild?: () => void;
+  }
 }
 const replySessions = ctx.case === 'bound-im'
   ? [{ ...sessions[0], id: 'im-task', title: '飞书 · 本周项目进度', source: 'feishu' as const, imInboxBound: true,
@@ -304,6 +309,10 @@ function StructureSpecimen() {
   );
 }
 function PinnedInboxSpecimen() {
+  const filter = useSidebarFilter(hidden, snapshot);
+  const [hasChild, setHasChild] = useState(ctx.case !== 'pinned-empty');
+  window.__hideEmptyProjects = filter.setHideEmptyProjects;
+  window.__addPinnedChild = () => setHasChild(true);
   const pinnedProjectTask: Session = {
     ...sessions[0],
     id: 'pinned-ready',
@@ -331,13 +340,19 @@ function PinnedInboxSpecimen() {
     workspaceKind: 'project',
     preview: '等待 CI 跑完静态资源检查。',
   };
-  const allProjects = groupSessions([pinnedProjectTask, projectTask]).projects;
+  const archivedTask: Session = { ...projectTask, id: 'previous-child', status: 'archived' };
+  const allProjects = groupSessions([
+    pinnedProjectTask,
+    ...(ctx.case === 'pinned-empty' ? [archivedTask] : []),
+    ...(hasChild ? [projectTask] : []),
+  ]).projects;
   const websiteProject = allProjects.find((p) => p.workingDir === '/workspace/Website')!;
+  const row = pinnedProjectRow(websiteProject, 'inbox', Boolean(filter.hideEmptyProjects));
   const pinnedEntries: PinnedSidebarEntry[] = [
     { kind: 'session', id: pinnedProjectTask.id, session: pinnedProjectTask },
     { kind: 'session', id: pinnedDialogueTask.id, session: pinnedDialogueTask },
-    { kind: 'project', id: `project:${websiteProject.projectKey}`, project: websiteProject, displaySessions: [projectTask] },
   ];
+  if (row) pinnedEntries.push({ kind: 'project', id: `project:${websiteProject.projectKey}`, ...row });
   return (
     <div className="min-h-screen bg-sidebar text-foreground p-2 flex flex-col gap-3">
       <PinnedSection
@@ -651,7 +666,7 @@ void mountPage({
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />
-            : ctx.case === 'pinned' || ctx.case === 'pinned-icons'
+            : ctx.case === 'pinned' || ctx.case === 'pinned-icons' || ctx.case === 'pinned-empty'
               ? <PinnedInboxSpecimen />
               : ctx.case === 'health-single'
                 ? <HealthSpecimen mode="single" />

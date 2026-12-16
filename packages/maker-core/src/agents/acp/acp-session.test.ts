@@ -2055,7 +2055,12 @@ describe('AcpSession per-turn permission gate', () => {
     await expect(session.send({ type: 'user', content: 'from the group' }, policyTurn)).rejects.toMatchObject({
       code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
     });
-    await session.send({ type: 'user', content: 'welcome' }, { toolsDisabled: true });
+    expect(() => session.validateSendOptions({ toolsDisabled: true })).toThrow(TurnPermissionPolicyUnsupportedError);
+    await expect(session.send({ type: 'user', content: 'guest input' }, { toolsDisabled: true })).rejects.toMatchObject({
+      code: 'TURN_PERMISSION_POLICY_UNSUPPORTED', agentKind: 'acp', permissionMode: 'ask',
+    });
+    expect(agent.prompts).toHaveLength(0);
+    await session.send({ type: 'user', content: 'welcome' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     expect(agent.prompts[0]!.params).not.toHaveProperty('_meta');
     expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'welcome' }]);
@@ -2460,8 +2465,15 @@ describe('AcpSession model and effort', () => {
   });
 
   it('switches model through set_config_option and adopts the state the agent returns', async () => {
-    const switched = configOptions.map((option) => option.id === 'model' ? { ...option, currentValue: 'v4-pro' } : option);
-    const agent = createFakeAgent({ configOptions, handlers: { 'session/set_config_option': () => ({ configOptions: switched }) } });
+    const agent = createFakeAgent({
+      configOptions,
+      handlers: {
+        'session/set_config_option': (params) => ({
+          configOptions: configOptions.map((option) =>
+            option.id === params.configId ? { ...option, currentValue: String(params.value) } : option),
+        }),
+      },
+    });
     const { session } = await open(agent);
     const changes: string[] = [];
     session.onCapabilitiesChange((caps) => changes.push(caps.availableModels.find((model) => model.efforts.length > 0)?.id ?? ''));
@@ -2469,6 +2481,35 @@ describe('AcpSession model and effort', () => {
     expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
     expect(session.model).toBe('v4-pro');
     expect(changes).toEqual(['v4-pro']);
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-flash' } });
+    expect(session.model).toBe('v4-flash');
+    const updatedModels = [
+      { value: 'v4-pro', name: 'V4 Pro' },
+      { value: 'v4-next', name: 'V4 Next' },
+    ];
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-pro', options: updatedModels } : option),
+    });
+    const sentBeforeUpdatedDefault = agent.sent.length;
+    await session.setModel('default');
+    expect(session.model).toBe('v4-pro');
+    expect(agent.sent).toHaveLength(sentBeforeUpdatedDefault);
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: 'v4-removed', options: updatedModels } : option),
+    });
+    await session.setModel('default');
+    expect(agent.sent.at(-1)).toMatchObject({ method: 'session/set_config_option', params: { sessionId: 'sess-1', configId: 'model', value: 'v4-pro' } });
+    agent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions.map((option) =>
+        option.id === 'model' ? { ...option, currentValue: '', options: [] } : option),
+    });
+    await session.setModel('default');
     await expect(session.setModel('gpt-x')).rejects.toThrow('does not offer');
   });
 

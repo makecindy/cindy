@@ -49,11 +49,25 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
+import { createBotLanePermissionPolicy } from '../botGroupChat.js';
 import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
 import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+
+it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
+  const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
+  const guest = `im:plugin:0123456789ab:guest:${'0'.repeat(64)}`;
+  const paired = `im:plugin:0123456789ab:owner:${'1'.repeat(64)}`;
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', guest)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', `${paired}:ask`)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', `${paired}:auto`)).toBe('auto');
+  expect(effectiveBotLanePermissionMode('ask', 'channel', `${paired}:auto`)).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'channel', paired)).toBe('bypassPermissions');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:sample:access:tools:1:policy:ro')).toBe('ask');
+  expect(effectiveBotLanePermissionMode('bypassPermissions', 'group', 'group:sample:access:tools:1:policy:auto')).toBe('auto');
+});
 
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
@@ -1467,11 +1481,11 @@ describe('topic mode pure rules and permissions', () => {
     expect(canLockBotGroupTopic({ supportsTopicLock: true, chatMode: 'standard', viewerRole: 'owner', threadRootId: null, messageAuthorKind: 'bot', locked: true })).toBe(true);
 
     const serverThread: BotGroupThreadSummary = {
-      rootId: 'r1', rootSequence: 1, rootCreatedAt: 10, rootAuthorName: 'Ada', rootPreview: 'Hello',
-      replyCount: 2, lastReplyAt: 20, lastReplySeq: 2, participantCount: 1, participants: [],
+      rootId: 'r1', rootCreatedAt: 10, rootAuthorName: 'Ada', rootAuthorBotId: null, rootText: 'Hello',
+      replyCount: 2, lastReplySeq: '2', lastReply: { authorName: 'Ada', text: 'Reply', createdAt: 20 },
       following: false, unread: { count: 0, mentioned: false },
     };
-    const merged = mergeBotGroupLiveThreadOverlay([serverThread], [{ ...serverThread, locked: true }]);
+    const merged = mergeBotGroupLiveThreadOverlay([serverThread], [{ ...serverThread, locked: true }], 'all', false);
     expect(merged[0]?.locked).toBe(true);
   });
 

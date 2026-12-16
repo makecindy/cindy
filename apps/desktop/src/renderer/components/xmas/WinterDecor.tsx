@@ -4,7 +4,7 @@ import { useActiveLimitedAppearance, useLimitedAppearanceMascot } from '@/hooks/
 import { WinterMascot } from './WinterMascot';
 import { WinterSnowcapArt } from './WinterSnowcapArt';
 import { winterReducedMotion } from './winterReducedMotion';
-import { watchWinterWindowShown } from './winterWindowShown';
+import { watchFocusedWinterWindow } from './winterWindowShown';
 import { editorTyping, fieldTyping, type WinterTyping } from './winterTyping';
 import type { WinterSnowMessage } from './winterSnow.worker';
 import WinterSnowWorker from './winterSnow.worker?worker';
@@ -55,7 +55,7 @@ export function WinterSnow() {
       }
       post({ type: 'running', running: active });
     };
-    const view = watchWinterWindowShown(syncRunning);
+    const view = watchFocusedWinterWindow(syncRunning);
     const offscreen = canvas.transferControlToOffscreen();
     let initialized = false;
     const offCompositing = window.electronAPI?.onSoftwareCompositingChanged?.((next) => {
