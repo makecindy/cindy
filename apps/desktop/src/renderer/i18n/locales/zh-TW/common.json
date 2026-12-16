@@ -14175,6 +14175,8 @@
         "stop": "停止",
         "stopping": "正在停止…",
         "queued": "等待開始…",
+        "replyTo": "回覆 {{person}}",
+        "replyingTo": "正在回覆 {{person}}",
         "stopMine": "停止我發起的",
         "stopAll": "全部停止",
         "stopAllHint": "包括其他人發起的"
@@ -14553,7 +14555,6 @@
         "modelFallback": "這台電腦上沒有選定的模型，這次改用 {{model}} 回覆。",
         "modelFallbackUnnamed": "這台電腦上沒有選定的模型，這次改用本機可用的模型回覆。",
         "earlierOmitted": "（更早的訊息略去）",
-        "actingFor": "{{name}} · 替 {{person}}",
         "checkout": {
           "preparing": "（Cindy）這個群組的專案 {{repo}} 正在下載到這台電腦的目前目錄，幾分鐘內會好。下載完成前目錄可能是空的：只是閒談、提問就直接回答；要用到程式碼時，等目錄裡出現專案檔案再做。",
           "gitMissing": "（Cindy）這個群的專案 {{repo}} 還沒下載到這台電腦：這台電腦還沒有安裝 git。{{guide}}裝好後再 @Cindy，Cindy 會自動下載專案並在裡面工作。",
@@ -17746,7 +17747,6 @@
     "branchChip": {
       "label": "分支",
       "loading": "載入分支中…",
-      "empty": "目前沒有可選的分支，點此重新整理",
       "loadFailed": "分支列表載入失敗，點此重試",
       "empty": "暫無可選分支，點此重新整理",
       "currentTooltip": "當前分支",

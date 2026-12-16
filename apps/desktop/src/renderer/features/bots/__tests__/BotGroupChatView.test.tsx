@@ -55,7 +55,7 @@ const mocks = vi.hoisted(() => ({
   startVoice: vi.fn(() => false),
   stopVoice: vi.fn(async () => {}),
   t: (key: string, options?: Record<string, unknown>) =>
-    key === 'bots.groupChat.assistant.actingFor' ? `${options?.name} · for ${options?.person}`
+    options && 'person' in options ? `${key}:${String(options.person)}`
       : key === 'bots.groupChat.notice.memberJoinedSummary' ? `${key}:${String(options?.names)}:${String(options?.others)}`
       : key === 'bots.groupChat.notice.memberJoinedList' ? `${key}:${String(options?.names)}`
       : options && 'name' in options ? `${key}:${String(options.name)}`
@@ -7407,8 +7407,12 @@ it('names the requester on each running and queued Cindy execution', async () =>
   mocks.getBotGroup.mockResolvedValue({ ok: true, group });
   renderView();
   const work = await screen.findAllByTestId('bot-group-work');
-  expect(within(work[0]!).getByText('Cindy · for Ann')).toBeTruthy();
-  expect(within(work[1]!).getByText('Cindy · for Chris')).toBeTruthy();
+  for (const [row, requester, status] of [[work[0]!, 'Ann', 'bots.groupChat.progress.replyingTo'], [work[1]!, 'Chris', 'bots.groupChat.progress.replyTo']] as const) {
+    expect(within(within(row).getByTestId('bot-group-work-header')).getByText('Cindy').textContent).toBe('Cindy');
+    expect(within(row).getByTestId('bot-group-work-subtitle').textContent).toContain(`${status}:${requester}`);
+    expect(row.textContent).not.toContain('·');
+  }
+  expect(within(work[1]!).getByTestId('bot-group-work-subtitle').textContent).toContain('bots.groupChat.progress.queued');
 });
 
 it('places live work before later messages and leaves another request read-only', async () => {
