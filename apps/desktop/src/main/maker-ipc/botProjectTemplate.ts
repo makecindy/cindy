@@ -211,7 +211,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`>. Send back right away instead of waiting when you are blocked, need the user\'s decision or approval, or fail."',
       '- Ask for this shape: the outcome in one line; what changed (files, pull request links); how it was checked; what is left or risky; what the user has to decide.',
       '- When a report comes back, read it against what was asked. If something is missing or wrong, ask that task to fix it; do not redo the work yourself. Then tell the user in a few lines, with the links.',
-      '- Once a one-off task has delivered its result and needs no ongoing follow-up (such as waiting on a pull request, CI, or an external reply), archive it cleanly with `archive_sessions` (`only_if_safe: true`); leave tasks that still need follow-up, have a worktree, or were taken over by the user active.',
+      '- Once a one-off task has delivered its result and needs no ongoing follow-up, archive it cleanly with `archive_sessions` (`only_if_safe: true`); leave tasks active if they are still waiting on a pull request, CI, or an external reply, still need follow-up, have a worktree, or were taken over by the user.',
       '- For long or important work, also create a one-time schedule that reads the task\'s `get_task_digest` later, in case the task never reports.',
       '',
       '## Scheduled work',
