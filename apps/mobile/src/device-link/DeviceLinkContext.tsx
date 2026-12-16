@@ -2406,7 +2406,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       onProviderChanged: (deviceId) => {
         const topicFreeLink = !isScopedPeer(deviceId) && openLinkInFlightRef.current.has(deviceId)
           && !registryRef.current.hasTopic(deviceId, 'sessions');
-        catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog');
+        catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog', 'provider-push');
       },
       onProviderGroupChanged: (deviceId) => {
         if (scopeCurrent() && !revokedDevicesStore.has(deviceId)

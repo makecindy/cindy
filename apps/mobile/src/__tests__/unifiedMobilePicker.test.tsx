@@ -2531,7 +2531,7 @@ it('reads, saves, and resets non-recommended engine preferences consistently whe
 });
 
 it('loads capabilities when unified.agents expands asynchronously without resetting query or filter', async () => {
-  const loadCapabilities = vi.fn(async (agent: string) => ({ hasFastMode: agent === 'codex' }));
+  const loadCapabilities = vi.fn(async (agent: string, _active: () => boolean) => ({ hasFastMode: agent === 'codex' }));
   const onSelect = vi.fn(async () => true);
   const renderWithAgents = async (agents: string[]) => {
     await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
@@ -2550,10 +2550,14 @@ it('loads capabilities when unified.agents expands asynchronously without resett
   };
   await renderWithAgents(['claude-code']);
   await act(async () => { test.view.onQuery('gpt'); });
-  expect(loadCapabilities).toHaveBeenCalledExactlyOnceWith('claude-code');
+  expect(loadCapabilities).toHaveBeenCalledExactlyOnceWith('claude-code', expect.any(Function));
+  const active = vi.mocked(loadCapabilities).mock.calls[0]![1]!;
+  expect(active()).toBe(true);
   await renderWithAgents(['claude-code', 'codex']);
-  expect(loadCapabilities).toHaveBeenCalledWith('codex');
+  expect(loadCapabilities).toHaveBeenCalledWith('codex', expect.any(Function));
   expect(test.view.query).toBe('gpt');
+  await act(async () => root.render(null));
+  expect(active()).toBe(false);
 });
 
 it('formats ultrafast via i18n in configurationSummary, removes only one favorite by uid, and wraps quickEffort in transact', async () => {

@@ -380,7 +380,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
         return map;
       });
     };
-    void withTransientRemoteRetry(() => readDeviceList(), {
+    void withTransientRemoteRetry(() => cancelled ? Promise.resolve({ devices: [] }) : readDeviceList(), {
       maxAttempts: 3,
       shouldRetry: () => !cancelled,
     })
@@ -484,6 +484,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
             const read = () => transport.listProviders();
             try {
               await withTransientRemoteRetry(async () => {
+                if (cancelled) return;
                 if (openLink) await openLink(device.deviceId);
                 if (cancelled) return;
                 await (cached

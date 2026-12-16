@@ -77,11 +77,15 @@ export async function loadMobileAgentCapabilities(options: {
     if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
     const result = normalizeMobileAgentCapabilities(raw);
     if (!result) throw new Error('Capabilities unavailable');
+    if (deviceId && getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {
+      throw new Error('Capabilities read superseded');
+    }
     if (deviceId) commitAgentCapabilities(deviceId, agentKind, attemptGeneration, result, raw);
     return result;
   } catch (error) {
     if (
       allowRetainedOnError
+      && !isAgentCapabilitiesSupersededError(error)
       && cacheKey
       && isRetryableAgentCapabilitiesError(error)
       && (!isCurrent || isCurrent())

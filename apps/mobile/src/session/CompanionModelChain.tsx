@@ -246,7 +246,8 @@ export function CompanionModelPicker({
     pluginEngines.refresh();
     remotePluginEngines.refresh();
   }, [pluginEngines.refresh, remotePluginEngines.refresh]);
-  const loadCapabilities = useCallback((kind: AgentKind) => loadMobileAgentCapabilities({
+  const loadCapabilities = useCallback((kind: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
     deviceId,
     agentKind: kind,
     openLink: link.openLink,
