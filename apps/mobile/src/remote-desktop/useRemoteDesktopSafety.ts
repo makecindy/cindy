@@ -13,7 +13,10 @@ import {
   type ClipboardSyncBaseline,
   type LocalClipboardReadCache,
 } from "./clipboardSync";
-import { clipboardSyncFailure } from "./clipboardSyncFailure";
+import {
+  clipboardSyncErrorCode,
+  clipboardSyncFailure,
+} from "./clipboardSyncFailure";
 
 const localReadCache: LocalClipboardReadCache = {};
 const CLIPBOARD_POLL_MS = 1000;
@@ -112,8 +115,13 @@ export function useRemoteDesktopSafety(
       .then((result) => {
         if (current) setPrivacyActive(result.enabled);
       })
-      .catch(() => {
-        if (current) setPrivacyNotice("privacyFailed");
+      .catch((error) => {
+        if (current)
+          setPrivacyNotice(
+            clipboardSyncErrorCode(error) === "DESKTOP_ACCESSIBILITY_REQUIRED"
+              ? "privacyPermissionRequired"
+              : "privacyFailed",
+          );
       });
     return () => {
       current = false;

@@ -1475,7 +1475,8 @@
     "privacyScreen": "Ecrã de privacidade durante a ligação",
     "privacyScreenHint": "Cobre o ecrã deste computador durante o controlo remoto. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
     "privacyActive": "O ecrã de privacidade está ativo. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
-    "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível. Se o computador remoto for um Mac, verifique nesse Mac a permissão de controlo da cópia da Cindy em execução.",
+    "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
+    "privacyPermissionRequired": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível. Se o computador remoto for um Mac, verifique nesse Mac a permissão de controlo da cópia da Cindy em execução.",
     "hostMute": "Silenciar computador controlado",
     "hostMuteHint": "Silenciar o computador controlado durante a ligação",
     "hostMuteFailed": "Não foi possível alterar o estado de silêncio do computador controlado",
@@ -2577,6 +2578,22 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Cor do meu balão de mensagem",
+        "presets": "Cor",
+        "default": "Predefinido",
+        "peach": "Primeiro rascunho",
+        "yellow": "Alvorada",
+        "sage": "Faísca",
+        "blue": "Paisagem de sonho",
+        "lavender": "Gato noturno",
+        "red": "Coleira vermelha",
+        "custom": "Cor personalizada",
+        "preview": "Pré-visualização de mensagens",
+        "sampleUser": "Ajuda-me a organizar as ideias de hoje.",
+        "sampleAssistant": "Claro, vamos analisar as tuas ideias em conjunto.",
+        "hint": "Adapta-se aos modos claro e escuro para manter o texto legível. Guardado apenas neste dispositivo."
+      },
       "chatLayout": {
         "label": "Disposição da conversa",
         "standard": "Padrão",
@@ -24779,6 +24796,7 @@
       "appendMembers_other": "Adicionar {{count}} membros",
       "localComputerDescription": "Local · Este computador",
       "leadAssignsWork": "Lead atribui todo o trabalho",
+      "unassignedByLead": "Lead atribui trabalho aos membros sem tarefa",
       "anotherComputerHint": "Escolhe onde adicionar um membro",
       "onlyThisComputer": "Só há um computador disponível. Todos os membros são executados nele.",
       "emptyTeam": "Ainda não há membros",
@@ -24905,15 +24923,18 @@
       "templateLabel": "O que o Worker faz",
       "templates": {
         "developer": {
-          "name": "Desenvolver"
+          "name": "Desenvolver",
+          "example": "Por exemplo, implementar o início de sessão"
         },
         "reviewer": {
           "name": "Rever",
-          "task": "Dê uma vista de olhos ao trabalho do Lead e faça algumas sugestões."
+          "task": "Dê uma vista de olhos ao trabalho do Lead e faça algumas sugestões.",
+          "example": "Por exemplo, verificar se falta algo nestas alterações"
         },
         "tester": {
           "name": "Testar",
-          "task": "Teste o trabalho do Lead até agora e comunique as falhas com os passos para as reproduzir."
+          "task": "Teste o trabalho do Lead até agora e comunique as falhas com os passos para as reproduzir.",
+          "example": "Por exemplo, adicionar testes à nova funcionalidade"
         }
       },
       "removePreset": "Remover {{role}}",
@@ -24977,6 +24998,8 @@
         "error": "Erro"
       },
       "worker": "Worker",
+      "reorderWorker": "Reordenar {{name}}",
+      "reorderListHint": "Arraste para ordenar.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} em execução",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} em execução",
@@ -24990,6 +25013,7 @@
       "layoutMenuLabel": "Disposição da lista de Workers",
       "layoutTabs": "Separadores",
       "layoutDropdown": "Lista pendente",
+      "reorderHint": "Arraste para ordenar. A ordem fica guardada neste computador.",
       "scrollWorkersLeft": "Deslocar para Workers anteriores",
       "scrollWorkersRight": "Deslocar para mais Workers",
       "scrollWorkersLeftEdge": "Já está no primeiro Worker",
@@ -28037,14 +28061,14 @@
       "title_many": "Ajustar tarefas às novas definições ({{count}})",
       "title_one": "Ajustar tarefas às novas definições ({{count}})",
       "title_other": "Ajustar tarefas às novas definições ({{count}})",
-      "applyDescription": "Depois de aplicar, cada tarefa muda de origem na próxima mensagem. Tarefas com cache expirada e conversas mais curtas têm prioridade. As tarefas em execução mantêm-se na origem atual.",
+      "applyDescription": "Depois de aplicar, cada tarefa muda de origem na próxima mensagem. Tarefas com cache expirada e conversas mais curtas têm prioridade. As tarefas em execução ficam para o fim e mudam após o turno atual. As tarefas em origens desativadas contam em qualquer período.",
       "plannedTarget": "Depois de aplicar → {{target}}",
       "pendingEntry_many": "Mudanças pendentes: {{count}} · Ver",
       "pendingEntry_one": "Mudanças pendentes: {{count}} · Ver",
       "pendingEntry_other": "Mudanças pendentes: {{count}} · Ver",
-      "otherComputers_other": "Exclui {{count}} tarefas noutros computadores",
-      "otherComputers_many": "Exclui {{count}} tarefas noutros computadores",
-      "otherComputers_one": "Exclui {{count}} tarefa noutro computador",
+      "otherComputers_other": "Exclui {{count}} tarefas criadas noutros computadores.",
+      "otherComputers_many": "Exclui {{count}} tarefas criadas noutros computadores.",
+      "otherComputers_one": "Exclui {{count}} tarefa criada noutro computador.",
       "pendingTitle": "Mudanças de origem pendentes",
       "pendingDescription_many": "Mudanças pendentes: {{count}} · Ocorrem na próxima mensagem de cada tarefa",
       "pendingDescription_one": "Mudanças pendentes: {{count}} · Ocorrem na próxima mensagem de cada tarefa",
@@ -28060,6 +28084,9 @@
       "taskCount_many": "{{count}} tarefas",
       "taskCount_one": "{{count}} tarefa",
       "taskCount_other": "{{count}} tarefas",
+      "unchangedSources_many": "{{count}} outras fontes sem alterações",
+      "unchangedSources_one": "{{count}} outra fonte sem alterações",
+      "unchangedSources_other": "{{count}} outras fontes sem alterações",
       "unchanged": "Sem alterações: {{count}} ({{reasons}})",
       "older_many": "Tarefas mais antigas que ficam como estão: {{count}}.",
       "older_one": "Tarefas mais antigas que ficam como estão: {{count}}.",

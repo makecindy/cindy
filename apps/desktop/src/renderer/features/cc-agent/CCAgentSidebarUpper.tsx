@@ -74,7 +74,7 @@ import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/Sideb
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useLocalRunningActivityAtMap, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -233,7 +233,7 @@ import {
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { buildRunningActivityAtByRow, sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteSidebarWaitingRows, useSidebarRunningActivity } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -264,7 +264,6 @@ import {
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
-  useRemoteRunningActivityAtByRow,
   useRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -2090,12 +2089,7 @@ function ExpandedView({
     filter.sortBy !== 'created' ||
     taskListMode === 'inbox' ||
     (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
-  const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
-  const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
-  const runningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(localRunningActivityAt, remoteRunningActivityAtByRow),
-    [localRunningActivityAt, remoteRunningActivityAtByRow],
-  );
+  const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
 
   const projectPriorityProjection = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
@@ -4651,12 +4645,7 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
-  const railLocalRunningActivityAt = useLocalRunningActivityAtMap(sortBy !== 'created');
-  const railRemoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(sortBy !== 'created');
-  const railRunningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(railLocalRunningActivityAt, railRemoteRunningActivityAtByRow),
-    [railLocalRunningActivityAt, railRemoteRunningActivityAtByRow],
-  );
+  const railRunningActivityAtByRow = useSidebarRunningActivity(sortBy !== 'created');
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
     const remoteRunningRows = new Set<string>();

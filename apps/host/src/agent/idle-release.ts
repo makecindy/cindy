@@ -8,6 +8,7 @@ import {
   ORDINARY_CLAUDE_TASK_SQL,
   ORDINARY_CODEX_TASK_SQL,
   ORDINARY_PLUGIN_ENGINE_TASK_SQL,
+  type ClaudeIdleReleaseDeps,
 } from '../../../desktop/src/main/maker-ipc/claudeIdleReleaseWatcher.ts';
 import {
   createPiIdleReleaseCandidateQueries,
@@ -41,6 +42,7 @@ export function createHostIdleRelease(deps: {
   hasPendingInteraction(sessionId: string): boolean;
   hasPendingCredentialSwitch?(sessionId: string): boolean;
   readClaudeMinutes(): number;
+  automaticMemoryPressure?: ClaudeIdleReleaseDeps['memoryPressure'];
   readOrcaWorkerIdleMinutes(): number | Promise<number>;
   hasPendingOrcaWorkerReport(sessionId: string): boolean;
   assertOrcaWriteAllowed(): void;
@@ -84,6 +86,7 @@ export function createHostIdleRelease(deps: {
     agentKind: 'codex',
     listSessions, getSession,
     readMinutes: () => DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
+    memoryPressure: deps.automaticMemoryPressure,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CODEX_TASK_SQL),
     hasPendingInput,
     isHostBusy: (id) => deps.isTurnPendingCompletion(id)
@@ -100,6 +103,7 @@ export function createHostIdleRelease(deps: {
     agentKind: 'acp',
     listSessions, getSession,
     readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
+    memoryPressure: deps.automaticMemoryPressure,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_PLUGIN_ENGINE_TASK_SQL),
     hasPendingInput,
     isHostBusy: (id) => deps.isTurnPendingCompletion(id)

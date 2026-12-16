@@ -1,3 +1,7 @@
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
+import { setTurnChangeSetWindowBroadcast } from '../../../desktop/src/main/turn-change-set/store.js';
+import type { WorktreeRecycleStatus } from '../../../desktop/src/shared/worktreeRecycle.js';
+import type { ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { wireWave4Maintenance } from './wiring/wave4-maintenance.js';
 
@@ -50,6 +54,12 @@ export const wave4MaintenanceAssembly = {
         id: 'required', path: 'required', oldPath: 'required', status: 'required', additions: 'required', deletions: 'required',
       },
     },
+    'worktree-recycle:list': {
+      'result[]': {
+        id: 'required', generation: 'required', name: 'required', path: 'required',
+        state: 'required', failures: 'required', reason: 'required',
+      } satisfies ResultFields<WorktreeRecycleStatus>,
+    },
     'worktree:cleanup-idle': {
       result: { removedCount: 'required', reclaimedBytes: 'required', results: 'required' },
       'result.results[]': {
@@ -61,6 +71,9 @@ export const wave4MaintenanceAssembly = {
     'worktree:set-auto-cleanup-policy': policy,
   },
   bind(ctx) {
+    setTurnChangeSetWindowBroadcast((payload, ownerStamp) => {
+      ctx.publish({ type: 'plugin_push', channel: MAKER_PUSH.TURN_CHANGE_SET_UPDATED, payload, ownerStamp });
+    });
     return {
       'local-db:bots:workspace-migration:cancel': ([id], req) =>
         ctx.maintenanceOperation(req, 'local-db:bots:workspace-migration:cancel', id),
@@ -70,6 +83,8 @@ export const wave4MaintenanceAssembly = {
       'maker:memory:tidy-set-cadence': ([cadence], req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-set-cadence', cadence),
       'maker:memory:tidy-status': (_, req) => ctx.maintenanceOperation(req, 'maker:memory:tidy-status'),
       'maker:turn-change-set:apply': (args, req) => ctx.maintenanceOperation(req, 'maker:turn-change-set:apply', args),
+      'worktree-recycle:control': ([input], req) => ctx.maintenanceOperation(req, 'worktree-recycle:control', input),
+      'worktree-recycle:list': (_, req) => ctx.maintenanceOperation(req, 'worktree-recycle:list'),
       'worktree:cleanup-idle': ([input], req) => ctx.maintenanceOperation(req, 'worktree:cleanup-idle', input),
       'worktree:get-auto-cleanup-policy': (_, req) => ctx.maintenanceOperation(req, 'worktree:get-auto-cleanup-policy'),
       'worktree:set-auto-cleanup-policy': ([patch], req) => ctx.maintenanceOperation(req, 'worktree:set-auto-cleanup-policy', patch),

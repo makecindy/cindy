@@ -5,7 +5,7 @@ import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 import { modelGroupSourceKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
-import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, localProviderTaskIndex, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
+import { OTHER_ROUTE_TASK_SOURCE, providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, describeProviderTaskTarget, providerTaskKey, localProviderTaskIndex, providerTaskModels, recordedProviderTaskSource, resolveProviderTaskNextTurn, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
@@ -22,6 +22,28 @@ const task = (id: string, extra: Partial<Session> = {}) => ({
 } as Session);
 
 describe('provider tasks in use', () => {
+  it('uses the same concrete source for model-route alignment and the next turn when device names match', () => {
+    const model = 'gpt-6-luna';
+    const deviceId = 'mbp-a';
+    const makeProvider = (name: string) => provider('openai', { name: 'OpenAI', models: {
+      codex: [{ id: model, name, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
+    } });
+    const index = {
+      ...localProviderTaskIndex([makeProvider('GPT-6 Luna')], providerTaskKey(null, 'openai'), 'self'),
+      remote: new Map([[deviceId, { providers: [makeProvider('GPT-6-Luna')] }]]),
+      deviceNames: new Map([[deviceId, 'Demo MBP (9)'], ['mbp-b', 'Demo MBP (9)']]),
+    };
+    const target = { providerId: 'openai', agentKind: 'codex', model, deviceId };
+    const description = describeProviderTaskTarget(index, deviceId, target);
+    const source = recordedProviderTaskSource(index, target, description, 'GPT-6-Luna · OpenAI · Demo MBP (9) (1) · Codex');
+    expect(source).toBe('OpenAI · Demo MBP (9)');
+    expect(describeProviderTaskTarget(index, null, target).modelName).toBe('GPT-6 Luna');
+    expect(resolveProviderTaskNextTurn(task('model-alignment', { model, modelGroupBinding: {
+      selection: { type: 'route', id: 'model-route' }, routeName: 'Model route', autoSwitch: true,
+      alignmentTarget: { providerId: 'openai', agentKind: 'codex', model, agentDeviceId: deviceId },
+    } }), index, { routes: [] }, null)).toEqual({ kind: 'pendingSwitch', modelName: 'GPT-6-Luna', source });
+  });
+
   it('shares actual/default/retained and plugin source attribution with the menubar', () => {
     expect(sessionProviderSource(task('default', { providerId: null }), providers)).toBe('openai');
     expect(sessionProviderSource(task('retained', { model: 'removed' }), providers)).toBe('openai');
@@ -65,6 +87,39 @@ describe('provider tasks in use', () => {
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, null)).toEqual({
       kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[2],
     });
+  });
+
+  it.each([
+    ['office', 'OpenAI · Office Mac', 'Model on Office Mac'],
+    ['share:alex', 'Shared by Alex', 'Model on Alex’s source'],
+  ])('shows the recorded alignment model and named source on %s even when the local model and provider IDs match', (agentDeviceId, source, modelName) => {
+    const providerId = 'openai';
+    const model = 'chatgpt/gpt-6.2-sol';
+    const remoteCatalog = (name: string) => new Map([[agentDeviceId, { providers: [provider(providerId, { models: {
+      codex: [{ id: model, name, mode: 'chat', contextWindow: 128000, efforts: [], defaultEffort: null }],
+    } })] }]]);
+    const index = {
+      ...localProviderTaskIndex(providers, providerTaskKey(null, providerId), 'self'),
+      remote: remoteCatalog(modelName),
+      sourceLabels: new Map([[modelGroupSourceKey({ providerId, agentDeviceId }), source]]),
+    };
+    const session = task('alignment', { model, modelGroupBinding: {
+      selection: { type: 'route', id: 'route' }, routeName: 'Route', autoSwitch: true,
+      alignmentTarget: { agentKind: 'codex', providerId, model, agentDeviceId },
+    } });
+    expect(attributeProviderTask(session, index)?.key).toBe(providerTaskKey(null, providerId));
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, null))
+      .toEqual({ kind: 'pendingSwitch', modelName, source });
+    const withoutRemoteCatalog = { ...index, remote: new Map() };
+    const canonicalName = 'GPT-6.2 Sol';
+    expect(resolveProviderTaskNextTurn(session, withoutRemoteCatalog, { routes: [] }, null))
+      .toEqual({ kind: 'pendingSwitch', modelName: canonicalName, source });
+    expect(resolveProviderTaskNextTurn(session, { ...index, remote: remoteCatalog(model) }, { routes: [] }, null))
+      .toEqual({ kind: 'pendingSwitch', modelName: canonicalName, source });
+    expect(describeProviderTaskTarget(withoutRemoteCatalog, agentDeviceId, { providerId, model, agentKind: 'codex' }).modelName)
+      .toBe(canonicalName);
+    expect(describeProviderTaskTarget(index, agentDeviceId, { providerId, model: 'custom/unknown-model', agentKind: 'codex' }).modelName)
+      .toBe('custom/unknown-model');
   });
 
   it.each(['codex', 'pi'] as const)('uses the same host-backed ACP model name for manual intent and settled rows via the %s catalogue', (agent) => {
@@ -369,6 +424,58 @@ describe('provider tasks in use', () => {
     });
     expect(attributeProviderTask(task('removed', { providerId: 'removed' }), index, routeKeys)?.key).toBe(OTHER_ROUTE_TASK_SOURCE);
     expect(attributeProviderTask(task('archived', { status: 'archived' }), index, routeKeys)).toBeNull();
+  });
+
+  it.each([
+    { name: 'a completed retry', endedAt: 400, running: false, expected: 'idle' },
+    { name: 'a running retry', endedAt: 100, running: true, expected: 'running' },
+    { name: 'an unresolved precheck', endedAt: 100, running: true, preRunBlocked: true as const, expected: 'error' },
+    { name: 'an already-read credential failure', endedAt: 400, running: false, read: true, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Sign in', expected: 'error' },
+  ])('uses current task status after $name without clearing unread failures', ({ endedAt, running, preRunBlocked, read, errorMsg, expected }) => {
+    const failure = {
+      hasUnreadFailedRun: !read, hasUnreadRun: !read,
+      latestFailedRun: { runId: 'old-failure', firedAt: 150, finishedAt: 200, preRunBlocked, errorMsg },
+    };
+    const rows = rankProviderTasks(
+      [task('retry', { activeTurnStartedAt: 300, lastTurnEndedAt: endedAt })],
+      new Set(running ? ['retry'] : []), new Map(), new Map(), new Map([['retry', failure]]),
+    );
+    expect(rows[0]?.status).toBe(expected);
+    expect(providerTaskSummary(rows).status).toBe(expected);
+    expect(failure.hasUnreadFailedRun).toBe(!read);
+  });
+
+  it('prefers live running work to historical attention and preserves current errors', () => {
+    const currentError = {
+      sessionId: 'current-error', phase: 'error' as const, compactDetail: '', attention: false,
+      startedAtMs: 300, lastActivityAtMs: 400, currentActionSummary: null, turnGeneration: null,
+      gracefulStopState: 'none' as const, source: 'live', workflow: null,
+    };
+    const rows = rankProviderTasks([task('retry'), task('current-error'), task('worktree-failed')],
+      new Set(['retry']), new Map([['current-error', currentError]]), new Map([['retry', 'error']]), new Map(),
+      new Map([['worktree-failed', { pendingIssueConfirm: false, worktreeStatus: 'failed' }]]));
+    expect(rows.map(row => [row.session.id, row.status])).toEqual([
+      ['retry', 'running'], ['current-error', 'error'], ['worktree-failed', 'error'],
+    ]);
+    expect(providerTaskSummary(rows).counts).toMatchObject({ running: 1, error: 2 });
+  });
+
+  it.each([
+    { workerAttention: 'error', expected: 'error' },
+    { workerAttention: 'awaiting', expected: 'awaiting' },
+    { workerAttention: undefined, expected: 'idle' },
+  ] as const)('shows $expected when a completed lead has worker attention $workerAttention', ({ workerAttention, expected }) => {
+    const completed = {
+      sessionId: 'lead', phase: 'completed' as const, compactDetail: '', attention: false,
+      startedAtMs: 300, lastActivityAtMs: 400, currentActionSummary: null, turnGeneration: null,
+      gracefulStopState: 'none' as const, source: 'live', workflow: null,
+    };
+    const rows = rankProviderTasks(
+      [task('lead')], new Set(), new Map([['lead', completed]]), new Map([['lead', 'error']]), new Map(),
+      undefined, new Map(workerAttention ? [['lead', workerAttention]] : []),
+    );
+    expect(rows[0]?.status).toBe(expected);
+    expect(providerTaskSummary(rows).status).toBe(expected);
   });
 
   it('ranks active work before attention and idle using actual activity time within each tier', () => {

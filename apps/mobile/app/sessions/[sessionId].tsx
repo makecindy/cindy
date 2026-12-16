@@ -21,6 +21,8 @@ import {
   useMobileVoiceFloatingTopInset,
 } from '@/voice-call/mobileVoiceCallStore';
 import { composerRowChrome } from '@/session/composerGeometry';
+import { resolveComposerHeightBudget } from '@/session/composerResize';
+import { winterCatPerchHeight } from '@/session/ChatWinterCatArt';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import type { ViewInstance, ScrollViewInstance } from 'react-native';
@@ -754,6 +756,7 @@ import {
   resolveMobileComposerVoiceButtonPlacement,
 } from '@/session/MobileComposerInputRow';
 import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
+import { ChatWinterCat, useChatWinterCatGestures, useChatWinterCatVisible, type ChatWinterCatHandle } from '@/session/ChatWinterCat';
 import { ComposerFrame, nativeComposerFrameAvailable } from '@/session/ComposerFrame';
 import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/session/VoiceRecordingPill';
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
@@ -933,7 +936,7 @@ import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
-import { GestureDetector } from '@/platform/gestureHandler';
+import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import {
   sessionSwipeReturnsToSource,
   pushSessionDrillDown,
@@ -1409,7 +1412,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const adaptiveWindow = useAdaptiveWindow();
   const windowDimensions = useAdaptiveWindowDimensions();
   const insets = adaptiveWindow.insets;
-  const keyboardState = useMobileKeyboardState();
+  const pluginScreenFocused = useIsFocused();
+  const keyboardState = useMobileKeyboardState(pluginScreenFocused);
   const {
     getDevicePresenceEpoch,
     getPresenceAvailability,
@@ -2060,7 +2064,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && !currentSession.remoteHostId
     && isPluginEngineSwitchSourceAllowed(currentSession.source)
     && currentSession.status !== 'archived';
-  const pluginScreenFocused = useIsFocused();
   const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -2252,6 +2255,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const voiceStopAfterStartRef = useRef(false);
   const finishVoiceRecordingRef = useRef<((options?: { focusInput?: boolean }) => void) | null>(null);
   const composerInputRef = useRef<ComposerRichInputHandle | null>(null);
+  const winterCatRef = useRef<ChatWinterCatHandle>(null);
+  const winterCatVisible = useChatWinterCatVisible();
+  const winterCatGestures = useChatWinterCatGestures(winterCatVisible, winterCatRef);
   const voiceControllerSessionRef = useRef<MobileVoiceControllerSession | null>(null);
   const voiceDictionaryLearningTrackerRef = useRef<MobileVoiceDictionaryLearningTracker | null>(null);
   const sendLatestRef = useRef<
@@ -3422,6 +3428,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     onSwipeBack: windowDimensions.height > windowDimensions.width && swipeReturnsToSource
       && router.canGoBack() ? deferredGoBackOneLevel : undefined,
   });
+  const sessionScreenGesture = useMemo(
+    () => Gesture.Exclusive(winterCatGestures.gesture, sessionListDrawerPullGesture),
+    [sessionListDrawerPullGesture, winterCatGestures.gesture],
+  );
   const [answerGestureLock, setAnswerGestureLock] = useState(false);
   const stackGestureEnabled = drawerAllowsStackGesture && !answerGestureLock;
   const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {
@@ -3703,10 +3713,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       snapshot.initialSelection.end,
       [{ type: 'text', text: merged.insertion.text }],
     );
-    holdToTalkDraftSnapshotRef.current = {
+    const result = {
       ...snapshot,
       insertedRange: merged.insertion,
     };
+    holdToTalkDraftSnapshotRef.current = result;
     applyTypedComposerChange(mergedDocument);
     voiceDictationMarks.mark(voiceDictationScope());
     if (action.type === 'send') {
@@ -3715,13 +3726,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (action.type !== 'edit') return;
     const input = composerInputRef.current;
-    const targetSelection = merged.insertion.end;
+    const isCurrent = () => composerInputRef.current === input
+      && holdToTalkDraftSnapshotRef.current === result
+      && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
     requestAnimationFrame(() => {
-      if (input && composerInputRef.current === input) {
-        input.applyDocumentAndFocusSelection(composerDocumentRef.current, targetSelection);
+      if (input && isCurrent()) {
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, { showKeyboardIf: isCurrent });
       }
     });
-  }, [applyTypedComposerChange, voiceDictationMarks, voiceDictationScope]);
+  }, [applyTypedComposerChange, navigation, sessionId, voiceDictationMarks, voiceDictationScope]);
   const renderItemsForHoldToTalkRef = useRef<Parameters<typeof buildMobileVoiceSessionRefinementContext>[1]>([]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
@@ -3784,12 +3797,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           [{ type: 'text', text: refinedText }],
         );
         const nextEnd = inserted.start + refinedText.length;
-        holdToTalkDraftSnapshotRef.current = {
-          ...snapshot,
-          insertedRange: { start: inserted.start, end: nextEnd, text: refinedText },
-        };
-        holdToTalkDriverDepsRef.current.applyTypedComposerChange(nextDocument);
+        snapshot.insertedRange = { start: inserted.start, end: nextEnd, text: refinedText };
         const input = composerInputRef.current;
+        if (Platform.OS === 'android') {
+          input?.applyDocumentAndSetSelection(nextDocument, nextEnd, { continuingVoiceEdit: true });
+        }
+        holdToTalkDriverDepsRef.current.applyTypedComposerChange(nextDocument);
+        if (Platform.OS === 'android') return;
         requestAnimationFrame(() => {
           if (input && composerInputRef.current === input) {
             input.applyDocumentAndSetSelection(composerDocumentRef.current, nextEnd);
@@ -13074,7 +13088,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? deviceId : undefined;
   const prEnabled = creationScreenFocused && currentSession?.id === sessionId;
   return (
-    <GestureDetector gesture={sessionListDrawerPullGesture}>
+    <GestureDetector gesture={sessionScreenGesture}>
     <View style={styles.safeArea} testID="session.screen">
       <WallpaperBackdrop />
       <PaneViewportProvider value={detailViewport}>
@@ -14217,7 +14231,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         </View>
 
         {!isSharedTaskAccessRevoked && nativeComposerFrameAvailable && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive ? (
-          <DockKeyboardLift active={dockKeyboardFollow} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap}
+          <DockKeyboardLift active={dockKeyboardFollow && pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap}
             pointerEvents="none" style={StyleSheet.absoluteFill}>
             <SessionHeaderNativeBlur
               edge="bottom"
@@ -14240,7 +14254,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         >
         {!isSharedTaskAccessRevoked && (
               <DockKeyboardLift
-          active={dockKeyboardFollow}
+          active={dockKeyboardFollow && pluginScreenFocused}
           restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
           keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
           pointerEvents="box-none"
@@ -14878,6 +14892,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 source={composerDraftSource}
                 sessionId={sessionId}
                 composerInputRef={composerInputRef}
+                winterCatRef={winterCatRef}
+                winterCatGestures={winterCatGestures}
+                winterCatVisible={winterCatVisible}
                 canUseComposer={canUseComposer}
                 canStopComposer={canStopComposer}
                 canUseRemoteSessionControls={canUseRemoteSessionControls}
@@ -14943,7 +14960,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             )}
         </SessionChromeLayer>
         <DockKeyboardViewportSpacer
-          active={dockKeyboardFollow}
+          active={dockKeyboardFollow && pluginScreenFocused}
           restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
           keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
         />
@@ -15800,6 +15817,9 @@ interface SessionComposerInputProps {
   source: ComposerDraftSource;
   sessionId: string;
   composerInputRef: RefObject<ComposerRichInputHandle | null>;
+  winterCatRef: RefObject<ChatWinterCatHandle | null>;
+  winterCatGestures: ReturnType<typeof useChatWinterCatGestures>;
+  winterCatVisible: boolean;
   canUseComposer: boolean;
   canStopComposer: boolean;
   canUseRemoteSessionControls: boolean;
@@ -15851,7 +15871,7 @@ function SessionComposerInput({
   dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
-  source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
+  source, sessionId, composerInputRef, winterCatRef, winterCatGestures, winterCatVisible, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
   onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
@@ -15863,6 +15883,9 @@ function SessionComposerInput({
   const windowDimensions = useAdaptiveWindow();
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
+  const lookAtComposerCaret = useCallback((point: { x: number; y: number }, typing: boolean) => {
+    winterCatRef.current?.lookAtCaret(point, typing);
+  }, []);
   const focusComposer = () => composerInputRef.current?.focus();
   const composerPillOpen = useComposerPillOpen(composerDock.enabled && canUseComposer, focusComposer);
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
@@ -16004,7 +16027,7 @@ function SessionComposerInput({
     && (composerSendSlotIsStop || composerShowInlineStop);
   const headerHeight = showHeader ? MOBILE_COMPOSER_MIN_TOUCH_TARGET + spacing.xs : 0;
   useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen, showHeader);
-  const composerChromeHeight = useMemo(() => {
+  const baseComposerChromeHeight = useMemo(() => {
     const statusReserve = voiceStatusVisible
       ? COMPOSER_STATUS_ROW_RESERVED_HEIGHT + COMPOSER_STACK_GAP_HEIGHT
       : 0;
@@ -16015,13 +16038,17 @@ function SessionComposerInput({
       COMPOSER_VERTICAL_PADDING_HEIGHT + headerHeight + statusReserve + rowChrome + composerAttachmentTrayHeight
     );
   }, [composerAttachmentTrayHeight, composerCardActive, headerHeight, voiceStatusVisible]);
-  const composerInputMaxContentHeight = useMemo(() => {
-    const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;
-    return Math.min(
-      COMPOSER_INPUT_MAX_CONTENT_HEIGHT,
-      Math.max(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT, availableHeight),
-    );
-  }, [composerChromeHeight, nativeShellLayout.composerMaxHeight]);
+  const {
+    showDecoration: showWinterCat,
+    composerChromeHeight,
+    autoMaxContentHeight: composerInputMaxContentHeight,
+  } = resolveComposerHeightBudget({
+    composerMaxHeight: nativeShellLayout.composerMaxHeight,
+    baseChromeHeight: baseComposerChromeHeight,
+    decorationHeight: winterCatVisible && canUseComposer ? winterCatPerchHeight + spacing.xs : 0,
+    singleLineContentHeight: COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT,
+    autoContentLimit: COMPOSER_INPUT_MAX_CONTENT_HEIGHT,
+  });
   const handleComposerSnapToAuto = useCallback(() => {
     setComposerVoiceHoldArmed(false);
     composerInputRef.current?.blur();
@@ -16206,6 +16233,7 @@ function SessionComposerInput({
                     paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
                   },
                 ]}
+                pointerEvents="box-none"
                 testID="session.composer"
               >
                 {voiceStatusVisible ? (
@@ -16257,6 +16285,8 @@ function SessionComposerInput({
                     ) : null}
                   </View>
                 ) : null}
+                {showWinterCat && <ChatWinterCat key={sessionId} ref={winterCatRef} anchor={winterCatGestures.anchor}
+                  pose={winterCatGestures.motion} listening={voiceIsListening} />}
                 <View style={split ? styles.composerSplitRow : styles.composerScrollFrame}>
                   {!composerCardActive && controls.detachedAttachment ? (
                     <ComposerFrame
@@ -16321,6 +16351,7 @@ function SessionComposerInput({
                               setComposerFocused(false);
                               setComposerVoiceHoldArmed(false);
                             }}
+                            onCaretPosition={showWinterCat ? lookAtComposerCaret : undefined}
                             onChangeDocument={applyRichComposerChange}
                             onFocus={() => setComposerFocused(true)}
                             onHeightChange={handleComposerRichInputHeight}
@@ -16374,7 +16405,9 @@ function SessionComposerInput({
                       />
                     </View>
                   </ComposerFrame>
-                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0} />
+                  <ChatSnowcap inset={split && !composerCardActive && controls.detachedAttachment ? composerDock.pillHeight + spacing.sm : 0}
+                    anchor={showWinterCat ? winterCatGestures.snowAnchor : undefined}
+                    opacity={showWinterCat ? winterCatGestures.rimOpacity : undefined} />
                 </View>
               </Reanimated.View>
     </>

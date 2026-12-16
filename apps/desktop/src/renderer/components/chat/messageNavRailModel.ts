@@ -7,7 +7,7 @@ export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-share
 export interface NavRailEntry {
   id: string;
   sender: Pick<ChatMessage,
-    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'createdAt'
+    'sourceDevice' | 'sourcePlugin' | 'automationOrigin' | 'hookSource' | 'sharedAuthorName' | 'sharedAuthorAccountId' | 'createdAt'
   >;
   orcaSource?: 'lead' | 'worker';
   isOwn: boolean;

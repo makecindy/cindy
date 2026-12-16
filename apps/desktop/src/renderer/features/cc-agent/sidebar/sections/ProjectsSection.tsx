@@ -104,13 +104,12 @@ import {
 import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { useProjectOrderHold } from '../../hooks/useProjectOrderHold';
 import { applyProjectOrderHold } from '../../lib/projectOrderHold';
-import { buildRunningActivityAtByRow, sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { useLocalRunningActivityAtMap } from '@/state/agentIslandActivity';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
@@ -120,7 +119,6 @@ import { useSessionAttentionUrgencySet } from '../../contexts/SessionAttentionUr
 import {
   getRemoteSessionActivity,
   isRemoteSessionActivityActive,
-  useRemoteRunningActivityAtByRow,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { absorbSessionStarting, useStartingSessionIds } from '@/lib/sessionStartingStore';
@@ -509,12 +507,7 @@ export function ProjectsSection({
   const viewedIdForSort = viewedSessionId ?? activeSessionId;
   const hasPairedPriority = suppliedPriorityContext != null && priorityHold != null;
   const trackRunningRecency = !hasPairedPriority && filter.sortBy !== 'created';
-  const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
-  const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
-  const runningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(localRunningActivityAt, remoteRunningActivityAtByRow),
-    [localRunningActivityAt, remoteRunningActivityAtByRow],
-  );
+  const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
   const naturalPriorityContext = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
