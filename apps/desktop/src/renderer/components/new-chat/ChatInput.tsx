@@ -68,6 +68,7 @@ import {
 } from './composerVim';
 import { Badge } from '@/components/ui/badge';
 import { isVimHintsActive, useVimModeEnabled } from '@/lib/vimModePreference';
+import { ComposerEscapePassthrough } from './composerEscape';
 import { scrollMainPane } from '@/lib/vimiumHints';
 import { useVoiceProcessingIndicator } from '../../voice-input/useVoiceProcessingIndicator';
 import { EmptyDocSelectionGuard } from './EmptyDocSelectionGuard';
@@ -2008,6 +2009,7 @@ export function ChatInput({
       GhostCommandDecoration,
       SlashCommandDecoration,
       QuickStartPillMark,
+      ComposerEscapePassthrough,
     ],
     editorProps: {
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
