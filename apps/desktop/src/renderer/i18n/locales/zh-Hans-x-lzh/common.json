@@ -6424,9 +6424,11 @@
         "hintSteer": "差事行中，遣钮与 {{send}} 皆插话于今之差事。",
         "ariaLabel": "差事行中遣讯之法",
         "options": {
+          "auto": "智能",
           "queue": "排队",
           "steer": "插话"
-        }
+        },
+        "hintAuto": "差事行中，遣钮与 {{send}} 先插入本轮，不入则自排队。"
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17200,7 +17202,8 @@
       "send": "遣讯",
       "queue": "排队遣",
       "stop": "止生成",
-      "steer": "插话于今之差事"
+      "steer": "插话于今之差事",
+      "auto": "插入或排队发送"
     },
     "pluginSetup": {
       "account": {
@@ -18209,7 +18212,9 @@
       "setDefault": "立为默",
       "nowDefault": "已立为默",
       "switchToSteer": "默改插话",
-      "switchToQueue": "默改排队"
+      "switchToQueue": "默改排队",
+      "autoHint": "优先插入当前一轮",
+      "switchToAuto": "默认用智能发送"
     },
     "pluginEngines": {
       "byokManaged": "由 BYOK 供應商 {{name}} 管理",

@@ -284,6 +284,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
       discardQueuedOrcaInterAgentAcceptedCallback: (id: string) => acceptedCallbacks.delete(id),
     },
     log: { warn: noop },
+    trustedDesktopSteerText: { run: (_text: string, fn: () => unknown) => fn() },
     requireSessionId: (id: string) => id,
     requireQueuedMessage: sameItem,
     prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) =>

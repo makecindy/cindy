@@ -6600,9 +6600,11 @@
         "hintSteer": "Mientras la tarea se ejecuta, el botón de enviar y {{send}} dan indicaciones a la tarea en curso.",
         "ariaLabel": "Envío durante la ejecución de la tarea",
         "options": {
+          "auto": "Automático",
           "queue": "Poner en cola",
           "steer": "Dar indicaciones"
-        }
+        },
+        "hintAuto": "Mientras la tarea se ejecuta, el botón de enviar y {{send}} insertan el mensaje en el turno en curso cuando es posible; de lo contrario, lo ponen en cola."
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17447,7 +17449,8 @@
       "send": "Enviar mensaje",
       "queue": "Poner mensaje en cola",
       "stop": "Detener generación",
-      "steer": "Dar indicaciones a la tarea en curso"
+      "steer": "Dar indicaciones a la tarea en curso",
+      "auto": "Insertar o poner en cola el mensaje"
     },
     "pluginSetup": {
       "account": {
@@ -18475,7 +18478,9 @@
       "setDefault": "Usar por defecto",
       "nowDefault": "Ya es por defecto",
       "switchToSteer": "Dar indicaciones por defecto",
-      "switchToQueue": "Poner en cola por defecto"
+      "switchToQueue": "Poner en cola por defecto",
+      "autoHint": "Cuando sea posible, de inmediato",
+      "switchToAuto": "Automático por defecto"
     },
     "pluginEngines": {
       "byokManaged": "Gestionado por el proveedor BYOK {{name}}",

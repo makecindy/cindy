@@ -6459,9 +6459,11 @@
         "hintSteer": "タスクの実行中は、送信ボタンと{{send}}で実行中のタスクに割り込みます。",
         "ariaLabel": "タスク実行中の送信方法",
         "options": {
+          "auto": "自動",
           "queue": "キューに追加",
           "steer": "割り込み"
-        }
+        },
+        "hintAuto": "タスクの実行中は、送信ボタンと{{send}}で可能な場合は実行中のターンに挿入し、できない場合はキューに追加します。"
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17200,7 +17202,8 @@
       "send": "メッセージを送信",
       "queue": "キューに追加",
       "stop": "生成を停止",
-      "steer": "実行中のタスクに割り込む"
+      "steer": "実行中のタスクに割り込む",
+      "auto": "メッセージを挿入またはキューに追加"
     },
     "pluginSetup": {
       "account": {
@@ -18209,7 +18212,9 @@
       "setDefault": "デフォルトにする",
       "nowDefault": "デフォルトにしました",
       "switchToSteer": "デフォルトを割り込みにする",
-      "switchToQueue": "デフォルトをキューに追加にする"
+      "switchToQueue": "デフォルトをキューに追加にする",
+      "autoHint": "可能ならすぐに",
+      "switchToAuto": "自動をデフォルトに"
     },
     "pluginEngines": {
       "byokManaged": "BYOK プロバイダー {{name}} による管理",

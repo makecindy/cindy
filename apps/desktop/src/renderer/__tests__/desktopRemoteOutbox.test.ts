@@ -1625,3 +1625,63 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(storedRecords.filter((r) => r.sessionId === 'sess-create-reject')).toEqual([]);
   });
 });
+
+
+describe('desktop remote outbox auto delivery mode', () => {
+  let storedRecords: DesktopRemoteOutboxRecord[] = [];
+  let upsertMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    storedRecords = [];
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-1');
+    upsertMock = vi.fn(async (record: DesktopRemoteOutboxRecord) => {
+      storedRecords = storedRecords.filter(
+        (item) => !(item.kind === record.kind && item.sessionId === record.sessionId && item.clientId === record.clientId),
+      );
+      storedRecords.push(record);
+      return record;
+    });
+    Object.assign(window, {
+      electronAPI: {
+        remoteOutbox: {
+          list: vi.fn(async () => [...storedRecords]),
+          upsert: upsertMock,
+          remove: vi.fn(async () => undefined),
+          removeSession: vi.fn(async () => undefined),
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    resetDesktopRemoteOutboxForTest();
+    delete (window as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('persists and rehydrates the auto delivery mode', async () => {
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-auto-1',
+      clientId: 'msg-auto-1',
+      deliveryMode: 'auto',
+      queued: {
+        clientId: 'msg-auto-1',
+        content: 'auto insert or queue',
+        createdAt: '2026-12-16T00:00:00.000Z',
+      },
+    });
+    await Promise.resolve();
+    expect(storedRecords[0]?.kind === 'message' && storedRecords[0].deliveryMode).toBe('auto');
+
+    resetDesktopRemoteOutboxForTest();
+    const rehydrated: Array<{ clientId: string; deliveryMode: string }> = [];
+    registerDesktopRemoteOutboxHandlers({
+      onRehydrateMessage: (rec) => {
+        rehydrated.push({ clientId: rec.clientId, deliveryMode: rec.deliveryMode });
+      },
+    });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(rehydrated).toEqual([{ clientId: 'msg-auto-1', deliveryMode: 'auto' }]);
+  });
+});

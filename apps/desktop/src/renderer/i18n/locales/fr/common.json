@@ -6600,9 +6600,11 @@
         "hintSteer": "Pendant l'exécution de la tâche, le bouton d'envoi et {{send}} réorientent la tâche en cours.",
         "ariaLabel": "Envoi pendant l'exécution de la tâche",
         "options": {
+          "auto": "Automatique",
           "queue": "File d'attente",
           "steer": "Réorienter"
-        }
+        },
+        "hintAuto": "Pendant l'exécution de la tâche, le bouton d'envoi et {{send}} insèrent le message dans le tour en cours si possible, sinon il est mis en file d'attente."
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17447,7 +17449,8 @@
       "send": "Envoyer le message",
       "queue": "Mettre le message en file d'attente",
       "stop": "Arrêter la génération",
-      "steer": "Réorienter la tâche en cours"
+      "steer": "Réorienter la tâche en cours",
+      "auto": "Insérer ou mettre le message en file d’attente"
     },
     "pluginSetup": {
       "account": {
@@ -18475,7 +18478,9 @@
       "setDefault": "Définir par défaut",
       "nowDefault": "Désormais par défaut",
       "switchToSteer": "Réorienter par défaut",
-      "switchToQueue": "File d'attente par défaut"
+      "switchToQueue": "File d'attente par défaut",
+      "autoHint": "Quand c’est possible, tout de suite",
+      "switchToAuto": "Automatique par défaut"
     },
     "pluginEngines": {
       "byokManaged": "Géré par le fournisseur BYOK {{name}}",

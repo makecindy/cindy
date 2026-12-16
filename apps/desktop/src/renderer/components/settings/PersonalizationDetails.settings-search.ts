@@ -44,6 +44,7 @@ export const personalizationDetailsSettings = defineSettings({
     descriptionKey: 'settings.composer.followUp.hintQueue',
     keywordKeys: ['settings.composer.followUp.ariaLabel'],
     options: [
+      { value: 'auto', labelKey: 'settings.composer.followUp.options.auto' },
       { value: 'queue', labelKey: 'settings.composer.followUp.options.queue' },
       { value: 'steer', labelKey: 'settings.composer.followUp.options.steer' },
     ],

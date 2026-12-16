@@ -16,17 +16,17 @@ describe('useComposerFollowUpPreference', () => {
     _resetComposerFollowUpPreferenceForTests();
   });
 
-  it('defaults to queue without an override and falls back from unknown stored values', () => {
-    expect(getComposerFollowUpBehavior()).toBe('queue');
+  it('defaults to auto without an override and falls back from unknown stored values', () => {
+    expect(getComposerFollowUpBehavior()).toBe('auto');
 
     _resetComposerFollowUpPreferenceForTests();
     localStorage.setItem(KEY, 'interrupt');
     const { result } = renderHook(() => useComposerFollowUpPreference());
-    expect(result.current.preference).toBe('queue');
+    expect(result.current.preference).toBe('auto');
     expect(result.current.isCustomized).toBe(false);
   });
 
-  it('stores only the steer override and deletes it when restored to the default', () => {
+  it('stores steer and queue overrides and deletes them when restored to the default', () => {
     const { result } = renderHook(() => useComposerFollowUpPreference());
 
     act(() => result.current.setPreference('steer'));
@@ -35,8 +35,13 @@ describe('useComposerFollowUpPreference', () => {
     expect(result.current.isCustomized).toBe(true);
 
     act(() => result.current.setPreference('queue'));
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(localStorage.getItem(KEY)).toBe('queue');
     expect(getComposerFollowUpBehavior()).toBe('queue');
+    expect(result.current.isCustomized).toBe(true);
+
+    act(() => result.current.setPreference('auto'));
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(getComposerFollowUpBehavior()).toBe('auto');
     expect(result.current.isCustomized).toBe(false);
   });
 
@@ -52,6 +57,6 @@ describe('useComposerFollowUpPreference', () => {
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: null }));
     });
-    expect(result.current.preference).toBe('queue');
+    expect(result.current.preference).toBe('auto');
   });
 });

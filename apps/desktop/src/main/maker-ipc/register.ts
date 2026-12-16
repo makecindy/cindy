@@ -26866,6 +26866,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCurrentInputGeneration();
         assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
         sendTrace?.stage('recheck');
+        const autoSteerRequested =
+          opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+            && (opts as { autoSteer?: unknown }).autoSteer === true
+            && !parsed.origin
+            && parsed.silent !== true
+            && !parsed.botTaskCoordination;
 
         if (parsed.durableDelivery) {
           await awaitAgentInputQueueSnapshotPersistence(sid);
@@ -26908,7 +26914,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           : queued;
         let duplicate = false;
-        const enqueueInput = (input: AgentInputQueuedMessage) => {
+        const enqueueInput = async (input: AgentInputQueuedMessage) => {
           if (deviceLinkInvoke && parsed.origin?.kind === 'orca' &&
               parseOrcaRemoteLead(inputSessionRow?.orcaRemoteLead)?.ownedWorktree === 1) {
             const owner = captureDesktopOwnedWorkerAccount(false);
@@ -26919,7 +26925,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-          return inputCoordinator.enqueue(sid, input, {
+          const enqueueOpts = {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
@@ -26927,9 +26933,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             onDuplicate: () => {
               duplicate = true;
             },
-          });
+          };
+          if (autoSteerRequested) {
+            const runAutoSteer = async () => {
+              const result = await inputCoordinator.enqueueAutoSteer(sid, input, enqueueOpts);
+              return result.projection;
+            };
+            return deviceLinkInvoke ? runAutoSteer() : trustedDesktopSteerText.run(input.text, runAutoSteer);
+          }
+          return inputCoordinator.enqueue(sid, input, enqueueOpts);
         };
-        let projection: ReturnType<typeof enqueueInput> | undefined;
+        let projection: Awaited<ReturnType<typeof enqueueInput>> | undefined;
         if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind))) {
           assertCurrentInputGeneration();
@@ -26955,7 +26969,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               req.onAcceptedRollback,
             );
             try {
-              projection = enqueueInput(continuation);
+              projection = await enqueueInput(continuation);
               if (!inputCoordinator.hasQueuedItemWhere(sid, (pending) =>
                 pending.clientId === clientId && pending.origin?.kind === 'scheduler'
                 && pending.origin.runId === req.origin.runId)) {
@@ -26982,13 +26996,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (isPluginInput) {
           projection = await withSendToSessionLock(sid, async () => {
             assertPluginEngineInput(await getInputSessionRow(sid));
-            return enqueueInput({
+            return await enqueueInput({
               ...queuedForCoordinator,
               createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },
             });
           });
         } else {
-          projection ??= enqueueInput(queuedForCoordinator);
+          projection ??= await enqueueInput(queuedForCoordinator);
         }
         if (duplicate) {
           if (attachmentOwnerId) {

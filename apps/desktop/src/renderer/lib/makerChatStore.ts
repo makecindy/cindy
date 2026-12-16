@@ -2264,7 +2264,7 @@ function unmarkRemoteOptimisticLocallyRemoved(sessionId: string, clientId: strin
   if (removed?.size === 0) remoteOptimisticLocallyRemoved.delete(sessionId);
 }
 
-export type MessageDeliveryMode = 'queue' | 'steer';
+export type MessageDeliveryMode = 'auto' | 'queue' | 'steer';
 
 export interface AgentSwitchIntentRecord {
   preparation?: 'preparing' | 'failed';
@@ -4970,7 +4970,7 @@ function applyInputProjection(
       for (const record of optimisticRecords.values()) {
         const clientId = record.queued.clientId;
         if (record.outboxPersistence || record.accepted || authoritativeIds.has(clientId) || persistedMessageIds.has(clientId)) continue;
-        const waiting = record.deliveryMode === 'queue' && head !== record;
+        const waiting = record.deliveryMode !== 'steer' && head !== record;
         if (!waiting && !record.localDelivery && s.messages.some((message) => message.clientId === clientId)) continue;
         pendingQueue.push(remoteQueueEntry(record, waiting));
       }
@@ -9066,7 +9066,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const optimisticRecord = mapped.clientId
       ? remoteOptimisticSendRecords(sessionId)?.get(mapped.clientId)
       : undefined;
-    const ownedQueueInput = mapped.role === 'user' && optimisticRecord?.deliveryMode === 'queue';
+    const ownedQueueInput = mapped.role === 'user' && optimisticRecord !== undefined && optimisticRecord.deliveryMode !== 'steer';
     const shouldCheckPreHydrationRemoteOutbox =
       mapped.role === 'user' &&
       !isDesktopRemoteOutboxHydrated() &&
@@ -11740,6 +11740,7 @@ async function dispatchRemoteOptimisticSend(
     const projection = await operation.api.input.enqueue(sessionId,
       record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
       sendAtMs: Date.now(),
+      ...(record.deliveryMode === 'auto' ? { autoSteer: true } : {}),
       ...(record.expectedClearBoundaryMs !== undefined
         ? { expectedClearBoundaryMs: record.expectedClearBoundaryMs }
         : {}),
@@ -11766,7 +11767,7 @@ async function dispatchRemoteOptimisticSend(
     if (isRemoteInputPreparationSupersededError(error)) {
       return { kind: 'failed', error: undefined };
     }
-    if (record.deliveryMode === 'queue') {
+    if (record.deliveryMode !== 'steer') {
       if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' && !record.needsDeliveryProof) {
         return { kind: 'failed', error };
       }
@@ -12079,7 +12080,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   const current = getOrCreateState(sessionId);
   const waitingForPrevious =
     firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
-  if (record.deliveryMode === 'queue' && (isSendBusyForQueue(current) || waitingForPrevious)) {
+  if (record.deliveryMode !== 'steer' && (isSendBusyForQueue(current) || waitingForPrevious)) {
     const entry = remoteQueueEntry(remoteRecord, waitingForPrevious);
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
@@ -14992,6 +14993,7 @@ function maybeAutoNameUnnamedSession(
 }
 
 type SendMessageOpts = {
+  deliveryMode?: MessageDeliveryMode;
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
@@ -15268,7 +15270,7 @@ async function sendMessageCore(
         sessionId,
         queued,
         remoteScopeAtStart.deviceId,
-        'queue',
+        opts?.deliveryMode ?? 'queue',
         remoteScopeAtStart.dataOwner,
         remoteScopeAtStart.recoverySequence,
         remoteScopeAtStart.expectedClearBoundaryMs,
@@ -15381,7 +15383,10 @@ async function sendMessageCore(
 
   const operation = beginInputProjectionOperation(sessionId);
   return operation.api.input
-    .enqueue(sessionId, queued, { sendAtMs: Date.now() })
+    .enqueue(sessionId, queued, {
+      sendAtMs: Date.now(),
+      ...(opts?.deliveryMode === 'auto' ? { autoSteer: true } : {}),
+    })
     .then((projection) => {
       if (opts?.authRetryPersistOnProjectionError) {
         setState(sessionId, (s) => ({

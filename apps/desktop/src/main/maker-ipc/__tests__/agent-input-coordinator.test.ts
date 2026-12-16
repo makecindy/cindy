@@ -13071,6 +13071,237 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledWith(sid, undefined);
   });
 
+  it('auto-steer injects the user message into the running turn when steerable', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(7);
+    const sid = 'auto-steer-inject';
+    const item = makeItem('q-auto-1', 'inject-mid-turn');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('steered');
+    expect(result.projection.pendingQueue.some((q) => q.clientId === item.clientId)).toBe(false);
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer starts a normal turn immediately when the session is idle and the queue is empty', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-idle';
+    const item = makeItem('q-auto-2', 'idle-auto');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).toHaveBeenCalledWith(
+      sid,
+      { type: 'user', content: 'idle-auto' },
+      item.createOpts,
+      expect.objectContaining({ throwOnStartFailure: true }),
+    );
+    expect(result.delivery).toBe('steered');
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer queues at the tail behind a paused queue instead of bypassing the stop point', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-paused';
+    const pausedRow = makeItem('q-paused-1', 'paused-row');
+    h.coordinator.enqueue(sid, pausedRow);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    expect(latestProjection(h.projections).queuePaused).toBe(true);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    const item = makeItem('q-auto-3', 'auto-behind-paused');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-paused-1', 'q-auto-3']);
+    expect(latestProjection(h.projections).queuePaused).toBe(true);
+    expect(result.delivery).toBe('queued');
+  });
+
+  it('auto-steer queues behind a busy queue instead of skipping ahead of earlier messages', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(3);
+    const sid = 'auto-steer-busy-queue';
+    const earlier = makeItem('q-earlier', 'earlier-queued');
+    h.coordinator.enqueue(sid, earlier);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    const item = makeItem('q-auto-4', 'auto-not-skip');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-earlier']);
+    expect(result.delivery).toBe('steered');
+  });
+
+  it('auto-steer queues for engines without same-turn steer support', async () => {
+    const h = createHarness({ supportsSameTurnSteer: () => false });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(5);
+    const sid = 'auto-steer-unsupported';
+    const item = makeItem('q-auto-5', 'unsupported-engine');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-auto-5']);
+    expect(result.delivery).toBe('queued');
+  });
+
+  it('auto-steer does not deliver duplicate turns for a repeated clientId', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(9);
+    const sid = 'auto-steer-dupe';
+    const item = makeItem('q-auto-dupe', 'dup-check');
+
+    const first = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+    expect(first.delivery).toBe('steered');
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+
+    let duplicate = false;
+    const second = await h.coordinator.enqueueAutoSteer(sid, item, { onDuplicate: () => { duplicate = true; } });
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer falls back to the queue tail when the turn ends mid-injection', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-no-active-race';
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(4);
+    h.steerToAgent.mockRejectedValueOnce(new Error('[NO_ACTIVE_TURN] Session has no active turn'));
+    h.reconcileTurnIdle.mockImplementationOnce(() => {
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      return true;
+    });
+
+    const item = makeItem('q-auto-race', 'race-at-turn-end');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(result.projection.pendingQueue.every((q) => q.clientId !== item.clientId)).toBe(true);
+    expect(latestProjection(h.projections).steeringQueueClientIds).toEqual([]);
+  });
+
+  it('auto-steer keeps turn-end fallback behind earlier paused rows', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-race-paused';
+    const pausedRow = makeItem('q-race-paused', 'paused-before-race');
+    h.coordinator.enqueue(sid, pausedRow);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(6);
+    h.steerToAgent.mockRejectedValueOnce(new Error('[NO_ACTIVE_TURN] Session has no active turn'));
+    h.reconcileTurnIdle.mockImplementationOnce(() => {
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      return true;
+    });
+
+    const item = makeItem('q-auto-race-2', 'raced-behind-paused');
+    await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-race-paused', 'q-auto-race-2']);
+    expect(latestProjection(h.projections).queuePaused).toBe(true);
+  });
+
+  it('INPUT_ENQUEUE autoSteer injects origin-less user input into the running turn', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(11);
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false });
+    const item = makeItem('ipc-auto-1', 'user mid-turn input');
+
+    await enqueue({}, 'ipc-auto-target', item, { autoSteer: true });
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('INPUT_ENQUEUE autoSteer keeps plain enqueue for coordinated session-origin input', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(12);
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false });
+    const item = makeItem('ipc-auto-2', 'bot report stays queued', {
+      origin: {
+        kind: 'session',
+        senderSessionId: 'sender-task',
+        displayText: 'bot report stays queued',
+      },
+    });
+
+    await enqueue({}, 'ipc-auto-target-2', item, { autoSteer: true });
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual(['ipc-auto-2']);
+  });
+
+  it('INPUT_ENQUEUE autoSteer starts a normal turn when the session is idle', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false });
+    const item = makeItem('ipc-auto-3', 'idle first input');
+
+    await enqueue({}, 'ipc-auto-target-3', item, { autoSteer: true });
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
   it('reconciles a stale tracker on drain and releases the queued head without Stop/steer', async () => {
     vi.useFakeTimers();
     try {

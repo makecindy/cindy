@@ -353,13 +353,13 @@ function TranscriptDetailView({
   const selectedChildResultReady = selectedChild?.resultReady
     ?? Boolean(selectedChild?.output?.trim());
   const composerActionForIntent = (
-    intent: 'queue' | 'steer',
+    intent: 'auto' | 'queue' | 'steer',
   ): SubagentControlIntent | undefined => {
     if (detail.status !== 'running') {
       return detail.capabilities.resume ? 'resume' : undefined;
     }
     if (!detail.capabilities.steer || !selectedChildActive) return undefined;
-    if (intent === 'steer' && !selectedChildResultReady) return 'steer';
+    if (intent !== 'queue' && !selectedChildResultReady) return 'steer';
     return 'follow_up';
   };
   const defaultComposerAction = composerActionForIntent('queue');
