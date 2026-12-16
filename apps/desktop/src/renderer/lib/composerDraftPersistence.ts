@@ -68,25 +68,24 @@ export function writePersistedComposerDraft(
   ownerScopedKey: string,
   text: JSONContent,
   now = Date.now(),
+  preserveExistingOnFailure = false,
 ): boolean {
   const store = storage();
   if (!store) return false;
   const key = storageKeyFor(ownerScopedKey);
   try {
     const value = JSON.stringify({ v: 1, text, updatedAt: now } satisfies StoredComposerDraft);
-    if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
-      store.removeItem(key);
-      return false;
+    if (value.length * 2 <= COMPOSER_DRAFT_MAX_BYTES) {
+      store.setItem(key, value);
+      return true;
     }
-    store.setItem(key, value);
-    return true;
   } catch {
-    try {
-      store.removeItem(key);
-    } catch {
-    }
-    return false;
   }
+  try {
+    if (!preserveExistingOnFailure) store.removeItem(key);
+  } catch {
+  }
+  return false;
 }
 
 export function readPersistedComposerDraftChange(
