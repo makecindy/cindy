@@ -608,7 +608,16 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
-  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+  it('stops gateway budget exhaustion even with model and account failover enabled', () => {
+    const errorData = { errorStatus: 429, sdkError: 'rate_limit', message: '{"error":{"type":"budget_exceeded","code":"429"}}' };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false,
+      canSwitchAccount: true, modelGroupAutoSwitch: true, botFallback: true,
+    })).toEqual({ action: 'stop' });
+  });
+
+  it('requires an available replacement account to recover a legacy request budget signal', () => {
     const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
     expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);

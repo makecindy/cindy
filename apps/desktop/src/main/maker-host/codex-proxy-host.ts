@@ -403,7 +403,7 @@ const smartSubagentRoutesByThread = new Map<
 >();
 const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentIdentity>();
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
-type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number; budgetRequestId?: string };
+type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number; budgetRequestId?: string | null };
 const activeResponsesByThread = new Map<string, Set<ResponsesAttempt>>();
 const MAX_RECENT_RESPONSE_TURNS = 8;
 const responsesAttemptsByThread = new Map<string, Map<string, ResponsesAttempt>>();
@@ -465,7 +465,7 @@ function getUnambiguousResponsesAttempt(sessionId: string, threadId: string, tur
     && attempt.turnId === turnId && !attempt.ambiguous ? attempt : undefined;
 }
 
-function getCodexBudgetRequestId(sessionId: string, threadId: string, turnId: string): string | undefined {
+function getCodexBudgetRequestId(sessionId: string, threadId: string, turnId: string): string | null | undefined {
   return getUnambiguousResponsesAttempt(sessionId, threadId, turnId)?.budgetRequestId;
 }
 
@@ -594,7 +594,10 @@ function createCodexResponseErrorObserver(): ResponseObserver {
     const budgetAttempt = ctx.status === 429 && contentType.includes('application/json')
       ? responsesAttemptByHeaders.get(request) : undefined;
     const requestId = headerValue(ctx.responseHeaders, 'x-request-id');
-    const inspectBudget = budgetAttempt?.turnId && !budgetAttempt.ambiguous && /^[A-Za-z0-9_.:-]{1,128}$/.test(requestId);
+    const terminalWithoutRequestId = !requestId && headerValue(ctx.responseHeaders, 'x-should-retry') === 'false'
+      && !headerValue(ctx.responseHeaders, 'retry-after');
+    const inspectBudget = budgetAttempt?.turnId && !budgetAttempt.ambiguous
+      && (terminalWithoutRequestId || /^[A-Za-z0-9_.:-]{1,128}$/.test(requestId));
     if (inspectBudget || ctx.status === 503 || ctx.status === 529) {
       let bytes = 0;
       const chunks: Buffer[] = [];
@@ -619,8 +622,9 @@ function createCodexResponseErrorObserver(): ResponseObserver {
           const parsed = parseJsonObject(text);
           if (inspectBudget && budgetAttempt) {
             const error = isPlainObject(parsed?.error) ? parsed.error : parsed;
-            if (error?.type === 'budget_exceeded' || error?.code === 'budget_exceeded') {
-              budgetAttempt.budgetRequestId = requestId;
+            if (error?.type === 'budget_exceeded' || error?.code === 'budget_exceeded'
+              || error?.type === 'insufficient_balance_error' || error?.code === 'insufficient_balance_error') {
+              budgetAttempt.budgetRequestId = requestId || null;
             }
             return;
           }

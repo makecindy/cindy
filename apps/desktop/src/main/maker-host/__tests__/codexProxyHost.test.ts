@@ -11831,14 +11831,14 @@ it.each([
   host.registerComposed('session-b', 'thread-b', '');
   const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
   let sequence = 0;
-  const start = async (thread: string, id: string, body: Record<string, unknown>) => {
+  const start = async (thread: string, id: string, body: Record<string, unknown>, shouldRetry?: string) => {
     const requestHeaders = { 'thread-id': thread, 'x-codex-turn-metadata': JSON.stringify({
       thread_id: thread, turn_id: 'turn', request_kind: 'turn',
     }) };
     const ctx = { method: 'POST', url: '/v1/responses', reqId: ++sequence };
     await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
     const sink = proxy.responseObserver({ ...ctx, status: 429, requestHeaders, upstreamBase: 'https://example.test',
-      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id }, requestBody: Buffer.from('{}') });
+      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id, ...(shouldRetry ? { 'x-should-retry': shouldRetry } : {}) }, requestBody: Buffer.from('{}') });
     return () => {
       sink?.onData?.(Buffer.from(JSON.stringify(body)));
       sink?.onEnd?.();
@@ -11853,6 +11853,10 @@ it.each([
     expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBe('request-a');
     expect(host.getCodexBudgetRequestId('session-a', 'thread-b', 'turn')).toBeUndefined();
     expect(host.getCodexBudgetRequestId('session-b', 'thread-b', 'turn')).toBeUndefined();
+    (await start('thread-a', '', budgetBody, 'false'))();
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBeNull();
+    (await start('thread-a', '', budgetBody, 'true'))();
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBeUndefined();
     const stale = await start('thread-a', 'stale', budgetBody);
     const current = await start('thread-a', 'current', { error: { type: 'rate_limit_exceeded' } });
     current();

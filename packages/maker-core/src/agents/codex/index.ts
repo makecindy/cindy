@@ -4818,7 +4818,7 @@ assertRouteCurrent();
       if (opts.remoteHostId || errorThread !== threadId || !turnId || !info || typeof info !== 'object'
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
-      return !!requestId && this.deps.getCodexBudgetRequestId?.(sid, errorThread, turnId) === requestId;
+      return this.deps.getCodexBudgetRequestId?.(sid, errorThread, turnId) === (requestId ?? null);
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
