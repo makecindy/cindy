@@ -347,13 +347,13 @@ it('refuses to clear numbered captures used by a conditional redirect', () => {
   expect(() => prepare()).toThrow(/conditional redirect/);
 });
 
-it('refuses to clear numbered captures used by the preserved HTTP-01 fallback', () => {
+it('rejects a conditional redirect when the preserved HTTP-01 fallback uses a numbered capture', () => {
   const source = originalSite
     .replace('return 301 https://$host$request_uri;', `if ($host ~ ^([^.]+)) { set $tenant $1; } ${conditionalRedirect}`)
     .replace('root /var/www/acme;', 'root /var/www/acme/$1;');
   h.files.set(site, source);
   const before = new Map(h.files);
-  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(() => prepare()).toThrow('Cannot safely preserve the Nginx conditional redirect');
   expect(h.files).toEqual(before);
   expect(h.tests).toBe(0);
   expect(h.signals).toEqual([]);

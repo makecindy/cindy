@@ -402,14 +402,14 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
           body = body.slice(0, old.start) + body.slice(old.end);
         }
         body += `\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
-        for (const d of [...parse('body', body)].reverse()) {
-          const exempted = exemptRedirect(body, d, CHALLENGE_PATTERN);
-          if (exempted === body && redirectsPlainHttp(d, files, main)) {
+        for (const directive of parse('body', body).reverse()) {
+          const rewritten = exemptRedirect(body, directive, CHALLENGE_PATTERN);
+          if (rewritten === body && redirectsPlainHttp(directive, files, main)) {
             throw new Error(
               'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
             );
           }
-          body = exempted;
+          body = rewritten;
         }
         return body;
       });
