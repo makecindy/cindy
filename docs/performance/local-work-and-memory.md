@@ -36,4 +36,4 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
-arm64 上主进程在入口最早处通过 `v8.setFlagsFromString` 打开 `--regexp-interpret-all`，此后编译的正则都走字节码解释器，不再占用机器码保留区（字节码位于普通堆内）。设置 `XDT_REGEXP_NATIVE=1` 可恢复正则的原生编译。代价是正则执行变慢。
+arm64 上主进程在 `startDesktop()` 开头通过 `v8.setFlagsFromString` 打开 `--regexp-interpret-all`，并同时显式设置 `--no-regexp-tier-up`（运行时改 flag 不会重新应用启动期的 flag 联动，不关掉 tier-up 会让同一正则每次执行都重编字节码），此后编译的正则都走字节码解释器，不再占用机器码保留区（字节码位于普通堆内）。设置 `XDT_REGEXP_NATIVE=1` 可恢复正则的原生编译。代价是正则执行变慢。

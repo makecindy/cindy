@@ -24,6 +24,9 @@ export function applyRegExpPolicy(
   setFlags: (flags: string) => void = setFlagsFromString,
 ): RegExpPolicyDecision {
   const decision = decideRegExpPolicy(env, arch);
-  if (decision.interpretAll) setFlags('--regexp-interpret-all');
+  if (decision.interpretAll) {
+    setFlags('--regexp-interpret-all');
+    setFlags('--no-regexp-tier-up');
+  }
   return decision;
 }
