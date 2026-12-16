@@ -1,11 +1,17 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ sharedTexture: {} }));
 vi.mock('../windowsHost', () => ({ openWindowsGpuCapture: vi.fn() }));
 
 import { GPU_CAPTURE_FLAG, WindowsGpuCapture, gpuCaptureEnabled } from '../gpuCapture';
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 const frame = (slot: number) => ({
   slot,
   handle: 100 + slot,
@@ -27,7 +33,6 @@ function session(frames: Array<ReturnType<typeof frame> | Error | null>) {
   };
 }
 const target = (destroyed = false) => ({ isDestroyed: () => destroyed }) as any;
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 it('defaults to Windows GPU capture unless explicitly disabled', () => {
   const platform = vi.spyOn(process, 'platform', 'get');
@@ -48,7 +53,7 @@ it('delivers frames and returns each slot once every reference is released', asy
   });
   const capture = new WindowsGpuCapture({ open: async () => native, deliver });
   await capture.start(target(), { x: 10, y: 20 }, 2560, vi.fn());
-  await settle();
+  await vi.advanceTimersByTimeAsync(5);
   expect(deliver).toHaveBeenCalledTimes(2);
   expect(native.release).not.toHaveBeenCalled();
   releases[1]!();
@@ -76,7 +81,7 @@ it('stops and reports a native failure so the host can fall back', async () => {
     deliver: vi.fn(async () => {}),
   });
   await capture.start(target(), { x: 0, y: 0 }, 0, failed);
-  await settle();
+  await vi.advanceTimersByTimeAsync(5);
   expect(failed).toHaveBeenCalledTimes(1);
   expect(native.close).toHaveBeenCalledTimes(1);
   expect(capture.active).toBe(false);
@@ -92,7 +97,7 @@ it('releases the slot when delivery fails', async () => {
     }),
   });
   await capture.start(target(), { x: 0, y: 0 }, 0, failed);
-  await settle();
+  await vi.advanceTimersByTimeAsync(5);
   expect(native.release).toHaveBeenCalledWith(2);
   expect(failed).toHaveBeenCalledTimes(1);
 });
@@ -103,7 +108,7 @@ it('does not report a failure after an intentional stop', async () => {
   const capture = new WindowsGpuCapture({ open: async () => native, deliver: vi.fn() });
   await capture.start(target(), { x: 0, y: 0 }, 0, failed);
   capture.stop();
-  await settle();
+  await vi.advanceTimersByTimeAsync(5);
   expect(failed).not.toHaveBeenCalled();
 });
 
@@ -112,7 +117,7 @@ it('stops when the capture window is gone', async () => {
   const failed = vi.fn();
   const capture = new WindowsGpuCapture({ open: async () => native, deliver: vi.fn() });
   await capture.start(target(true), { x: 0, y: 0 }, 0, failed);
-  await settle();
+  await vi.advanceTimersByTimeAsync(5);
   expect(failed).toHaveBeenCalledTimes(1);
   expect(native.close).toHaveBeenCalledTimes(1);
 });
