@@ -206,8 +206,9 @@ export function putCachedSideChats(
   if (!normalizedDevice || !normalizedParent) return;
   const key = entryKey(scope, normalizedDevice, normalizedParent);
   const existing = cache.get(key);
-  const rows = patch.rows !== undefined ? [...patch.rows] : (existing?.rows ?? []);
-  const parent = patch.parent !== undefined ? patch.parent : (existing?.parent ?? null);
+  const seed = existing ? null : hydrateSideChatsFromStore(normalizedDevice, normalizedParent);
+  const rows = patch.rows !== undefined ? [...patch.rows] : (existing?.rows ?? seed?.rows ?? []);
+  const parent = patch.parent !== undefined ? patch.parent : (existing?.parent ?? seed?.parent ?? null);
   const confirmedHostIds = patch.confirmedHostIds !== undefined
     ? [...patch.confirmedHostIds]
     : existing?.confirmedHostIds;

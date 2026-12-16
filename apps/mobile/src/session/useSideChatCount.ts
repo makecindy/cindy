@@ -78,10 +78,12 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             const count = confirmedHostIds
               ? new Set([...confirmedHostIds, ...localIds]).size
               : Math.max(knownCount ?? 0, localIds.size);
-            putCachedSideChats(cacheScope, deviceId, sessionId, {
-              ...(confirmedHostIds ? { confirmedHostIds: [...confirmedHostIds] } : {}),
-              ...(confirmedHostIds || knownCount !== undefined ? { count } : {}),
-            });
+            if (hostIds) {
+              putCachedSideChats(cacheScope, deviceId, sessionId, {
+                confirmedHostIds: [...hostIds],
+                count,
+              });
+            }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
         }

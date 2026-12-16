@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -10,7 +10,12 @@ import { Button } from '@/components/ui/button';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { SettingsPageHeader, SettingsPageScope } from '@/components/ui/settings-rows';
 import { useMemorySettings } from '@/hooks/useMemorySettings';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
@@ -41,8 +46,13 @@ export function MemoryEntriesPanel({
 }) {
   const { t } = useTranslation();
   const { makerEnabled } = useMemorySettings();
-  const cachedScopes = !initialTask ? memoryScopesCache.get(MEMORY_SCOPES_CACHE_KEY) : undefined;
-  const [scopes, setScopes] = useState<MakerMemoryScopeSummary[] | null>(() => cachedScopes ?? null);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const cachedScopes = !initialTask ? memoryScopesCache.get(MEMORY_SCOPES_CACHE_KEY, owner) : undefined;
+  const [scopesState, setScopesState] = useState<{
+    owner: DataOwnerGeneration;
+    scopes: MakerMemoryScopeSummary[];
+  } | null>(() => (cachedScopes ? { owner, scopes: cachedScopes } : null));
+  const scopes = scopesState?.owner === owner ? scopesState.scopes : (cachedScopes ?? null);
   const [failed, setFailed] = useState(false);
   const [scopeKey, setScopeKey] = useState<string | null>(() => cachedScopes?.[0]?.scopeKey ?? null);
   const [initialFilename, setInitialFilename] = useState<string | null>(null);
@@ -52,22 +62,26 @@ export function MemoryEntriesPanel({
   const entryRef = useRef(initialEntry ?? null);
 
   const loadScopes = useCallback(async () => {
-    const owner = getDataOwnerGeneration();
+    const reqOwner = getDataOwnerGeneration();
     try {
       const requestedTask = taskRef.current;
       const requestedEntry = entryRef.current;
       const { scopes: next, taskScopeKey } = await api().scopes(requestedTask ?? undefined);
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!isDataOwnerGenerationCurrent(reqOwner)) return;
       if (!requestedTask) {
-        memoryScopesCache.set(MEMORY_SCOPES_CACHE_KEY, next, owner);
+        memoryScopesCache.set(MEMORY_SCOPES_CACHE_KEY, next, reqOwner);
       }
       taskRef.current = null;
       entryRef.current = null;
-      setScopes((previous) => {
-        const kept = previous?.find((scope) => scope.scopeKey === selectedRef.current);
-        return kept && !next.some((scope) => scope.scopeKey === kept.scopeKey)
-          ? [...next, { ...kept, count: 0 }]
-          : next;
+      setScopesState((previous) => {
+        const sameOwner = previous?.owner === reqOwner ? previous.scopes : undefined;
+        const kept = sameOwner?.find((scope) => scope.scopeKey === selectedRef.current);
+        return {
+          owner: reqOwner,
+          scopes: kept && !next.some((scope) => scope.scopeKey === kept.scopeKey)
+            ? [...next, { ...kept, count: 0 }]
+            : next,
+        };
       });
       if (requestedEntry && !selectedRef.current) {
         const targetMatched = requestedTask ? Boolean(taskScopeKey) : Boolean(next[0]);
@@ -79,9 +93,17 @@ export function MemoryEntriesPanel({
       setFailed(true);
     }
   }, []);
+  const loadedOwnerRef = useRef(owner);
   useEffect(() => {
+    if (loadedOwnerRef.current !== owner) {
+      loadedOwnerRef.current = owner;
+      selectedRef.current = null;
+      setScopeKey(null);
+      setInitialFilename(null);
+      setFailed(false);
+    }
     void loadScopes();
-  }, [loadScopes]);
+  }, [loadScopes, owner]);
 
   const selected = scopes?.find((scope) => scope.scopeKey === scopeKey) ?? null;
   const scopeName = useCallback(

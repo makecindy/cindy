@@ -558,6 +558,53 @@ describe('useMobileModelQuotas, useBalancePools & useMixedBalanceSnapshot SWR', 
     });
     expect(observed.at(-1)).toBeNull();
   });
+
+  it('keeps cached pools when the background refresh fails', async () => {
+    setMobileAuthOwner('acct-pool-fail', 'global');
+    h.invoke.mockResolvedValueOnce(makePoolReply('alice@example.test', 20));
+    let poolResult: ReturnType<typeof useBalancePools> | null = null;
+    function BalancePoolProbe({ visible }: { visible: boolean }) {
+      poolResult = useBalancePools('host-1', [{ deviceId: null, providerId: 'openai' }], visible);
+      return null;
+    }
+    await act(async () => root.render(createElement(BalancePoolProbe, { visible: true })));
+    expect(poolResult!.pools.get('\u0000openai')?.accounts[0]?.identity).toBe('alice@example.test');
+
+    h.invoke.mockRejectedValueOnce(new Error('offline'));
+    const realNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(realNow + 30_000);
+    try {
+      await act(async () => root.render(createElement(BalancePoolProbe, { visible: false })));
+      await act(async () => root.render(createElement(BalancePoolProbe, { visible: true })));
+      await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+      expect(poolResult!.pools.get('\u0000openai')?.accounts[0]?.identity).toBe('alice@example.test');
+    } finally { nowSpy.mockRestore(); }
+  });
+
+  it('keeps cached route samples when a background refresh fails', async () => {
+    setMobileAuthOwner('acct-route-fail', 'global');
+    const now = Date.now();
+    h.invoke
+      .mockResolvedValueOnce({ trace: [{ providerId: 'openai', accountId: 'sub-1', model: 'gpt-5', quota: { usedPercent: 30, resetAtMs: now + 3_600_000 } }] })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(() => new Promise(() => undefined));
+    const observed: Array<number | null> = [];
+    const calculate = (_nowMs: number, readings: ReadonlyMap<string, number>) => ({
+      value: readings.size > 0 ? [...readings.values()][0]! : null,
+      nextResetAtMs: null,
+    });
+    function MixedProbe({ visible }: { visible: boolean }) {
+      observed.push(useMixedBalanceSnapshot('host-1', ['route-1'], visible, calculate));
+      return null;
+    }
+    await act(async () => root.render(createElement(MixedProbe, { visible: true })));
+    expect(observed.at(-1)).toBe(70);
+    await act(async () => root.render(createElement(MixedProbe, { visible: false })));
+    await act(async () => root.render(createElement(MixedProbe, { visible: true })));
+    await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
+    expect(observed.at(-1)).toBe(70);
+  });
 });
 
 describe('cold-start disk persistence and account/relay isolation', () => {

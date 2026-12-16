@@ -109,7 +109,11 @@ export function useMixedBalanceSnapshot<T>(
         for (let i = 0; i < chunk.length; i += 1) {
           const routeId = chunk[i]!;
           const result = results[i];
-          if (result === null) continue;
+          if (result === null) {
+            const stale = getCachedRouteQuotaSamples(deviceId, routeId, now);
+            if (stale) mergeRouteQuotaSamples(samples, stale.samples);
+            continue;
+          }
           const perRoute = parseRouteQuotaReadings(result, now);
           putCachedRouteQuotaSamples(owner, capturedRelayGeneration, deviceId, routeId, perRoute, now);
           mergeRouteQuotaSamples(samples, perRoute);
@@ -305,6 +309,12 @@ export function useBalancePools(hostDeviceId: string, targets: readonly BalanceP
           const [entry, targetDeviceId, providerId, pool] = item;
           putCachedSubscriptionPool(owner, capturedRelayGeneration, targetDeviceId, providerId, pool, completedAt);
           nextPools.set(entry, pool);
+        }
+        for (const entry of toFetch) {
+          if (nextPools.has(entry)) continue;
+          const [device, providerId] = entry.split('\u0000') as [string, string];
+          const fallback = getCachedSubscriptionPool(device || hostDeviceId, providerId, completedAt);
+          if (fallback) nextPools.set(entry, fallback.pool);
         }
         setState({ binding: displayBinding, pools: nextPools });
         if (queued) { queued = false; read(true); }

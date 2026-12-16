@@ -499,6 +499,19 @@ describe('side chat summary count', () => {
     } finally { ui.close(); }
   });
 
+  it('does not shadow store-hydrated rows with an empty entry when the host refresh fails and no cache exists', async () => {
+    setMobileAuthOwner('acct-side-hydrate', 'global');
+    const stored = { ...child, id: 'stored-child', parentSessionId: 'main', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    summaryStore.rows = [stored];
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => []));
+    summaryStore.rows = [stored];
+    try {
+      await ui.render();
+      expect(getCachedSideChats('device', 'main')?.rows.map(row => row.id)).toEqual(['stored-child']);
+    } finally { summaryStore.rows = []; ui.close(); }
+  });
+
   it('keeps known follow-ups on refresh failure until the host confirms an empty list', async () => {
     const listSideChats = vi.fn().mockResolvedValue([child]);
     const readPendingIds = vi.fn(async (): Promise<string[]> => []);
