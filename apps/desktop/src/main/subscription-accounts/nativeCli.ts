@@ -435,8 +435,12 @@ async function runCodexAccountRpcOnce(
   }
   if (accountOnly) {
     args.push('--disable', 'plugins', '--disable', 'remote_plugin');
-    if (attempt === 1) args.push(...await accountReadCatalogArgs());
-  } else if (overrides.hasExternalOverride && !readOnly && overrides.externalModelCatalog && attempt === 1) {
+  }
+  if (!readOnly && overrides.externalModelCatalog) {
+    const catalogArgs = await accountReadCatalogArgs();
+    if (!catalogArgs.length) throw new AccountServiceUnreachableError('Codex account catalog unavailable');
+    args.push(...catalogArgs);
+  } else if (accountOnly && attempt === 1) {
     args.push(...await accountReadCatalogArgs());
   }
   return new Promise((resolve, reject) => {

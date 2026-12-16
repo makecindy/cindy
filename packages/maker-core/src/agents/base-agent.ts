@@ -816,6 +816,7 @@ export interface AgentDeps {
       hostScopeKey?: string;
       requestedCredentialMode?: AgentCredentialMode;
       hostPurpose?: 'control-plane' | 'review' | 'custom-context';
+      modelDiscoveryOnly?: boolean;
       nativeStorageOnly?: boolean;
       customContextModel?: string;
       customContextWindow?: number;

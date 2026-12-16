@@ -75,7 +75,14 @@ async function readConfiguredCodexCatalogPath(codexHome: string): Promise<unknow
   try { config = parseToml(await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (typeof config.profile === 'string') {
-    config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, config.profile + '.config.toml'), 'utf8')) };
+    const profile = config.profile;
+    const inline = isRecord(config.profiles) ? config.profiles[profile] : undefined;
+    if (isRecord(inline)) config = { ...config, ...inline };
+    try {
+      config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, profile + '.config.toml'), 'utf8')) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !isRecord(inline)) throw error;
+    }
   }
   return config.model_catalog_json;
 }
@@ -459,18 +466,17 @@ export async function prepareCodexAccountReadCatalog(userDataDir: string): Promi
   return buildCodexModelCatalogSpawnArgs(await persistCatalog(userDataDir, content));
 }
 
+export async function readBundledCodexNativeCatalog(binaryPath: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
+  return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes));
+}
+
 export async function prepareCodexNativeIsolationCatalog(params: {
   binaryPath: string;
   codexHome: string;
   outputCodexHome?: string;
   scanChunkBytes?: number;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
-  const native = await readNativeCodexCatalog(
-    params.binaryPath,
-    params.codexHome,
-    params.scanChunkBytes,
-    { ignoreExternalConfigCatalog: true },
-  );
+  const native = await readBundledCodexNativeCatalog(params.binaryPath, params.scanChunkBytes);
   const catalogPath = await persistCatalog(
     params.outputCodexHome ?? params.codexHome,
     `${JSON.stringify(native)}\n`,

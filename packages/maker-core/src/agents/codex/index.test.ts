@@ -6361,6 +6361,7 @@ describe('CodexAgent.refreshLocalModels', () => {
       remoteHostId: undefined,
       credentialMode: 'oauth-bearer',
       hostPurpose: 'control-plane',
+      modelDiscoveryOnly: true,
     });
     expect(onCodexLocalModelsListed).toHaveBeenCalledOnce();
     expect(Array.from(
@@ -10204,10 +10205,36 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
     expect(Array.from(
       (agent as unknown as { hosts: Map<string, unknown> }).hosts.keys(),
-    )).toEqual(['local-control:oauth-bearer']);
+    )).toEqual(['local-control:oauth-bearer:account']);
     expect(createdTransports[0].lines[0]).toContain('initialize');
     expect(createdTransports[0].lines.some((line) => line.includes('account/rateLimits/read'))).toBe(true);
     await agent.dispose();
+  });
+
+  it('keeps token refresh on the original account home after a model probe', async () => {
+    MockCodexTransport.onCreate = transport => {
+      transport.setMockResponse(Method.AccountRateLimitsRead, {
+        error: { code: -32603, message: '401 token_expired' },
+      });
+      transport.setMockResponse('account/read', { result: {} });
+    };
+    const deps = createDeps({}, {
+      prepareCodexExtraSpawnConfig: async (_, ctx) => ({
+        extraArgs: [], extraEnv: { CODEX_HOME: ctx.modelDiscoveryOnly ? '/probe' : '/account' },
+      }),
+    });
+    const agent = new CodexAgent(deps);
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      await expect(agent.readAccountRateLimits()).rejects.toThrow('token_expired');
+      expect(createdStdioOptions.map(options => options.env?.CODEX_HOME)).toEqual(['/probe', '/account']);
+      expect(createdTransports[0].lines.some(line => line.includes('account/read'))).toBe(false);
+      expect(createdTransports[1].lines.map(line => JSON.parse(line))).toContainEqual(
+        expect.objectContaining({ method: 'account/read', params: { refreshToken: true } }),
+      );
+    } finally {
+      await agent.dispose();
+    }
   });
 
   it('keeps a differently-authenticated task host alive while account RPCs use control-plane', async () => {

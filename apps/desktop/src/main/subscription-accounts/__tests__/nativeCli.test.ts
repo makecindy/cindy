@@ -640,6 +640,10 @@ describe('official Codex profiles', () => {
       await expect(stat(spawnedHome)).rejects.toMatchObject({ code: 'ENOENT' });
 
       h.spawn.mockClear();
+      h.catalog.mockRejectedValueOnce(new Error('private catalog failure'));
+      await expect(codexAccountRpc(profile, 'account/read', { refreshToken: true }))
+        .rejects.toThrow('Codex account catalog unavailable');
+      expect(h.spawn).not.toHaveBeenCalled();
       h.accountResult = { account: { type: 'chatgpt', email: 'user@example.test', planType: 'pro' } };
       await codexAccountRpc(profile, 'account/read', { refreshToken: true });
       expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe(profile);
