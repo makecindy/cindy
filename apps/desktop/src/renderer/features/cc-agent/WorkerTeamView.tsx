@@ -766,12 +766,16 @@ export function WorkerTeamView({
           title={task || undefined}
           onClick={() => selectMember(id)}
         >
-          <span className={cn('flex min-w-0 items-center gap-1.5 text-13 font-medium', canRemove && 'pr-4')}>
-            <TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} />
-            <span title={displayName} className="min-w-0 flex-1 truncate">{displayName}</span>
-            {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
-            {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11">{status}</span>}
-            {!progress && (card.warning || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+          <span className={cn('flex min-w-0 items-start gap-1.5 text-13 font-medium leading-5', canRemove && 'pr-4')}>
+            <span className="inline-flex h-5 shrink-0 items-center"><TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} /></span>
+            <span title={displayName} className="min-w-0 flex-1 break-keep [overflow-wrap:anywhere]">{displayName}</span>
+            {permission && <span className="inline-flex h-5 shrink-0 items-center">
+              <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />
+            </span>}
+            {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11 leading-5">{status}</span>}
+            {!progress && (card.warning || card.error) && <span className="inline-flex h-5 shrink-0 items-center">
+              <TriangleAlert size={13} className="text-[var(--warning-fg)]" aria-hidden />
+            </span>}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
@@ -823,7 +827,7 @@ export function WorkerTeamView({
         <div className="worker-team-existing-member-layout">
           <span className="worker-team-existing-member-identity flex min-w-0 items-start gap-1.5 text-13 font-medium">
             <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
-            <span title={name} className="min-w-0 flex-1 py-0.5 leading-5 [overflow-wrap:anywhere]">{name}</span>
+            <span title={name} className="min-w-0 flex-1 py-0.5 leading-5 break-keep [overflow-wrap:anywhere]">{name}</span>
             {member.permissionMode && <span className="inline-flex h-6 shrink-0 items-center">
               <MemberPermissionIcon mode={member.permissionMode} />
             </span>}
