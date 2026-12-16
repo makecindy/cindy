@@ -265,13 +265,35 @@ function rewriteOnly(node: Directive, files: Map<string, string>, main: string):
   return children(node.children ?? [], files, main).every((d) => rewriteOnly(d, files, main));
 }
 
-function readsPriorCaptures(nodes: Directive[], files: Map<string, string>, main: string): boolean {
-  return children(nodes, files, main).some((d) => {
+function readsPriorCaptures(nodes: Directive[], http: Directive[], files: Map<string, string>, main: string): boolean {
+  const references = new Set<string>();
+  const reads = (arg: string): boolean => {
+    for (const [, name] of arg.matchAll(/\$\{?(\w+)/g)) {
+      if (/^[0-9]/.test(name)) return true;
+      references.add(name.toLowerCase());
+    }
+    return false;
+  };
+  const scan = (directives: Directive[]): boolean => children(directives, files, main).some((d) => {
     if (d.name === 'rewrite' || (d.name === 'location' && /^~\*?$/.test(d.args[0]))) return false;
-    if (d.args.some((arg) => /\$\{?[0-9]/.test(arg))) return true;
+    if (d.args.some(reads)) return true;
     if (!d.children || (d.name === 'if' && /^\(\s*\$\w+\s+~\*?\s+/.test(d.args.join(' ')))) return false;
-    return readsPriorCaptures(d.children, files, main);
+    return scan(d.children);
   });
+  if (scan(nodes)) return true;
+  const maps = new Map(http.filter((d) => d.name === 'map' && d.args.length === 2)
+    .map((d) => [d.args[1].replace(/^\$\{?|\}$/g, '').toLowerCase(), d]));
+  for (const name of references) {
+    const map = maps.get(name);
+    if (!map?.children) continue;
+    if (reads(map.args[0])) return true;
+    for (const entry of children(map.children, files, main)) {
+      const prefix = files.get(entry.file)?.slice(entry.start, entry.start + 2) ?? '';
+      if (entry.name.startsWith('~') && !/^["']?\\/.test(prefix)) continue;
+      if (entry.args.some(reads)) return true;
+    }
+  }
+  return false;
 }
 
 function location(port: number, tls: boolean): string {
@@ -373,9 +395,11 @@ export function planNginx(options: {
     const redirect = d.children?.find((child) => child.name === 'return' && child.args[0] === '301');
     if (!redirect) return body;
     const proto = '$cindy_relay_forwarded_proto';
-    const inherited = httpDirectives.filter((node) => !node.children);
-    const later = parse('body', body).filter((node) => node.start >= d.start || !rewriteOnly(node, files, main));
-    const usesNumberedCaptures = readsPriorCaptures([...inherited, ...later], files, main);
+    const direct = parse('body', body);
+    const hasRoot = direct.some((node) => node.name === 'root');
+    const inherited = httpDirectives.filter((node) => !node.children && !(hasRoot && node.name === 'root'));
+    const later = direct.filter((node) => node.start >= d.start || !rewriteOnly(node, files, main));
+    const usesNumberedCaptures = readsPriorCaptures([...inherited, ...later], httpDirectives, files, main);
     const variableConflict = [...files.values()].some((text) => /\$\{?cindy_relay_forwarded_proto\b/i.test(text));
     if (d.children?.length !== 1 || usesNumberedCaptures || variableConflict) {
       throw new Error('Cannot safely preserve the Nginx conditional redirect');
