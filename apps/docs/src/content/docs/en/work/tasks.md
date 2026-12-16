@@ -41,7 +41,7 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-16
-verifiedRevision: 2ad967800453968130301b4ef0029af1b680af36
+verifiedRevision: 0e736936f04aca0f39bae002b0c1073cdba025ca
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
