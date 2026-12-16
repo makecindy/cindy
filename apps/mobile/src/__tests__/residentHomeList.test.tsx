@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
   appState: 'active', appListeners: new Set<(value: string) => void>(), loops: new Set<object>(),
   pan: { handlers: {}, config: {} } as { handlers: Record<string, (...args: any[]) => any>; config: Record<string, any> }, divider: null as any,
   deferMeasure: false, measurements: [] as (() => void)[], stableNativeRefs: false,
-  platform: 'android', reduceMotion: true as boolean | null, segments: ['devices'], width: 1000, anchorWidth: 1000, mounts: 0, unmounts: 0,
+  platform: 'android', reduceMotion: true as boolean | null, segments: ['devices'], width: 1000, height: 800, anchorWidth: 1000, mounts: 0, unmounts: 0,
 }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children, Gesture: { Pan: () => {
@@ -35,7 +35,7 @@ vi.mock('lucide-react-native', () => ({ LoaderCircle: () => <i data-spinner /> }
 vi.mock('expo-router', () => ({ useSegments: () => state.segments }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => state.reduceMotion }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
-  width: state.width, height: 800, regularWidth: true, regularHeight: true,
+  width: state.width, height: state.height, regularWidth: true, regularHeight: true,
   barEdge: 'right', insets: { top: 0, bottom: 0, left: 0, right: 80 },
   regions: [], reservedRegionsSupported: false,
 }) }));
@@ -84,8 +84,14 @@ vi.mock('react-native', async () => {
     }),
   };
 });
-vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, default: { View: ({ children, pointerEvents, style }: any) =>
-  <div data-host data-pointer={pointerEvents} data-opacity={Object.assign({}, ...[style].flat()).opacity}>{children}</div> } }));
+vi.mock('react-native-reanimated', () => ({
+  runOnJS: (fn: unknown) => fn,
+  default: { View: ({ children, pointerEvents, style, accessibilityElementsHidden, importantForAccessibility }: any) => {
+    const { display, opacity } = Object.assign({}, ...[style].flat());
+    return <div data-host data-pointer={pointerEvents} data-opacity={opacity} style={{ display }}
+      aria-hidden={accessibilityElementsHidden} data-important={importantForAccessibility}>{children}</div>;
+  } },
+}));
 const roots: ReturnType<typeof createRoot>[] = [];
 it('carries current task, search, companion and group selection into the resident host', async () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
@@ -132,7 +138,7 @@ it('keeps a native-docked drawer list local when the surrounding pane changes wi
 afterEach(() => {
   vi.unstubAllEnvs();
   act(() => roots.splice(0).forEach(root => root.unmount()));
-  state.platform = 'android'; state.reduceMotion = true; state.segments = ['devices']; state.width = 1000; state.anchorWidth = 1000;
+  state.platform = 'android'; state.reduceMotion = true; state.segments = ['devices']; state.width = 1000; state.height = 800; state.anchorWidth = 1000;
   state.mounts = 0; state.unmounts = 0;
   state.deferMeasure = false; state.measurements = []; state.stableNativeRefs = false;
   state.divider = null; state.pan = { handlers: {}, config: {} };
@@ -417,6 +423,41 @@ it('hides the retained home list on a narrow task route, then reuses it on retur
   state.segments = ['devices']; render();
   expect(host.querySelector('[data-select]')?.textContent).toBe('240');
   expect(state.mounts).toBe(1); expect(state.unmounts).toBe(0);
+});
+
+it.each(['android', 'ios'] as const)('preserves task-list state while short split hides the resident host on %s', (platform) => {
+  state.platform = platform;
+  state.segments = ['sessions', '[sessionId]'];
+  state.width = 920;
+  state.height = 530;
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const select = vi.fn();
+  const render = () => act(() => root.render(<Scene detail homeSelect={select} detailSelect={select} />));
+  render();
+  const listHost = host.querySelector<HTMLElement>('[data-host]')!;
+  const row = host.querySelector<HTMLElement>('[data-select]')!;
+  expect(listHost.getAttribute('aria-hidden')).toBe('false');
+  act(() => host.querySelector<HTMLButtonElement>('[data-scroll]')!.click());
+
+  for (const height of [420, 479]) {
+    state.height = height; render();
+    expect(listHost.getAttribute('aria-hidden')).toBe('true');
+    expect(listHost.getAttribute('data-important')).toBe('no-hide-descendants');
+    expect(listHost.getAttribute('data-pointer')).toBe('none');
+    expect(listHost.style.display).toBe(platform === 'android' ? 'none' : '');
+    expect(host.querySelector('[data-select]')).toBe(row);
+    expect(row.textContent).toBe('240');
+  }
+
+  state.height = 480; render();
+  expect(listHost.getAttribute('aria-hidden')).toBe('false');
+  expect(listHost.style.display).toBe('');
+  expect(host.querySelector('[data-select]')).toBe(row);
+  expect(row.textContent).toBe('240');
+  act(() => row.click());
+  expect(select).toHaveBeenCalledOnce();
+  expect(state.mounts).toBe(1);
+  expect(state.unmounts).toBe(0);
 });
 
 it('keeps iOS home inside its native route at every width, while only persistent drawers use the root host', () => {
