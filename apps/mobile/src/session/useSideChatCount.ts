@@ -77,7 +77,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             const knownCount = cachedForCount ? (cachedForCount.count ?? cachedForCount.rows.length) : undefined;
             const count = confirmedHostIds
               ? new Set([...confirmedHostIds, ...localIds]).size
-              : Math.max(knownCount ?? 0, localIds.size);
+              : Math.max(knownCount ?? 0, new Set([...(cachedForCount?.rows.map(row => row.id) ?? []), ...localIds]).size);
             if (hostIds) {
               putCachedSideChats(cacheScope, deviceId, sessionId, {
                 confirmedHostIds: [...hostIds],

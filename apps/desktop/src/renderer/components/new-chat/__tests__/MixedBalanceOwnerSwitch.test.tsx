@@ -47,3 +47,30 @@ it('stops offering the previous owner\'s mixed balance on the first frame after 
   expect(seen.length).toBeGreaterThan(0);
   expect(seen.every(left => left === null)).toBe(true);
 });
+
+it('stops offering the previous config\'s mixed balance on the first frame after a config change', () => {
+  const seen: Array<number | null> = [];
+  function Probe() {
+    const lookup = useMixedBalanceLookup();
+    seen.push(lookup('provider-1')?.left ?? null);
+    return null;
+  }
+  const withConfig = (next: ModelGroupsConfig) => (
+    <MixedBalanceProvider config={next} enabled>
+      <Probe />
+    </MixedBalanceProvider>
+  );
+  const configA = { routes: [{ id: 'route-a', name: 'A' }], sourceRoutes: [] } as unknown as ModelGroupsConfig;
+  const configB = { routes: [{ id: 'route-b', name: 'B' }], sourceRoutes: [] } as unknown as ModelGroupsConfig;
+
+  setDataOwnerGeneration('mixed-balance-config');
+  routeBalances.current = new Map([[standaloneBalanceKey('provider-1'), { left: 40 }]]);
+  const view = render(withConfig(configA));
+  expect(seen.at(-1)).toBe(40);
+
+  routeBalances.current = new Map();
+  seen.length = 0;
+  act(() => { view.rerender(withConfig(configB)); });
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.every(left => left === null)).toBe(true);
+});

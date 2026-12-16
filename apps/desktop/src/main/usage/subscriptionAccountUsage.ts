@@ -46,8 +46,10 @@ function createReader(providerId: string) {
   const persistKey = usagePersistenceKey('xai-account', [providerId]);
   let snapshot: Snapshot | null = null;
   let hydrated = false;
+  let recordSeq = 0;
   const record = async (value: Snapshot | null) => {
     if (!current()) return;
+    recordSeq += 1;
     snapshot = value;
     hydrated = true;
     if (value && 'creditUsagePercent' in value) {
@@ -83,11 +85,12 @@ function createReader(providerId: string) {
       if (!current()) return null;
       if (snapshot !== null || hydrated) return snapshot as XaiSubscriptionUsageSnapshot | null;
       hydrated = true;
+      const hydrateSeq = recordSeq;
       const persisted = await readPersistedUsageSnapshot<XaiSubscriptionUsageSnapshot>(persistKey, {
         validate: (value) => (isPersistedXaiSnapshot(value) ? value : null),
       });
       if (!current()) return null;
-      if (snapshot === null && persisted) {
+      if (snapshot === null && recordSeq === hydrateSeq && persisted) {
         snapshot = persisted.data;
         if ('creditUsagePercent' in persisted.data) {
           observeXaiCapacityQuota(providerId, persisted.data, persisted.data.updatedAt ?? persisted.savedAt);

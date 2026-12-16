@@ -559,6 +559,35 @@ describe('useMobileModelQuotas, useBalancePools & useMixedBalanceSnapshot SWR', 
     expect(observed.at(-1)).toBeNull();
   });
 
+  it('does not read cold-start favorites while the auth owner has no account key', async () => {
+    const { port } = createMemoryPort();
+    installColdStartStorage(port);
+    setMobileAuthOwner('acct-fav-gate', 'global');
+    const accountKey = getMobileAuthOwner().accountKey;
+    await activateColdStartScope(accountKey, 'official');
+    h.invoke.mockResolvedValueOnce([{ uid: 'fav-1', providerId: 'openai', modelId: 'gpt-5', agent: 'codex', effort: 'high' }]);
+    function FavProbe() {
+      useRemoteMobileFavorites('["acct-fav-gate","mac-1"]', true);
+      return null;
+    }
+    await act(async () => root.render(createElement(FavProbe)));
+    act(() => root.unmount());
+    root = createRoot(document.createElement('div'));
+    await flushColdStartCache();
+    clearRemoteMobileFavoritesCache();
+
+    setMobileAuthOwner(null);
+    expect(getMobileAuthOwner().accountKey).toBe('');
+    h.invoke.mockImplementation(() => new Promise(() => undefined));
+    const frames: string[][] = [];
+    function ColdProbe() {
+      frames.push(useRemoteMobileFavorites('["","mac-1"]', true).items.map((item) => item.uid));
+      return null;
+    }
+    await act(async () => root.render(createElement(ColdProbe)));
+    expect(frames.every((uids) => uids.length === 0)).toBe(true);
+  });
+
   it('keeps cached pools when the background refresh fails', async () => {
     setMobileAuthOwner('acct-pool-fail', 'global');
     h.invoke.mockResolvedValueOnce(makePoolReply('alice@example.test', 20));

@@ -85,7 +85,8 @@ export function MixedBalanceProvider({ config, enabled, children }: {
     ? NO_BALANCES
     : balanceState.key === cacheKey && balanceState.owner === owner && balanceState.balances.size > 0
       ? balanceState.balances
-      : (mixedBalancesCache.get(cacheKey, owner) ?? (balanceState.owner === owner ? balanceState.balances : NO_BALANCES));
+      : (mixedBalancesCache.get(cacheKey, owner)
+        ?? (balanceState.key === cacheKey && balanceState.owner === owner ? balanceState.balances : NO_BALANCES));
   const lookup = useMemo<Lookup>(() => (on ? (providerId) => balanceOf(balances, providerId) : NONE), [balances, on]);
   return (
     <Context.Provider value={lookup}>

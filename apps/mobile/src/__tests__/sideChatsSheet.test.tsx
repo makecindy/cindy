@@ -512,6 +512,18 @@ describe('side chat summary count', () => {
     } finally { summaryStore.rows = []; ui.close(); }
   });
 
+  it('counts the union of cached rows and pending drafts when host IDs are unavailable', async () => {
+    setMobileAuthOwner('acct-side-union', 'global');
+    const rows = ['r1', 'r2', 'r3'].map(id => ({ ...child, id }));
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', { rows: rows as unknown as RemoteSession[] });
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => ['draft-1', 'draft-2']));
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(5);
+    } finally { ui.close(); }
+  });
+
   it('keeps known follow-ups on refresh failure until the host confirms an empty list', async () => {
     const listSideChats = vi.fn().mockResolvedValue([child]);
     const readPendingIds = vi.fn(async (): Promise<string[]> => []);
