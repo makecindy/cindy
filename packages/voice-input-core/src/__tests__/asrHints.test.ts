@@ -29,6 +29,17 @@ describe('asrHints', () => {
     expect(hints.recentContext).toEqual(['最新的一句听写', '较早的一句听写']);
   });
 
+  it('keeps contextual terms ahead of a full dictionary within existing provider limits', () => {
+    const dictionaryEntries = Array.from({ length: 90 }, (_, i) => ({ text: 'Term' + i }));
+    const hints = buildAsrRecognitionHints({ dictionaryEntries, contextHotwords: ['Codex', 'Term89', 'CODEX'] });
+    expect(hints.hotwords).toHaveLength(80);
+    expect(hints.hotwords.slice(0, 3)).toEqual(['Codex', 'Term89', 'Term0']);
+    expect(buildQwenAsrCorpusText(hints)?.split(', ').slice(0, 3)).toEqual(['Codex', 'Term89', 'Term0']);
+    expect(JSON.parse(buildVolcengineSaucCorpusContext(hints)!).hotwords.slice(0, 2))
+      .toEqual([{ word: 'Codex' }, { word: 'Term89' }]);
+    expect(buildAsrRecognitionHints({ dictionaryEntries }).hotwords[0]).toBe('Term0');
+  });
+
   it('returns undefined / empty outputs when there are no hints so provider payloads stay unchanged', () => {
     const empty = buildAsrRecognitionHints({});
     expect(buildVolcengineSaucCorpusContext(empty)).toBeUndefined();

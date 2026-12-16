@@ -17,7 +17,7 @@ const m = vi.hoisted(() => {
     readonly plan = plans.shift()!;
     readonly activeProviderKind = 'litellm-volcengine-sauc-asr';
     listener?: (event: AsrEvent) => void;
-    constructor(readonly candidates?: Array<{ kind: string; lastResort?: boolean }>) { providers.push(this); }
+    constructor(readonly candidates?: Array<{ kind: string; lastResort?: boolean; create: () => Promise<unknown> }>) { providers.push(this); }
     start = vi.fn(async () => { this.plan.started.resolve(); await this.plan.connect.promise; });
     stop = vi.fn(async () => {});
     flushAudio = vi.fn(async () => { this.plan.flushing.resolve(); await this.plan.flush; this.listener?.({ type: 'stable', text: 'spoken', at: 0 }); });
@@ -78,7 +78,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({ reportCindyGatewayKeyRejected: vi.fn() }));
 vi.mock('../FallbackAsrProvider.js', () => ({ FallbackAsrProvider: m.Provider }));
-vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER: 'auto',
+vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER: 'auto', getVoiceApiWebSocketOriginHint: () => undefined,
   CindyVoiceRunContext: class {
     refineRequestBudget() { return 1; }
     supportsRefinementContextField(field: string) { return m.supportedContextFields.includes(field); }
@@ -138,7 +138,7 @@ vi.mock('../LiteLlmTranscriptionProvider.js', () => ({ LiteLlmTranscriptionProvi
 vi.mock('../LiteLlmTextModelClient.js', () => ({ LiteLlmTextModelClient: class {}, makeRefinerPromptCacheKey: vi.fn(), prewarmLiteLlmRefinerEndpoint: vi.fn() }));
 vi.mock('../RealtimeAsrWebSocketProvider.js', () => ({ RealtimeAsrWebSocketProvider: class {},
   invalidatePrewarmedRealtimeAsrWebSocketSession: vi.fn(), prewarmRealtimeAsrWebSocketSession: vi.fn() }));
-vi.mock('../VolcengineSaucAsrProvider.js', () => ({ VolcengineSaucAsrProvider: class {} }));
+vi.mock('../VolcengineSaucAsrProvider.js', () => ({ VolcengineSaucAsrProvider: class { constructor(readonly options: unknown) {} } }));
 vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHealth: (_kind: string, chain: string[]) => chain }));
 
 import { prewarmVoiceInputProvider, registerVoiceInputIpc } from '../index.js';
@@ -215,6 +215,39 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect(m.cancelOfflineDownload).toHaveBeenCalledOnce();
     expect(m.releaseOfflineEngine).toHaveBeenCalledOnce();
   });
+  it.each([true, false])('only reuses a press connection with matching contextual hotwords (%s)', async same => {
+    const event = windowEvent();
+    const warmup = plan();
+    warmup.connect.resolve();
+    warmup.disposed.resolve();
+    await invoke('press-prewarm', event, { refinementEnabled: true, contextHotwords: ['Codex'] });
+    await warmup.started.promise;
+    if (!same) {
+      const fresh = plan();
+      fresh.connect.resolve();
+      fresh.disposed.resolve();
+    }
+    const term = same ? 'Codex' : 'Cindy';
+    const run = await invoke('start', event, { refinementEnabled: true, contextHotwords: [term, '/private/project'] });
+    expect(run.ok).toBe(true);
+    expect(m.providers).toHaveLength(same ? 1 : 2);
+    expect(await m.providers.at(-1)!.candidates![0].create()).toMatchObject({
+      options: { recognitionHints: { hotwords: [term] } },
+    });
+  });
+
+  it('keeps chat terms out of recognition when refinement is off', async () => {
+    const event = windowEvent();
+    const provider = plan();
+    provider.connect.resolve();
+    provider.disposed.resolve();
+    const run = await invoke('start', event, { refinementEnabled: false, contextHotwords: ['Codex'] });
+    expect(run.ok).toBe(true);
+    expect(await m.providers[0].candidates![0].create()).toMatchObject({
+      options: { recognitionHints: undefined },
+    });
+  });
+
   it('claims a prewarmed chain with the ready on-device fallback', async () => {
     m.offlineEnabled = true;
     m.offlineReady = true;

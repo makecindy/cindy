@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Schema } from '@tiptap/pm/model';
+import { collectVoiceContextHotwords, validateVoiceContextHotwords } from '../../../shared/voiceInputContextHotwords';
 import { DictationRefiner } from '@cindy/voice-input-core';
 
 import {
@@ -29,6 +30,33 @@ describe('buildReplyToMessageFromChatMessages', () => {
     expect(replyToMessage).toBeDefined();
     expect(replyToMessage).toContain('这是最新完成的 AI 回复。');
     expect(replyToMessage?.length).toBeLessThanOrEqual(500);
+  });
+});
+
+describe('composer recognition hotwords', () => {
+  it('selects known terms from the folder, current agent and last completed reply only', () => {
+    const reply = buildReplyToMessageFromChatMessages([
+      { role: 'assistant', content: 'GitLab' },
+      { role: 'assistant', content: '用C++与QWEN提交 PR。target rapid Codex2 my_API internalName' },
+      { role: 'assistant', content: 'MCP', isStreaming: true },
+    ]);
+    const dictionary = [{ text: 'C++' }, { text: 'get' }, { text: 'ProjectX' }];
+    const input = { workingDir: 'D:/private/projectx/', agentName: 'claude-code', reply, dictionary };
+    const terms = collectVoiceContextHotwords(input);
+    expect(terms).toEqual(['ProjectX', 'Claude Code', 'Qwen', 'PR', 'C++']);
+    expect(validateVoiceContextHotwords([...terms, 'internalName'], [])).toEqual(['Claude Code', 'Qwen', 'PR']);
+    expect(collectVoiceContextHotwords({
+      workingDir: '/Cindy/private-folder', agentName: 'unknown-engine', dictionary,
+    })).toEqual([]);
+  });
+
+  it('caps the number and combined length of distinct canonical terms', () => {
+    const dictionary = [{ text: 'A'.repeat(50) }, { text: 'B'.repeat(50) }];
+    expect(validateVoiceContextHotwords(['Codex', 'CODEX', ...dictionary.map(d => d.text), 'PR'], dictionary))
+      .toEqual(['Codex', dictionary[0].text, 'PR']);
+    expect(collectVoiceContextHotwords({
+      dictionary, reply: 'GitHub GitLab VSCode Python React PR API MCP Codex Qwen Cindy',
+    })).toHaveLength(8);
   });
 });
 
