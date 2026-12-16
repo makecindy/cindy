@@ -236,6 +236,7 @@ export function workerDraftFromLeadModel(
       pluginEngineOrigin: null,
       modelGroup: leadCustomRoute,
       modelGroupOrigin: 'lead',
+      routeTaskEffort: null,
     };
   }
   const pluginEngine = lead.agent === 'acp' && pluginEnginesAllowed && lead.providerId && lead.model
@@ -254,6 +255,7 @@ export function workerDraftFromLeadModel(
     pluginEngineOrigin: pluginEngine ? 'lead' : null,
     modelGroup,
     modelGroupOrigin: modelGroup ? 'lead' : null,
+    routeTaskEffort: null,
   };
 }
 

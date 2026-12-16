@@ -345,7 +345,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       onSelect(selection: { type: 'route'; id: string }): void;
       onAttach?: (selection: { type: 'route'; id: string }) => void;
       onAttachSourceModel?: (selection: { type: 'route'; id: string }, model: {
-        providerId: string; modelId: string; effort: string;
+        providerId: string; modelId: string; effort: string; effortEdited?: true;
       }) => void;
     };
     vendorKey?: string;
@@ -381,6 +381,12 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
         props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'high', fast: false, favoriteUid: null });
         props.modelGroups?.onAttachSourceModel?.({ type: 'route', id: 'src:luna' }, {
           providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'high',
+        });
+      }} />
+      <button data-testid="configure-merged-luna-low" onClick={() => {
+        props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'low', fast: false, favoriteUid: null });
+        props.modelGroups?.onAttachSourceModel?.({ type: 'route', id: 'src:luna' }, {
+          providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'low', effortEdited: true,
         });
       }} />
       <button data-testid="pick-route-low" onClick={() => props.modelGroups?.taskEffort?.onChange('low')} />
@@ -9332,6 +9338,45 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(onCreate).toHaveBeenCalledTimes(2);
     expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
       modelGroup: 'src:luna', effort: 'high', routeTaskEffort: null,
+    }));
+  });
+
+  it('submits an explicit effort from a merged route row without a remembered effort', async () => {
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:luna', name: 'Luna', strategy: 'priority', parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }],
+    });
+    expect(getProviderModelEffort('codex', 'sroute:auto:openai', 'gpt-5.4')).toBeUndefined();
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={onCreate} />);
+
+    await user.click(screen.getByTestId('configure-merged-luna-low'));
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      modelGroup: 'src:luna', routeTaskEffort: 'low',
+    }));
+  });
+
+  it('discards an unsubmitted route effort when reopening on the same Lead route', async () => {
+    const onCreate = vi.fn();
+    const props = {
+      onClose: vi.fn(), onCreate,
+      leadModel: { agent: 'claude-code' as const, model: 'claude-sonnet-4-6', providerId: 'anthropic', modelGroup: 'route-aesthetic' },
+    };
+    const user = userEvent.setup();
+    const view = render(<CreateWorkerPopover {...props} open />);
+    expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('route-aesthetic');
+    await user.click(screen.getByTestId('pick-route-low'));
+    expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
+
+    view.rerender(<CreateWorkerPopover {...props} open={false} />);
+    view.rerender(<CreateWorkerPopover {...props} open />);
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      modelGroup: 'route-aesthetic', routeTaskEffort: null,
     }));
   });
 

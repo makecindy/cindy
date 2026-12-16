@@ -50,6 +50,7 @@ export interface ModelGroupsPickerProps {
     modelId: string;
     effort?: string;
     favoriteUid?: string | null;
+    effortEdited?: true;
     resetToRecommended?: true;
   }): void;
   onPickMerged?(

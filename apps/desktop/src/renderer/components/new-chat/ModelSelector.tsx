@@ -896,6 +896,7 @@ export interface ModelSelectorContentBaseProps {
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
     fromRecent?: true;
+    effortEdited?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void | boolean | Promise<void | boolean>;
@@ -3726,6 +3727,7 @@ function ModelSelectorContentView({
                   engine: rowConfig.engine,
                   fast: rowConfig.fast,
                   favoriteUid: rowConfig.favoriteUid,
+                  ...(rowConfig.effortEdited && modelGroupsProp?.onAttachSourceModel ? { effortEdited: true as const } : {}),
                   ...(rowConfig.resetToRecommended ? { resetToRecommended: true as const } : {}),
                   ...withAgentDevice,
                 });
