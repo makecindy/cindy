@@ -1981,3 +1981,38 @@ describe('TodaySpendChip mixed balance', () => {
     expect(openCardFromHover().card.querySelector('[data-testid="mixed-balance-header"]')).toBeNull();
   });
 });
+
+it('shows MiniMax task quota for the active runtime only', async () => {
+  const now = Date.now();
+  mocks.providers = [{
+    id: 'mini-test', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.minimax.io/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'minimax-plan-quota', fetchedAt: now, windows: [
+      { id: 'current', remainingPercent: 27, resetsAt: now + 3600_000, durationMs: 18_000_000 },
+    ] },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="mini-test" sessionId="session-1" />);
+  await act(async () => {});
+  expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'mini-test', agent: 'codex' }));
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('27%');
+  const { card } = openCardFromHover();
+  expect(within(card).getByText('providerAccountUsage.kimi.limit_5h')).toBeTruthy();
+  expect(within(card).queryByText('providerAccountUsage.kimi.limit_7d')).toBeNull();
+});
+
+it('keeps API token usage for a MiniMax pay-as-you-go connection', async () => {
+  mocks.providers = [{
+    id: 'mini-api', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.minimax.io/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  mocks.sessionTokens = 123_000;
+  mocks.fetchProviderAccountUsage.mockResolvedValue({ status: 'unsupported' });
+  render(<TodaySpendChip vendorKey="codex" providerId="mini-api" sessionId="session-1" />);
+  await act(async () => {});
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('123.0k');
+  const { card } = openCardFromHover();
+  expect(within(card).queryByText('providerAccountUsage.minimax.title')).toBeNull();
+});

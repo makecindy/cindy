@@ -23,6 +23,13 @@ afterEach(() => {
 });
 
 describe('pi extension load diagnostics', () => {
+  it('recognizes the numeric quota error only during extension loading', () => {
+    const failure = 'Failed to load extension: Unknown system error -122, write';
+    expect(describeExtensionLoadFailure(failure)).toContain('Local system temp directory diagnostics');
+    expect(isExtensionLoadWriteFailure(failure.replace('-122', '-1220'))).toBe(false);
+    expect(isExtensionLoadWriteFailure('Unknown system error -122, write')).toBe(false);
+  });
+
   it('只把写盘类扩展加载失败判为需要诊断', () => {
     expect(isExtensionLoadWriteFailure('Error: Failed to load extension "x": EDQUOT: unknown error, write')).toBe(true);
     expect(isExtensionLoadWriteFailure('Error: Failed to load extension "x": ENOSPC: no space left on device')).toBe(true);

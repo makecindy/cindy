@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
+    "minimax": {
+      "title": "MiniMax plan quota",
+      "currentWindow": "Current window",
+      "thirdPartyTitle": "Third-party plan quota"
+    },
     "mimo": {
       "usage": "View MiMo Token Plan usage",
       "period": "Current cycle",
@@ -8873,12 +8878,14 @@
         "fullAccessConfirm": {
           "title": "Use Full access in {{name}}?",
           "description": "New sessions in this group will run without per-step confirmation, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New sessions in any direct message with this bot will use Full access and run without per-step confirmation.",
           "confirm": "Use Full access",
           "cancel": "Cancel"
         },
         "widerConfirm": {
           "title": "Loosen permissions in {{name}}?",
           "description": "New sessions in this group will go from {{current}} to {{next}}, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New sessions in any direct message with this bot will switch from {{current}} to {{next}}.",
           "confirm": "Change anyway",
           "cancel": "Cancel"
         },
@@ -19034,6 +19041,8 @@
       "accountBoundaryPending": "Cindy is still switching account state, so this session can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
       "codexThreadStale": "Codex auth mode changed — this session can't continue. Start a new session to apply it.",
       "codexStartupAuthBlocked": "Codex couldn’t start because the model source needs authorization. Your message hasn’t been sent. Restore access on the computer or service that provides this session’s model, then retry.",
+      "codexFallbackMetadataStale": "Couldn’t start this session: the Codex version doesn’t match what this {{appName}} build expects.",
+      "codexFallbackMetadataStaleRecovery": "Update {{appName}} and Codex to the latest version, then select Retry. If it still fails, share this error with the {{appName}} team.",
       "codexTaskLoginDisconnected": "The Codex login used by this session was disconnected. Sign in to ChatGPT again, then retry.",
       "codexSharedAuthLinkUnavailable": "Codex on this computer is signed in, but this session can’t reach that login: the link to it can’t be created (on Windows a standard account usually can’t create it). Make sure {{appName}} on this computer may create that link (on Windows, run it once as administrator or turn on developer mode), then click “Retry”. You can also click “Sign In to ChatGPT Again” so Cindy uses a sign-in of its own for this session.",
       "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
