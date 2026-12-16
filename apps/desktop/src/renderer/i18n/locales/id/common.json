@@ -21918,6 +21918,15 @@
     "persistent": "Persisten"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "Pengiriman ke grup Feishu",
+      "active": "Pengiriman ke {{name}} diizinkan",
+      "changed": "Jadwal berubah. Konfirmasi kembali pengiriman.",
+      "empty": "Tidak ada grup Feishu yang tersedia",
+      "confirm": "Izinkan pengiriman berkala",
+      "remove": "Hapus grup",
+      "loading": "Memuat grup Feishu…"
+    },
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",

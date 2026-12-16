@@ -112,6 +112,7 @@ vi.mock('../workdir-resolver', () => ({
   resolveWorkingDir: mocks.resolveWorkingDir,
 }));
 
+vi.mock('../feishuGroupDelivery.desktop.js', () => ({ feishuGroupDelivery: { begin: () => undefined } }));
 vi.mock('../../task-migration/moveFence', () => ({
   readTaskMoveStateSafely: mocks.movedTask,
   taskMoveInputMessage: () => 'TASK_MOVING: please wait',

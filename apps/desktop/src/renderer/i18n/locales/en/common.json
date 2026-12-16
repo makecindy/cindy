@@ -21953,6 +21953,15 @@
     "persistent": "Persistent"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "Feishu group delivery",
+      "active": "Delivering to {{name}}",
+      "changed": "The plan changed. Confirm delivery again.",
+      "empty": "No available Feishu groups",
+      "confirm": "Authorize recurring delivery",
+      "remove": "Remove group",
+      "loading": "Loading Feishu groups…"
+    },
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",

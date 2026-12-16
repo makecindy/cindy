@@ -43,8 +43,8 @@ export function reasonOf(err: unknown): DeliveryReason {
   }
   if (err instanceof TypeError || (err instanceof Error && ['AbortError', 'TimeoutError'].includes(err.name))) return 'UNKNOWN';
   if (!/^[A-Z_]+$/.test(code)) return 'UNKNOWN';
-  if (['CARD_SEND_UNKNOWN', 'OUTCOME_UNKNOWN', 'CARD_DELIVERY_UNKNOWN'].includes(code)) return 'UNKNOWN';
-  if (['CARD_CONNECTION_UNAVAILABLE', 'CARD_UNSUPPORTED'].includes(code)) return 'CONNECTION';
+  if (['CARD_SEND_UNKNOWN', 'OUTCOME_UNKNOWN', 'CARD_DELIVERY_UNKNOWN', 'DELIVERY_UNKNOWN', 'PARTIAL_DELIVERY'].includes(code)) return 'UNKNOWN';
+  if (['CARD_CONNECTION_UNAVAILABLE', 'CARD_UNSUPPORTED', 'BOT_NOT_CONNECTED', 'HOOK_NOT_CONNECTED'].includes(code)) return 'CONNECTION';
   if (['CARD_ROUTE_CHANGED', 'CARD_ACCOUNT_CHANGED', 'CARD_SCHEDULE_NEEDS_CONFIRMATION'].includes(code)) return 'CONFIRM';
   return 'FAILED';
 }
@@ -66,7 +66,7 @@ function canonical(value: unknown): unknown {
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => [k, canonical(v)]))
     : value;
 }
-export function deliveryFingerprint(schedule: Schedule, route: CardRoute, bindingGeneration?: number) {
+export function deliveryFingerprint(schedule: Schedule, route: CardRoute | string, bindingGeneration?: number) {
   const { lastFiredAt, lastFinishedAt, nextFireAt, updatedAt, scheduleRevision, status, ...definition } = schedule;
   return digest(JSON.stringify(canonical([definition, route, bindingGeneration])));
 }
@@ -86,10 +86,12 @@ function ledger<T>(name: string, cap: number, valid: (value: unknown) => boolean
     },
   });
 }
-type Grant = { fingerprint: string; generation: string; target?: string };
+type Grant = { fingerprint: string; generation: string; target?: string; groupTarget?: string; groupName?: string };
 const grants = ledger<Grant>('grants', 1024, value => {
   const g = value as Grant | null;
-  return !!g && (g.target === undefined || /^[0-9a-f]{64}$/.test(g.target)) && /^[0-9a-f]{64}$/.test(g.fingerprint) && /^[0-9a-f-]{36}$/.test(g.generation);
+  return !!g && (g.target === undefined || /^[0-9a-f]{64}$/.test(g.target)) && /^[0-9a-f]{64}$/.test(g.fingerprint)
+    && (g.groupTarget === undefined || typeof g.groupTarget === 'string' && g.groupTarget.length <= 512)
+    && (g.groupName === undefined || typeof g.groupName === 'string' && g.groupName.length <= 256) && /^[0-9a-f-]{36}$/.test(g.generation);
 });
 const runs = ledger<RunDelivery>('runs', 1024, value => !!value && typeof value === 'object' &&
   Object.entries(value).every(([key, v]) => {
@@ -128,14 +130,14 @@ export function readScheduleGrant(id: string) {
 }
 export function grantForTarget(schedule: Schedule) {
   const grant = readScheduleGrant(schedule.id);
-  return grant && (!grant.target || schedule.targetSessionId && grant.target === digest(schedule.targetSessionId)) ? grant : undefined;
+  return grant && !grant.groupTarget && (!grant.target || schedule.targetSessionId && grant.target === digest(schedule.targetSessionId)) ? grant : undefined;
 }
 export async function writeScheduleGrant(
   id: string,
   fingerprint: string | null,
   check: () => void,
   targetSessionId?: string,
-  options?: { assertWritable?: () => void },
+  options?: { assertWritable?: () => void; group?: { target: string; name: string } },
 ) {
   const key = digest(id);
   let obsolete: Set<string> | undefined;
@@ -149,7 +151,8 @@ export async function writeScheduleGrant(
   }
   await grants.commitAtomic(({ value }) => {
     const entries = value.entries.filter(e => e.key !== key && !obsolete?.has(e.value.generation)).slice(fingerprint ? -1023 : -1024);
-    if (fingerprint) entries.push({ key, value: { fingerprint, generation: randomUUID(), ...(targetSessionId && { target: digest(targetSessionId) }) } });
+    if (fingerprint) entries.push({ key, value: { fingerprint, generation: randomUUID(), ...(targetSessionId && { target: digest(targetSessionId) }),
+      ...(options?.group && { groupTarget: options.group.target, groupName: options.group.name }) } });
     return { set: { entries } };
   }, { assertCurrent: check, assertWritable: options?.assertWritable });
 }

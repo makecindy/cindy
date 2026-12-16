@@ -51,6 +51,7 @@ import {
 import { deferralReasonKey } from '../lib/deferralReason';
 import { formatCompactTokens } from '@/lib/usageFormat';
 
+import { FeishuGroupDeliveryControl } from './FeishuGroupDeliveryControl';
 import { RunHistoryCard } from './RunHistoryCard';
 import { WebhookTriggerPanel } from './WebhookTriggerPanel';
 import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
@@ -786,6 +787,9 @@ export function RunHistoryPane({
           <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2 text-12 text-[var(--text-secondary)]">
             {t('scheduler.detail.deviceOfflineBanner', { device: deviceName || deviceId })}
           </div>
+        )}
+        {!isRemote && !window.electronAPI?.hostClientMode && s.executionMode !== 'script' && s.source !== 'project' && !s.groupDelivery && (
+          <FeishuGroupDeliveryControl key={s.id} scheduleId={s.id} updatedAt={s.updatedAt} />
         )}
         {feishu?.id === s.id && feishu.state !== 'authorized' && (
           <div className="text-sm text-[var(--text-secondary)]">

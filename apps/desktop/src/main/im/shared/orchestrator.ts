@@ -61,6 +61,10 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
     return;
   }
+  if (source === 'local-only') {
+    for (const { turnRunner } of registry.values()) turnRunner.noteChannelTurnSource(session, 'local-only');
+    return;
+  }
   if (source === 'provider-wake' || source === 'provider-wake-local') {
     const generation = captureImAccountGeneration();
     if (generation === null) return;

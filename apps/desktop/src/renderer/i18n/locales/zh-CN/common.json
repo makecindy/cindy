@@ -21819,6 +21819,15 @@
     "persistent": "持久"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "飞书群投递",
+      "active": "已授权投递到 {{name}}",
+      "changed": "计划已变更，请重新确认投递。",
+      "empty": "没有可用的飞书群",
+      "confirm": "授权定期投递",
+      "remove": "移除飞书群",
+      "loading": "正在加载飞书群…"
+    },
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
     "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
     "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",

@@ -22212,6 +22212,15 @@
     "persistent": "Persistente"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "Envío a grupos de Feishu",
+      "active": "Envío autorizado a {{name}}",
+      "changed": "El plan cambió. Confirma el envío de nuevo.",
+      "empty": "No hay grupos de Feishu disponibles",
+      "confirm": "Autorizar envío periódico",
+      "remove": "Quitar grupo",
+      "loading": "Cargando grupos de Feishu…"
+    },
     "feishuConfirm": "Confirmar el envío de futuros resultados a {{name}}",
     "feishuUnavailable": "Los resultados quedan en este equipo. Comprueba la conexión de Feishu y el chat vinculado.",
     "feishuConfirmChanged": "El plan o su vínculo ha cambiado. Vuelve a abrir los detalles.",

@@ -21819,6 +21819,15 @@
     "persistent": "지속"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "Feishu 그룹 전송",
+      "active": "{{name}}에 전송하도록 승인됨",
+      "changed": "일정이 변경되었습니다. 전송을 다시 확인하세요.",
+      "empty": "사용 가능한 Feishu 그룹이 없습니다",
+      "confirm": "정기 전송 승인",
+      "remove": "그룹 제거",
+      "loading": "Feishu 그룹 불러오는 중…"
+    },
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
     "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
     "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",

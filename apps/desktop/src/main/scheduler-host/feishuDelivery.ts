@@ -129,6 +129,7 @@ export async function localFeishuDeliveryStatus(schedule: Schedule, registerRepl
 }
 
 export async function feishuDeliveryPreview(schedule: Schedule) {
+  if (readScheduleGrant(schedule.id)?.groupTarget) return null;
   const grant = grantForTarget(schedule);
   if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) return grant ? { state: 'unavailable' as const } : null;
   const target = await officialTarget(schedule, currentAccount());
@@ -141,6 +142,7 @@ export async function feishuDeliveryPreview(schedule: Schedule) {
   return { state: grant?.fingerprint === fingerprint ? 'authorized' as const : 'confirm' as const, name, token: confirmationToken(fingerprint) };
 }
 export async function confirmFeishuDelivery(schedule: Schedule, token: string) {
+  if (readScheduleGrant(schedule.id)?.groupTarget) throw new Error('CARD_ROUTE_CHANGED');
   if (!schedule.targetSessionId || !hasOfficialBoundTask(schedule.targetSessionId)) throw new Error('CARD_ROUTE_CHANGED');
   const target = await officialTarget(schedule, currentAccount());
   const channel = target.channel();
@@ -162,6 +164,7 @@ export function captureFeishuPlanOwner(context: { sessionId?: string; sessionIns
 }
 
 export async function authorizeSavedSchedule(schedule: Schedule, actor: FeishuPlanActor) {
+  if (readScheduleGrant(schedule.id)?.groupTarget) return;
   if (!actor || !schedule.targetSessionId || actor !== 'desktop' && (!actor.check() || actor.sessionId !== schedule.targetSessionId)) return;
   try {
     if (!hasOfficialBoundTask(schedule.targetSessionId)) return;
