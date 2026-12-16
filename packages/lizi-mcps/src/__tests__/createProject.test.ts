@@ -68,6 +68,11 @@ describe("create_project MCP", () => {
       expect(parse(await call({ directories: [{ path: '/reference', access: 'admin' }] }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
       expect(parse(await call({ name: "Blank" }))).toMatchObject({ ok: true });
       expect(createProject).toHaveBeenLastCalledWith({ callerSessionId: "caller", workingDir: undefined, name: "Blank" });
+      const missingGit = "Git was not found on this computer. Install Git and try again.";
+      createProject.mockRejectedValueOnce(new Error(`[PRECONDITION_FAILED] ${missingGit}`));
+      const missingGitResult = await call({ repository_url: "https://git.example.invalid/team/demo" });
+      expect(missingGitResult.isError).toBe(true);
+      expect(JSON.stringify(missingGitResult.content)).toContain(missingGit);
       remoteHostId = "ssh";
       expect(parse(await call({ working_dir: "/project" }))).toMatchObject({
         errorCode: "UNSUPPORTED_CAPABILITY",
@@ -88,7 +93,7 @@ describe("create_project MCP", () => {
         ok: true,
         working_dir: "/project",
       });
-      expect(createProject).toHaveBeenCalledTimes(4);
+      expect(createProject).toHaveBeenCalledTimes(5);
       for (const restricted of ["restricted"] as const) {
         surface = restricted;
         const categories = parse(
@@ -101,7 +106,7 @@ describe("create_project MCP", () => {
         );
         expect((await call({ working_dir: "/project" })).isError).toBe(true);
       }
-      expect(createProject).toHaveBeenCalledTimes(4);
+      expect(createProject).toHaveBeenCalledTimes(5);
     } finally {
       await client.close();
       await server.close();

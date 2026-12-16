@@ -28626,6 +28626,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "Git est introuvable sur cet ordinateur. Installez Git et réessayez.",
       "stalledTimeout": "Clonage interrompu après 5 minutes sans progression.",
       "timeout": "Délai dépassé lors du clonage.",
       "authFailed": "Échec de l’authentification Git. Vérifiez vos identifiants ou clés SSH.",

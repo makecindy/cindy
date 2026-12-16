@@ -7,6 +7,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { runGit } from '../gitRunner';
+import { WINDOWS_CLONE_GIT_MISSING } from '../windowsCloneJob';
+
+it.skipIf(process.platform !== 'win32')('reports a verified missing Git executable in the Windows clone job', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'cindy clone without git '));
+  try {
+    await expect(runGit(['clone'], {
+      cwd: directory,
+      extraEnv: { PATH: directory },
+      killProcessGroup: true,
+      cloneIdleTimeoutMs: 30_000,
+    })).rejects.toMatchObject({
+      exitCode: WINDOWS_CLONE_GIT_MISSING,
+      gitMissing: true,
+      cloneCleanupUnconfirmed: undefined,
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 40_000);
 
 it.skipIf(process.platform !== 'win32').each(['progress', 'stall'] as const)(
   'supervises a slow smart HTTP clone with %s',

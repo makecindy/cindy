@@ -1383,6 +1383,10 @@ jobs:
         if: needs.changes.outputs.windows_git_checks == 'true' || needs.changes.outputs.runner_full == 'true'
         run: node --experimental-strip-types apps/desktop/scripts/check-windows-codex-auth-move.mjs
 
+      - name: Run Windows clone Job Object integration tests
+        if: needs.changes.outputs.windows_git_checks == 'true'
+        run: pnpm --dir apps/desktop exec vitest run --project git-integration src/main/git-review/__tests__/windowsCloneJob.git-integration.test.ts --maxWorkers=1
+
       # The two-round real-Git chain belongs to the Git integration tier. Keep
       # Windows coverage outside the unit pool, with one worker and the same timeout.
       - name: Run Desktop to Host Git snapshot chain

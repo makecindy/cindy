@@ -12,8 +12,10 @@ import {
   sanitizeCloneDiagnosticText,
 } from '../projectCreation';
 import {
+  classifyProjectSettingsSaveErrorKey,
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
+  PROJECT_IMPORT_GIT_MISSING_MESSAGE,
   projectCreationFolderName,
 } from '@cindy/maker-shared/project-alias-sync';
 vi.mock('../dialogue-workspace-settings.js', () => ({ dialogueWorkspaceRoots: () => [] }));
@@ -183,6 +185,29 @@ it.each([
   ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
 });
+it.each([
+  { label: 'confirmed missing Git', gitMissing: true, reason: 'git_missing', key: 'importErrors.gitMissing' },
+  { label: 'ambiguous spawn failure', gitMissing: undefined, reason: 'unknown', key: 'createFailed' },
+] as const)('reports $label through the synchronous import without retaining the allocated folder', async ({ gitMissing, reason, key }) => {
+  const d = deps();
+  const error = new GitRunError({
+    args: ['clone'], exitCode: null, stdout: '', stderr: '', gitMissing,
+    cause: Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }),
+  });
+  d.git.mockRejectedValueOnce(error);
+  const resolveSaveErrorKey = (message: string) =>
+    classifyProjectSettingsSaveErrorKey(message, { create: true, isRepositoryImport: true });
+  const message = gitMissing
+    ? PROJECT_IMPORT_GIT_MISSING_MESSAGE
+    : 'Could not clone repository. Check its address and Git access on this computer.';
+  expect(classifyCloneError(error).reason).toBe(reason);
+  await expect(
+    prepareNewProject({ repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d),
+  ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: `[PRECONDITION_FAILED] ${message}` });
+  expect(resolveSaveErrorKey(message)).toBe(key);
+  expect(await readdir(root)).toEqual([]);
+});
+
 it('preserves the clone timeout without retrying a busy directory by path', async () => {
   const d = deps();
   d.git.mockImplementationOnce(async (args) => {

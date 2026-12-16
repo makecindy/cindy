@@ -665,6 +665,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "Não foi possível encontrar o Git neste computador. Instale o Git e tente novamente.",
       "stalledTimeout": "A clonagem ficou sem progresso durante 5 minutos.",
       "timeout": "Tempo limite da clonagem excedido.",
       "authFailed": "Falha na autenticação Git. Verifique as credenciais ou chaves SSH.",

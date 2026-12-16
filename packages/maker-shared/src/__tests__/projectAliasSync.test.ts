@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   cachedProjectAliases,
+  classifyProjectSettingsSaveErrorKey,
   createProjectAliasMirror,
   isSessionProjectNotificationsMuted,
   parseHostProjectAliasesSnapshot,
@@ -698,6 +699,21 @@ describe('project import job schema parsing', () => {
     expect(mergeProjectImportJobState(cloning, progress)).toBe(progress);
     expect(mergeProjectImportJobState(cloning, failed)).toBe(failed);
     expect(mergeProjectImportJobState(cloning, completed)).toBe(completed);
+  });
+
+  const missingGitMessage = 'Git was not found on this computer. Install Git and try again.';
+
+  it.each([
+    ['Mobile Device Link', `[PRECONDITION_FAILED] ${missingGitMessage}`, true, 'importErrors.gitMissing'],
+    ['Desktop', missingGitMessage, true, 'importErrors.gitMissing'],
+    ['a different precondition', '[PRECONDITION_FAILED] Could not clone repository. Check its address and Git access on this computer.', true, 'createFailed'],
+    ['a generic failure', 'Project creation failed', true, 'createFailed'],
+    ['a different IPC code', `[NOT_FOUND] ${missingGitMessage}`, true, 'createFailed'],
+    ['a nonempty clone directory', '[INVALID_PARAMS] Choose an empty directory for cloning', true, 'importErrors.directoryNotEmpty'],
+    ['a cancelled clone', '[MUTATION_CANCELLED] Repository clone cancelled', true, 'createFailed'],
+    ['a folder creation', `[PRECONDITION_FAILED] ${missingGitMessage}`, false, 'createFailed'],
+  ] as const)('classifies synchronous project creation errors for %s', (_source, message, isRepositoryImport, expected) => {
+    expect(classifyProjectSettingsSaveErrorKey(message, { create: true, isRepositoryImport })).toBe(expected);
   });
 
   it('classifies clone errors only for repository imports and does not mislabel generic timeouts or edits', async () => {

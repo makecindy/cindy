@@ -185,6 +185,9 @@ describe('mobile projectImportStore', () => {
         t,
       ),
     ).toBe('settings.projectInfo.importProgress.phase.receiving 75% · 30 MiB · 6 MiB/s');
+    expect(formatMobileProjectImportFailure('git_missing', t)).toBe(
+      'settings.projectInfo.importErrors.gitMissing',
+    );
     expect(formatMobileProjectImportFailure('not_found', t)).toBe(
       'settings.projectInfo.importErrors.notFound',
     );

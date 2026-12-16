@@ -560,6 +560,8 @@ export function formatProjectImportFailure(
   t: TFunction,
 ): string {
   switch (errorCode) {
+    case 'git_missing':
+      return t('projectSettings.importErrors.gitMissing');
     case 'stalled_timeout':
       return t('projectSettings.importErrors.stalledTimeout');
     case 'timeout':

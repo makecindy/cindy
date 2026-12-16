@@ -665,6 +665,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "이 컴퓨터에서 Git을 찾을 수 없습니다. Git을 설치한 후 다시 시도하세요.",
       "stalledTimeout": "5분 동안 진행이 없어 복제가 중단되었습니다.",
       "timeout": "복제 시간이 초과되었습니다.",
       "authFailed": "Git 인증에 실패했습니다. 자격 증명 또는 SSH 키를 확인하세요.",

@@ -665,6 +665,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "Git was not found on this computer. Install Git and try again.",
       "stalledTimeout": "Clone stalled with no progress for 5 minutes.",
       "timeout": "Clone timed out.",
       "authFailed": "Git authentication failed. Check credentials or SSH keys.",

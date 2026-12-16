@@ -1,12 +1,16 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { WINDOWS_CLONE_CANCELLED } from '../windowsCloneJob';
+import { WINDOWS_CLONE_CANCELLED, WINDOWS_CLONE_GIT_MISSING } from '../windowsCloneJob';
 import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
 
-vi.mock('node:child_process', () => ({
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: vi.fn(),
 }));
 
@@ -206,9 +210,12 @@ describe('git-review gitRunner', () => {
   });
 
   it.each([
-    [137, [], true], [1, [], true], [0, [], true], [1, [0], true],
-    [1, [1, 1], true], [137, [137], true], [1, [1], false],
-  ] as const)('checks the Windows supervisor exit %s against receipt %j', async (code, receipt, unconfirmed) => {
+    [137, [], true, undefined], [1, [], true, undefined], [0, [], true, undefined], [1, [0], true, undefined],
+    [1, [1, 1], true, undefined], [137, [137], true, undefined], [1, [1], false, undefined],
+    [WINDOWS_CLONE_GIT_MISSING, [], true, undefined],
+    [1, [WINDOWS_CLONE_GIT_MISSING], true, undefined],
+    [WINDOWS_CLONE_GIT_MISSING, [WINDOWS_CLONE_GIT_MISSING], false, true],
+  ] as const)('checks the Windows supervisor exit %s against receipt %j', async (code, receipt, unconfirmed, gitMissing) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
     try {
       const child = Object.assign(new EventEmitter(), {
@@ -223,10 +230,36 @@ describe('git-review gitRunner', () => {
       });
       const result = runGit(['clone'], { killProcessGroup: true, cloneIdleTimeoutMs: 300_000 });
       await expect(result).rejects.toMatchObject({
-        exitCode: code, cloneCleanupUnconfirmed: unconfirmed || undefined,
+        exitCode: code, cloneCleanupUnconfirmed: unconfirmed || undefined, gitMissing,
       });
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('distinguishes a missing Git executable from a vanished cwd or missing interpreter', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cindy clone path '));
+    try {
+      const cwd = path.join(root, 'checkout');
+      const bin = path.join(root, 'bin');
+      await mkdir(cwd);
+      await mkdir(bin);
+      const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      vi.mocked(spawn).mockImplementation(realSpawn);
+      const options = { cwd, cloneIdleTimeoutMs: 300_000, extraEnv: { PATH: '../bin' } };
+      await expect(runGit(['clone'], options)).rejects.toMatchObject({
+        gitMissing: true, cause: { code: 'ENOENT' },
+      });
+      await writeFile(path.join(bin, 'git'), '#!/nonexistent/interpreter\n', { mode: 0o755 });
+      await expect(runGit(['clone'], options)).rejects.toMatchObject({
+        gitMissing: undefined, cause: { code: 'ENOENT' },
+      });
+      await rm(cwd, { recursive: true });
+      await expect(runGit(['clone'], options)).rejects.toMatchObject({
+        gitMissing: undefined, cause: { code: 'ENOENT' },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

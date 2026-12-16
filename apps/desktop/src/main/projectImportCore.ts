@@ -569,7 +569,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
       }
       const classified = classifyCloneError(error);
       const errorCode: ProjectImportFailureReason =
-        classified.reason === 'cancelled' ? 'unknown' : classified.reason;
+        classified.reason === 'cancelled' || classified.reason === 'git_missing' ? 'unknown' : classified.reason;
       const finishedAt = Date.now();
       entry.job = {
         ...entry.job,

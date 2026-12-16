@@ -7,6 +7,8 @@ import {
   type ProjectDirectory,
   type ProjectFolderAvailability,
   type ProjectImportFailureReason,
+  PROJECT_IMPORT_GIT_MISSING_DETAIL,
+  PROJECT_IMPORT_GIT_MISSING_MESSAGE,
   parseProjectRepository,
   projectCreationFolderName,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -52,6 +54,7 @@ export function classifyCloneError(error: unknown): {
     if (error.timeoutMs !== undefined) {
       return { reason: error.cloneStalled ? 'stalled_timeout' : 'timeout' };
     }
+    if (error.gitMissing) return { reason: 'git_missing', detail: PROJECT_IMPORT_GIT_MISSING_DETAIL };
     const rawStderr = error.stderr.trim();
     const lines = rawStderr
       .split(/\r?\n/)
@@ -415,6 +418,9 @@ export async function prepareNewProject(
               ? `Git reported no clone progress for ${error.timeoutMs / 60_000} minutes. The clone timed out.`
               : `Repository clone timed out after ${error.timeoutMs / 60_000} minutes.`,
           );
+        }
+        if (error instanceof GitRunError && error.gitMissing) {
+          throwIpcError('PRECONDITION_FAILED', PROJECT_IMPORT_GIT_MISSING_MESSAGE);
         }
         throwIpcError(
           'PRECONDITION_FAILED',

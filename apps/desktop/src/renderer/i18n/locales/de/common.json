@@ -28282,6 +28282,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "Git wurde auf diesem Computer nicht gefunden. Installiere Git und versuche es erneut.",
       "stalledTimeout": "Klonen nach 5 Minuten ohne Fortschritt abgebrochen.",
       "timeout": "Zeitüberschreitung beim Klonen.",
       "authFailed": "Git-Authentifizierung fehlgeschlagen. Zugangsdaten oder SSH-Schlüssel prüfen.",

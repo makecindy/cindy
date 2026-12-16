@@ -665,6 +665,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "No se encontró Git en este equipo. Instala Git e inténtalo de nuevo.",
       "stalledTimeout": "La clonación se detuvo sin progreso durante 5 minutos.",
       "timeout": "Se agotó el tiempo de espera al clonar.",
       "authFailed": "Error de autenticación de Git. Revisa las credenciales o claves SSH.",

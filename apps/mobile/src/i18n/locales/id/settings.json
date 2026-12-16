@@ -665,6 +665,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "Git tidak ditemukan di komputer ini. Instal Git dan coba lagi.",
       "stalledTimeout": "Klon terhenti tanpa kemajuan selama 5 menit.",
       "timeout": "Waktu klon habis.",
       "authFailed": "Autentikasi Git gagal. Periksa kredensial atau kunci SSH.",

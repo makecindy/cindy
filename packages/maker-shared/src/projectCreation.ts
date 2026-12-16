@@ -124,7 +124,12 @@ export interface ProjectCloneProgress {
   rateText?: string;
 }
 
+export const PROJECT_IMPORT_GIT_MISSING_DETAIL =
+  "Git was not found on this computer.\nInstall Git and try again.";
+export const PROJECT_IMPORT_GIT_MISSING_MESSAGE = PROJECT_IMPORT_GIT_MISSING_DETAIL.replace("\n", " ");
+
 export type ProjectImportFailureReason =
+  | "git_missing"
   | "stalled_timeout"
   | "timeout"
   | "auth_failed"
@@ -293,7 +298,9 @@ export function parseProjectImportJob(raw: unknown): ProjectImportJob | null {
   if (typeof record.errorCode === "string" && VALID_FAILURE_REASONS.has(record.errorCode)) {
     job.errorCode = record.errorCode as ProjectImportFailureReason;
   }
-  if (typeof record.errorDetail === "string" && record.errorDetail.length > 0) {
+  if (job.status === "failed" && job.errorCode === "unknown" && record.errorDetail === PROJECT_IMPORT_GIT_MISSING_DETAIL) {
+    job.errorCode = "git_missing";
+  } else if (typeof record.errorDetail === "string" && record.errorDetail.length > 0) {
     job.errorDetail = record.errorDetail.slice(0, 300);
   }
   return job;
@@ -337,6 +344,7 @@ export function mergeProjectImportJobState(
 }
 
 export type ProjectSettingsSaveErrorKey =
+  | "importErrors.gitMissing"
   | "importErrors.tooManyImports"
   | "importErrors.directoryNotEmpty"
   | "importErrors.stalledTimeout"
@@ -349,6 +357,12 @@ export function classifyProjectSettingsSaveErrorKey(
   options: { create: boolean; isRepositoryImport: boolean },
 ): ProjectSettingsSaveErrorKey {
   if (options.isRepositoryImport) {
+    if (
+      message === PROJECT_IMPORT_GIT_MISSING_MESSAGE ||
+      message === `[PRECONDITION_FAILED] ${PROJECT_IMPORT_GIT_MISSING_MESSAGE}`
+    ) {
+      return "importErrors.gitMissing";
+    }
     if (/too many (?:project|repository) imports/i.test(message)) {
       return "importErrors.tooManyImports";
     }

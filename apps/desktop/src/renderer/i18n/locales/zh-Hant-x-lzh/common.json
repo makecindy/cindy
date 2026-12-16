@@ -28110,6 +28110,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "此機未尋得 Git。安裝 Git 後再試。",
       "stalledTimeout": "複製超過 5 分鐘無進展，已自動中止。",
       "timeout": "複製逾時。",
       "authFailed": "Git 驗證失敗，請檢查憑證或 SSH 金鑰。",

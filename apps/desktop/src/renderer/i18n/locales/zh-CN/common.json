@@ -28108,6 +28108,7 @@
       }
     },
     "importErrors": {
+      "gitMissing": "此电脑上未找到 Git。请安装 Git 后重试。",
       "stalledTimeout": "克隆超过 5 分钟无进展，已自动中止。",
       "timeout": "克隆超时。",
       "authFailed": "Git 认证失败，请检查凭据或 SSH 密钥。",
