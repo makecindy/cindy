@@ -1111,13 +1111,43 @@ export class ExecutorWorkspace {
       const char = text[index];
       const outerClose = stateAtStart.quote === 'single' ? "'" : '"';
       const isOuterBoundary = (nextIndex: number): boolean => {
-        const next = text[nextIndex];
-        if (next === undefined || /[\s/;|&()<>]/.test(next)) return true;
-        if (next === outerClose) {
-          const afterOuter = text[nextIndex + 1];
-          return afterOuter === undefined || /[\s;|&()<>]/.test(afterOuter);
+        let pos = nextIndex;
+        let inOuter = true;
+        let inner: InnerQuoteState = 'none';
+        const limit = Math.min(text.length, nextIndex + 64);
+        while (pos < limit) {
+          const ch = text[pos];
+          if (inOuter) {
+            if (inner === 'none') {
+              if (/[\s/;|&()<>]/.test(ch)) return true;
+              if (ch === outerClose) {
+                inOuter = false;
+                pos += 1;
+                continue;
+              }
+              if (stateAtStart.quote === 'single' && ch === '"') { inner = 'double'; pos += 1; continue; }
+              if (stateAtStart.quote === 'double' && ch === "'") { inner = 'single'; pos += 1; continue; }
+              if (ch === '\\' && text[pos + 1] === '"') { inner = 'escaped-double'; pos += 2; continue; }
+              return false;
+            }
+            if (ch === '/') return true;
+            if (inner === 'double' && ch === '"') { inner = 'none'; pos += 1; continue; }
+            if (inner === 'single' && ch === "'") { inner = 'none'; pos += 1; continue; }
+            if (inner === 'escaped-double' && ch === '\\' && text[pos + 1] === '"') { inner = 'none'; pos += 2; continue; }
+            return false;
+          }
+          if (inner === 'none') {
+            if (/[\s/;|&()<>]/.test(ch)) return true;
+            if (ch === "'") { inner = 'single'; pos += 1; continue; }
+            if (ch === '"') { inner = 'double'; pos += 1; continue; }
+            return false;
+          }
+          if (ch === '/') return true;
+          if (inner === 'single' && ch === "'") { inner = 'none'; pos += 1; continue; }
+          if (inner === 'double' && ch === '"') { inner = 'none'; pos += 1; continue; }
+          return false;
         }
-        return false;
+        return pos >= text.length && inner === 'none';
       };
       if (stateAtStart.innerQuote === 'double' && char === '"') {
         return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);

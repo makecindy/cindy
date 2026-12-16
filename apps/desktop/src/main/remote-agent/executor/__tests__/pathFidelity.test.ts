@@ -410,6 +410,12 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'printf %s ${agentStyle(workingDir)}\\/sub'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"" copy"'`))
         .toBe(`bash -c 'printf "%s\\n" "${localBackup}"" copy"'`);
+      expect(workspace.mapCommand(`bash -c "cat \\"${SHADOW}\\"\\"/sub/marker.txt\\""`))
+        .toBe(`bash -c "cat \\"${agentStyle(workingDir)}\\"\\"/sub/marker.txt\\""`);
+      expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}""/sub/marker.txt"'`))
+        .toBe(`bash -c 'cat "${agentStyle(workingDir)}""/sub/marker.txt"'`);
+      expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}"'"/sub/marker.txt"`))
+        .toBe(`bash -c 'cat "${agentStyle(workingDir)}"'"/sub/marker.txt"`);
       expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}"'"-backup/marker.txt"`))
         .toBe(`bash -c 'cat "${localBackup}"'"-backup/marker.txt"`);
       expect(workspace.mapCommand(`bash -c "cat '${SHADOW}'"-backup/marker.txt`))
