@@ -56,9 +56,14 @@ export async function controlRequest(profile, endpoint, pathname, body, timeoutM
     const reported = failure?.error;
     const code = typeof reported === 'string' ? reported
       : reported && typeof reported.code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(reported.code) ? reported.code : null;
-    throw new Error(code
+    const error = new Error(code
       ? `Host control request failed (${response.status}): ${code}`
       : `Host control request failed (${response.status})`);
+    if (pathname === '/api/providers' && response.status === 409 && code === 'owner_runtime_unavailable'
+      && failure.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP') {
+      Object.assign(error, { reason: failure.reason });
+    }
+    throw error;
   }
   return response.json();
 }

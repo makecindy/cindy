@@ -360,3 +360,87 @@ test('requestHostProviders refuses when no Host endpoint is published', async (t
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   await assert.rejects(requestHostProviders(profile), /Start Cindy Host first/);
 });
+
+async function runAgainstLoopbackHost(t: { after: (fn: () => void) => void }, server: http.Server, instanceId: string) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-providers-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  fs.writeFileSync(path.join(profile, 'host-endpoint.json'),
+    JSON.stringify({ pid: process.pid, baseUrl: `http://127.0.0.1:${address.port}`, instanceId }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), 'fixture-token\n');
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const exitCode = await runProvidersCommand(profile, ['list'], {
+    stdout: text => stdout.push(text),
+    stderr: text => stderr.push(text),
+  });
+  return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n') };
+}
+
+const BUSY = 'Cindy Host is busy (the desktop app may be using this profile). Try again shortly.';
+const NOT_READY = "Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check.";
+
+test('a Host refusing owner requests because the desktop holds the profile reads as busy, other refusals keep their hints', async (t) => {
+  const { createHostServer } = await import('./server.mjs');
+  const refusal = async (ownerUnavailableReason?: () => Record<string, string> | null) =>
+    runAgainstLoopbackHost(t, createHostServer({ token: 'fixture-token', instanceId: 'fixture-host', probe: () => ({}),
+      isOwnerReady: () => false, ...(ownerUnavailableReason ? { ownerUnavailableReason } : {}) }), 'fixture-host');
+  const desktopHeld = { reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: 'Quit the desktop app, then restart the Host.' };
+
+  assert.deepEqual(await refusal(() => desktopHeld), { exitCode: 1, stdout: '', stderr: BUSY });
+  assert.deepEqual(await refusal(), { exitCode: 1, stdout: '', stderr: NOT_READY });
+  assert.deepEqual(await refusal(() => null), { exitCode: 1, stdout: '', stderr: NOT_READY });
+  assert.deepEqual(await refusal(() => ({ reason: 'HOST_ACCOUNT_MISMATCH' })), { exitCode: 1, stdout: '', stderr: NOT_READY });
+});
+
+test('scripted loopback Host answers keep their CLI hints, exit codes and the raw control error text', async (t) => {
+  const scripted = (status: number, body: unknown) => http.createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
+    });
+  });
+  const desktopHeld = { error: 'owner_runtime_unavailable', reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: 'Quit the desktop app.' };
+
+  assert.deepEqual(await runAgainstLoopbackHost(t, scripted(409, desktopHeld), 'instance-1'), { exitCode: 1, stdout: '', stderr: BUSY });
+  assert.deepEqual(await runAgainstLoopbackHost(t, scripted(409, { error: 'HOST_PROFILE_IN_USE_BY_DESKTOP' }), 'instance-1'),
+    { exitCode: 1, stdout: '', stderr: BUSY });
+  assert.deepEqual(await runAgainstLoopbackHost(t, scripted(409, { error: 'owner_runtime_unavailable', reason: 'HOST_RUNTIME_TRANSITIONING' }), 'instance-1'),
+    { exitCode: 1, stdout: '', stderr: NOT_READY });
+  assert.deepEqual(await runAgainstLoopbackHost(t, scripted(409, { error: 'host_instance_changed' }), 'instance-1'),
+    { exitCode: 1, stdout: '', stderr: BUSY });
+  assert.deepEqual(await runAgainstLoopbackHost(t, scripted(403, { error: 'PERMISSION_DENIED', reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP' }), 'instance-1'),
+    { exitCode: 1, stdout: '', stderr: 'Cindy Host could not list providers (HTTP 403, PERMISSION_DENIED).' });
+  assert.deepEqual(await runAgainstLoopbackHost(t, scripted(200, { providers: [] }), 'instance-1'),
+    { exitCode: 0, stdout: 'No connected providers.', stderr: '' });
+
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-providers-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const server = scripted(409, desktopHeld);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  fs.writeFileSync(path.join(profile, 'host-endpoint.json'),
+    JSON.stringify({ pid: process.pid, baseUrl: `http://127.0.0.1:${address.port}`, instanceId: 'instance-1' }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), 'fixture-token\n');
+  await assert.rejects(requestHostProviders(profile), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, 'Host control request failed (409): owner_runtime_unavailable');
+    assert.doesNotMatch(error.message, /Quit the desktop app/);
+    assert.ok('reason' in error);
+    assert.equal(error.reason, 'HOST_PROFILE_IN_USE_BY_DESKTOP');
+    return true;
+  });
+  desktopHeld.reason = 'unrecognized detail';
+  await assert.rejects(requestHostProviders(profile), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, 'Host control request failed (409): owner_runtime_unavailable');
+    assert.equal('reason' in error, false);
+    return true;
+  });
+});

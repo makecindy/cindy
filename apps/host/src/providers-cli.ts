@@ -257,7 +257,8 @@ export function describeProvidersRequestFailure(error: unknown, task = 'list pro
   if (status?.[1] === '401') return 'Cindy Host rejected the request. Restart the Host and try again.';
   if (status?.[2] && VERSION_MISMATCH_CODES.has(status[2]))
     return 'The running Cindy Host is a different version from this command. Restart the Host and try again.';
-  if (status?.[2] === 'owner_runtime_unavailable')
+  const desktopHeld = error instanceof Error && 'reason' in error && error.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP';
+  if (status?.[1] === '409' && status[2] === 'owner_runtime_unavailable' && !desktopHeld)
     return "Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check.";
   if (status?.[2] === 'owner_scope_changed' || status?.[2] === 'host_instance_changed')
     return 'The Host account or process changed during the request. Run the command again.';
