@@ -18919,7 +18919,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Letztes Generierungsintervall. Ohne Tools und Wartezeiten.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Nicht zwischengespeicherte Eingaben plus alle Ausgaben dieses Durchlaufs. Cache-Lese- und Schreibvorgänge sind nicht enthalten."
     },
     "shareImage": {
       "entry": "Als Bild teilen",

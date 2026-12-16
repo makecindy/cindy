@@ -18938,7 +18938,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Kecepatan pembuatan terbaru. Tidak termasuk eksekusi alat dan waktu tunggu.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Input yang tidak di-cache ditambah seluruh output pada giliran ini. Tidak termasuk pembacaan dan penulisan cache."
     },
     "shareImage": {
       "entry": "Bagikan sebagai gambar",

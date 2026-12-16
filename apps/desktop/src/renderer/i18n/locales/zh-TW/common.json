@@ -18854,7 +18854,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "最近一段生成速度，不含工具執行與等待。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "本輪未快取的輸入與全部輸出總和，不含快取讀寫。"
     },
     "shareImage": {
       "entry": "分享為圖片",

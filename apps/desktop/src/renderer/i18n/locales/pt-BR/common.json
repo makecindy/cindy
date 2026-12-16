@@ -19105,7 +19105,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Intervalo de geração mais recente. Exclui ferramentas e esperas.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Entradas não armazenadas em cache mais todas as saídas desta rodada. Não inclui leituras nem gravações em cache."
     },
     "shareImage": {
       "entry": "Compartilhar como imagem",
