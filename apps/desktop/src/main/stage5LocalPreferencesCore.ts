@@ -14,15 +14,20 @@ export function acceptLegalTerms(version: string, ports: {
   persistFailed(error: unknown): void;
 }, check: () => void) {
   check();
-  ports.acceptSession(version);
   try {
-    if (ports.alreadySaved()) return;
+    if (ports.alreadySaved()) {
+      check();
+      ports.acceptSession(version);
+      return;
+    }
     check();
     ports.save(version);
+    ports.acceptSession(version);
     ports.saved();
   } catch (error) {
     check();
     ports.persistFailed(error);
+    ports.acceptSession(version);
   }
 }
 

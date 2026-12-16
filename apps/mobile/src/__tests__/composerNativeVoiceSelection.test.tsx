@@ -149,3 +149,16 @@ it('opts into UIKit caret geometry on supported shells and never forwards hidden
   bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 2, revision: 2, caret, typing: true } });
   expect(onCaretPosition).toHaveBeenCalledTimes(1);
 });
+
+it('reuses the native payload for a height-only change but updates its revision on edits', () => {
+  const { render } = mount('sample');
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'sample' }] };
+  render('', [], { document });
+  const previous = bridge.props.document;
+  render('', [], { document, height: 65 });
+  expect(bridge.props.document).toBe(previous);
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { revision: 2, document } }));
+  render('', [], { document, height: 75 });
+  expect(bridge.props.document.ack).toBe(2);
+  expect(bridge.props.document.nodes[0].node.text).toBe('sample');
+});

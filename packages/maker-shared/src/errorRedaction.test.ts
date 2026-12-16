@@ -17,12 +17,18 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   redactSensitiveTextDeep,
+  sanitizeAcpActionRequiredText,
   parseAgentErrorCode,
   requiresAgentErrorConfigurationChange,
   parseGeminiInputRateLimit,
   pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
+
+it('preserves word boundaries in multiline ACP guidance and removes bidi controls', () => {
+  expect(sanitizeAcpActionRequiredText('  Run dr\u202Eoid.\r\n\tThen\t  retry.  '))
+    .toBe('Run droid. Then retry.');
+});
 
 describe('MCP automatic review cause presentation', () => {
   const prefix = '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received. ';

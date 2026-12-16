@@ -1,6 +1,7 @@
 import { openMaintenanceDirectory } from '../../utils/maintenanceDirectory.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { createLogger } from '../../logger.js';
 
 import type {
   DbSlimmingArchiveAge,
@@ -25,12 +26,15 @@ import {
 import { cancelDbSlimmingStartupProgress } from '../dbSlimmingStartupState.js';
 import {
   clearDbSlimmingResult,
+  describeDbMaintenanceFileFailure,
   publicDbSlimmingResult,
   readDbSlimmingRequest,
   readDbSlimmingResult,
   type DbSlimmingRequestRecord, type DbSlimmingResultRecord,
   writeDbSlimmingRequest,
 } from '../maintenanceStore';
+
+const log = createLogger('localDb:maintenance');
 
 const GRANT_TTL_MS = 30 * 60 * 1000;
 
@@ -314,7 +318,8 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         let existingRequest: ReturnType<typeof readDbSlimmingRequest>;
         try {
           existingRequest = readDbSlimmingRequest(userDataDir, !deps.beforeSchedule);
-        } catch {
+        } catch (error) {
+          log.warn(`database maintenance request marker read failed: ${describeDbMaintenanceFileFailure(error)}`);
           throwIpcError(
             'PRECONDITION_FAILED',
             'database maintenance request marker is unavailable',

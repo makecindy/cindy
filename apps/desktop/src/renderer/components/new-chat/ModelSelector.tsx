@@ -896,6 +896,7 @@ export interface ModelSelectorContentBaseProps {
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
     fromRecent?: true;
+    effortChosen?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void | boolean | Promise<void | boolean>;
@@ -3676,6 +3677,7 @@ function ModelSelectorContentView({
                     fast: rowConfig.fast,
                     favoriteUid: rowConfig.favoriteUid,
                     ...(rowConfig.fromRecent ? { fromRecent: true as const } : {}),
+                    ...(rowConfig.effortChosen && modelGroupsProp?.onAttachSourceModel ? { effortChosen: true as const } : {}),
                     ...(rowConfig.resetToRecommended
                       ? { resetToRecommended: true as const }
                       : {}),
@@ -3726,6 +3728,7 @@ function ModelSelectorContentView({
                   engine: rowConfig.engine,
                   fast: rowConfig.fast,
                   favoriteUid: rowConfig.favoriteUid,
+                  ...(rowConfig.effortChosen && modelGroupsProp?.onAttachSourceModel ? { effortChosen: true as const } : {}),
                   ...(rowConfig.resetToRecommended ? { resetToRecommended: true as const } : {}),
                   ...withAgentDevice,
                 });
@@ -4233,7 +4236,7 @@ export function ModelSelector({
         void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
         if (remoteModelListStatusRef.current === 'ready') {
           void Promise.allSettled([
-            prefetchDeviceProviders(deviceId),
+            prefetchDeviceProviders(deviceId, { revalidate: true }),
             prefetchDeviceCapabilities(deviceId),
           ]);
         }
@@ -6187,6 +6190,10 @@ export function ModelSelector({
               triggerFastOn={triggerFastOn}
               onOpenPopover={() => {
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
+                if (deviceId && !providersOverride && !providersOverrideState && !pluginEngineSessionActive) {
+                  void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
+                  void prefetchDeviceProviders(deviceId, { revalidate: true });
+                }
               }}
             />
             {changeCueOverlay}

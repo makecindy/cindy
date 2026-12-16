@@ -588,7 +588,7 @@ test('Host alignment excludes manual and pinned tasks, counts deferred route cho
   assert.deepEqual(plan.blocked, ['context']);
 });
 
-test('Host alignment scopes time, archive and execution location before computing distribution', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('Host alignment scopes time, archive and task ownership before computing distribution', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t, { realRoutes: true });
   assert.ok(h.groups);
   const now = Date.now();
@@ -617,7 +617,7 @@ test('Host alignment scopes time, archive and execution location before computin
   }))).run();
   for (const row of fixture) {
     assert.equal(bindModelGroupSession(row.id, row.id === 'alignment-other-route' ? other : selection,
-      modelGroupCandidateKey(row.id === 'alignment-off' ? off : a)), true);
+      modelGroupCandidateKey(row.id === 'alignment-off' ? off : { ...a, agentDeviceId: row.agentDeviceId })), true);
   }
   const runtime = createModelGroupAlignmentRuntime({
     scope: () => 'owner', profileHeld: () => false, refresh: async () => {}, now: () => now,
@@ -627,8 +627,9 @@ test('Host alignment scopes time, archive and execution location before computin
     })),
   });
   const plan = await runtime.plan(selection.id);
-  assert.equal(plan.total, 2);
-  assert.equal(plan.unassigned, 0);
+  assert.equal(plan.total, 3);
+  assert.equal(plan.unassigned, 1);
+  assert.equal(plan.details.otherComputers, 1);
   assert.deepEqual(plan.sources.map(source => source.actual), [1, 0, 1]);
   assert.equal(plan.moves.some(move => move.sessionId === 'alignment-off'), true);
   assert.equal((await runtime.plan(other.id)).total, 1);
@@ -670,7 +671,7 @@ test('Host alignment refuses stale decisions and reports blocked targets without
   assert.equal(choices.moves.length, 2);
   const displaced = choices.moves[0].sessionId;
   assert.ok(ids.slice(0, 4).includes(displaced));
-  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b), modelGroupCandidateKey(off)]);
+  assert.deepEqual(choices.sources.map(item => item.key), [modelGroupCandidateKey(a), modelGroupCandidateKey(b), modelGroupCandidateKey(remote), modelGroupCandidateKey(off)]);
   assert.ok(choices.moves.every(move => move.to !== modelGroupCandidateKey(off)));
 
   assert.equal(bindModelGroupSession(displaced, selection, modelGroupCandidateKey(b)), true);
@@ -974,7 +975,7 @@ test('Host alignment persists complete batches when apply, undo, and a route cha
   let liveReads = 0;
   const moved = original.moves[1].sessionId;
   const race = alignmentRuntime({ running: () => {
-    if (++liveReads === 2) assert.equal(bindModelGroupSession(moved, alignmentRoute, modelGroupCandidateKey(alignmentB), alignmentFixtureNow + 1), true);
+    if (++liveReads === 1) assert.equal(bindModelGroupSession(moved, alignmentRoute, modelGroupCandidateKey(alignmentB), alignmentFixtureNow + 1), true);
     return new Set();
   } });
   const next = await runtime.plan(ROUTE_ID);
@@ -984,7 +985,7 @@ test('Host alignment persists complete batches when apply, undo, and a route cha
 
   let reads = 0;
   const newest = await runtime.plan(ROUTE_ID);
-  const started = alignmentRuntime({ running: () => new Set(++reads === 2 ? [newest.moves[0].sessionId] : []) });
+  const started = alignmentRuntime({ running: () => new Set(++reads === 1 ? [newest.moves[0].sessionId] : []) });
   await assert.rejects(started.apply(ROUTE_ID, newest.planId), { code: 'PRECONDITION_FAILED' });
   assert.equal(markings(), 0);
 });

@@ -12207,6 +12207,7 @@
       "cancellingAction": "정리 취소 중…",
       "finalizingAction": "마무리 중…",
       "cancelHint": "안전하게 취소할 수 있습니다. 원본 데이터베이스를 유지하고 Cindy를 계속 시작합니다.",
+      "recoveryHint": "데이터베이스를 복구하고 있습니다. 지금은 취소할 수 없습니다.",
       "cancellingHint": "정리를 중지하고 있습니다. 원본 데이터베이스는 변경되지 않습니다.",
       "finalizingHint": "데이터베이스를 안전하게 교체하고 있습니다. Cindy를 종료하지 마세요."
     },
@@ -14285,6 +14286,10 @@
         "stepUnavailable": "{{name}} 님을 지금 사용할 수 없어 이 단계를 진행할 수 없습니다",
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}이(가) 대기 시간 내에 처리를 시작하지 못해 이번 요청이 종료되었습니다.\n동반자의 소유자에게 해당 컴퓨터에서 Cindy가 정상 실행 중이고 네트워크에 연결되어 있는지 확인해 달라고 요청하세요."
+        },
+        "effortRecovery": {
+          "buddy": "{{name}}의 모델은 선택한 추론 강도를 지원하지 않습니다.\n동반자 설정에서 모델이나 추론 강도를 다시 선택한 뒤 동반자를 다시 멘션하세요.",
+          "group": "{{name}}의 모델은 선택한 추론 강도를 지원하지 않습니다.\n그룹 실행 설정에서 모델이나 추론 강도를 다시 선택한 뒤 동반자를 다시 멘션하세요."
         },
         "modelUnavailableRecovery": {
           "assistant": "요청을 보낸 멤버는 그룹 설정에서 자신이 선택한 실행 컴퓨터를 확인하세요. 해당 컴퓨터의 새 작업에서 사용 가능한 모델이나 스마트 라우팅을 선택한 후 새 주제에서 다시 시도하세요.",
@@ -17671,6 +17676,7 @@
       "label": "브랜치",
       "loading": "브랜치 불러오는 중…",
       "loadFailed": "브랜치를 불러오지 못했습니다. 눌러서 다시 시도",
+      "empty": "선택할 수 있는 브랜치가 없습니다. 클릭하여 새로 고침",
       "currentTooltip": "현재 브랜치",
       "sourceTooltip": "worktree 소스 브랜치",
       "searchPlaceholder": "브랜치 검색",
@@ -18841,6 +18847,7 @@
       "viewBalance": "잔액 보기",
       "pluginEngineSignIn": "로그인",
       "pluginLoginRequired": "{{pluginName}}에 로그인해야 합니다. 플러그인 설정에서 로그인한 후 다시 시도하세요.",
+      "openNamedPluginSettings": "{{pluginName}} 설정 열기",
       "openPluginSettings": "플러그인 설정 열기",
       "viewBalanceTitle": "「사용량 및 결제」를 열어 잔액을 확인하고 충전",
       "credentialSwitchBusy": "다른 Codex 작업이 실행 중이어서 이 작업에서 선택한 제공자로 아직 전환할 수 없습니다(공유 Codex 프로세스 재시작 필요). 다른 작업이 끝난 후 ‘다시 시도’를 눌러 주세요.",
@@ -27620,10 +27627,10 @@
       "activityDays_other": "{{count}}일",
       "entry_other": "새 설정에 맞춰 조정할 수 있는 작업 {{count}}개 · 보기",
       "title_other": "새 설정에 맞춰 작업 {{count}}개 조정",
-      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 그대로 둡니다.",
+      "applyDescription": "적용하면 각 작업이 다음 메시지부터 소스를 바꿉니다. 캐시가 만료된 작업과 대화가 짧은 작업을 우선합니다. 실행 중인 작업은 마지막에 배정되며 현재 턴이 끝난 뒤 변경됩니다. 비활성화된 소스의 작업은 선택한 기간과 관계없이 포함됩니다.",
       "plannedTarget": "적용 후 → {{target}}",
       "pendingEntry_other": "전환 대기 {{count}}개 · 보기",
-      "otherComputers_other": "다른 컴퓨터의 작업 {{count}}개 제외",
+      "otherComputers_other": "다른 컴퓨터에서 만든 작업 {{count}}개 제외.",
       "pendingTitle": "소스 전환 대기",
       "pendingDescription_other": "전환 대기 {{count}}개 · 각 작업의 다음 메시지에서 전환",
       "error": "분배를 업데이트하지 못했습니다. 최신 계획을 확인하고 다시 시도하세요.",
@@ -27635,6 +27642,7 @@
       "pendingList": "전환 대기 중인 작업",
       "waiting": "다음 메시지를 기다리는 중",
       "taskCount_other": "{{count}}개",
+      "unchangedSources_other": "나머지 소스 {{count}}개는 변경 없음",
       "unchanged": "유지 {{count}}개({{reasons}})",
       "older_other": "이전 작업 {{count}}개는 이번에 조정하지 않습니다.",
       "sourceUnknown": "사용할 수 없는 소스",

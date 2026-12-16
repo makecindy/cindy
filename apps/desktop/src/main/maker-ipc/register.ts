@@ -4,6 +4,7 @@ import { TaskEventInbox, notifyTaskInboxAvailability } from './task-event-inbox.
 import { cancelHookQueueDelivery, reconcileHookQueueCancellations } from '../hook-control/queueCancellation.js';
 import { createHookRequestLedger } from '../hook-control/requestLedger.js';
 import { setSessionInputBoundaryCapture } from './sessionInputBoundary.js';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createMemoryTaskCore } from './memoryTaskCore.js';
@@ -8995,7 +8996,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
   ) => {
-    if (getDeviceLinkInvokeContext()?.sharedTask) return undefined;
+    const deviceLink = getDeviceLinkInvokeContext();
+    if (deviceLink?.sharedTask) return undefined;
     const saved = parseSessionModelChoice(target.pendingModelChoice ?? null)?.choice;
     const empty = { modelGroupBinding: null, modelGroupCurrentBinding: null };
     if (saved?.kind === 'applied' && !saved.binding) return empty;
@@ -9012,6 +9014,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         current: target,
         readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
+        includeRemoteAlignmentTarget: !deviceLink,
       });
     } catch {
       return empty;
@@ -26009,7 +26012,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         settleTerminalChildTaskFailure(sessionId);
       }
     },
-    persistTerminalSendError: (sessionId, message, attemptToken) => {
+    persistTerminalSendError: (sessionId, message, attemptToken, actionRequired) => {
       if (attemptToken !== undefined) {
         autoResumeBookkeeping.stashSuppressedError(sessionId, { message }, attemptToken);
         return;
@@ -26018,7 +26021,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sessionId,
         {
           message,
-          ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
+          ...(actionRequired ? { reason: ACP_ACTION_REQUIRED_REASON, actionRequired } : {}),
+          ...(!actionRequired && isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
         },
         null,
       );

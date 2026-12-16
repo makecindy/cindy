@@ -6,7 +6,7 @@ import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../sh
 import { workingDirEquals } from '../../../shared/workingDir';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
-import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
+import { createWorkerDraft, isAbsoluteRemoteDir, savedWorkerRouteTaskEffort, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDevice } from './workerTeamDraft';
 import type { WorkerTeamDraftMemory } from './workerTeamDraftMemory';
 
@@ -49,7 +49,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFav
     ? values.selectedBotKey.slice(companionPrefix.length)
     : values.selectedBotKey ?? undefined;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
-  const effort = pluginEngine ? pluginEngine.effort : values.effort;
+  const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
@@ -98,6 +98,7 @@ export function restoreWorkerTeamFavoriteMember(snapshot: OrcaTeamFavoriteMember
     agentDeviceId: snapshot.agentDeviceId ?? null,
     modelGroup: snapshot.modelGroup ?? null,
     modelGroupOrigin: snapshot.modelGroup ? 'restored' : null,
+    routeTaskEffort: savedWorkerRouteTaskEffort(snapshot),
     pluginEngine,
     pluginEngineOrigin: pluginEngine ? 'restored' : null,
     modelSelectionChosen: !snapshot.botId || !!snapshot.model || !!snapshot.modelGroup || !!pluginEngine,

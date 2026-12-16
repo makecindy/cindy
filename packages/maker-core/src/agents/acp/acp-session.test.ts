@@ -22,6 +22,7 @@ import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTra
 import {
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
+  AcpActionRequiredError,
   AcpAuthRequiredError,
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
@@ -2300,6 +2301,75 @@ describe('AcpSession stop and failure', () => {
     await handle.close();
   });
 
+  it('uses bounded user-facing text over the legacy login code at session creation', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      handlers: {
+        'session/new': () => {
+          throw Object.assign(new Error('Hidden startup diagnostic'), {
+            code: -32000,
+            data: { _meta: { cindy: {
+              kind: 'action-required',
+              userMessage: '核\u0000对' + '🧪'.repeat(310),
+              userMessages: { 'en-us': 'Review your connection', en_US: 'Invalid', ja: '\u0007', fr: 42 },
+              action: 'unknown-action',
+            } } },
+          });
+        },
+      },
+    });
+    const error = await open(agent, { logger: { ...silentLogger, warn } }).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(AcpActionRequiredError);
+    expect((error as AcpActionRequiredError).actionRequired).toEqual({
+      kind: 'action-required',
+      userMessage: '核 对' + '🧪'.repeat(297),
+      userMessages: { 'en-US': 'Review your connection' },
+    });
+    expect(warn.mock.calls).toEqual([['acp: action required', {
+      kind: 'action-required', action: undefined, hasUserMessages: true,
+    }]]);
+  });
+
+  it.each([undefined, '\u0000\u0007'])('keeps the prompt fallback for an absent or empty user message (%s)', async (userMessage) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error('Ordinary failure'), {
+      code: -32603, data: { _meta: { cindy: { kind: 'action-required', userMessage } } },
+    }));
+    await vi.waitFor(() => expect(events.at(-1)?.data).toMatchObject({
+      reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Ordinary failure',
+    }));
+    await session.close();
+  });
+
+  it('delivers the action and translations from prompt without logging plugin prose', async () => {
+    const warn = vi.fn();
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { logger: { ...silentLogger, warn } });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error('Hidden turn diagnostic'), {
+      code: -32000,
+      data: { _meta: { cindy: {
+        kind: 'action-required',
+        userMessage: 'Review settings. token=fixture-secret-123',
+        action: 'open-plugin-settings',
+        userMessages: { ja: '設定を確認してください' },
+      } } },
+    }));
+    await vi.waitFor(() => expect(events.at(-1)?.data).toMatchObject({
+      reason: 'acp-action-required',
+      message: 'Review settings. token=[REDACTED]',
+      actionRequired: { action: 'open-plugin-settings', userMessages: { ja: '設定を確認してください' } },
+    }));
+    expect(warn.mock.calls).toEqual([['acp: action required', {
+      kind: 'action-required', action: 'open-plugin-settings', hasUserMessages: true,
+    }]]);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2419,6 +2489,30 @@ describe('AcpSession stop and failure', () => {
       expect(data.errorStatus).toBeUndefined();
       expect(String(data.message)).not.toContain('secret');
       expect(isNetworkishErrorMessage(String(data.message))).toBe(true);
+    }
+  });
+
+  it('attributes a quota failure after a successful turn to the connected ACP source', async () => {
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    try {
+      await session.send({ type: 'user', content: 'first' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+      await session.send({ type: 'user', content: 'next' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.reject(Object.assign(new Error('Individual quota reached.'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000 } } },
+      }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      expect(events.at(-1)?.data).toMatchObject({
+        reason: 'acp-usage-limit', providerId, usageResetAt: 1_900_000_000_000,
+      });
+    } finally {
+      await session.close();
     }
   });
 

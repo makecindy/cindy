@@ -46,6 +46,7 @@ const boundaries = {
   './provider-import/local/sourceEnvironment.js': { stripAnthropicEnvPreservingImportDirectory: () => [] },
   '@cindy/anthropic-compat-proxy': { stripInheritedCliProxyBridgeEnv: () => [] },
   './device-link/invoke-registry.js': { installInvokeCapture: noop },
+  './process-monitor/v8-regexp-policy.js': { applyRegExpPolicy: () => ({ interpretAll: false, reason: 'not-applicable' }) },
 };
 const real = new Set(['./desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);

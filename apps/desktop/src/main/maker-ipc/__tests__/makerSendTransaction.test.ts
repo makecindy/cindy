@@ -51,6 +51,7 @@ import {
   AcpAgent,
   createConsoleLogger,
   type AcpLineTransport,
+  AcpActionRequiredError,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -1613,6 +1614,32 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('returns the plugin action and original guidance from a failed ACP bootstrap without dispatching', async () => {
+    const stopped = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: 'Link your organization.',
+      userMessages: { ja: '組織を連携してください。' },
+      action: 'open-plugin-settings',
+    }));
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: 'LAZY_CREATE_FAILED',
+        message: 'Link your organization.',
+        startupAdmission: 'no-automatic-replay',
+        actionRequired: { action: 'open-plugin-settings', userMessages: { ja: '組織を連携してください。' } },
+      },
+    });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
 
   it.each(['bootstrap', 'rehydrate'] as const)('preserves a plugin account model mismatch during %s', async (stage) => {
     const oldSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });

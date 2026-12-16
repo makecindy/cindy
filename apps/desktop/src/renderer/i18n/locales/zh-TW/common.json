@@ -12207,6 +12207,7 @@
       "cancellingAction": "正在取消清理…",
       "finalizingAction": "即將完成，請稍候…",
       "cancelHint": "可隨時取消；取消後會保留原資料庫並繼續啟動 Cindy。",
+      "recoveryHint": "正在復原資料庫，目前無法取消。",
       "cancellingHint": "正在停止清理，原資料庫不會被修改。",
       "finalizingHint": "正在安全替換資料庫，請勿關閉 Cindy。"
     },
@@ -14285,6 +14286,10 @@
         "stepUnavailable": "{{name}} 暫時無法使用，這一步沒辦法做",
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} 未能在等待期限內開始處理，這次請求已結束。\n請這位夥伴的所屬成員檢查電腦上的 Cindy 是否正常執行、網路是否連線。"
+        },
+        "effortRecovery": {
+          "buddy": "{{name}} 的模型不支援所選的推理強度。\n在夥伴設定中重新選擇模型或推理強度，再 @ 這位夥伴。",
+          "group": "{{name}} 的模型不支援所選的推理強度。\n在「本群執行設定」中重新選擇模型或推理強度，再 @ 這位夥伴。"
         },
         "modelUnavailableRecovery": {
           "assistant": "請發起請求的成員在群組設定中確認自己的執行電腦，在該電腦的「新建任務」中選擇可用模型或智慧路由，再到新話題重試。",
@@ -17671,6 +17676,7 @@
       "label": "分支",
       "loading": "載入分支中…",
       "loadFailed": "分支列表載入失敗，點此重試",
+      "empty": "暫無可選分支，點此重新整理",
       "currentTooltip": "當前分支",
       "sourceTooltip": "worktree 來源分支",
       "searchPlaceholder": "搜尋分支",
@@ -18840,6 +18846,7 @@
       "viewBalance": "檢視餘額",
       "pluginEngineSignIn": "前往登入",
       "pluginLoginRequired": "{{pluginName}} 需要登入。請在插件設定中完成登入後再試一次。",
+      "openNamedPluginSettings": "開啟 {{pluginName}} 設定",
       "openPluginSettings": "開啟插件設定",
       "viewBalanceTitle": "開啟「用量和計費」檢視餘額並儲值",
       "credentialSwitchBusy": "Codex 正在其他任務中執行，暫時無法按本任務選擇的模型來源切換（需要重啟共享的 Codex 背景處理程序）。等它結束後點「重試」即可。",
@@ -27620,10 +27627,10 @@
       "activityDays_other": "{{count}} 天",
       "entry_other": "{{count}} 個任務可依新設定調整 · 查看",
       "title_other": "依新設定調整 {{count}} 個任務",
-      "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的任務維持原樣。",
+      "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的排最後，當前這一輪照常完成。停用來源上的任務不受天數限制。",
       "plannedTarget": "套用後 → {{target}}",
       "pendingEntry_other": "{{count}} 個任務待換 · 查看",
-      "otherComputers_other": "不含其他電腦上的 {{count}} 個任務",
+      "otherComputers_other": "不含在其他電腦上建立的 {{count}} 個任務。",
       "pendingTitle": "待換任務",
       "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
       "error": "無法更新對齊。請核對最新方案後再試。",
@@ -27635,6 +27642,7 @@
       "pendingList": "待換的任務",
       "waiting": "等待下一則訊息",
       "taskCount_other": "{{count}} 個",
+      "unchangedSources_other": "其餘 {{count}} 個來源不變",
       "unchanged": "不移動的 {{count}} 個（{{reasons}}）",
       "older_other": "較早的 {{count}} 個任務這次不調整。",
       "sourceUnknown": "來源已無法使用",

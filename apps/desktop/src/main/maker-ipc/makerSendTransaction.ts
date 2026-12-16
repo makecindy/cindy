@@ -27,6 +27,7 @@ import {
 } from '@cindy/maker-shared/auto-review-intent';
 import {
   AcpConnectionClosedError,
+  AcpActionRequiredError,
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
@@ -214,7 +215,7 @@ type MakerSendOptions = {
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
-    onReopenQuotaDispatching?(): void;
+    setReopenQuotaOfferCaptured?(captured: boolean): void;
     liveQuotaOnly?: true;
     reopenQuota?: true;
     signal: AbortSignal;
@@ -798,6 +799,18 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
   }
 }
 
+function actionRequiredStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
+  const cause = error instanceof AgentStartupStoppedError
+    || error instanceof AgentStartupCleanupPendingError
+    || error instanceof AgentStartupResourcesReleasedError ? error.cause : error;
+  if (!(cause instanceof AcpActionRequiredError)) return undefined;
+  const { action, userMessages, userMessage } = cause.actionRequired;
+  return toCompatibleMakerSendResult(createHostSendFailure(code, userMessage, {
+    startupAdmission: 'no-automatic-replay',
+    actionRequired: { ...(action ? { action } : {}), ...(userMessages ? { userMessages } : {}) },
+  }));
+}
+
 function startupFailureMessage(error: unknown, fallback: string): string {
   if (error instanceof PluginEngineAccountModelUnavailableError) {
     return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
@@ -1083,6 +1096,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return { kind: 'session', session };
     } catch (startupError) {
+      const actionRequired = actionRequiredStartup(startupError, 'REHYDRATE_FAILED');
+      if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
@@ -1215,6 +1230,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       return { kind: 'session', session: lazySess };
     } catch (startupError) {
       assertStartupCurrent?.();
+      const actionRequired = actionRequiredStartup(startupError, 'LAZY_CREATE_FAILED');
+      if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
@@ -2272,7 +2289,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         && (liveQuotaNativeId || reopenQuotaNativeId || reconnectInput?.onUndispatchedFailure)
         ? {
             handedToTransport: false,
-            ...(reopenQuotaNativeId ? { captureReopenQuota: true as const } : {}),
+            ...(reopenQuotaNativeId ? {
+              captureReopenQuota: true as const,
+              onReopenQuotaOfferCaptured: () => {
+                if (reconnectInput?.isCurrent() && reconnect?.isCurrent()) reconnectInput.setReopenQuotaOfferCaptured?.(true);
+              },
+            } : {}),
             ...(liveQuotaNativeId ? { captureLiveQuota: 'initial' as const } : {}),
           } : undefined);
       const replacementEvidence: SharedReconnectSendEvidence = { handedToTransport: false };
@@ -2281,6 +2303,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const disposeReconnect = () => {
         if (reconnectDisposed) return;
         reconnectDisposed = true;
+        if (reopenQuotaNativeId) reconnectInput?.setReopenQuotaOfferCaptured?.(false);
         if (!capturedLiveQuota) reconnect?.dispose();
       };
       let completion: { result: DesktopMakerSendResult } | { error: unknown };
@@ -2877,10 +2900,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         };
                       },
                       onScheduledModesChanged: () => { scheduledModesChanged = true; },
-                      onDispatching: () => {
-                        replacementDispatching = true;
-                        if (reopenOffer) reconnectInput.onReopenQuotaDispatching?.();
-                      },
+                      onDispatching: () => { replacementDispatching = true; },
                       onDispatched: () => { replacementDispatched = true; },
                       ...(guardReplacement || reconnectInput.onUndispatchedFailure ? { observeSend: {
                         evidence: replacementEvidence,

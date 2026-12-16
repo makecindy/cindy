@@ -12207,6 +12207,7 @@
       "cancellingAction": "正在取消清理…",
       "finalizingAction": "正在完成，请稍候…",
       "cancelHint": "可随时取消；取消后会保留原数据库并继续启动 Cindy。",
+      "recoveryHint": "正在恢复数据库，当前无法取消。",
       "cancellingHint": "正在停止清理，原数据库不会被修改。",
       "finalizingHint": "正在安全替换数据库，请勿关闭 Cindy。"
     },
@@ -14285,6 +14286,10 @@
         "stepUnavailable": "{{name}} 暂时不可用，这一步没法做",
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} 未能在等待期限内开始处理，这次请求已结束。\n请这位伙伴的所属成员检查电脑上的 Cindy 是否正常运行、网络是否连接。"
+        },
+        "effortRecovery": {
+          "buddy": "{{name}} 的模型不支持所选推理强度。\n在伙伴设置中重新选择模型或推理强度，再 @ 这位伙伴。",
+          "group": "{{name}} 的模型不支持所选推理强度。\n在「本群运行设置」中重新选择模型或推理强度，再 @ 这位伙伴。"
         },
         "modelUnavailableRecovery": {
           "assistant": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。",
@@ -17671,6 +17676,7 @@
       "label": "分支",
       "loading": "加载分支中…",
       "loadFailed": "分支列表加载失败，点此重试",
+      "empty": "暂无可选分支，点此刷新",
       "currentTooltip": "当前分支",
       "sourceTooltip": "worktree 源分支",
       "searchPlaceholder": "搜索分支",
@@ -18841,6 +18847,7 @@
       "viewBalance": "查看余额",
       "pluginEngineSignIn": "去登录",
       "pluginLoginRequired": "{{pluginName}} 需要登录。请在插件设置中完成登录后重试。",
+      "openNamedPluginSettings": "打开 {{pluginName}} 设置",
       "openPluginSettings": "打开插件设置",
       "viewBalanceTitle": "打开「用量和计费」查看余额并充值",
       "credentialSwitchBusy": "其他 Codex 任务仍在运行，暂时无法应用本任务选择的供应商（共享的 Codex 进程需要重启）。等这些任务结束后再点「重试」。",
@@ -27623,10 +27630,10 @@
       "activityDays_other": "{{count}} 天",
       "entry_other": "{{count}} 个任务可按新设置调整 · 查看",
       "title_other": "按新设置调整 {{count}} 个任务",
-      "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的；正在运行的不动。",
+      "applyDescription": "应用后，从各自的下一条消息起换来源。优先挪缓存已过期、对话短的，正在运行的排最后，当前轮继续跑完。停用来源上的任务不受天数限制。",
       "plannedTarget": "应用后 → {{target}}",
       "pendingEntry_other": "{{count}} 个任务待换 · 查看",
-      "otherComputers_other": "不含其他电脑上的 {{count}} 个任务",
+      "otherComputers_other": "不含在其他电脑上创建的 {{count}} 个任务。",
       "pendingTitle": "待换任务",
       "pendingDescription_other": "还有 {{count}} 个任务待换 · 每个任务下一条消息时才换",
       "error": "未能更新对齐。请核对最新方案后再试。",
@@ -27638,6 +27645,7 @@
       "pendingList": "待换的任务",
       "waiting": "等待下一条消息",
       "taskCount_other": "{{count}} 个",
+      "unchangedSources_other": "其余 {{count}} 个来源不变",
       "unchanged": "不动的 {{count}} 个（{{reasons}}）",
       "older_other": "更早的 {{count}} 个任务这次不调整。",
       "sourceUnknown": "来源已不可用",

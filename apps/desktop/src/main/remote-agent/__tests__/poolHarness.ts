@@ -105,7 +105,7 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
   | 'consumePendingHandoff' | 'createDbMessage' | 'reconcileCreateOptsWithDb' | 'readScheduledPermissions'>
   & Partial<Pick<MakerSendTransactionDeps, 'readAutoReviewHistory' | 'onSharedReconnectClaimed'
     | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'
-    | 'prepareSendUserMessage'>>) {
+    | 'prepareSendUserMessage' | 'isSessionRunningError'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
     planOrcaRosterNote: async () => null,

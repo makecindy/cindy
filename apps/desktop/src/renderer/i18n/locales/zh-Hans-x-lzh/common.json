@@ -12207,6 +12207,7 @@
       "cancellingAction": "方罢清理…",
       "finalizingAction": "将毕，请稍候…",
       "cancelHint": "可随时罢之；罢后保留原数据库，续启 Cindy。",
+      "recoveryHint": "方恢复数据库，暂不可罢。",
       "cancellingHint": "方止清理，原数据库不受修改。",
       "finalizingHint": "方安全替换数据库，请勿关闭 Cindy。"
     },
@@ -14285,6 +14286,10 @@
         "stepUnavailable": "{{name}}今不可用，此步无从行",
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}逾候未始处理，此请已终。\n请带入该同伴之成员查其机上之 Cindy 是否运行、网络是否连接。"
+        },
+        "effortRecovery": {
+          "buddy": "{{name}} 所用模型不支持此思之深浅。\n请于同伴之设中重择模型或思之深浅，再 @ 之。",
+          "group": "{{name}} 所用模型不支持此思之深浅。\n请于「本群运行设置」中重择模型或思之深浅，再 @ 之。"
         },
         "modelUnavailableRecovery": {
           "assistant": "请发此讯者于群设中察己所择之机，于其「新建任务」择可用模型或智能路由，另启话题再试。",
@@ -17671,6 +17676,7 @@
       "label": "分支",
       "loading": "方载分支…",
       "loadFailed": "分支录加载未成，点此再试",
+      "empty": "暂无分支可择，点此刷新",
       "currentTooltip": "今之分支",
       "sourceTooltip": "worktree 源分支",
       "searchPlaceholder": "寻分支",
@@ -18832,6 +18838,7 @@
       "viewBalance": "览余资",
       "pluginEngineSignIn": "去登录",
       "pluginLoginRequired": "{{pluginName}} 须登录。请于法器设置登录后再试。",
+      "openNamedPluginSettings": "启 {{pluginName}} 设置",
       "openPluginSettings": "启法器设置",
       "viewBalanceTitle": "开「耗用与计费」，览余资并储值",
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
@@ -27620,10 +27627,10 @@
       "activityDays_other": "{{count}} 日",
       "entry_other": "{{count}} 事可依新设调度 · 阅",
       "title_other": "依新设调度 {{count}} 事",
-      "applyDescription": "施行后，各事自下条消息起易源。缓存已逾期、对话短者先移，进行中的不动。",
+      "applyDescription": "施行后，各事自下条消息起易源。缓存已逾期、对话短者先移，进行者列末，此轮照常。停用之源所系诸事不拘日数。",
       "plannedTarget": "施行后 → {{target}}",
       "pendingEntry_other": "{{count}} 事待换 · 阅",
-      "otherComputers_other": "不计他机之 {{count}} 事",
+      "otherComputers_other": "不计他机所创之 {{count}} 事。",
       "pendingTitle": "待换诸事",
       "pendingDescription_other": "尚有 {{count}} 事待换 · 次讯乃换",
       "error": "未能调齐，请核新案而再试。",
@@ -27635,6 +27642,7 @@
       "pendingList": "待换之事",
       "waiting": "候次讯",
       "taskCount_other": "{{count}} 事",
+      "unchangedSources_other": "其余 {{count}} 源不改",
       "unchanged": "不移 {{count}} 事（{{reasons}}）",
       "older_other": "较早的 {{count}} 事此次不调。",
       "sourceUnknown": "此源不可用",
