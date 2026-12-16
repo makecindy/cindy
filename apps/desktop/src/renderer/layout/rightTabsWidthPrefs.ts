@@ -3,9 +3,11 @@ import { RSB_PREFERRED_WIDTH_KEY_PREFIX } from '@/lib/sessionLayoutPrefs';
 
 export type RightTabsWidthScope = 'default' | 'partner' | 'group';
 
+type ScopedWidthBucket = Exclude<RightTabsWidthScope, 'default'>;
+
 const log = createLogger('layout.rightTabsWidthPrefs');
 
-const SCOPED_WIDTH_BUCKETS: readonly Exclude<RightTabsWidthScope, 'default'>[] = [
+const SCOPED_WIDTH_BUCKETS: readonly ScopedWidthBucket[] = [
   'partner',
   'group',
 ];
@@ -14,19 +16,29 @@ const MIN_PREFERRED_WIDTH_PX = 120;
 const MAX_PREFERRED_WIDTH_PX = 16000;
 
 const listeners = new Set<() => void>();
-const readFailedScopes = new Set<Exclude<RightTabsWidthScope, 'default'>>();
+const readFailedScopes = new Set<ScopedWidthBucket>();
+const inMemoryOverrides = new Map<ScopedWidthBucket, number>();
 
 function notifyListeners(): void {
   listeners.forEach((listener) => listener());
 }
 
 function handleStorageEvent(event: StorageEvent): void {
-  if (event.key === null || event.key.startsWith(RSB_PREFERRED_WIDTH_KEY_PREFIX)) {
+  if (event.key === null) {
+    inMemoryOverrides.clear();
+    notifyListeners();
+    return;
+  }
+  if (event.key.startsWith(RSB_PREFERRED_WIDTH_KEY_PREFIX)) {
+    const scope = event.key.slice(RSB_PREFERRED_WIDTH_KEY_PREFIX.length);
+    if (scope === 'partner' || scope === 'group') {
+      inMemoryOverrides.delete(scope);
+    }
     notifyListeners();
   }
 }
 
-function storageKeyFor(scope: Exclude<RightTabsWidthScope, 'default'>): string {
+function storageKeyFor(scope: ScopedWidthBucket): string {
   return `${RSB_PREFERRED_WIDTH_KEY_PREFIX}${scope}`;
 }
 
@@ -41,6 +53,8 @@ export function resolveRightTabsWidthScope(ctx: {
 
 export function readRightTabsPreferredWidth(scope: RightTabsWidthScope): number | undefined {
   if (scope === 'default') return undefined;
+  const fallback = inMemoryOverrides.get(scope);
+  if (fallback !== undefined) return fallback;
   try {
     const raw = localStorage.getItem(storageKeyFor(scope));
     readFailedScopes.delete(scope);
@@ -66,22 +80,31 @@ export function writeRightTabsPreferredWidth(
   if (scope === 'default' || !Number.isFinite(width)) return false;
   const rounded = Math.round(width);
   if (rounded < MIN_PREFERRED_WIDTH_PX || rounded > MAX_PREFERRED_WIDTH_PX) return false;
+  const previous = readRightTabsPreferredWidth(scope);
+  let persisted = false;
   try {
     const key = storageKeyFor(scope);
     const next = String(rounded);
-    if (localStorage.getItem(key) === next) return false;
+    if (localStorage.getItem(key) === next && !inMemoryOverrides.has(scope)) return false;
     localStorage.setItem(key, next);
+    inMemoryOverrides.delete(scope);
+    persisted = true;
   } catch (err) {
     log.warn('write right-tabs preferred width failed', { scope, width: rounded, err });
-    return false;
+    inMemoryOverrides.set(scope, rounded);
   }
-  notifyListeners();
-  return true;
+  if (persisted || previous !== rounded) {
+    notifyListeners();
+  }
+  return persisted;
 }
 
 export function clearAllRightTabsPreferredWidths(): void {
   let changed = false;
   for (const scope of SCOPED_WIDTH_BUCKETS) {
+    if (inMemoryOverrides.delete(scope)) {
+      changed = true;
+    }
     try {
       const key = storageKeyFor(scope);
       if (localStorage.getItem(key) !== null) {

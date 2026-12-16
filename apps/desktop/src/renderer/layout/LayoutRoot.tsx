@@ -523,6 +523,44 @@ function alignScopedRightTabsLayout(
   return next;
 }
 
+function preserveDefaultRightTabsFraction(
+  opLayout: Layout,
+  persistedLayout: Layout,
+  rightTabsRelaySource: boolean,
+): void {
+  if (
+    rightTabsRelaySource ||
+    opLayout.content.type !== 'split' ||
+    opLayout.content.direction !== 'row' ||
+    persistedLayout.content.type !== 'split' ||
+    persistedLayout.content.direction !== 'row'
+  ) {
+    return;
+  }
+  const opChildren = opLayout.content.children;
+  const persistedChildren = persistedLayout.content.children;
+  const opRightIdx = opChildren.findIndex(
+    (child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs',
+  );
+  const persistedRight = persistedChildren.find(
+    (child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs',
+  );
+  const opChatIdx = opChildren.findIndex((child) => containsChat(child.node));
+  if (opRightIdx < 0 || !persistedRight || opChatIdx < 0) return;
+  const pairBudget = opChildren[opRightIdx].fraction + opChildren[opChatIdx].fraction;
+  const targetRight = Math.max(
+    MIN_SPLIT_CHILD_FRACTION,
+    Math.min(persistedRight.fraction, pairBudget - MIN_SPLIT_CHILD_FRACTION),
+  );
+  const targetChat = pairBudget - targetRight;
+  if (targetChat < MIN_SPLIT_CHILD_FRACTION) return;
+  opChildren[opRightIdx].fraction = targetRight;
+  opChildren[opChatIdx].fraction = targetChat;
+  if (opChildren[opRightIdx].node.type === 'pane' && persistedRight.node.type === 'pane') {
+    opChildren[opRightIdx].node.preferredWidth = persistedRight.node.preferredWidth;
+  }
+}
+
 function RootDivider({
   layout,
   splitId,
@@ -552,7 +590,8 @@ function RootDivider({
     const compressingChat =
       relay !== null && (relay.receiver === right.treeIndex ? treeAmount < 0 : treeAmount > 0);
     try {
-      const current = baseLayout ?? window.electronAPI.layout.getStateSync().layout;
+      const persistedLayout = window.electronAPI.layout.getStateSync().layout;
+      const current = baseLayout ?? persistedLayout;
       const op = compressingChat
         ? transferSplitFractionRelay(
             current,
@@ -565,45 +604,51 @@ function RootDivider({
           ? transferSplitFraction(current, splitId, right.treeIndex, left.treeIndex, treeAmount)
           : transferSplitFraction(current, splitId, left.treeIndex, right.treeIndex, -treeAmount);
       if (!op.applied) return;
-      if (op.layout.content.type === 'split' && op.layout.content.direction === 'row' &&
-          [left, right].some((entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs')) {
-        const available = availableWidthRootRef.current?.getBoundingClientRect().width || availableWidthHint || 0;
-        const entry = activeSplitLedger(op.layout.content.children).entries.find(
-          (item) => item.node.type === 'pane' && item.node.panelKind === 'right-tabs');
-        if (entry?.node.type === 'pane' && available > 0) {
-          const chatMin = effectiveChatMinPx(available, nonChatFloorPx);
-          const nextWidth = Math.round(Math.max(NON_CHAT_FLOOR_PX,
-            Math.min(entry.share * available, available - chatMin, 16000)));
-          if (rightTabsWidthScope === 'default') {
-            entry.node.preferredWidth = nextWidth;
-          } else {
-            writeRightTabsPreferredWidth(rightTabsWidthScope, nextWidth);
-            const isChatRightTabsOnly =
-              [left, right].every(
-                (item) =>
-                  containsChat(item.node) ||
-                  (item.node.type === 'pane' && item.node.panelKind === 'right-tabs'),
-              ) &&
-              (!compressingChat ||
-                !relay ||
-                relay.sources.every((index) => {
-                  const child =
-                    current.content.type === 'split' ? current.content.children[index] : undefined;
-                  return child ? containsChat(child.node) : false;
-                }));
-            if (isChatRightTabsOnly) {
-              return;
-            }
-            const existingRightPane =
-              current.content.type === 'split'
-                ? current.content.children.find(
-                    (child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs',
-                  )?.node
-                : undefined;
-            if (existingRightPane?.type === 'pane') {
-              entry.node.preferredWidth = existingRightPane.preferredWidth;
+      const involvesRightTabs = [left, right].some(
+        (entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs',
+      );
+      if (op.layout.content.type === 'split' && op.layout.content.direction === 'row') {
+        if (involvesRightTabs) {
+          const available = availableWidthRootRef.current?.getBoundingClientRect().width || availableWidthHint || 0;
+          const entry = activeSplitLedger(op.layout.content.children).entries.find(
+            (item) => item.node.type === 'pane' && item.node.panelKind === 'right-tabs');
+          if (entry?.node.type === 'pane' && available > 0) {
+            const chatMin = effectiveChatMinPx(available, nonChatFloorPx);
+            const nextWidth = Math.round(Math.max(NON_CHAT_FLOOR_PX,
+              Math.min(entry.share * available, available - chatMin, 16000)));
+            if (rightTabsWidthScope === 'default') {
+              entry.node.preferredWidth = nextWidth;
+            } else {
+              writeRightTabsPreferredWidth(rightTabsWidthScope, nextWidth);
+              const isChatRightTabsOnly =
+                [left, right].every(
+                  (item) =>
+                    containsChat(item.node) ||
+                    (item.node.type === 'pane' && item.node.panelKind === 'right-tabs'),
+                ) &&
+                (!compressingChat ||
+                  !relay ||
+                  relay.sources.every((index) => {
+                    const child =
+                      current.content.type === 'split' ? current.content.children[index] : undefined;
+                    return child ? containsChat(child.node) : false;
+                  }));
+              if (isChatRightTabsOnly) {
+                return;
+              }
+              preserveDefaultRightTabsFraction(op.layout, persistedLayout, false);
             }
           }
+        } else if (rightTabsWidthScope !== 'default') {
+          const rightTabsIndex =
+            current.content.type === 'split'
+              ? current.content.children.findIndex(
+                  (child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs',
+                )
+              : -1;
+          const rightTabsRelaySource =
+            compressingChat && relay !== null && rightTabsIndex >= 0 && relay.sources.includes(rightTabsIndex);
+          preserveDefaultRightTabsFraction(op.layout, persistedLayout, rightTabsRelaySource);
         }
       }
       onCommitted(op.layout);

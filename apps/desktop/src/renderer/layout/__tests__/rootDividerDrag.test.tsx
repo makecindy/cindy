@@ -145,6 +145,7 @@ function committedShares(): Record<string, { fraction: number; share: number; px
 }
 
 beforeEach(() => {
+  clearAllRightTabsPreferredWidths();
   window.localStorage.clear();
   currentLayout = createDefaultLayout();
   stubElectronLayoutApi();
@@ -152,6 +153,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  clearAllRightTabsPreferredWidths();
   __resetPanelRegistryForTest();
   __resetBuiltinPanelsForTest();
 });
@@ -603,6 +606,73 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     });
     expect(screen.getByTestId('w-right-tabs').textContent).toBe(
       'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('三栏布局下在伙伴场景拖动左侧第三方分割线，不把伙伴右侧宽写回默认布局份额', () => {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => <div data-panel-drag-root="ghost:left" />,
+    });
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    dragDividerLeftAt(rendered.container, -120, 1);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(setCalls).toHaveLength(0);
+
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 600);
+    mockPaneWidth('right-tabs', 360);
+
+    dragDividerLeftAt(rendered.container, -60, 0);
+    expect(setCalls).toHaveLength(1);
+    const committed = (setCalls[0].content as SplitNode).children;
+    expect(committed[0].fraction).toBeCloseTo(0.25, 6);
+    expect(committed[1].fraction).toBeCloseTo(0.35, 6);
+    expect(committed[2].fraction).toBeCloseTo(0.4, 6);
+    expect(committed[2].node).not.toHaveProperty('preferredWidth', 360);
+
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('default', false, 1200));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 40cqw, calc(100cqw - 400px))',
+    );
+  });
+
+  it('localStorage 写入抛错时仍保留当前场景拖动宽度，松手不回弹', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    dragDividerLeft(rendered.container, -240);
+
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+    expect(warnSpy).toHaveBeenCalled();
+
+    rendered.rerender(renderScoped('group', false, 1200));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+
+    rendered.rerender(renderScoped('partner', false, 1200));
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
     );
   });
 });
