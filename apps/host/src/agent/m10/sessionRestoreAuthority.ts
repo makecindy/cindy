@@ -25,7 +25,7 @@ interface LiveWorkspaceSession {
 
 export interface SessionRestoreSources {
   readonly profile: string;
-  readonly admission: DomainAdmissionLease | null | undefined;
+  readonly admission: (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null | undefined;
   readonly heldReason: ReturnType<typeof createHostWriteAdmission>['reason'];
   readonly holdGeneration: () => number;
   readonly readOwner: () => HostIpcOwnerStamp | null;
@@ -87,7 +87,7 @@ export function bindSessionRestoreAuthority(sources: () => SessionRestoreSources
     const maker = sources().getMaker();
     if (!admission || !maker) throwIpcError('PRECONDITION_FAILED', 'Host restore writer is not ready');
     const hold = sources().holdGeneration();
-    const assertRecipient = () => {
+    const assertRecipient = (delivery = false) => {
       ctx.signal.throwIfAborted();
       try {
         ctx.assertCallerAuthorized?.();
@@ -99,7 +99,8 @@ export function bindSessionRestoreAuthority(sources: () => SessionRestoreSources
       if (now?.dataOwnerId !== owner.dataOwnerId || now.ownerGeneration !== owner.ownerGeneration)
         throwIpcError('OWNER_CHANGED', 'Restore request belongs to an inactive account');
       if (sources().admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host restore writer changed');
-      admission.assertCurrent();
+      if (delivery && typeof admission.assertDeliveryCurrent === 'function') admission.assertDeliveryCurrent();
+      else admission.assertCurrent();
     };
     const assertWriter = () => {
       assertRecipient();
@@ -107,7 +108,7 @@ export function bindSessionRestoreAuthority(sources: () => SessionRestoreSources
       if (held) throw holdError(held);
     };
     ctx.registerReplyCheck?.(() => {
-      try { assertRecipient(); return true; } catch { return false; }
+      try { assertRecipient(true); return true; } catch { return false; }
     });
     try {
       assertWriter();
@@ -139,7 +140,7 @@ export function bindSessionRestoreAuthority(sources: () => SessionRestoreSources
       assertEntry();
       const restore = bindSessionHistoryRestore(sources().profile, admission, assertWriter);
       const result = await restore.applyRecorded(sessionId, id, action, assertExclusive);
-      assertRecipient();
+      assertRecipient(true);
       return result;
     } catch (error) {
       if (ctx.signal.aborted) ctx.signal.throwIfAborted();

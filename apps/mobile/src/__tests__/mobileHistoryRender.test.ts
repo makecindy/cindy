@@ -371,6 +371,19 @@ describe('remote history preserves original folding', () => {
     }
   });
 
+  it('matches shifted rows by key when earlier messages appear during a reply', () => {
+    const question = row(2, 'user', 'Next question');
+    const live = { ...row(3, 'assistant', 'First token'), agentMeta: { isStreaming: true } };
+    const previous = buildMobileMessageRenderItems([question, live], { isSessionStreaming: true });
+    const next = buildMobileMessageRenderItems([
+      row(0, 'user', 'Earlier question'), row(1, 'assistant', 'Earlier answer'),
+      question, { ...live, content: 'First token and second token' },
+    ], { isSessionStreaming: true });
+    const items = reconcileMobileMessageRenderItems(previous, next);
+    expect(items[2]).toBe(previous[0]);
+    expect(items[3]).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
+  });
+
   it('reuses ready-history bodies across deltas and rebuilds edited or localized history', async () => {
     let reads = 0;
     const old = row(0, 'user', 'Earlier question');
@@ -391,9 +404,13 @@ describe('remote history preserves original folding', () => {
       return result;
     };
     const first = render(live);
+    const historyKey = first.items[0]!.key;
+    const readHistoryKey = vi.fn(() => historyKey);
+    Object.defineProperty(first.items[0]!, 'key', { get: readHistoryKey, enumerable: true });
     reads = 0;
     const next = render({ ...live, content: 'First token and second token' });
     expect(reads).toBe(0);
+    expect(readHistoryKey).not.toHaveBeenCalled();
     expect(next.items[0]).toBe(first.items[0]);
     expect(next.items.at(-1)).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
     render(live, 'zh-CN');
@@ -734,6 +751,30 @@ it.each([false, true])('selects visible rows without reading unused raw bodies (
   view.setActive(false);
 });
 
+it('deduplicates a cold history tail against the live projection without a terminal event', async () => {
+  const error = { message: 'Third-party quota reached.', reason: 'acp-usage-limit' };
+  const rows = [row(0, 'user', 'Earlier'), row(1, 'error', error), row(2, 'user', 'Next'),
+    { ...row(3, 'assistant', ''), agentMeta: { modelChange: { modelOnly: true, fromModel: 'a', toModel: 'b' } } },
+    { ...row(4, 'error', error), agentMeta: { replyToClientId: 'client-2' } }];
+  const { view } = harness(rows);
+  await view.refresh();
+  const render = (activeError?: { message: string; reason?: string; clientId?: string; targetClientId?: string }) =>
+    buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'en', messages: [], options: { sessionId: 'session' } },
+      activeError,
+    }).items.flatMap(item => item.type === 'message' && item.message.role === 'error' ? [item.message.source.clientId] : []);
+  try {
+    expect(render(error)).toEqual(['client-1']);
+    expect(render({ ...error, clientId: 'client-4' })).toEqual(['client-1']);
+    expect(render({ ...error, clientId: 'new-error' })).toEqual(['client-1', 'client-4']);
+    expect(render({ ...error, targetClientId: 'client-5' })).toEqual(['client-1', 'client-4']);
+    expect(render({ ...error, reason: 'other' })).toEqual(['client-1', 'client-4']);
+    expect(render({ message: 'Another error' })).toEqual(['client-1', 'client-4']);
+    expect(render()).toEqual(['client-1', 'client-4']);
+  } finally { view.setActive(false); }
+});
+
 it.each([false, true])('hides only the live error identity and restores history when cleared (history=%s)', async ready => {
   const rows = [row(0, 'user', 'Earlier request'),
     row(1, 'error', { message: 'No capacity' }),
@@ -745,7 +786,7 @@ it.each([false, true])('hides only the live error identity and restores history 
   const render = (activeErrorClientId: string | null) => buildMobileSessionRenderWindow({
     history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session' },
     raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session' } },
-    activeErrorClientId,
+    activeError: activeErrorClientId ? { message: 'No capacity', clientId: activeErrorClientId } : null,
   }).items.filter(item => item.type === 'message' && item.message.role === 'error')
     .map(item => item.type === 'message' ? item.message.source.clientId : '');
   try {

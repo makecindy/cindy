@@ -406,3 +406,47 @@ describe("invoke admission", () => {
     await Promise.all(runningA);
   });
 });
+
+it('leaves room for task reads and interactive sends under file and refresh pressure on one physical host', async () => {
+  const scheduler = new InvokeScheduler();
+  const files = deferred(), refresh = deferred();
+  const pending: Promise<unknown>[] = [];
+  const started: number[] = [];
+  const queue = (n: number, channel: string) => scheduler.run(n % 2 ? sharedTaskHostPeer('a', 'host') : 'host',
+    'foreground', 30_000, () => { started.push(n); return files.promise; }, { channel, request: String(n) });
+  try {
+    for (let n = 0; n < 4; n++) pending.push(scheduler.run('host', true, 30_000, () => refresh.promise));
+    for (let n = 0; n < 100; n++) pending.push(queue(n, n % 2 ? 'file-browser:remote-op' : 'device-link:file-peer'));
+    expect(started).toEqual([0, 1, 2, 3, 4, 5]);
+    pending.push(queue(100, 'local-db:messages:view'), queue(101, 'local-db:sessions:list'));
+    expect(started.slice(-2)).toEqual([100, 101]);
+    await expect(scheduler.run('host', 'interactive', 30_000, async () => 'sent')).resolves.toBe('sent');
+    await expect(scheduler.run('other', false, 30_000, async () => 'free')).resolves.toBe('free');
+  } finally {
+    files.resolve();
+    refresh.resolve();
+    await Promise.all(pending);
+  }
+  expect(started.filter(n => n < 100)).toEqual(Array.from({ length: 100 }, (_, n) => n));
+});
+
+it('lets one session list borrow idle capacity behind stuck refreshes without bypassing transport pressure', async () => {
+  let pressure = true;
+  const scheduler = new InvokeScheduler(() => pressure);
+  const gate = deferred();
+  const list = vi.fn(() => gate.promise);
+  const read = () => scheduler.run('peer', 'background', 12_000, list, { channel: 'local-db:sessions:list', request: 'weak' });
+  const refresh = () => scheduler.run('peer', 'background', 30_000, () => gate.promise);
+  const pending = [refresh(), refresh(), refresh(), refresh(), read()];
+  try {
+    expect(list).not.toHaveBeenCalled();
+    pressure = false;
+    pending.push(refresh(), read());
+    expect(list).toHaveBeenCalledOnce();
+    expect(scheduler.snapshot('peer')).toMatchObject({ active: 5, queued: 2 });
+  } finally {
+    gate.resolve();
+    await Promise.all(pending);
+  }
+  expect(list).toHaveBeenCalledTimes(2);
+});

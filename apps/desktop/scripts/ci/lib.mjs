@@ -1,3 +1,4 @@
+import { computeDirSha256Sync } from '../../../remote-daemon/scripts/release-digest.mjs';
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -677,9 +678,31 @@ export function verifyMacContactsPermissions(appPath, { keychainAccessGroup, sig
   );
 }
 
+export function signMacRemoteDaemon(appPath, identity) {
+  const helperEntitlementsPath = path.join(DESKTOP_ROOT, '../remote-daemon/native-macos/daemon.entitlements.plist');
+  const root = path.join(appPath, 'Contents', 'Resources', 'remote-daemon');
+  if (!fs.existsSync(root)) return;
+  const release = path.join(root, 'release');
+  const bundle = path.join(release, 'CindyRemoteDaemon.app');
+  const sign = (file, entitlements = []) => execFileSync('/usr/bin/codesign', [
+    '--force', ...(identity === '-' ? [] : ['--timestamp']), '--options', 'runtime',
+    '--sign', identity, ...entitlements, file,
+  ], { stdio: 'inherit' });
+  for (const directory of [path.join(release, 'native'), path.join(bundle, 'Contents/Resources/tools/remote-desktop')]) {
+    for (const name of fs.readdirSync(directory)) {
+      sign(path.join(directory, name), name === 'node' ? ['--entitlements', helperEntitlementsPath] : []);
+    }
+  }
+  sign(bundle, ['--entitlements', helperEntitlementsPath]);
+  const file = path.join(root, 'release-manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...manifest, ...computeDirSha256Sync(release) }, null, 2) + '\n');
+}
+
 export function adhocSignMacApp(appPath, helperEntitlementsPath, mainEntitlementsPath, arch) {
   console.log('==> Ad-hoc signing macOS app for local packaged testing...');
   const signBase = '/usr/bin/codesign --force --options runtime --sign -';
+  signMacRemoteDaemon(appPath, '-');
   const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
 
   const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
@@ -715,7 +738,8 @@ export function signMacAppWithIdentity(
   console.log('    Removing provenance attributes...');
   exec(`/usr/bin/xattr -dr com.apple.provenance "${appPath}" 2>/dev/null || true`);
 
-  const signBase = `/usr/bin/codesign --force --timestamp --options runtime --sign "${identity.signIdentity}"`;
+  const signBase = `/usr/bin/codesign ${macSignOptions.join(' ')} "${identity.signIdentity}"`;
+  signMacRemoteDaemon(appPath, identity.signIdentity);
   const frameworksDir = path.join(appPath, 'Contents', 'Frameworks');
 
   const asarUnpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
@@ -755,14 +779,12 @@ export function signMacAppWithIdentity(
       const entitlements = name === DESKTOP_WIDGETS_EXTENSION
         ? ['--preserve-metadata=entitlements']
         : ['--entitlements', APP_EXTENSION_ENTITLEMENTS_PATH];
-      const args = ['--force', '--timestamp', '--options', 'runtime', '--sign', identity.signIdentity, ...entitlements, appex];
-      console.log(`    $ /usr/bin/codesign ${args.join(' ')}`);
-      execFileSync('/usr/bin/codesign', args, { stdio: 'inherit' });
+      signMacCode(appex, identity, entitlements);
     }
   }
 
   console.log('    Signing main app...');
-  exec(`${signBase} --entitlements "${mainEntitlementsPath}" "${appPath}"`);
+  signMacCode(appPath, identity, ['--entitlements', mainEntitlementsPath]);
 
   console.log('    Verifying signature...');
   exec(`/usr/bin/codesign --verify --deep --strict "${appPath}"`);
@@ -866,16 +888,14 @@ function tryParseNotarytoolSubmitResponse(stdout) {
   }
 }
 
-function printNotarizationFailureLog(submissionId, status, identity, dependencies) {
-  const { logger } = dependencies;
-  if (!submissionId) {
-    logger.error(
-      `    Apple 公证返回 ${status}，但响应缺少 submission id，无法拉取详细日志。`,
-    );
-    return;
-  }
+const macSignOptions = ['--force', '--timestamp', '--options', 'runtime', '--sign'];
 
-  const logArgs = [
+export function signMacCode(file, identity, options, execute = (cmd, args) => { execFileSync(cmd, args, { stdio: 'inherit' }); }) {
+  execute('/usr/bin/codesign', [...macSignOptions, identity.signIdentity, ...options, file]);
+}
+
+function notaryLogArgs(submissionId, identity) {
+  return [
     'notarytool',
     'log',
     submissionId,
@@ -886,6 +906,22 @@ function printNotarizationFailureLog(submissionId, status, identity, dependencie
     '--team-id',
     identity.teamId,
   ];
+}
+
+export function readMacNotaryLog(submissionId, identity, { spawnCommand = spawnSync, logger = console } = {}) {
+  return runNotarytool('log', notaryLogArgs(submissionId, identity), identity, { spawnCommand, logger }).stdout;
+}
+
+function printNotarizationFailureLog(submissionId, status, identity, dependencies) {
+  const { logger } = dependencies;
+  if (!submissionId) {
+    logger.error(
+      `    Apple 公证返回 ${status}，但响应缺少 submission id，无法拉取详细日志。`,
+    );
+    return;
+  }
+
+  const logArgs = notaryLogArgs(submissionId, identity);
   logger.log(
     `    $ /usr/bin/xcrun notarytool log ${JSON.stringify(submissionId)} ` +
       `--apple-id ${JSON.stringify(identity.appleId)} --password "****" ` +
@@ -927,6 +963,15 @@ export function notarizeMacApp(appPath, identity, {
   logger.log('    Compressing for notarization...');
   execCommand(`/usr/bin/ditto -c -k --keepParent "${appPath}" "${zipPath}"`);
 
+  submitMacArchive(zipPath, identity, dependencies);
+  unlinkFile(zipPath);
+
+  logger.log('    Stapling notarization ticket...');
+  execCommand(`/usr/bin/xcrun stapler staple "${appPath}"`);
+}
+
+export function submitMacArchive(zipPath, identity, { spawnCommand = spawnSync, logger = console } = {}) {
+  const dependencies = { spawnCommand, logger };
   logger.log('    Submitting to Apple notarization service (this may take a few minutes)...');
   const submitArgs = [
     'notarytool',
@@ -978,10 +1023,7 @@ export function notarizeMacApp(appPath, identity, {
     );
   }
 
-  unlinkFile(zipPath);
-
-  logger.log('    Stapling notarization ticket...');
-  execCommand(`/usr/bin/xcrun stapler staple "${appPath}"`);
+  return submission;
 }
 
 const DMGBUILD_VERSION = '1.6.7';

@@ -64,6 +64,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
   runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   canTick?: SchedulerOptions['canTick'];
+  didSystemSuspendSince?: SchedulerOptions['didSystemSuspendSince'];
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
@@ -232,6 +233,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       createBackgroundInterval: runtime.createBackgroundInterval,
       runInBackground: (work) => runtime.runInBackground(work),
       canTick: runtime.canTick,
+      didSystemSuspendSince: runtime.didSystemSuspendSince,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
       assertMutationAdmitted: runtime.assertMutationAdmitted,
       noteMutationCommitted: runtime.noteMutationCommitted,
@@ -365,6 +367,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation, expectedRunId);
   }
 
+  async function canPrecheckBusyPrWatch(schedule: Schedule): Promise<boolean> {
+    return await _promptRunner?.canPrecheckBusyPrWatch(schedule) ?? false;
+  }
+
   function getSchedulerIfInitialized(): Scheduler | null {
     return _scheduler;
   }
@@ -413,5 +419,5 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _storage = null;
     _loader = null;
   }
-  return { startScheduler, resumeInterruptedScheduleRun, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
+  return { startScheduler, resumeInterruptedScheduleRun, canPrecheckBusyPrWatch, getSchedulerIfInitialized, getScheduler, getScheduleStorage, getScheduleStorageIfInitialized, getProjectAutomationLoader, resetScheduler };
 }

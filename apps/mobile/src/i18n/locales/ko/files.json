@@ -53,9 +53,11 @@
       "today": "오늘 {{time}}",
       "yesterday": "어제 {{time}}",
       "empty": "폴더가 비어 있습니다",
-      "summaryMixed": "폴더 {{dirs}}개, 파일 {{files}}개",
-      "summaryDirs": "폴더 {{count}}개",
-      "summaryFiles": "파일 {{count}}개",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "폴더 {{count}}개",
+      "summaryDirs_other": "폴더 {{count}}개",
+      "summaryFiles_one": "파일 {{count}}개",
+      "summaryFiles_other": "파일 {{count}}개",
       "workdir": "작업 디렉터리"
     },
     "preview": {

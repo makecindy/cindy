@@ -104,7 +104,9 @@ import {
   type ViewedPriorityHoldState,
 } from '../../lib/mainListModel';
 import { useMainListEntries } from '../../hooks/useMainListEntries';
-import { sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
+import { useProjectOrderHold } from '../../hooks/useProjectOrderHold';
+import { applyProjectOrderHold } from '../../lib/projectOrderHold';
+import { sidebarPriorityContext, useSidebarRunningActivity } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
@@ -209,6 +211,7 @@ export interface ProjectsSectionProps {
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
   inboxHealthAlertsDefaultExpanded?: boolean;
   projects: ProjectNodeData[];
+  allProjectSessions: readonly Session[];
   dialogues: Session[];
   dialogueActionSessions?: readonly Session[];
   allKnownProjects: ProjectNodeData[];
@@ -221,6 +224,7 @@ export interface ProjectsSectionProps {
   isAllCollapsed: boolean;
   activeSessionId?: string;
   viewedSessionId?: string;
+  viewedSessionDeviceId?: string;
   locateLoaded?: boolean;
   priorityContext?: MainListPriorityContext;
   priorityHold?: ViewedPriorityHoldState;
@@ -269,6 +273,7 @@ export function ProjectsSection({
   onDismissInboxHealthAlert,
   inboxHealthAlertsDefaultExpanded,
   projects,
+  allProjectSessions,
   dialogues,
   dialogueActionSessions = dialogues,
   allKnownProjects,
@@ -280,6 +285,8 @@ export function ProjectsSection({
   collapsed,
   activeSessionId,
   viewedSessionId,
+  viewedSessionDeviceId,
+  locateLoaded = true,
   priorityContext: suppliedPriorityContext,
   priorityHold,
   runningSessionIds,
@@ -310,7 +317,6 @@ export function ProjectsSection({
   remoteDeviceIndex = null,
   onCreateDialogue,
   isCreateDialogueDisabled = false,
-  locateLoaded = true,
 }: ProjectsSectionProps) {
   const { t } = useTranslation();
   const remoteDevices = useRemoteDevices();
@@ -518,6 +524,9 @@ export function ProjectsSection({
     ],
   );
   const viewedIdForSort = viewedSessionId ?? activeSessionId;
+  const hasPairedPriority = suppliedPriorityContext != null && priorityHold != null;
+  const trackRunningRecency = !hasPairedPriority && filter.sortBy !== 'created';
+  const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
   const naturalPriorityContext = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
@@ -526,6 +535,7 @@ export function ProjectsSection({
     return sidebarPriorityContext(
       {
         runningSessionIds,
+        runningActivityAtByRow,
         attentionSessionIds: notifications,
         waitingSessionIds: waiting,
         remoteUnreadScheduleRows,
@@ -540,6 +550,7 @@ export function ProjectsSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 getRemoteSessionActivity 读到的整表内容
   }, [
     runningSessionIds,
+    runningActivityAtByRow,
     notifications,
     urgentSet,
     attentionKinds,
@@ -549,7 +560,6 @@ export function ProjectsSection({
     unclassified,
     remoteActivityRevision,
   ]);
-  const hasPairedPriority = suppliedPriorityContext != null && priorityHold != null;
   const hold = useViewedPriorityHold(
     viewedPriorityHold,
     viewedIdForSort,
@@ -630,7 +640,7 @@ export function ProjectsSection({
     deviceGroupingActive || unclassifiedHidden
       ? []
       : unclassified.filter((session) => !isCindyMakeFamilySource(session.source));
-  const mixedEntries = useMainListEntries({
+  const sortedEntries = useMainListEntries({
     projectKeyScope: localPlatform,
     projects,
     dialogues,
@@ -640,6 +650,7 @@ export function ProjectsSection({
     groupAutomation: filter.groupAutomation,
     groupIm: filter.groupIm,
     groupPlugin: filter.groupPlugin,
+    hideEmptyProjects: filter.groupBy === 'project' && Boolean(filter.hideEmptyProjects),
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
@@ -647,6 +658,18 @@ export function ProjectsSection({
     notifications,
     scheduleSessionIndex,
   });
+
+  const heldKeys = useProjectOrderHold(sortedEntries, JSON.stringify([
+    selectedMachineId, filter.status, filter.projects, filter.vendor, filter.creators,
+    filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated,
+    filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
+    filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,
+    displayedProjectOrder.projectOrder, displayedProjectOrder.manualProjectOrder,
+  ]), projectComparisonKey, allProjectSessions, viewedIdForSort, viewedSessionDeviceId);
+  const mixedEntries = useMemo(
+    () => applyProjectOrderHold(sortedEntries, heldKeys, projectComparisonKey),
+    [sortedEntries, heldKeys, projectComparisonKey],
+  );
 
   const entrySessions = getMainListEntrySessions;
   const previousLampFoldExemptIds = useRef<ReadonlySet<string>>(new Set());
@@ -665,6 +688,18 @@ export function ProjectsSection({
     comparisonKey: string;
     viewedId: string | null;
   } | null>(null);
+  if (pendingFocus && pendingFocus.nonce !== revealedProject?.nonce) {
+    const target = pendingFocus.workingDir;
+    setRevealedProject({
+      nonce: pendingFocus.nonce,
+      comparisonKey: projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`),
+      viewedId: viewedIdForSort ?? null,
+    });
+  }
+  const revealedComparisonKey =
+    revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
+      ? revealedProject.comparisonKey
+      : null;
   const locateHasTarget = (() => {
     if (!pendingFocus) return false;
     if (pendingFocus.sessionId) {
@@ -690,18 +725,6 @@ export function ProjectsSection({
       setLocateReveal(true);
     },
   });
-  if (pendingFocus && pendingFocus.nonce !== revealedProject?.nonce) {
-    const target = pendingFocus.workingDir;
-    setRevealedProject({
-      nonce: pendingFocus.nonce,
-      comparisonKey: projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`),
-      viewedId: viewedIdForSort ?? null,
-    });
-  }
-  const revealedComparisonKey =
-    revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
-      ? revealedProject.comparisonKey
-      : null;
   const collapseEntries = useCallback(
     (entries: readonly MainListEntry[], showAll: boolean) =>
       getSessionListCollapseView({
@@ -776,9 +799,11 @@ export function ProjectsSection({
       projectOrder: displayedProjectOrder.projectOrder,
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
-    });
+    }).map(section => ({ ...section, entries: applyProjectOrderHold(section.entries, heldKeys, projectComparisonKey) }));
   }, [
     deviceGroupingActive,
+    heldKeys,
+    projectComparisonKey,
     visibleMixedEntries,
     mixedEntries,
     remoteDeviceIndex,
@@ -1310,8 +1335,8 @@ export function ProjectsSection({
         className={instantReveal ? 'duration-0' : undefined}
         innerClassName={instantReveal ? 'duration-0' : undefined}
       >
-        {taskListMode === 'tasks' && hasMainListContent ? (
-          <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
+      {taskListMode === 'tasks' && hasMainListContent ? (
+        <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
           {!deviceGroupingActive &&
             visibleMixedEntries
               .filter((entry) => entry.kind === 'cindy-make-group')
@@ -1581,8 +1606,8 @@ export function ProjectsSection({
           {!deviceGroupingActive && projectsOverflow && (
             <ShowAllEntriesButton count={projectsTotal} onClick={() => setShowAllProjects(true)} />
           )}
-          </div>
-        ) : null}
+        </div>
+      ) : null}
       </SectionCollapse>
       {taskListMode === 'inbox' && visibleProjectImports.length > 0 && (
         <div className="px-3 pt-1 pb-1">

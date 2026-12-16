@@ -284,10 +284,16 @@ vi.mock('@/theme', async () => {
 });
 
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
-import { __testing, clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
+import {
+  __testing,
+  applyHomeSessionPrStatus,
+  clearHomeSessionPrCache,
+  notifyHomeSessionPrInvalidation,
+} from '@/session/homeSessionPrStore';
 import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
 import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { detectPrCapsulePeek, prCapsuleRingModel, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { lightColors } from '@/theme/tokens';
 
@@ -852,6 +858,35 @@ describe('SessionPrStrip', () => {
     expect(statusQueries).toHaveLength(1);
   });
 
+  it('ignores a manager read that answers after the relay route changed', async () => {
+    h.refs = [ref(1)];
+    const invoke = h.invoke!;
+    const pending = Promise.withResolvers<unknown>();
+    h.invoke = vi.fn((deviceId, channel, args) =>
+      channel === 'git-context:pr-refs:manage' ? pending.promise : invoke(deviceId, channel, args));
+    const press = async (label: string) => {
+      const button = [...node.querySelectorAll('button')].find((item) => item.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => { button!.click(); });
+    };
+    await renderStrip({ manage: true });
+    await press('session.githubPrs.title');
+    const listReadsBefore = vi.mocked(invoke).mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list').length;
+    try {
+      act(() => {
+        setActiveSelfHostedRelay({
+          relayId: 'relay-switch', name: 'Switch Relay', baseUrl: 'https://relay.example.invalid', credential: 'cred', signing: null,
+        });
+      });
+      await act(async () => { pending.resolve([ref(7)]); await Promise.resolve(); });
+      expect(node.textContent).not.toContain('#7');
+      const listReadsAfter = vi.mocked(invoke).mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list').length;
+      expect(listReadsAfter).toBe(listReadsBefore);
+    } finally {
+      setActiveSelfHostedRelay(null);
+    }
+  });
+
   it.each([
     ['blur', 'git-context:pr-refs:list'],
     ['offline', 'git-context:pr-status'],
@@ -1034,5 +1069,69 @@ describe('SessionPrStrip with a computer that does not offer PR reads', () => {
     await act(async () => { refuse(refusal(REFS)); });
     await poll();
     expect(asked()).toEqual([REFS, REFS]);
+  });
+
+  it('immediately updates the rendered strip when a pushed PR status arrives without waiting for 90s polling', async () => {
+    h.refs = [ref(136)];
+    h.statuses.set(136, { status: 'open', observedAt: 1000 });
+    await renderStrip();
+    expect(node.querySelector('[data-icon="open"]')).not.toBeNull();
+    expect(node.querySelector('[data-icon="merged"]')).toBeNull();
+    expect(statusQueries).toHaveLength(1);
+
+    await act(async () => {
+      applyHomeSessionPrStatus('1', 'dev-1', makeOkStatus(136, { status: 'merged', observedAt: 2000 }));
+    });
+    expect(node.querySelector('[data-icon="merged"]')).not.toBeNull();
+    expect(node.querySelector('[data-icon="open"]')).toBeNull();
+    expect(statusQueries).toHaveLength(1);
+  });
+
+  it('forces an immediate strip refresh when PR refs invalidation arrives during the min-refetch window', async () => {
+    h.refs = [ref(136)];
+    h.statuses.set(136, { status: 'open' });
+    await renderStrip();
+    expect(statusQueries).toHaveLength(1);
+
+    h.refs = [ref(136), ref(137)];
+    h.statuses.set(137, { status: 'open' });
+    await act(async () => {
+      notifyHomeSessionPrInvalidation('1', 'dev-1', 's-1');
+    });
+    expect(beadIds()).toEqual(['pr-137', 'pr-136']);
+    expect(statusQueries).toHaveLength(2);
+  });
+
+  it('does not cancel a queued forced invalidation retry when a skipped periodic interval fires during an in-flight read', async () => {
+    let releaseFirstStatus!: (value: PrStatusResult[]) => void;
+    let statusCalls = 0;
+    h.refs = [ref(136)];
+    h.invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === REFS) return h.refs;
+      if (channel === STATUS) {
+        statusCalls += 1;
+        const queries = (args[0] as { queries: PrIdentity[] }).queries;
+        if (statusCalls === 1) {
+          return await new Promise<PrStatusResult[]>((resolve) => { releaseFirstStatus = resolve; });
+        }
+        return queries.map((q) => makeOkStatus(q.prNumber, { status: 'merged' }));
+      }
+      throw new Error(`unexpected channel ${channel}`);
+    });
+
+    await renderStrip();
+    expect(statusCalls).toBe(1);
+
+    h.refs = [ref(136), ref(137)];
+    await act(async () => {
+      notifyHomeSessionPrInvalidation('1', 'dev-1', 's-1');
+    });
+
+    await act(async () => {
+      releaseFirstStatus([makeOkStatus(136, { status: 'open' })]);
+      await vi.advanceTimersByTimeAsync(1_100);
+    });
+    expect(statusCalls).toBe(2);
+    expect(beadIds()).toEqual(['pr-137', 'pr-136']);
   });
 });

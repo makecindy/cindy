@@ -222,6 +222,16 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
     ).resolves.toBeTruthy();
   });
 
+  it('does not authorize an empty sync when the skill home cannot be determined', async () => {
+    const deps = { userDataDir, readProjectMode: async () => { throw new Error('db unavailable'); } };
+    expect(await listBotSkillsForBot('bot-1', deps)).toEqual([]);
+    await expect(listBotSkillsForBot('bot-1', { ...deps, forConfigSync: true })).rejects.toMatchObject({ errorCode: 'READ_FAILED' });
+    const migration = vi.spyOn(botProfileFolder, 'migrateBotSkillsIntoProfileFolder').mockRejectedValueOnce(new Error('EIO'));
+    try {
+      await expect(listBotSkillsForBot('bot-1', { userDataDir, forConfigSync: true })).rejects.toMatchObject({ errorCode: 'READ_FAILED' });
+    } finally { migration.mockRestore(); }
+  });
+
   it('drops the skill from both the settings list and the mount set after a delete', async () => {
     await saveBotSkillForSession(SAVE, depsFor('bot-1'));
 

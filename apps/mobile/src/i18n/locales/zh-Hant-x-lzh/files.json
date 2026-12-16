@@ -53,9 +53,11 @@
       "today": "今日 {{time}}",
       "yesterday": "昨日 {{time}}",
       "empty": "卷匣空空",
-      "summaryMixed": "卷匣 {{dirs}} 個、卷 {{files}} 份",
-      "summaryDirs": "卷匣 {{count}} 個",
-      "summaryFiles": "卷 {{count}} 份",
+      "summaryMixed": "{{dirs}}、{{files}}",
+      "summaryDirs_one": "卷匣 {{count}} 個",
+      "summaryDirs_other": "卷匣 {{count}} 個",
+      "summaryFiles_one": "卷 {{count}} 份",
+      "summaryFiles_other": "卷 {{count}} 份",
       "workdir": "工作目錄"
     },
     "preview": {

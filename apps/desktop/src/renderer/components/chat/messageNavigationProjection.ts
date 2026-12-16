@@ -3,7 +3,7 @@ import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
 import { deriveNavRailEntries, type NavRailEntry } from './messageNavRailModel';
 import { isStreamingTextOnlyUpdate } from './streamingMessageProjection';
 
-const SENDER_FIELDS = ['sourceDevice', 'sourcePlugin', 'automationOrigin', 'hookSource', 'sharedAuthorName', 'createdAt'] as const;
+const SENDER_FIELDS = ['sourceDevice', 'sourcePlugin', 'automationOrigin', 'hookSource', 'sharedAuthorName', 'sharedAuthorAccountId', 'createdAt'] as const;
 
 function sameSender(before: NavRailEntry, after: NavRailEntry): boolean {
   return before.isOwn === after.isOwn
@@ -24,7 +24,6 @@ function sameTailEntries(
       entry.id !== next.id ||
       !sameSender(entry, next) ||
       entry.preview !== next.preview ||
-      entry.isAutomation !== next.isAutomation ||
       entry.isAnswer !== next.isAnswer ||
       entry.responderName !== next.responderName ||
       entry.attachmentsOnly !== next.attachmentsOnly ||
@@ -34,6 +33,19 @@ function sameTailEntries(
     }
   }
   return true;
+}
+
+function navigationTail(messages: readonly ChatMessage[], start: number): ChatMessage[] {
+  const tail: ChatMessage[] = [];
+  for (let index = start; index < messages.length; index++) {
+    const row = messages[index];
+    if (
+      index !== messages.length - 1 &&
+      (row.role === 'tool_use' || row.role === 'tool_result' || row.role === 'thinking')
+    ) continue;
+    tail.push(row);
+  }
+  return tail;
 }
 
 export function createMessageNavigationProjection(derive = deriveNavRailEntries) {
@@ -72,7 +84,7 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
       ordered.findLastIndex((row) => row.role === 'user' && row.delivery !== 'steer'),
     );
     const entries = derive(ordered);
-    const tail = ordered.slice(tailStart);
+    const tail = navigationTail(ordered, tailStart);
     const tailIds = new Set(tail.map((row) => row.clientId));
     const prefixCount = entries.findIndex((entry) => tailIds.has(entry.id));
     const tailEntryStart = prefixCount < 0 ? entries.length : prefixCount;
@@ -80,7 +92,7 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
     previous = {
       messages,
       entries,
-      tail: canProjectTail ? tail : ordered,
+      tail: canProjectTail ? tail : navigationTail(ordered, 0),
       prefixCount: canProjectTail ? tailEntryStart : 0,
     };
     return entries;

@@ -1,5 +1,6 @@
 export class RichContentRuntime {
   private pending = new Set<() => void>();
+  private paused = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private quietUntil = 0;
   private entries = new Map<string, string>();
@@ -9,10 +10,21 @@ export class RichContentRuntime {
 
   constructor(private readonly maxBytes = 8 * 1024 * 1024) {}
 
-  onScroll = () => {
-    this.quietUntil = Date.now() + 180;
+  private stopTimer() {
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
+  }
+
+  setPaused(paused: boolean) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) this.stopTimer();
+    else this.schedule();
+  }
+
+  onScroll = () => {
+    this.quietUntil = Date.now() + 180;
+    this.stopTimer();
     this.schedule();
   };
 
@@ -74,7 +86,7 @@ export class RichContentRuntime {
   }
 
   private schedule() {
-    if (this.timer !== undefined || !this.pending.size) return;
+    if (this.paused || this.timer !== undefined || !this.pending.size) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       const run = this.pending.values().next().value;
@@ -85,8 +97,7 @@ export class RichContentRuntime {
   }
 
   clearPending() {
-    if (this.timer !== undefined) clearTimeout(this.timer);
-    this.timer = undefined;
+    this.stopTimer();
     this.pending.clear();
     this.quietUntil = 0;
   }

@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "maker:sync-provider-model-memory",
+  "row": "| `maker:sync-provider-model-memory` | event | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

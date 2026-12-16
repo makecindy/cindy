@@ -1,14 +1,13 @@
 import { useSyncExternalStore } from 'react';
 
-interface PendingFocus {
+export type ProjectFocusOptions =
+  | { sessionId: string; onlyIfVisible?: never }
+  | { sessionId?: never; onlyIfVisible?: boolean };
+
+type PendingFocus = ProjectFocusOptions & {
   workingDir: string;
   nonce: number;
-  sessionId?: string;
-}
-
-export interface ProjectFocusOptions {
-  sessionId?: string;
-}
+};
 
 let pending: PendingFocus | null = null;
 let nextNonce = 1;
@@ -20,9 +19,7 @@ function emit(): void {
 
 export function requestProjectFocus(workingDir: string, options?: ProjectFocusOptions): void {
   if (!workingDir && !options?.sessionId) return;
-  pending = options?.sessionId
-    ? { workingDir, nonce: nextNonce++, sessionId: options.sessionId }
-    : { workingDir, nonce: nextNonce++ };
+  pending = { ...options, workingDir, nonce: nextNonce++ };
   emit();
 }
 

@@ -6,6 +6,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { AdmissionError } from './handover-error.js';
+
+export { AdmissionError };
 
 export const WRITER_ADMISSION_LEDGER_FILE = 'writer-admission.sqlite';
 export const WRITER_ADMISSION_MARKER_FILE = 'writer-admission.adopted.json';
@@ -29,31 +32,6 @@ function getActiveLedgerInodes(): Map<string, ActiveLedgerState> {
     holder[ACTIVE_LEDGER_INODES_KEY] = map;
   }
   return map;
-}
-
-const guidance = {
-  WRITER_RESTART_REQUIRED: '检测到未退场的旧版后台进程，请先完全退出旧版或重启电脑后重试。',
-  WRITER_UPGRADE_REQUIRED: '请升级 Cindy 后重新启动。',
-  HOST_PROFILE_ADOPTED: '此资料已切换到本机 Host，请关闭旧版桌面并使用客户端模式。',
-  WRITER_STILL_RUNNING: '请关闭仍在使用此资料的 Cindy 进程，再重新启动。',
-  HANDOVER_UNVERIFIED: '无法确认写者已退出或交接记录完整，请关闭旧版本并核对资料目录。',
-};
-
-const ADMISSION_ERROR_TAG = Symbol.for('cindy.AdmissionError');
-
-export class AdmissionError extends Error {
-  readonly code: keyof typeof guidance;
-  readonly [ADMISSION_ERROR_TAG] = true;
-
-  static [Symbol.hasInstance](value: unknown): boolean {
-    return value instanceof Error && (value as { [ADMISSION_ERROR_TAG]?: boolean })[ADMISSION_ERROR_TAG] === true;
-  }
-
-  constructor(code: keyof typeof guidance) {
-    super(`${code}: ${guidance[code]}`);
-    this.name = 'AdmissionError';
-    this.code = code;
-  }
 }
 
 export interface AdmissionLease {
@@ -369,6 +347,23 @@ export function isHostProfileAdopted(profile: string): boolean {
     }
     return realpathSync(profile) !== root;
   } catch { return true; }
+}
+
+export function withUnadoptedProfile(profile: string, operation: (pending: boolean) => void): void {
+  const { db, root, checkIdentity, close } = openLedger(profile, 'exclusive');
+  try {
+    db.exec('BEGIN EXCLUSIVE');
+    const state = readLockedLedger(db, root, checkIdentity);
+    const marker = readAdoptionMarker(root);
+    if (!state) {
+      if (marker !== 'absent') throw new AdmissionError('HANDOVER_UNVERIFIED');
+      assertUnfencedProfile(root, 'HANDOVER_UNVERIFIED');
+    }
+    if (state === 'host') throw new AdmissionError('HOST_PROFILE_ADOPTED');
+    operation(state === 'pending');
+    checkIdentity();
+  } catch (error) { return fail(error); }
+  finally { close(); }
 }
 
 export function enterLegacyWriter(profile: string): Pick<AdmissionLease, 'release'> {

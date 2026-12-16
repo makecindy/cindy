@@ -269,7 +269,6 @@ impl Capture {
                     LEGACY_MAX_EDGE
                 },
             );
-            let scale = w as f64 / width as f64;
             let source = GetDC(ptr::null_mut());
             if source.is_null() {
                 return Err(error());
@@ -301,31 +300,8 @@ impl Capture {
             ReleaseDC(ptr::null_mut(), source);
             let mut cursor: CURSORINFO = mem::zeroed();
             cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
-            if !self.overlay
-                && ok != 0
-                && GetCursorInfo(&mut cursor) != 0
-                && cursor.flags == CURSOR_SHOWING
-            {
-                let mut icon: ICONINFO = mem::zeroed();
-                if GetIconInfo(cursor.hCursor, &mut icon) != 0 {
-                    DrawIconEx(
-                        target,
-                        ((cursor.ptScreenPos.x - x - icon.xHotspot as i32) as f64 * scale) as i32,
-                        ((cursor.ptScreenPos.y - y - icon.yHotspot as i32) as f64 * scale) as i32,
-                        cursor.hCursor,
-                        (GetSystemMetrics(SM_CXCURSOR) as f64 * scale) as i32,
-                        (GetSystemMetrics(SM_CYCURSOR) as f64 * scale) as i32,
-                        0,
-                        ptr::null_mut(),
-                        DI_NORMAL,
-                    );
-                    if !icon.hbmMask.is_null() {
-                        DeleteObject(icon.hbmMask);
-                    }
-                    if !icon.hbmColor.is_null() {
-                        DeleteObject(icon.hbmColor);
-                    }
-                }
+            if !self.overlay && ok != 0 && GetCursorInfo(&mut cursor) != 0 {
+                crate::cursor::cursor_icon::draw(target, &cursor, [x, y, width, height], (w, h));
             }
             if GdiFlush() == 0 || ok == 0 {
                 return Err(error());

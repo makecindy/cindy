@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
@@ -12,7 +13,7 @@ export function clearTokenGrants(file: string, check: () => void = () => {}): vo
   check();
   if (readAtomicFileSync(file) === null) return;
   check();
-  atomicWriteFileSync(file, '{}');
+  atomicWriteFileSync(file, '{}', { beforeWrite: check });
 }
 
 export interface PinnedProfile {
@@ -21,7 +22,13 @@ export interface PinnedProfile {
 }
 
 export function captureProfileDirectory(root: string): PinnedProfile {
-  const stat = fs.lstatSync(root, { bigint: true, throwIfNoEntry: false });
+  const resolution = resolveApprovedUserDataRoot(root);
+  if (resolution.status === 'invalidated' || resolution.status === 'missing') {
+    throwIpcError('PRECONDITION_FAILED', 'Profile directory is unavailable');
+  }
+  const stat = resolution.status === 'approved'
+    ? resolution.physicalStat
+    : fs.lstatSync(root, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isDirectory() || !stat.ino) throwIpcError('PRECONDITION_FAILED', 'Profile directory is unavailable');
   return { root, identity: `${stat.dev}:${stat.ino}` };
 }

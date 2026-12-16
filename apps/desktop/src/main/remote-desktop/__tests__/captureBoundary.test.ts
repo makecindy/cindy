@@ -46,6 +46,7 @@ const h = vi.hoisted(() => ({
   windows: [] as any[],
   deps: null as any,
   permissionDeps: null as any,
+  daemonBridge: vi.fn(),
   screenPermission: 'granted',
   lease: 'lease',
   background: false,
@@ -181,7 +182,7 @@ vi.mock('../viewerDisplay', () => ({
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
-  app: { on: vi.fn(), commandLine: { getSwitchValue: () => '' } },
+  app: { on: vi.fn(), getPath: () => '/tmp/cindy-test', commandLine: { getSwitchValue: () => '' } },
   powerMonitor: {
     on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
     removeListener: (name: string, fn: () => void) => {
@@ -360,6 +361,9 @@ vi.mock('../awayGuardService', async (original) => {
       h.coverDesktopLockFailure(...args),
   };
 });
+vi.mock('../../remote-daemon-bridge/index.desktop.js', () => ({
+  getActiveRemoteDaemonBridge: h.daemonBridge,
+}));
 vi.mock('../permissions', () => ({
   RemoteDesktopPermissionsService: class {
     constructor(deps: any) {
@@ -417,6 +421,7 @@ import {
   registerRemoteDesktopIpc,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
+  syncControlledOverlay,
 } from '../index';
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
@@ -507,6 +512,28 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('binds the Windows mute helper for dictation without an active remote session', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const { WindowsHostMute } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const { systemAudioMuteGuard } = await import('../../voice-input/SystemAudioMuteGuard.js');
+  const taskbar = await import('../../windowsTaskbarNative.js');
+  const fallback = vi.spyOn(taskbar, 'muteSystemOutputAndReadPrevious').mockResolvedValue(false);
+  vi.spyOn(taskbar, 'setSystemOutputMuted').mockResolvedValue(undefined);
+  let muted = false;
+  vi.spyOn(WindowsHostMute.prototype, 'muteState', 'get')
+    .mockImplementation(() => muted ? 'requested' : 'idle');
+  const set = vi.spyOn(WindowsHostMute.prototype, 'set').mockImplementation(async enabled => {
+    muted = enabled;
+  });
+  const { resolveDesktopInputBinary } = await import('../inputHost');
+  vi.mocked(resolveDesktopInputBinary).mockClear();
+  await systemAudioMuteGuard.mute(71);
+  await systemAudioMuteGuard.restore(71);
+  expect(resolveDesktopInputBinary).toHaveBeenCalledOnce();
+  expect(set.mock.calls).toEqual([[true], [false]]);
+  expect(fallback).not.toHaveBeenCalled();
 });
 
 it('holds one display blocker while active and releases its exact ID on retirement', async () => {
@@ -642,6 +669,132 @@ it('joins resolution restoration through the shared asynchronous quit phase', as
   expect(cleanup.fn()).toBe(restoration);
   finish();
   await restoration;
+});
+
+it.each(['screenRecording', 'accessibility'])('opens system settings for missing service access even with main app access (%s)', async permission => {
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: false, control: false });
+  h.daemonBridge.mockReturnValueOnce({ isDesktopStandby: true, desktopPermissions });
+  h.screenPermission = 'granted';
+  h.source = Promise.resolve([]);
+  await expect(h.permissionDeps.request(permission, () => true, new AbortController().signal)).resolves.toBe(false);
+  expect(desktopPermissions).toHaveBeenCalledOnce();
+});
+
+it('reports standby daemon permissions as granted on macOS without falling back to main app missing status', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: true });
+  h.daemonBridge.mockReturnValueOnce({ isDesktopStandby: true, desktopPermissions });
+  h.screenPermission = 'denied';
+  const result = await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
+  expect(result).toMatchObject({
+    screenRecording: 'granted',
+    accessibility: 'granted',
+    permissionAppName: 'Cindy Remote Daemon',
+    separateWindowRetries: [],
+  });
+});
+
+it('keeps Input Handoff, live screens, permissions, and merged capabilities available when standby daemon is ready', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  const settings = await import('../../device-link/settings-store.desktop');
+  vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+    remoteDesktopEnabled: true,
+    remoteControlEnabled: true,
+    revokedControllers: [],
+    keepAwake: false,
+    disabledControlDeviceIds: [],
+    lastKnownDeviceNames: {},
+  });
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: true });
+  const requestDesktop = vi.fn().mockResolvedValue({
+    version: 1,
+    enabled: true,
+    canControl: true,
+    platform: 'darwin',
+    displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+  });
+  h.daemonBridge.mockReturnValue({
+    isDesktopStandby: true,
+    currentRemoteDesktop: null,
+    desktopPermissions,
+    requestDesktop,
+  });
+  h.controllerState = null;
+  try {
+    await expect(
+      requestRemoteDesktop('phone', { op: 'capabilities' }),
+    ).resolves.toMatchObject({
+      version: 1,
+      enabled: true,
+      handoffWindow: true,
+      liveScreens: true,
+    });
+    expect(requestDesktop).toHaveBeenCalledWith('phone', { op: 'capabilities' });
+
+    requestDesktop.mockClear();
+    h.controllerRequest.mockResolvedValueOnce({ screens: [{ plugin: 'sim', id: 'UDID-1', name: 'iPhone', state: 'running' }] });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'screens' }),
+    ).resolves.toEqual({ screens: [{ plugin: 'sim', id: 'UDID-1', name: 'iPhone', state: 'running' }] });
+    expect(requestDesktop).not.toHaveBeenCalled();
+
+    h.controllerRequest.mockResolvedValueOnce({ screenRecording: 'granted', accessibility: 'granted' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'permissions', action: 'check' }),
+    ).resolves.toEqual({ screenRecording: 'granted', accessibility: 'granted' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+
+    h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-handoff' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', displayId: '1', handoff: 'handoff-1' }),
+    ).resolves.toEqual({ lease: 'embedded-handoff' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+    expect(h.controllerRequest).toHaveBeenLastCalledWith(
+      'phone',
+      { op: 'start', displayId: '1', handoff: 'handoff-1' },
+      'relay',
+    );
+
+    h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-screen' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }),
+    ).resolves.toEqual({ lease: 'embedded-screen' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+    expect(h.controllerRequest).toHaveBeenLastCalledWith(
+      'phone',
+      { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+  } finally {
+    h.daemonBridge.mockReset();
+  }
+});
+
+it('clears embedded session activity notification when returning to connected standby bridge', async () => {
+  const notifyRemoteDesktopSessionChanged = vi.fn();
+  registerRemoteDesktopIpc(undefined, {
+    name: () => 'Phone',
+    revoke: vi.fn(async () => {}),
+    notifyRemoteDesktopSessionChanged,
+  });
+  h.daemonBridge.mockReturnValue({
+    isConnected: true,
+    isDesktopStandby: true,
+    currentRemoteDesktop: null,
+  });
+  try {
+    h.controllerState = { peer: 'phone', controlling: true };
+    syncControlledOverlay();
+    expect(notifyRemoteDesktopSessionChanged).toHaveBeenLastCalledWith({
+      peer: 'phone',
+      controlling: true,
+    });
+    h.controllerState = null;
+    syncControlledOverlay();
+    expect(notifyRemoteDesktopSessionChanged).toHaveBeenLastCalledWith(null);
+  } finally {
+    h.daemonBridge.mockReset();
+  }
 });
 
 it.each(['granted', 'denied'])(
@@ -3485,6 +3638,72 @@ it('uses native capture on macOS when exclusions exist before offer or appear mi
     setAwayCaptureExcludedWindows([]);
     h.deps.stopVideo();
     maskExcludedSpy.mockRestore();
+    maskStopSpy.mockRestore();
+    Object.defineProperty(process, 'platform', { value: platform });
+    Object.defineProperty(process, 'getSystemVersion', {
+      value: getSystemVersion,
+      configurable: true,
+    });
+  }
+});
+
+it('pauses NATIVE_FRAME while macOS privacy screen prepares and logs structured failure codes', async () => {
+  const platform = process.platform;
+  const getSystemVersion = process.getSystemVersion;
+  const maskSetSpy = vi.spyOn(PrivacyScreen.prototype, 'set').mockResolvedValue(undefined);
+  const maskStopSpy = vi.spyOn(PrivacyScreen.prototype, 'stop').mockImplementation(() => {});
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'getSystemVersion', {
+    value: () => '26.0',
+    configurable: true,
+  });
+  try {
+    h.nativeFrame.mockClear();
+    h.logWarn.mockClear();
+    const offer = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      { fps: 30, quality: 'auto', audio: false },
+      true,
+      'privacy-frame-pause',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await vi.waitFor(() =>
+      expect(h.owner.send.mock.calls.some(([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'offer')).toBe(true),
+    );
+    const offerCmd = h.owner.send.mock.calls.at(-1)[1];
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCmd.id, 'answer');
+    await offer;
+
+    let releasePrepare!: () => void;
+    h.preparePrivacy.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releasePrepare = resolve;
+        }),
+    );
+    const toggling = h.deps.privacyScreen(true, () => true);
+    await vi.waitFor(() => expect(h.preparePrivacy).toHaveBeenCalledTimes(1));
+
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBeNull();
+    expect(h.nativeFrame).not.toHaveBeenCalled();
+
+    releasePrepare();
+    await toggling;
+
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBe('frame');
+    expect(h.nativeFrame).toHaveBeenCalledTimes(1);
+
+    h.preparePrivacy.mockRejectedValueOnce(new Error('DESKTOP_VIDEO_UNAVAILABLE'));
+    await expect(h.deps.privacyScreen(true, () => true)).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+    expect(h.logWarn).toHaveBeenCalledWith('Failed to toggle privacy screen', {
+      enabled: true,
+      code: 'DESKTOP_VIDEO_UNAVAILABLE',
+    });
+  } finally {
+    h.deps.stopPrivacyScreen();
+    h.deps.stopVideo();
+    maskSetSpy.mockRestore();
     maskStopSpy.mockRestore();
     Object.defineProperty(process, 'platform', { value: platform });
     Object.defineProperty(process, 'getSystemVersion', {

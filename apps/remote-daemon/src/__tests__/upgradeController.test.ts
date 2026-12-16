@@ -236,5 +236,22 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     expect(thirdBoot.rolledBack).toBe(true);
     expect(thirdBoot.restoredVersion).toBe('0.1.0');
     expect(await store.readActiveVersion()).toBe('0.1.0');
+
+    const restored = new VersionedDaemonStore(daemonRoot);
+    await restored.commitRunningVersion('0.1.0');
+    const retry = {
+      version: '0.2.0',
+      sourceDir: v2.dir,
+      expectedSha256: v2.sha256.toUpperCase(),
+      runningVersion: '0.1.0',
+    };
+    await expect(restored.stageVersion(retry)).rejects.toThrow('RELEASE_PREVIOUSLY_ROLLED_BACK');
+    expect((await restored.readUpgradeRecord()).stagedVersion).toBeNull();
+    expect(await restored.readActiveVersion()).toBe('0.1.0');
+
+    const repaired = await createReleasePayload(tmpRoot, '0.2.0', 'fixed');
+    await restored.stageVersion({ ...retry, expectedSha256: repaired.sha256 });
+    await restored.activateStagedVersion('0.1.0');
+    expect(await restored.readActiveVersion()).toBe('0.2.0');
   });
 });

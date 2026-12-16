@@ -17,7 +17,7 @@ import {
 } from './remoteDraftDefaultsCache';
 import { isRemoteDraftEngineManuallySelected } from './remoteDraftEngineFollow';
 import { resolveDeviceLinkDraftDefaults, shouldReseedDeviceLinkDraftDefaults, type RemoteDraftDefaults, type DeviceLinkDraftSelection } from './deviceLinkDraftDefaults';
-import { isCloudDeviceId } from '@cindy/device-link';
+import { isCloudDeviceId, isSharedTaskPeer } from '@cindy/device-link';
 
 export function useRemoteDraftDefaults({
   isDeviceLinkDraft, effectiveDeviceLinkDeviceId, capabilityAgentKind, wtPreferenceTransactionRef, dataOwnerId, dataOwnerGeneration
@@ -105,6 +105,13 @@ export function useRemoteDraftDefaults({
       status: cached !== undefined ? 'ready' : 'loading',
       value: cached !== undefined ? cached : sameIdentity ? previous.value : null,
     }));
+    if (isSharedTaskPeer(effectiveDeviceLinkDeviceId)) {
+      setRemoteDraftState((previous) => ({
+        status: cached !== undefined ? 'ready' : 'error',
+        value: previous.value,
+      }));
+      return;
+    }
     window.electronAPI.deviceLink
       .invoke(effectiveDeviceLinkDeviceId, 'maker:get-new-maker-defaults', [capabilityAgentKind])
       .then((v) => {

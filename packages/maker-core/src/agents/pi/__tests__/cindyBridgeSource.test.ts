@@ -14,20 +14,21 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
 
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
 } from '../cindy-bridge-source.js';
+import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
 it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
@@ -606,7 +607,74 @@ function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+function loadSubagentControlEchoFinalizer(): unknown {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('function createSubagentControlEchoFinalizer(');
+  const end = source.indexOf('export default async function cindyBridge');
+  const helpers = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const create = new Function('SUBAGENT_RUN_DIR_ENV', 'createHmac', 'readFileSync', 'path',
+    `${helpers}; return createSubagentControlEchoFinalizer;`);
+  return create('CINDY_PI_SUBAGENT_RUN_DIR', createHmac, readFileSync, path)();
+}
+
+const SUBAGENT_RUN_DIR_ENV = 'CINDY_PI_SUBAGENT_RUN_DIR';
+const RUN_KEY = '0123456789abcdef0123456789abcdef';
+const ANOTHER_RUN_KEY = 'fedcba9876543210fedcba9876543210';
+const STEER_REQUEST_ID = '3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+const markerProof = (key: string, requestId: string) => createHmac('sha256', key).update(requestId).digest('hex').slice(0, 16);
+const steeredTail = (text: string, key: string) =>
+  text + `\n<<CINDY_CONTROL_REQUEST_ID:${STEER_REQUEST_ID}:${markerProof(key, STEER_REQUEST_ID)}>>`;
+
 describe('cindy-bridge extension source', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('finalizes a steered input only inside a subagent process, after the cache recovery hook', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    expect(source).toContain('CINDY_CONTROL_REQUEST_ID');
+    expect(source).toContain(`path.join(runDir, "${CONTROL_MARKER_KEY_FILENAME}")`);
+    const guarded = source.indexOf('if (finalizeSubagentControlEcho) {');
+    const hook = source.indexOf("pi.on('message_end'", guarded);
+    expect(guarded).toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
+    expect(hook).toBeGreaterThan(guarded);
+    expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')).toBeGreaterThan(hook);
+    expect(source.match(/pi\.on\('message_end'/g)).toHaveLength(1);
+  });
+
+  it('leaves a marker-shaped user message untouched outside a subagent process', () => {
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, '');
+    expect(loadSubagentControlEchoFinalizer()).toBeUndefined();
+  });
+
+  it('leaves marker-shaped text untouched when the run has no key the child bridge can read', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-keyless-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), 'not-a-key', 'utf8');
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    const content = steeredTail('explain this marker', RUN_KEY);
+    const message = { role: 'user', content };
+    expect(finalize(message)).toBeUndefined();
+    expect(message).toEqual({ role: 'user', content });
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
+  it('finalizes only a steered input proven by this run', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-key-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), RUN_KEY + '\n', { mode: 0o600 });
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    expect(finalize({ role: 'user', content: steeredTail('check the billing totals', RUN_KEY) }))
+      .toEqual({ role: 'user', content: 'check the billing totals', cindyControlRequestId: STEER_REQUEST_ID });
+    const foreign = { role: 'user', content: steeredTail('explain this marker', ANOTHER_RUN_KEY) };
+    expect(finalize(foreign)).toBeUndefined();
+    expect(foreign.content).toBe(steeredTail('explain this marker', ANOTHER_RUN_KEY));
+    expect(finalize({ role: 'assistant', content: steeredTail('check the billing totals', RUN_KEY) })).toBeUndefined();
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
   it.each(['failed', 'timed-out', 'unknown', 'cancelled'] as const)(
     'keeps %s diagnostics in the final Pi tool error and permits a later retry', async (outcome) => {
       const tool = loadPackageTool();
@@ -1759,6 +1827,122 @@ describe('cindy-bridge extension source', () => {
     expect(decode('system-deny:timeout')).toContain('the user did not reject it');
     expect(decode(undefined)).toBe('Cindy could not approve this tool call.');
     expect(decode('auto-review-deny:' + 'x'.repeat(500))).toBe('Cindy Auto-review denied this tool call: ' + 'x'.repeat(240));
+  });
+
+  it('adds the protected-runtime guidance only to control-plane write denials', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const fragment = source.slice(source.indexOf('const PERMISSION_ALLOW'), source.indexOf('const READONLY_BUILTINS'));
+    const loaded = runInNewContext(
+      ts.transpile(fragment + '\n({ permissionDenialReason, withProtectedRuntimeGuidance });', { target: ts.ScriptTarget.ES2022 }),
+    ) as {
+      permissionDenialReason: (value?: string) => string;
+      withProtectedRuntimeGuidance: (reason: string, protectedRuntimeWrite: boolean) => string;
+    };
+    const ordinary = loaded.permissionDenialReason('user-deny:Do not publish.');
+    expect(ordinary).toBe('User denied this tool call via Cindy: Do not publish.');
+    expect(loaded.withProtectedRuntimeGuidance(ordinary, false)).toBe(ordinary);
+    const controlPlane = loaded.withProtectedRuntimeGuidance(ordinary, true);
+    expect(controlPlane.startsWith(ordinary)).toBe(true);
+    expect(controlPlane).toContain('task working directory or a system temporary directory');
+    const timeout = loaded.withProtectedRuntimeGuidance(loaded.permissionDenialReason('system-deny:timeout'), true);
+    expect(timeout).toContain('the user did not reject it');
+    expect(timeout).toContain('task working directory or a system temporary directory');
+  });
+
+  it('runs the write gate: control-plane denials carry the guidance while ordinary writes and Full Access bypasses do not', async () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const between = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end));
+    const handlerStart = source.indexOf("  pi.on('tool_call', async");
+    const handlerEnd = source.indexOf('  });', handlerStart) + '  });'.length;
+    const agentHome = mkdtempSync(path.join(tmpdir(), 'cindy-pi-agent-home-'));
+    const project = mkdtempSync(path.join(tmpdir(), 'cindy-pi-project-'));
+    try {
+      const handlers = new Map<string, (event: any, ctx: any) => any>();
+      const permission = { mode: 'bypassPermissions' };
+      const compiled = ts.transpileModule(
+        between('const PERMISSION_TITLE', 'const MANAGED_RG_PATH_ENV')
+        + '\n' + between('function isInsideRoot', 'function reviewAncestorsWithin')
+        + '\n' + source.slice(handlerStart, handlerEnd),
+        { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+      ).outputText;
+      runInNewContext(compiled, {
+        process: { env: { PI_CODING_AGENT_DIR: agentHome }, cwd: () => project },
+        path, realpathSync, lstatSync,
+        guestToolGate: null,
+        toolsDisabledForTurn: () => false,
+        currentPermissionState: () => ({ reviewOnly: false, writableRoots: [], mode: permission.mode }),
+        normalizeReviewReadInput: () => false,
+        resolvedCredentialEvidenceForHost: () => null,
+        ownsPlanTool: () => true,
+        mcpGateway: {
+          resolveHookedCall: () => undefined,
+          isSchemaDisclosed: () => true,
+          markPermissionSkipped: () => undefined,
+        },
+        CINDY_MCP_LIST_TOOLS: 'mcp_list_tools',
+        CINDY_MCP_CALL_TOOL: 'mcp_call_tool',
+        CINDY_DIRECT_BOT_TOOLS: new Set<string>(),
+        CINDY_LIST_MACHINES_TOOL: 'list_machines',
+        CINDY_ASYNC_QUESTION_TOOL: 'ask_user_question_async',
+        CINDY_MANAGE_QUESTIONS_TOOL: 'manage_user_questions',
+        CINDY_INPUT_HANDOFF_TOOL: 'input_handoff',
+        CINDY_BOT_MEMORY_TOOL: 'bot_memory',
+        CINDY_HOSTED: undefined,
+        SUBAGENT_RUN_DIR_ENV: 'CINDY_PI_SUBAGENT_RUN_DIR',
+        pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler) },
+      });
+      const toolCall = handlers.get('tool_call')!;
+      const decide = (decision: string) => {
+        const seen: Array<Record<string, unknown>> = [];
+        const ctx = {
+          isIdle: () => true,
+          ui: {
+            confirm: async () => true,
+            input: async (_title: string, payload: string) => {
+              seen.push(JSON.parse(payload) as Record<string, unknown>);
+              return decision;
+            },
+          },
+        };
+        return { ctx, seen };
+      };
+
+      const ordinary = path.join(project, 'notes.md');
+      const runtimeCopy = path.join(agentHome, 'plan.md');
+
+      const bypassOrdinary = decide('user-deny');
+      expect(await toolCall({ toolName: 'write', input: { path: ordinary }, toolCallId: 'full-access-ordinary' }, bypassOrdinary.ctx))
+        .toBeUndefined();
+      expect(bypassOrdinary.seen).toHaveLength(0);
+
+      const bypassControlPlane = decide('user-deny');
+      const denied = await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'full-access-runtime' }, bypassControlPlane.ctx);
+      expect(bypassControlPlane.seen).toHaveLength(1);
+      expect(bypassControlPlane.seen[0]).toMatchObject({ controlPlaneWrite: true, toolName: 'write' });
+      expect(denied).toMatchObject({ block: true });
+      expect(denied.reason).toContain('User denied this tool call via Cindy.');
+      expect(denied.reason).toContain('task working directory or a system temporary directory');
+      expect(denied.reason).toContain('originals in the project or working directory stay editable');
+
+      const allowedControlPlane = decide('allow');
+      expect(await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'full-access-runtime-allow' }, allowedControlPlane.ctx))
+        .toBeUndefined();
+      expect(allowedControlPlane.seen).toHaveLength(1);
+
+      permission.mode = 'ask';
+      const askOrdinary = decide('user-deny:Do not publish.');
+      const ordinaryDenial = await toolCall({ toolName: 'write', input: { path: ordinary }, toolCallId: 'ask-ordinary' }, askOrdinary.ctx);
+      expect(askOrdinary.seen[0]).not.toHaveProperty('controlPlaneWrite');
+      expect(ordinaryDenial).toMatchObject({ block: true, reason: 'User denied this tool call via Cindy: Do not publish.' });
+
+      const askControlPlane = decide('user-deny:Do not publish.');
+      const controlPlaneDenial = await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'ask-runtime' }, askControlPlane.ctx);
+      expect(askControlPlane.seen[0]).toMatchObject({ controlPlaneWrite: true });
+      expect(controlPlaneDenial.reason).toBe(ordinaryDenial.reason + ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; the originals in the project or working directory stay editable. Write working files in the task working directory or a system temporary directory instead.');
+    } finally {
+      rmSync(agentHome, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 
   it('normalizes bash timeout at the execute boundary without a host-side timer', () => {

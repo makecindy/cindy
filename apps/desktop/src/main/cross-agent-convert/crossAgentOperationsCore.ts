@@ -12,13 +12,14 @@ const MAX_PLAN_CALLERS = 128;
 export interface CrossAgentCall {
   readonly caller: string;
   assertCurrent(): void;
+  assertDeliveryCurrent?(): void;
 }
 
 export interface CrossAgentOperationPorts {
   emitStep(caller: string, event: MigrationStepEvent): void;
   now?(): number;
   detect?(input: { workingDir: string; agentKind: AgentKind }): Promise<DetectResult>;
-  convert?(items: MigrationItem[], onStep: (event: MigrationStepEvent) => void): Promise<ConvertSummary>;
+  convert?: typeof convertAll;
 }
 
 interface IssuedPlan {
@@ -119,9 +120,13 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
       if (!plan) throw new Error('[UNKNOWN_ITEMS]');
       const current = new Set((await detect({ workingDir: plan.workingDir, agentKind: plan.agentKind })).items.map(itemFingerprint));
       call.assertCurrent();
+      const write = () => call.assertCurrent();
+      const deliver = () => (call.assertDeliveryCurrent ?? call.assertCurrent).call(call);
       const emit = (event: MigrationStepEvent) => {
-        call.assertCurrent();
+        const check = event.status === 'success' ? deliver : write;
+        check();
         ports.emitStep(call.caller, event);
+        check();
       };
       const accepted: MigrationItem[] = [];
       let skippedCount = 0;
@@ -141,8 +146,8 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
         }
       }
       call.assertCurrent();
-      const summary = await convert(accepted, emit);
-      call.assertCurrent();
+      const summary = await convert(accepted, emit, write, deliver);
+      deliver();
       return {
         total: requested.length,
         successCount: summary.successCount,

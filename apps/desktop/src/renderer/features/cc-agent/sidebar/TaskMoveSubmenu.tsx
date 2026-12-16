@@ -33,6 +33,10 @@ import {
   taskMoveTargetName,
 } from './runningTaskMove';
 import { moveTaskNow } from './taskMoveDispatch';
+import {
+  continueElsewhereBlockedReason as resolveContinueElsewhereBlockedReason,
+  type TaskMoveElsewhereBlockedReason,
+} from './taskMoveClient';
 
 const LOADING_ROW_CLASS = 'flex h-8 select-none items-center gap-2 px-2 text-14 leading-[1.43]';
 
@@ -113,12 +117,14 @@ export function TaskMoveSubmenu({
   localProjects,
   onBrowseRemote,
   onContinueElsewhere,
+  continueElsewhereBlockedReason,
 }: {
   session: Session;
   disabled: boolean;
   localProjects: ReactNode;
   onBrowseRemote(): void;
   onContinueElsewhere?(deviceId: string): void;
+  continueElsewhereBlockedReason?: TaskMoveElsewhereBlockedReason | null;
 }) {
   const { t } = useTranslation();
   const confirmThree = useOptionalConfirmDialog()?.confirmThree;
@@ -130,6 +136,11 @@ export function TaskMoveSubmenu({
   const [deviceError, setDeviceError] = useState(false);
   const [retry, setRetry] = useState(0);
   const otherComputers = !!onContinueElsewhere;
+  const blockedReason = otherComputers
+    ? null
+    : continueElsewhereBlockedReason === undefined
+      ? resolveContinueElsewhereBlockedReason(session)
+      : continueElsewhereBlockedReason;
   useEffect(() => {
     if (!open) return;
     let disposed = false;
@@ -223,13 +234,17 @@ export function TaskMoveSubmenu({
         ) : (
           localProjects
         )}
-        {otherComputers && (
+        {(otherComputers || blockedReason) && (
           <>
             <DropdownMenuSeparator />
             <div className="px-3 py-1.5 text-xs text-[var(--cmd-palette-item-meta)]">
               {t('taskMove.otherComputers')}
             </div>
-            {deviceError ? (
+            {blockedReason === 'remote-agent' ? (
+              <div className="px-3 py-2 text-sm text-[var(--cmd-palette-item-meta)]">
+                {t('taskMove.remoteAgentUnavailable')}
+              </div>
+            ) : deviceError ? (
               <DropdownMenuItem
                 className={MENU_ITEM_CLASS}
                 onSelect={(e) => {

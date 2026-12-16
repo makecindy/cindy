@@ -25,6 +25,7 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { clearDeviceDirectoryCache, getCachedDeviceDirectory } from '../device-link/deviceDirectoryCache';
 import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
 import { createPluginManagementController } from '../plugins/pluginManagementController';
@@ -965,6 +966,20 @@ describe('Provider device roster reads', () => {
       expect(roster.partial).toBe('partial' in source ? true : undefined);
       expect(roster.accountDirectory).toBe(accountDirectory);
     });
+  });
+
+  it('persists a complete roster but never lets a partial roster overwrite the stored device directory', async () => {
+    const device = (deviceId: string): DeviceView => ({ deviceId, name: deviceId, platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: null, isSelf: false });
+    setMobileAuthOwner('owner');
+    clearDeviceDirectoryCache();
+    await act(async () => { render(); });
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one'), device('two')] });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one')], partial: true });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
   });
 
   it('keeps a complete private relay snapshot outside the account roster', async () => {
@@ -3111,5 +3126,68 @@ describe('Provider Agent-Net peer redial window', () => {
     auth.accountGeneration += 1;
     await act(async () => render());
     expect(context.getPresenceSnapshots?.()).toEqual([]);
+  });
+
+  it('fast-fails non-probe openLink with DEVICE_UNRESPONSIVE while an unresponsive probe openLink is in flight', async () => {
+    const client = transport.clients[0]!;
+    const peerId = 'stale-peer';
+    try {
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: false,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 1000,
+        });
+      });
+      await act(async () => {
+        for (let i = 0; i < 3; i += 1) {
+          const slot = acquireDeviceSendSlot(peerId);
+          settleDeviceSend(peerId, slot, 'timeout');
+        }
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(true);
+
+      const probeGate = deferredAccept();
+      client.openLink.mockImplementationOnce(() => probeGate.promise);
+      client.invoke.mockResolvedValue({ ok: true, result: [] });
+
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 2000,
+        });
+      });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      let callerError: unknown;
+      await act(async () => {
+        callerError = await context.openLink(peerId).catch((error) => error);
+      });
+      expect(callerError).toMatchObject({ code: 'DEVICE_UNRESPONSIVE' });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        probeGate.resolve(accepted());
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(false);
+    } finally {
+      await act(async () => {
+        resetDeviceResponsivenessTracking();
+      });
+    }
   });
 });

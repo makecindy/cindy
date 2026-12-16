@@ -49,6 +49,10 @@ export default {
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 发布大群', sidebar: false, topicMode: 'open', threadPanel: true } },
     'topic-mode-readonly': { about: 'Topic Mode with managers-only topic posting shows a read-only composer banner to ordinary members',
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 公告话题群', sidebar: false, topicMode: 'managers-only', threadPanel: true } },
+    'topic-mode-v2': { about: 'Topic Mode v2: legacy boundary divider, locked topic badge & unlock flow, and left-pane active thread selected highlight',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 话题二期群', sidebar: false, topicMode: 'v2-manager', threadPanel: true } },
+    'topic-mode-v2-slowmode': { about: 'Topic Mode v2 slowmode hints and live countdown for ordinary members',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 限频大群', sidebar: false, topicMode: 'v2-slowmode', threadPanel: true } },
     'reply-composer': {
       about: 'Real thread reply composer with microphone and editable draft at narrow width',
       viewport: { width: 420, height: 600 },
@@ -79,6 +83,10 @@ export default {
     'human-line-breaks': {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
+    },
+    'effort-recovery': {
+      about: 'A local buddy cannot start a group topic with the saved reasoning effort',
+      data: { ...base, sidebar: false, topicMode: 'open', effortFailure: true, members: [{ botId: 'b', name: 'Nova', actorKind: 'bot' }] },
     },
     'model-recovery': {
       about: 'Recovery for a group assistant, a same-name buddy and an unidentified historical notice',
@@ -282,6 +290,54 @@ export default {
       await page.getByText(await ui.t('bots.groupChat.composer.topicPostManagersOnly')).waitFor();
       assert.equal(await page.getByTestId('bot-group-new-topic-button').count(), 0, 'new topic button is hidden for non-managers');
       await ui.capture('topic-mode-readonly');
+      return;
+    }
+    if (ui.case === 'topic-mode-v2') {
+      await page.getByTestId('bot-group-chat-mode-divider').waitFor();
+      await page.getByText('话题模式二期上线验收清单').waitFor();
+      await page.getByTestId('bot-group-topic-locked-badge').waitFor();
+      assert.equal(await page.getByTestId('bot-group-topic-card').count(), 2, 'only post-switch messages render as topic cards');
+      const timeline = page.getByTestId('bot-group-timeline');
+      const topic1Row = timeline.locator('[data-bot-group-message-id="t1"]');
+      const topic2Row = timeline.locator('[data-bot-group-message-id="t2"]');
+      const legacyRow = timeline.locator('[data-bot-group-message-id="legacy-1"]');
+      await topic1Row.getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      assert.equal(await topic1Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-active-topic');
+      await topic2Row.getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByTestId('bot-group-thread-locked-notice').waitFor();
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic1Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-locked-topic');
+      await page.getByTestId('bot-group-thread-locked-notice').getByRole('button', { name: await ui.t('bots.groupChat.timeline.unlockTopic'), exact: true }).click();
+      await page.getByTestId('bot-group-thread-locked-notice').waitFor({ state: 'detached' });
+      assert.equal(await page.getByTestId('bot-group-topic-locked-badge').count(), 0);
+      await legacyRow.locator('[data-thread-preview="legacy-1"]').click();
+      await page.getByText('历史普通消息下的已有话题回复仍可完整打开。', { exact: true }).waitFor();
+      assert.equal(await legacyRow.getAttribute('data-thread-active'), 'true');
+      assert.equal(await topic2Row.getByTestId('bot-group-topic-card').getAttribute('data-thread-active'), null);
+      await ui.capture('v2-legacy-active');
+      await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
+      assert.equal(await legacyRow.getAttribute('data-thread-active'), null);
+      return;
+    }
+    if (ui.case === 'topic-mode-v2-slowmode') {
+      await page.getByTestId('bot-group-slowmode-hint').waitFor();
+      await page.getByTestId('bot-group-new-topic-button').click();
+      await page.getByTestId('bot-group-topic-title-input').fill('限频测试话题');
+      await page.getByRole('textbox').last().fill('发帖后应立即进入慢速冷却倒计时。');
+      await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
+      await page.getByTestId('bot-group-timeline').getByText('限频测试话题').waitFor();
+      await page.locator('[data-bot-group-message-id="t1"]').getByTestId('bot-group-topic-reply-bar').click();
+      await page.getByText('已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', { exact: true }).waitFor();
+      const threadPanel = page.locator('aside');
+      await threadPanel.getByTestId('bot-group-slowmode-hint').waitFor();
+      await threadPanel.locator('textarea').fill('在话题内回复并触发 30 秒慢速冷却。');
+      await threadPanel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
+      await threadPanel.getByText('在话题内回复并触发 30 秒慢速冷却。', { exact: true }).waitFor();
+      await ui.capture('v2-slowmode-cooldown');
       return;
     }
     if (ui.case === 'topic-preview') {
@@ -672,6 +728,18 @@ export default {
       await receipt('ok');
       await outbox.waitFor({ state: 'detached' });
       assert.equal(await input.inputValue(), 'Keep this new draft');
+      return;
+    }
+    if (ui.case === 'effort-recovery') {
+      const trigger = page.getByTestId('bot-group-inline-failure');
+      await page.getByTestId('bot-group-topic-card').waitFor();
+      await trigger.click();
+      const details = page.getByTestId('bot-group-inline-failure-popover');
+      await details.waitFor();
+      await ui.capture('effort-recovery');
+      const [summary, recovery] = (await ui.t('bots.groupChat.notice.effortRecovery.buddy')).replace('{{name}}', 'Nova').split('\n');
+      assert.equal(await trigger.innerText(), summary);
+      assert.ok((await details.innerText()).includes(recovery));
       return;
     }
     if (ui.case === 'model-recovery') {
@@ -1104,19 +1172,21 @@ export default {
       const q2CountLabel = await ui.t('bots.groupChat.server.replyCount', { count: 1 });
       const hitTarget = await page.evaluate((label) => {
         const row = document.querySelector('[data-bot-group-message-id="a1"]');
-        const article = row.querySelector('article').getBoundingClientRect();
         const bubble = row.querySelector('[data-testid="bot-group-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-bubble"] p')?.getBoundingClientRect();
         const count = [...preview.children].find(el => el.textContent === label);
-        const x = Math.round(article.right - 16);
+        const x = Math.round(previewBox.left + previewBox.width / 2);
         const y = Math.round(previewBox.top + previewBox.height / 2);
         const hitEl = document.elementFromPoint(x, y);
         return {
-          leftGap: previewBox.left - bubble.left,
-          rightGap: article.right - previewBox.right,
-          blankSpace: article.right - time.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
+          compactWidth: previewBox.width < bubble.width - 80,
+          hasTime: preview.querySelectorAll('time').length,
           x,
           y,
           hitInside: Boolean(hitEl && preview.contains(hitEl)),
@@ -1129,13 +1199,15 @@ export default {
       await page.mouse.move(hitTarget.x, hitTarget.y);
       await ui.capture('row-hover');
       if (ui.role === 'after') {
-        assert.ok(hitTarget.blankSpace > 120, 'test exercises blank space right of the timestamp');
-        assert.ok(Math.abs(hitTarget.leftGap) <= 1, `thread entry aligns with bubble left (${hitTarget.leftGap}px)`);
-        assert.ok(Math.abs(hitTarget.rightGap) <= 1, `thread entry spans full row to article right (${hitTarget.rightGap}px)`);
-        assert.equal(hitTarget.hitInside, true, 'right-side blank coordinate hits the thread button');
-        assert.equal(hitTarget.hitCursor, 'pointer', 'blank area shows pointer cursor');
-        assert.equal(hitTarget.hasChevron, 0, 'thread entry omits trailing chevron');
-        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting row stays transparent');
+        assert.equal(hitTarget.inBubble, true, 'thread entry attaches inside the message bubble');
+        assert.equal(hitTarget.insideBubble, true, 'compact thread entry stays inside the bubble bounds');
+        assert.ok(hitTarget.avatarAlignDiff !== null && hitTarget.avatarAlignDiff <= 1.5, `avatars align with body left edge (${hitTarget.avatarAlignDiff}px)`);
+        assert.equal(hitTarget.compactWidth, true, 'wide bubble keeps thread entry compact rather than stretching empty space');
+        assert.equal(hitTarget.hasTime, 0, 'in-bubble thread entry omits inline timestamp');
+        assert.equal(hitTarget.hitInside, true, 'coordinate hits the thread button');
+        assert.equal(hitTarget.hitCursor, 'pointer', 'thread entry shows pointer cursor');
+        assert.equal(hitTarget.hasChevron, 1, 'in-bubble thread entry shows trailing chevron');
+        assert.equal(hitTarget.bgBefore, 'rgba(0, 0, 0, 0)', 'resting entry stays transparent');
         assert.equal(hitTarget.decoBefore, 'none', 'resting label has no underline');
         const readState = (id, label) => page.evaluate(([rowId, text]) => {
           const preview = document.querySelector(`[data-thread-preview="${rowId}"]`);
@@ -1150,13 +1222,10 @@ export default {
         }, [id, label]);
 
         const hovered = await readState('a1', a1CountLabel);
-        assert.equal(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered row stays transparent (no grey fill)');
-        assert.equal(hovered.deco, 'underline', 'hovering blank space underlines reply count');
+        assert.notEqual(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered in-bubble entry shows subtle surface hover');
+        assert.equal(hovered.deco, 'none', 'in-bubble entry does not underline reply count on hover');
 
         await page.mouse.down();
-        const pressed = await readState('a1', a1CountLabel);
-        assert.equal(pressed.bg, 'rgba(0, 0, 0, 0)', 'pressed row stays transparent (no grey fill)');
-        assert.equal(pressed.deco, 'underline', 'pressing blank space underlines reply count');
         await page.mouse.up();
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1164,9 +1233,7 @@ export default {
 
         await page.mouse.move(0, 0);
         const focused = await readState('a1', a1CountLabel);
-        assert.equal(focused.focused, true, 'Escape returns focus to the thread row button');
-        assert.equal(focused.bg, 'rgba(0, 0, 0, 0)', 'focused row stays transparent (no grey fill)');
-        assert.equal(focused.deco, 'underline', 'focused row underlines reply count');
+        assert.equal(focused.focused, true, 'Escape returns focus to the thread entry button');
         assert.notEqual(focused.boxShadow, 'none', 'keyboard focus renders a visible focus ring');
         await page.keyboard.press('Enter');
         await page.locator('aside.thread-panel').waitFor();
@@ -1175,33 +1242,33 @@ export default {
 
         const selfRow = page.locator('[data-bot-group-message-id="q2"]');
         await selfRow.scrollIntoViewIfNeeded();
-        const selfHit = await selfRow.evaluate(row => {
+        const selfHit = await selfRow.evaluate((row) => {
           const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
           const preview = row.querySelector('[data-thread-preview]');
           const previewBox = preview.getBoundingClientRect();
-          const time = preview.querySelector('time').getBoundingClientRect();
-          const x = Math.round(bubble.right - 12);
+          const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+          const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
+          const x = Math.round(previewBox.left + previewBox.width / 2);
           const y = Math.round(previewBox.top + previewBox.height / 2);
           const hitEl = document.elementFromPoint(x, y);
           return {
-            leftGap: previewBox.left - bubble.left,
-            rightGap: bubble.right - previewBox.right,
-            blankSpace: bubble.right - time.right,
+            inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+            insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+            avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
             x,
             y,
             hitInside: Boolean(hitEl && preview.contains(hitEl)),
             hitCursor: hitEl ? getComputedStyle(hitEl).cursor : null,
           };
         });
-        assert.ok(selfHit.blankSpace > 40, 'self bubble has clickable blank space right of timestamp');
-        assert.ok(Math.abs(selfHit.leftGap) <= 1, `self thread entry aligns with bubble left (${selfHit.leftGap}px)`);
-        assert.ok(Math.abs(selfHit.rightGap) <= 1, `self thread entry spans bubble right (${selfHit.rightGap}px)`);
-        assert.equal(selfHit.hitInside, true, 'self blank coordinate hits the thread button');
-        assert.equal(selfHit.hitCursor, 'pointer', 'self blank area shows pointer cursor');
+        assert.equal(selfHit.inBubble, true, 'self bubble attaches thread entry inside the bubble');
+        assert.equal(selfHit.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(selfHit.avatarAlignDiff !== null && selfHit.avatarAlignDiff <= 1.5, `self thread avatars align with body left edge (${selfHit.avatarAlignDiff}px)`);
+        assert.equal(selfHit.hitInside, true, 'self coordinate hits the thread button');
+        assert.equal(selfHit.hitCursor, 'pointer', 'self thread entry shows pointer cursor');
         await page.mouse.move(selfHit.x, selfHit.y);
         const selfHovered = await readState('q2', q2CountLabel);
-        assert.equal(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self row stays transparent');
-        assert.equal(selfHovered.deco, 'underline', 'hovering self blank space underlines reply count');
+        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill');
         await page.mouse.click(selfHit.x, selfHit.y);
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
@@ -1276,15 +1343,25 @@ export default {
       const shortThread = await page.evaluate(() => {
         const row = document.querySelector('[data-bot-group-message-id="q3"]');
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
-        const preview = row.querySelector('[data-thread-preview]').getBoundingClientRect();
+        const preview = row.querySelector('[data-thread-preview]');
+        const previewBox = preview.getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         const text = document.createRange();
         text.selectNodeContents(row.querySelector('[data-testid="bot-group-self-bubble"] p'));
-        return { offset: preview.left - bubble.left, right: article.right - bubble.right,
-          entryWiderThanText: preview.width > text.getBoundingClientRect().width };
+        const textBox = text.getBoundingClientRect();
+        return {
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars ? avatars.left - textBox.left : null,
+          right: article.right - bubble.right,
+          entryWiderThanText: previewBox.width > textBox.width,
+        };
       });
+      if (ui.role === 'after') {
+        assert.equal(shortThread.insideBubble, true, 'short self thread entry stays inside bubble bounds');
+        assert.ok(shortThread.avatarOffset !== null && Math.abs(shortThread.avatarOffset) <= 1.5, `short self thread avatars align with text left (${shortThread.avatarOffset}px)`);
+      }
       assert.ok(shortThread.entryWiderThanText, 'short root exercises an entry wider than its text');
-      assert.ok(Math.abs(shortThread.offset) <= 1, `short self thread entry aligns with bubble left (${shortThread.offset}px)`);
       assert.ok(Math.abs(shortThread.right) <= 1, `short self bubble stays right-aligned (${shortThread.right}px)`);
       for (const id of ['q4', 'q5']) {
         const shared = page.locator(`[data-bot-group-message-id="${id}"]`);
@@ -1315,18 +1392,23 @@ export default {
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
         const preview = row.querySelector('[data-thread-preview]');
         const previewBox = preview.getBoundingClientRect();
-        const time = preview.querySelector('time').getBoundingClientRect();
+        const avatars = preview.querySelector('span[aria-hidden="true"]')?.getBoundingClientRect();
+        const body = row.querySelector('[data-testid="bot-group-self-bubble"] p')?.getBoundingClientRect();
         const article = row.querySelector('article').getBoundingClientRect();
         return {
-          offset: previewBox.left - bubble.left,
-          previewRight: previewBox.right - bubble.right,
+          inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
+          insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
+          avatarOffset: avatars && body ? avatars.left - body.left : null,
+          compactWidth: previewBox.width < bubble.width - 40,
           right: article.right - bubble.right,
-          room: bubble.right - time.right,
         };
       });
-      assert.ok(thread.room > 10, 'self bubble is wider than its thread label');
-      assert.ok(Math.abs(thread.offset) <= 1, `self thread entry aligns with bubble left (${thread.offset}px)`);
-      if (ui.role === 'after') assert.ok(Math.abs(thread.previewRight) <= 1, `self thread entry spans bubble width (${thread.previewRight}px)`);
+      if (ui.role === 'after') {
+        assert.equal(thread.inBubble, true, 'self bubble uses in-bubble thread entry');
+        assert.equal(thread.insideBubble, true, 'self thread entry stays inside bubble bounds');
+        assert.ok(thread.avatarOffset !== null && Math.abs(thread.avatarOffset) <= 1.5, `self thread avatars align with body left (${thread.avatarOffset}px)`);
+        assert.equal(thread.compactWidth, true, 'self wide bubble keeps thread entry compact');
+      }
       assert.ok(Math.abs(thread.right) <= 1, `self message stays right-aligned (${thread.right}px)`);
       const mention = await page.evaluate(() => {
         const text = [...document.querySelectorAll('[data-bot-group-message-id="q2"] [data-testid="bot-group-self-bubble"] p')]

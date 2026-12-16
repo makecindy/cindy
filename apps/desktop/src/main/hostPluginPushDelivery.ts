@@ -1,6 +1,8 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../shared/sessionImport.js';
+import { MAKER_PUSH } from './maker-ipc/channels.js';
 
 export interface HostPluginPushWindow {
   webContents: { send(channel: string, ...args: unknown[]): void };
@@ -25,6 +27,11 @@ export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input
   }
 }
 
+export function isHostActiveOwnerPush(channel: string): boolean {
+  return channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
+    || channel === SESSION_IMPORT_PROGRESS_CHANNEL;
+}
+
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   channel: string;
   payload: unknown;
@@ -41,8 +48,9 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
     || input.channel === 'maker:bot-profile:changed' || scopedRecentWorkdirs || scopedProjectImports)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';
-  if (learn && (input.boundaryPending || !input.activeOwner.dataOwnerId
-    || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
+  if (isHostActiveOwnerPush(input.channel)
+    && (input.boundaryPending || !input.activeOwner.dataOwnerId
+      || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;
   let payload = input.payload;
   if (input.channel === 'ghosts:errand-prefs-changed') {
@@ -59,4 +67,23 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
     delivered += 1;
   }
   return delivered;
+}
+
+export function isHostPreferencePush(channel: string) {
+  return channel === 'maker:new-maker-worktree-branch:changed' || channel === 'maker:worker-creation-prefs:apply';
+}
+
+export function deliverHostPreferencePush<W extends HostPluginPushWindow>(
+  channel: string, payload: unknown, stamp: unknown, windows: readonly W[],
+  trusted: (win: W) => boolean, current: () => HostIpcOwnerStamp | null,
+) {
+  if (!isHostPreferencePush(channel)) return;
+  for (const win of windows) {
+    if (!trusted(win)) continue;
+    const owner = current();
+    if (!owner?.dataOwnerId || !matchesHostIpcOwnerStamp(stamp, owner)) return;
+    if (channel === 'maker:worker-creation-prefs:apply' &&
+        !matchesHostIpcOwnerStamp((payload as { ownerStamp?: unknown } | null)?.ownerStamp, owner)) return;
+    win.webContents.send(channel, payload, stamp);
+  }
 }

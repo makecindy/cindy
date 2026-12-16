@@ -187,6 +187,28 @@ describe('messageSearch — 子 agent 卡内可见文本可被搜索(回归)', (
     expect(hits.filter((hit) => hit.itemKey === group.key)).toHaveLength(1);
   });
 
+  it('嵌套卡片首个命中后跳过剩余子树，继续搜索下一条顶层消息', () => {
+    const inner = firstSubagentGroup(buildItemsWithSubagent());
+    let laterReads = 0;
+    const later = {
+      ...inner,
+      key: 'later',
+      get childItems() {
+        laterReads += 1;
+        return inner.childItems;
+      },
+    };
+    const outer = { ...inner, key: 'outer', childItems: [inner, later] };
+    const next = buildMobileMessageRenderItems([
+      message({ id: 'next', role: 'assistant', content: 'Another CHILDTOKEN' }),
+    ]);
+    expect(findMobileMessageSearchHits([outer, ...next], 'CHILDTOKEN')).toMatchObject([
+      { itemKey: 'outer', sourceKey: 'child' },
+      { itemKey: 'message-next', sourceKey: 'next' },
+    ]);
+    expect(laterReads).toBe(0);
+  });
+
   it('无匹配返回空', () => {
     expect(findMobileMessageSearchHits(buildItemsWithSubagent(), 'NOSUCHTOKEN')).toEqual([]);
   });

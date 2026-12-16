@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   __resetForTest as resetMemory,
@@ -19,7 +19,13 @@ import {
 const writeFailure = vi.hoisted(() => vi.fn());
 const resolveModelPricePresentation = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: writeFailure } }));
-vi.mock('@/lib/modelPricePresentation', () => ({ resolveModelPricePresentation }));
+vi.mock('@/lib/modelPricePresentation', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/modelPricePresentation')>();
+  return {
+    resolveModelPricePresentation: (input: Parameters<typeof actual.resolveModelPricePresentation>[0]) =>
+      input.providerId === 'byok-factory' ? actual.resolveModelPricePresentation(input) : resolveModelPricePresentation(input),
+  };
+});
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { price?: string }) => values?.price ? `${key} ${values.price}` : key, i18n: { resolvedLanguage: 'en' } }) }));
 vi.mock('../components/ui/confirm-dialog-provider', () => ({
@@ -365,4 +371,65 @@ it('a function-type model turned off by the old visibility record stays off unti
   await waitFor(() => expect(isModelEnabled('claude-code', 'xd', row.byAgent['claude-code']!)).toBe(true));
   expect(window.electronAPI.maker.setModelDisable).not.toHaveBeenCalled();
   expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
+});
+
+
+it('shows the directory facts for a plugin-only model and toggles only its model access', async () => {
+  const model: CatalogModel = {
+    id: 'byok-factory/sonnet', name: 'Factory Sonnet', mode: 'chat', icon: 'claude',
+    contextWindow: 200_000, currency: 'CNY', cost: { input: 5.6, output: 28 }, costDiscount: 0.6,
+    efforts: ['low', 'high', 'max'], defaultEffort: 'high',
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+  };
+  const view: ProviderView = {
+    ...provider, id: 'byok-factory', source: 'organization', agents: ['claude-code'],
+    models: { 'claude-code': [{ ...models[0], defaultEnabled: true }] },
+    byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    byokPluginModels: [model],
+  };
+  render(<UnifiedModelList provider={view} />);
+  const row = screen.getByText(model.name).parentElement!;
+  expect(row.querySelector('[aria-hidden="true"] svg')).not.toBeNull();
+  expect(row.querySelector('[data-price-tier]')).not.toBeNull();
+  expect(row.querySelector('[data-discount-badge]')?.textContent).toContain('60%');
+  for (const [fact, text] of [
+    ['context', '200,000'], ['input-price', '¥5.6'], ['output-price', '¥28'], ['effort', 'effortLevels.high'],
+  ]) {
+    expect(row.querySelector(`[data-model-fact="${fact}"]`)?.textContent).toBe(text);
+  }
+
+  const toggle = () => screen.getByRole('switch', { name: model.name });
+  expect(within(row).getByRole('switch', { name: model.name }).getAttribute('aria-checked')).toBe('true');
+  await command('hideAll');
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  expect(window.electronAPI.maker.setModelDisable).not.toHaveBeenCalled();
+
+  await act(async () => { fireEvent.click(toggle()); });
+  expect(toggle().getAttribute('aria-checked')).toBe('false');
+  await act(async () => { fireEvent.click(toggle()); });
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  expect(vi.mocked(window.electronAPI.maker.setModelDisable).mock.calls).toEqual([
+    [{ kind: 'model', providerId: view.id, modelIds: [model.id], disabled: true }],
+    [{ kind: 'model', providerId: view.id, modelIds: [model.id], disabled: false }],
+  ]);
+});
+
+
+it.each([false, true])('shows upstream access required for a plugin-only model (disabled: %s)', disabled => {
+  const model: CatalogModel = {
+    ...models[0], id: 'factory/sonnet', name: 'Factory Sonnet', mode: 'chat', disabled,
+    availability: 'requires_payment', upstreamAccess: { state: 'requires_application', reason: 'not_listed' },
+    byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+  };
+  const view: ProviderView = {
+    ...provider, id: 'byok-factory', source: 'organization', agents: [], models: {},
+    byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    byokPluginModels: [model],
+  };
+  render(<UnifiedModelList provider={view} />);
+  const row = within(screen.getByText(model.name).parentElement!);
+  expect(row.getByText('settings.providers.models.upstreamApplicationRequired')).toBeTruthy();
+  expect(row.queryByText('settings.providers.models.paymentRequired')).toBeNull();
+  expect(row.queryByText('settings.providers.models.paymentUnlock')).toBeNull();
+  expect((row.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
 });

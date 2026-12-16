@@ -1,6 +1,6 @@
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, RefreshCw } from 'lucide-react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
@@ -9,6 +9,12 @@ import { Tip } from '@/components/ui/tooltip';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { getAllDraftAttachmentUrls } from '@/lib/composerDraftStore';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
@@ -338,11 +344,19 @@ export function StorageOverviewView({
   );
 }
 
+const storageStatsCache = createOwnerScopedLruCache<
+  string,
+  { stats: StatsResult | null; databaseBytes: number | null }
+>(4);
+const STORAGE_STATS_CACHE_KEY = 'local';
+
 export function StorageManagementCard() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [stats, setStats] = useState<StatsResult | null>(null);
-  const [databaseBytes, setDatabaseBytes] = useState<number | null>(null);
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const cachedStorage = storageStatsCache.get(STORAGE_STATS_CACHE_KEY, dataOwner);
+  const [stats, setStats] = useState<StatsResult | null>(() => cachedStorage?.stats ?? null);
+  const [databaseBytes, setDatabaseBytes] = useState<number | null>(() => cachedStorage?.databaseBytes ?? null);
   const [warningThresholdGiB, setWarningThresholdGiB] = useState(10);
   const [phase, setPhase] = useState<CleanPhase>({ kind: 'idle' });
   const [reconcile, setReconcile] = useState<ReconcileResult | null>(null);
@@ -362,16 +376,31 @@ export function StorageManagementCard() {
     statsBusyRef.current = true;
     setStatsRefreshing(true);
     try {
+      const owner = getDataOwnerGeneration();
       const databaseApi = window.electronAPI.localDb?.databaseSizeWarning;
       const [mediaResult, databaseResult] = await Promise.allSettled([
         window.electronAPI.cindyMediaStorage.stats(),
         databaseApi?.measure?.() ?? databaseApi?.getStatus?.() ?? Promise.resolve({ databaseBytes: null }),
       ]);
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       const mediaSucceeded = mediaResult.status === 'fulfilled' && mediaResult.value.success;
       const databaseSucceeded =
         databaseResult.status === 'fulfilled' && databaseResult.value.databaseBytes !== null;
-      setStats(mediaSucceeded ? mediaResult.value : null);
-      setDatabaseBytes(databaseSucceeded ? databaseResult.value.databaseBytes : null);
+      const nextStats = mediaSucceeded ? mediaResult.value : null;
+      const nextDatabaseBytes = databaseSucceeded ? databaseResult.value.databaseBytes : null;
+      if (mediaSucceeded || databaseSucceeded) {
+        const previous = storageStatsCache.get(STORAGE_STATS_CACHE_KEY, owner);
+        storageStatsCache.set(
+          STORAGE_STATS_CACHE_KEY,
+          {
+            stats: mediaSucceeded ? nextStats : (previous?.stats ?? null),
+            databaseBytes: databaseSucceeded ? nextDatabaseBytes : (previous?.databaseBytes ?? null),
+          },
+          owner,
+        );
+      }
+      setStats(nextStats);
+      setDatabaseBytes(nextDatabaseBytes);
       setStatsFailed(!mediaSucceeded || !databaseSucceeded);
     } finally {
       statsBusyRef.current = false;
@@ -383,9 +412,17 @@ export function StorageManagementCard() {
     }
   };
 
+  const loadedOwnerRef = useRef(dataOwner);
   useEffect(() => {
+    if (loadedOwnerRef.current !== dataOwner) {
+      loadedOwnerRef.current = dataOwner;
+      const cached = storageStatsCache.get(STORAGE_STATS_CACHE_KEY, dataOwner);
+      setStats(cached?.stats ?? null);
+      setDatabaseBytes(cached?.databaseBytes ?? null);
+      setStatsFailed(false);
+    }
     void refreshStats();
-  }, []);
+  }, [dataOwner]);
 
   const openFixedCacheDir = async (dir: (typeof FIXED_CACHE_DIRS)[number]) => {
     try {
@@ -865,6 +902,7 @@ function DatabaseSlimmingSection({
   const [backupDirectory, setBackupDirectory] =
     useState<DbSlimmingBackupDirectorySelection>({ selected: false });
   const [phase, setPhase] = useState<DbSlimmingPhase>({ kind: 'idle' });
+  const [scanErrorKey, setScanErrorKey] = useState<string | null>(null);
   const [scanLoading, setScanLoading] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [executionLocked, setExecutionLocked] = useState(false);
@@ -987,6 +1025,7 @@ function DatabaseSlimmingSection({
   }, []);
 
   const invalidateScan = () => {
+    setScanErrorKey(null);
     setReportOpen(false);
     releaseInteractionLock();
     setPhase((current) => (current.kind === 'scanned' ? { kind: 'idle' } : current));
@@ -1042,6 +1081,7 @@ function DatabaseSlimmingSection({
     busyRef.current = true;
     acquireInteractionLock();
     setReportOpen(false);
+    setScanErrorKey(null);
     setScanLoading(true);
     let completed = false;
     try {
@@ -1053,13 +1093,11 @@ function DatabaseSlimmingSection({
       setReportOpen(true);
       completed = true;
     } catch (error) {
-      toast.error(
-        t(
-          mapIpcErrorToI18nKey(error, {
-            fallback: 'settings.about.storage.dbSlimmingScanFailed',
-          }),
-        ),
-      );
+      const fallback = 'settings.about.storage.dbSlimmingScanFailed';
+      const key = mapIpcErrorToI18nKey(error, { fallback });
+      const errorKey = key === 'ipcError.INTERNAL' ? fallback : key;
+      setScanErrorKey(errorKey);
+      toast.error(t(errorKey));
     } finally {
       busyRef.current = false;
       if (!completed) releaseInteractionLock();
@@ -1157,6 +1195,9 @@ function DatabaseSlimmingSection({
           </Button>
         )}
       >
+        {scanErrorKey && (
+          <p role="alert" className="text-12 text-[var(--text-danger)]">{t(scanErrorKey)}</p>
+        )}
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 pt-1">
           <label
             htmlFor="db-slimming-archive-age"

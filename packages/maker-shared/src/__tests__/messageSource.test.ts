@@ -4,6 +4,7 @@ import {
   buildMessageSourceNote,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
+  isRealAutomationOrigin,
   parseSourceSessionTarget,
   messageSourceIdEntries,
   formatSourceRef,
@@ -452,5 +453,17 @@ describe('message source conversation anchors', () => {
     expect(readMessageSourceGroupThread({
       groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
     })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+  });
+});
+
+describe('isRealAutomationOrigin', () => {
+  it('matches scheduled automation origins while excluding hooks and other origins', () => {
+    expect(isRealAutomationOrigin({ kind: 'scheduler' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'nightly' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'hook:slack-1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'session', senderSessionId: 's1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'orca' })).toBe(false);
+    expect(isRealAutomationOrigin(undefined)).toBe(false);
+    expect(isRealAutomationOrigin(null)).toBe(false);
   });
 });

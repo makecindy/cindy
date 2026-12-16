@@ -243,7 +243,7 @@ function searchTextBlock({
 }
 
 function buildSearchPreview(text: string, normalizedQuery: string): string {
-  const compact = text.replace(/\s+/g, ' ').trim();
+  const compact = text.normalize('NFC').replace(/\s+/g, ' ').trim();
   if (!compact) return '';
   const index = normalizeSearchText(compact).indexOf(normalizedQuery);
   if (index < 0) return compact.slice(0, 88);
@@ -255,8 +255,9 @@ function buildSearchPreview(text: string, normalizedQuery: string): string {
 }
 
 function normalizeSearchText(value: string): string {
-  return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase().replace(/ς/g, 'σ');
 }
 
+export { decodeForwardedRequest } from './forwardedRequestDisplay.js';
 export { answeredQuestionPreview, isOwnQuestion, isOwnImSender, isFeishuIm, paragraphsAsText, parseOrcaCommunicationContent, resolveUserDisplayText, promptPreviewLine, NAV_RAIL_PROMPT_MAX_CHARS } from './questionPreview.js';
 export type { OrcaCommunicationContent, UserDisplayTextSource } from './questionPreview.js';

@@ -48,7 +48,9 @@ vi.mock('../../maker-ipc/register.js', () => ({
   hasPendingSchedulerTargetInput: mocks.pendingInput,
   findSchedulerUsageLimitWait: mocks.quotaWait,
   getSessionLastUserActionAt: mocks.lastUserActionAt,
-  applyPiImModelSelectionUnderLock: vi.fn(), acquirePendingAgentSwitchForDirectSend: vi.fn(),
+  applyPiImModelSelectionUnderLock: vi.fn(),
+  applyScheduledModelSelectionUnderLock: vi.fn(),
+  acquirePendingAgentSwitchForDirectSend: vi.fn(),
   readSessionPermanentModelGroupSelection: vi.fn(async () => null),
   recoverScheduledBoundModelGroup: vi.fn(async () => false),
   prepareScheduledModelPreferencesUnderLock: vi.fn(), recordDispatchedModel: vi.fn(),
@@ -365,5 +367,34 @@ describe('scheduler queue wiring', () => {
     expect(mocks.runnerDeps?.schedulerQueue?.getLastUserActionAt?.('restored-session'))
       .toBe(actionAt);
     expect(mocks.lastUserActionAt).toHaveBeenCalledExactlyOnceWith('restored-session');
+  });
+
+  it('wires applyQueuedModelSelection through applyScheduledModelSelectionUnderLock', async () => {
+    const registerMod = await import('../../maker-ipc/register.js');
+    const selection = {
+      agentKind: 'codex' as const,
+      model: 'gpt-6.3-astra',
+      providerId: 'openai-0b90b56c',
+      effort: 'max' as const,
+      fastMode: false,
+    };
+    vi.mocked(registerMod.applyScheduledModelSelectionUnderLock).mockResolvedValueOnce(selection);
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'],
+      getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+    });
+
+    const controller = new AbortController();
+    const assertCurrent = vi.fn();
+    await expect(
+      mocks.runnerDeps?.applyQueuedModelSelection?.('sess-queued', selection, controller.signal, assertCurrent),
+    ).resolves.toEqual(selection);
+    expect(registerMod.applyScheduledModelSelectionUnderLock).toHaveBeenCalledExactlyOnceWith(
+      'sess-queued',
+      selection,
+      controller.signal,
+      assertCurrent,
+    );
   });
 });

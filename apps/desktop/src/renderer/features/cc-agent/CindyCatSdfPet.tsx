@@ -5,6 +5,7 @@ import { HIDDEN_ANIMATION_ATTR, isWindowHidden } from '@/lib/hiddenAnimationGate
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { themeService } from '@/themes/theme-service';
 import { cn } from '@/lib/utils';
+import { companionFrames } from '@/features/bots/animated-avatar/companionFrame';
 import type { CompanionCatState } from '@/features/bots/companionCatState';
 export interface CindyCatSdfPetProps {
   size?: number;
@@ -216,17 +217,14 @@ export function resolveCompanionDwellState(
 }
 
 const VS_SRC = `#version 300 es
-out vec2 v_uv;
 void main() {
   vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
-  v_uv = p * 0.5 + 0.5;
   gl_Position = vec4(p, 0.0, 1.0);
 }`;
 
 const FS_SRC = `#version 300 es
 precision highp float;
 
-in vec2 v_uv;
 out vec4 fragColor;
 
 uniform vec2  u_res;
@@ -235,8 +233,6 @@ uniform vec4 u_body;
 uniform vec4 u_collar;
 uniform vec4 u_eyes;
 uniform vec4 u_outline;
-uniform float u_smoothK;
-uniform float u_exag;
 uniform int   u_phase;      // 0=cat face, 1=thinking 3-dot, 2=alert !, 3=voice wave
 
 uniform vec2  u_pos;
@@ -258,9 +254,7 @@ uniform float u_earAsym;    // -1..1 clean asymmetric ear cock
 uniform float u_earBoost;   // 0..1+ right listening ear stretch + left ear tuck
 uniform float u_pawShow;    // 0..1 liquid SDF typing paws (working only)
 uniform vec2  u_pawLift;    // x=left paw lift 0..1, y=right paw lift 0..1
-uniform float u_splitU;
-uniform float u_alertU;
-uniform float u_waveU;
+uniform float u_morph;
 uniform float u_bounceT;
 uniform float u_earTwitch;
 uniform float u_earLag;
@@ -374,7 +368,7 @@ float evalSmoothCatEar(vec2 q, float side, float effTaper, float susp, float sho
   return sdUnevenCapsule(ep, r1, r2, earH);
 }
 
-CatSprite evalCatSprite(vec2 p, float retract) {
+CatSprite evalCatSprite(vec2 p, float px) {
   CatSprite cs;
   vec2 q = p - u_pos;
   q = rotate2(-u_tilt) * q;
@@ -382,24 +376,29 @@ CatSprite evalCatSprite(vec2 p, float retract) {
 
   float baseR = 0.395;
   float yNorm = clamp(q.y / max(baseR * u_scale.y, 0.05), -1.15, 1.15);
-  float effTaper = u_taper * u_exag;
-  float yNormTaper = (yNorm > 0.0 && effTaper < 0.0) ? yNorm * 0.55 : yNorm;
-  float widthFactor = max(u_scale.x * (1.0 - effTaper * yNormTaper), 0.60);
-  float bottomSettle = max(effTaper, 0.0) * 0.12 * max(-yNorm, 0.0);
+  float yNormTaper = (yNorm > 0.0 && u_taper < 0.0) ? yNorm * 0.55 : yNorm;
+  float widthFactor = max(u_scale.x * (1.0 - u_taper * yNormTaper), 0.60);
+  float bottomSettle = max(u_taper, 0.0) * 0.12 * max(-yNorm, 0.0);
 
   vec2 qHead = vec2(q.x / (widthFactor * 1.13), q.y / (u_scale.y * (1.0 - bottomSettle)));
   float distScale = min(min(widthFactor * 1.13, u_scale.y), 1.0);
   float dHead = sdCircle(qHead + vec2(0.0, 0.025), baseR) * distScale;
 
   float dEars = opUnion(
-    evalSmoothCatEar(q, -1.0, effTaper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, retract),
-    evalSmoothCatEar(q,  1.0, effTaper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, retract)
+    evalSmoothCatEar(q, -1.0, u_taper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, 0.0),
+    evalSmoothCatEar(q,  1.0, u_taper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, 0.0)
   );
-  cs.dBody = opSmoothUnion(dHead, dEars, 0.056 * mix(1.0, 0.4, retract));
+  cs.dBody = opSmoothUnion(dHead, dEars, 0.056);
 
   vec2 pColFlip = vec2(qHead.x / 0.91, -(qHead.y + 0.044));
   float apCol = 0.86;
   cs.dCollar = sdArc(pColFlip, vec2(sin(apCol), cos(apCol)), 0.372, 0.065) * 0.91 * distScale;
+
+  float eyeClip = dHead + mix(0.028, 0.036, u_shock);
+  if (eyeClip >= px * 0.9) {
+    cs.dEyes = eyeClip;
+    return cs;
+  }
 
   float eyeSep = mix(0.162, 0.174, u_shock);
   float baseEyeY = -0.032 + u_happy * 0.018 - u_susp * 0.008 - u_sleep * 0.028 - u_focus * 0.014;
@@ -483,8 +482,7 @@ CatSprite evalCatSprite(vec2 p, float retract) {
     dEyeR = mix(dEyeR, sdArc(sPR, scS, raS, rbS) * foreR * distScale, u_sleep);
   }
 
-  float rimMargin = mix(0.028, 0.036, u_shock);
-  cs.dEyes = opIntersection(opUnion(dEyeL, dEyeR), dHead + rimMargin);
+  cs.dEyes = opIntersection(opUnion(dEyeL, dEyeR), eyeClip);
   return cs;
 }
 
@@ -511,14 +509,14 @@ MorphResult evalCatToThinking(vec2 p, float u, float bounceT, float px) {
   float rSide  = mix(0.395, 0.118, pow(pullSafe, 0.60));
   float rMid   = mix(0.340, 0.124, pow(pullSafe, 0.64));
 
-  float bAmp = 0.095 * smoothstep(0.54, 1.0, pull) * u_exag;
+  float bAmp = 0.095 * smoothstep(0.54, 1.0, pull);
   float yL = sin(bounceT * 5.4 + 0.0) * bAmp;
   float yM = sin(bounceT * 5.4 - 0.90) * bAmp;
   float yR = sin(bounceT * 5.4 - 1.80) * bAmp;
 
   float dL = sdCircle(vec2((q.x + spread) / ovalX, q.y + yOff - yL), rSide);
   float dR = sdCircle(vec2((q.x - spread) / ovalX, q.y + yOff - yR), rSide);
-  float kBlack = (0.015 + 0.20 * sin(pull * PI)) * u_smoothK;
+  float kBlack = 0.015 + 0.20 * sin(pull * PI);
   float dBlack = opSmoothUnion(dL, dR, kBlack);
 
   float earMelt = smoothstep(0.0, 0.62, u);
@@ -532,14 +530,18 @@ MorphResult evalCatToThinking(vec2 p, float u, float bounceT, float px) {
   }
 
   float colMorph = smoothstep(0.04, 0.60, u);
-  vec2 pColFlip = vec2(q.x / (ovalX * 0.91), -(q.y + mix(0.044, -0.14, colMorph)));
-  float apCol = mix(0.86, 0.25, colMorph);
-  float dCollarArc = sdArc(pColFlip, vec2(sin(apCol), cos(apCol)), mix(0.372, 0.05, colMorph), mix(0.065, 0.11, colMorph)) * 0.91;
   float redDotY = mix(-0.34, yM, smoothstep(0.08, 0.66, u));
   float dRedDot = sdCircle(q - vec2(0.0, redDotY), mix(0.095, rMid, colMorph));
-  float dRed = mix(dCollarArc, dRedDot, smoothstep(0.14, 0.54, u));
+  float collarBlend = smoothstep(0.14, 0.54, u);
+  float dRed = dRedDot;
+  if (collarBlend < 1.0) {
+    vec2 pColFlip = vec2(q.x / (ovalX * 0.91), -(q.y + mix(0.044, -0.14, colMorph)));
+    float apCol = mix(0.86, 0.25, colMorph);
+    float dCollarArc = sdArc(pColFlip, vec2(sin(apCol), cos(apCol)), mix(0.372, 0.05, colMorph), mix(0.065, 0.11, colMorph)) * 0.91;
+    dRed = mix(dCollarArc, dRedDot, collarBlend);
+  }
 
-  float kBridge = (0.008 + 0.185 * sin(pull * PI)) * u_smoothK * smoothstep(0.12, 0.36, u);
+  float kBridge = (0.008 + 0.185 * sin(pull * PI)) * smoothstep(0.12, 0.36, u);
   vec2 uRes = opSmoothUnionH(dRed, dBlack, kBridge);
 
   mr.dAll = uRes.x;
@@ -565,7 +567,7 @@ MorphResult evalCatToAlert(vec2 p, float u, float wobbleT, float px) {
   vec2 q = p - u_pos * mix(1.0, 0.35, u);
 
   float damp = exp(-wobbleT * 3.8) * sin(wobbleT * 26.0) * smoothstep(0.45, 0.9, u);
-  q.x -= q.y * damp * 0.14 * u_exag;
+  q.x -= q.y * damp * 0.14;
 
   float melt = smoothstep(0.0, 0.46, u);
   float ovalX = mix(1.13, 1.0, melt);
@@ -586,12 +588,16 @@ MorphResult evalCatToAlert(vec2 p, float u, float wobbleT, float px) {
   }
 
   float colMorph = smoothstep(0.05, 0.58, u);
-  vec2 pColFlip = vec2(q.x / (ovalX * 0.91), -(q.y + 0.044));
-  float dCollarArc = sdArc(pColFlip, vec2(sin(0.86), cos(0.86)), mix(0.372, 0.12, colMorph), mix(0.065, 0.082, colMorph)) * 0.91;
   float dRedDot = sdCircle(q - vec2(0.0, mix(-0.36, -0.258, u)), mix(0.105, 0.084, u));
-  float dRed = mix(dCollarArc, dRedDot, smoothstep(0.14, 0.52, u));
+  float collarBlend = smoothstep(0.14, 0.52, u);
+  float dRed = dRedDot;
+  if (collarBlend < 1.0) {
+    vec2 pColFlip = vec2(q.x / (ovalX * 0.91), -(q.y + 0.044));
+    float dCollarArc = sdArc(pColFlip, vec2(sin(0.86), cos(0.86)), mix(0.372, 0.12, colMorph), mix(0.065, 0.082, colMorph)) * 0.91;
+    dRed = mix(dCollarArc, dRedDot, collarBlend);
+  }
 
-  float k = (0.008 + 0.20 * sin(clamp(u, 0.0, 1.0) * PI)) * u_smoothK * smoothstep(0.10, 0.32, u);
+  float k = (0.008 + 0.20 * sin(clamp(u, 0.0, 1.0) * PI)) * smoothstep(0.10, 0.32, u);
   vec2 uRes = opSmoothUnionH(dRed, dStem, k);
 
   mr.dAll = uRes.x;
@@ -623,7 +629,7 @@ MorphResult evalCatToVoiceWave(vec2 p, float u, float waveT, float px) {
 
   float rBar = mix(0.36, 0.056, pow(pullSafe, 0.62));
   float sp = 0.185 * pull;
-  float wAmp = smoothstep(0.45, 1.0, pull) * u_exag;
+  float wAmp = smoothstep(0.45, 1.0, pull);
 
   float h0 = mix(0.02, 0.060 + 0.075 * (0.5 + 0.5 * sin(waveT * 6.4 + 0.2)), wAmp);
   float h1 = mix(0.02, 0.120 + 0.125 * (0.5 + 0.5 * sin(waveT * 8.2 + 1.5)), wAmp);
@@ -631,7 +637,7 @@ MorphResult evalCatToVoiceWave(vec2 p, float u, float waveT, float px) {
   float h3 = mix(0.02, 0.120 + 0.120 * (0.5 + 0.5 * sin(waveT * 8.9 + 4.1)), wAmp);
   float h4 = mix(0.02, 0.060 + 0.075 * (0.5 + 0.5 * sin(waveT * 6.1 + 5.3)), wAmp);
 
-  float kB = (0.008 + 0.15 * sin(pull * PI)) * u_smoothK;
+  float kB = 0.008 + 0.15 * sin(pull * PI);
   float dB0 = sdPill(vec2((q.x + sp * 2.0) / ovalX, q.y), h0, rBar);
   float dB1 = sdPill(vec2((q.x + sp)       / ovalX, q.y), h1, rBar);
   float dB3 = sdPill(vec2((q.x - sp)       / ovalX, q.y), h3, rBar);
@@ -648,13 +654,17 @@ MorphResult evalCatToVoiceWave(vec2 p, float u, float waveT, float px) {
   }
 
   float colMorph = smoothstep(0.05, 0.58, u);
-  vec2 pColFlip = vec2(q.x / (ovalX * 0.91), -(q.y + mix(0.044, -0.14, colMorph)));
-  float apCol = mix(0.86, 0.25, colMorph);
-  float dCollarArc = sdArc(pColFlip, vec2(sin(apCol), cos(apCol)), mix(0.372, 0.05, colMorph), mix(0.065, 0.09, colMorph)) * 0.91;
   float dRedBar = sdPill(q - vec2(0.0, mix(-0.34, 0.0, smoothstep(0.08, 0.60, u))), mix(0.02, h2, smoothstep(0.25, 0.85, u)), mix(0.09, rBar * 1.06, colMorph));
-  float dRed = mix(dCollarArc, dRedBar, smoothstep(0.14, 0.52, u));
+  float collarBlend = smoothstep(0.14, 0.52, u);
+  float dRed = dRedBar;
+  if (collarBlend < 1.0) {
+    vec2 pColFlip = vec2(q.x / (ovalX * 0.91), -(q.y + mix(0.044, -0.14, colMorph)));
+    float apCol = mix(0.86, 0.25, colMorph);
+    float dCollarArc = sdArc(pColFlip, vec2(sin(apCol), cos(apCol)), mix(0.372, 0.05, colMorph), mix(0.065, 0.09, colMorph)) * 0.91;
+    dRed = mix(dCollarArc, dRedBar, collarBlend);
+  }
 
-  float kM = (0.006 + 0.14 * sin(pull * PI)) * u_smoothK * smoothstep(0.10, 0.34, u);
+  float kM = (0.006 + 0.14 * sin(pull * PI)) * smoothstep(0.10, 0.34, u);
   vec2 uRes = opSmoothUnionH(dRed, dBlack, kM);
 
   mr.dAll = uRes.x;
@@ -706,14 +716,26 @@ void main() {
   vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (minDim * 0.72);
   float px = 1.0 / (minDim * 0.72);
 
-  if (u_phase == 1 || u_phase == 2 || u_phase == 3) {
+  if (u_phase > 0) {
     MorphResult mr;
     if (u_phase == 1) {
-      mr = evalCatToThinking(p, u_splitU, u_bounceT, px);
-    } else if (u_phase == 2) {
-      mr = evalCatToAlert(p, u_alertU, u_bounceT, px);
+      mr = evalCatToThinking(p, u_morph, u_bounceT, px);
+    } else if (u_phase == 3) {
+      mr = evalCatToVoiceWave(p, u_morph, u_bounceT, px);
     } else {
-      mr = evalCatToVoiceWave(p, u_waveU, u_bounceT, px);
+      mr = evalCatToAlert(p, u_morph, u_bounceT, px);
+    }
+
+    float allAlpha = 1.0 - smoothstep(-px * 0.9, px * 0.9, mr.dAll);
+    vec4 liquid = over(u_eyes * mr.eyeMask, mix(u_body, u_collar, mr.redBlend));
+    if (u_dark > 0.5) {
+      float rimA = 1.0 - smoothstep(0.0, px * 2.4, abs(mr.dAll));
+      liquid = over(u_outline * (rimA * 0.42 * (1.0 - mr.redBlend)), liquid);
+    }
+
+    if (mr.chinLayerMix <= 0.0) {
+      fragColor = liquid * allAlpha;
+      return;
     }
 
     float rMask = 1.0 - smoothstep(-px * 0.9, px * 0.9, mr.dRed);
@@ -725,32 +747,21 @@ void main() {
     }
     vec4 layered = over(bSurf * bMask, u_collar * rMask);
 
-    float allAlpha = 1.0 - smoothstep(-px * 0.9, px * 0.9, mr.dAll);
-    vec4 liquid = over(u_eyes * mr.eyeMask, mix(u_body, u_collar, mr.redBlend));
-    if (u_dark > 0.5) {
-      float rimA = 1.0 - smoothstep(0.0, px * 2.4, abs(mr.dAll));
-      liquid = over(u_outline * (rimA * 0.42 * (1.0 - mr.redBlend)), liquid);
-    }
-
     fragColor = mix(liquid * allAlpha, layered, mr.chinLayerMix);
     return;
   }
 
   // Phase 0: Restrained Minimalist Cindy Black Cat (+ liquid SDF split/merge typing paws strictly for working)
-  float retract = max(max(u_splitU, u_alertU), u_waveU);
-  CatSprite cs = evalCatSprite(p, retract);
+  CatSprite cs = evalCatSprite(p, px);
 
   float dBodyFinal = cs.dBody;
   if (u_pawShow > 0.001) {
-    float pawVis = u_pawShow * (1.0 - smoothstep(0.25, 0.75, retract));
-    if (pawVis > 0.001) {
-      float dPaws = evalMinimalCatPaws(p, pawVis);
-      float kSplit = 0.165 * smoothstep(0.02, 0.24, pawVis) * (1.0 - smoothstep(0.62, 0.90, pawVis));
-      dBodyFinal = opSmoothUnion(dBodyFinal, dPaws, kSplit);
-    }
+    float dPaws = evalMinimalCatPaws(p, u_pawShow);
+    float kSplit = 0.165 * smoothstep(0.02, 0.24, u_pawShow) * (1.0 - smoothstep(0.62, 0.90, u_pawShow));
+    dBodyFinal = opSmoothUnion(dBodyFinal, dPaws, kSplit);
   }
 
-  float collarAlpha = (1.0 - smoothstep(-px * 0.9, px * 0.9, cs.dCollar)) * (1.0 - smoothstep(0.3, 0.85, retract));
+  float collarAlpha = 1.0 - smoothstep(-px * 0.9, px * 0.9, cs.dCollar);
   float bodyAlpha = 1.0 - smoothstep(-px * 0.9, px * 0.9, dBodyFinal);
   float eyeMask = 1.0 - smoothstep(-px * 0.9, px * 0.9, cs.dEyes);
 
@@ -762,6 +773,26 @@ void main() {
 
   fragColor = over(body * bodyAlpha, u_collar * collarAlpha);
 }`;
+
+function setMorphViewport(
+  gl: WebGL2RenderingContext,
+  backing: number,
+  phase: number,
+  progress: number,
+  posX: number,
+  posY: number,
+) {
+  const thinking = phase === 1;
+  const halfWidth = progress < 0.25 ? 0.6 : thinking ? 0.56 : 0.18 + 0.4 * (1 - progress);
+  const halfHeight = thinking ? Math.max(0.5 - 0.4 * progress, 0.45 - 0.2 * progress) : 0.52;
+  const units = backing * 0.72;
+  const offset = units * (1 - 0.65 * progress);
+  const cx = Math.round(backing / 2 + posX * offset);
+  const cy = Math.round(backing / 2 + posY * offset);
+  const w = Math.ceil(halfWidth * units) + 2;
+  const h = Math.ceil(halfHeight * units) + 2;
+  gl.viewport(cx - w, cy - h, 2 * w, 2 * h);
+}
 
 const paletteParts = ['body', 'collar', 'eyes', 'outline'] as const;
 
@@ -1036,7 +1067,7 @@ export function CindyCatSdfPet({
     const disposeInstance = (alreadyLost = false) => {
       if (disposed) return;
       disposed = true;
-      if (rafId) cancelAnimationFrame(rafId);
+      if (rafId) companionFrames.cancel(rafId);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       if (gl) {
         discardedCanvases.add(canvas);
@@ -1150,11 +1181,11 @@ export function CindyCatSdfPet({
     gl.bindVertexArray(vao);
 
     const names = [
-      'u_res', 'u_dark', 'u_smoothK', 'u_exag', 'u_phase',
+      'u_res', 'u_dark', 'u_phase',
       'u_pos', 'u_scale', 'u_tilt', 'u_shear', 'u_taper', 'u_look',
       'u_lid', 'u_eyePulse', 'u_susp', 'u_shock', 'u_happy', 'u_angry', 'u_sleep', 'u_listen',
       'u_focus', 'u_earAsym', 'u_earBoost', 'u_pawShow', 'u_pawLift',
-      'u_splitU', 'u_alertU', 'u_waveU', 'u_bounceT',
+      'u_morph', 'u_bounceT',
       'u_earTwitch', 'u_earLag', 'u_earSway',
     ] as const;
     const U: Record<string, WebGLUniformLocation | null> = {};
@@ -1164,7 +1195,9 @@ export function CindyCatSdfPet({
     const backing = clamp(Math.round(size * maxDpr), 40, isSoftwareGPU ? 128 : 192);
     canvas.width = backing;
     canvas.height = backing;
+    gl.clearColor(0, 0, 0, 0);
     gl.viewport(0, 0, backing, backing);
+    gl.uniform2f(U.u_res, backing, backing);
 
     const spPosX = makeSpring(0, 10.5, 0.88);
     const spPosY = makeSpring(0, 10.5, 0.88);
@@ -1305,6 +1338,10 @@ export function CindyCatSdfPet({
       const lx = rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * 2 - 1 : 0;
       const ly = rect.height > 0 ? -(((e.clientY - rect.top) / rect.height) * 2 - 1) : 0;
       isDragging = true;
+      if (rafId && !isSoftwareGPU) {
+        companionFrames.cancel(rafId);
+        rafId = companionFrames.request(tick);
+      }
       dragPointerId = e.pointerId;
       dragStart = { x: lx, y: ly };
       dragOffset = { x: 0, y: 0 };
@@ -1367,9 +1404,14 @@ export function CindyCatSdfPet({
     }
 
     let prevMs = performance.now();
-    let lastDrawMs = 0;
 
     let paletteDirty = true;
+    let uploadedDark: boolean | undefined;
+    let uploadedPhase: number | undefined;
+    let reducedViewport = false;
+    const isInteracting = () =>
+      isDragging || pokeTimer > 0.01 || Boolean(activeTrick) || hopStartMs >= 0 || petRubEnergy > 0.15;
+
     const drawFrame = (nowMs: number, staticOnly: boolean) => {
       if (!gl || !prog) return;
       if (paletteDirty) {
@@ -1416,8 +1458,7 @@ export function CindyCatSdfPet({
         allowWink: false,
       };
 
-      const hasDirectInteraction =
-        isDragging || pokeTimer > 0.01 || Boolean(activeTrick) || hopStartMs >= 0 || petRubEnergy > 0.15;
+      const hasDirectInteraction = isInteracting();
 
       const raw = companionStateRef.current;
       if (staticOnly && (dwellTrackerRef.current.effective !== raw || dwellTrackerRef.current.lastRaw !== raw)) {
@@ -1870,48 +1911,59 @@ export function CindyCatSdfPet({
       const earTwitch = !staticOnly && target.earTwitchOverride !== null ? target.earTwitchOverride : defaultTwitch;
 
       const morphActive = live.morphPhase !== 0 && live.morphU > 0.001;
-      const uEase = morphActive ? smoothstep(0, 1, live.morphU) : 0;
-      const morphRelax = morphActive ? 1 - smoothstep(0, 0.45, live.morphU) : 1;
       const activeRenderPhase = morphActive ? live.morphPhase : 0;
-      const splitU = activeRenderPhase === 1 ? uEase : 0;
-      const alertU = activeRenderPhase === 2 ? uEase : 0;
-      const waveU = activeRenderPhase === 3 ? uEase : 0;
+      const progress = morphActive ? smoothstep(0, 1, live.morphU) : 0;
 
-      gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-
-      gl.uniform2f(U.u_res, canvas.width, canvas.height);
-      gl.uniform1f(U.u_dark, isDarkRef.current ? 1.0 : 0.0);
-      gl.uniform1f(U.u_smoothK, 1.0);
-      gl.uniform1f(U.u_exag, 1.0);
-      gl.uniform1i(U.u_phase, activeRenderPhase);
-
+      const boundedMorph = activeRenderPhase === 1 || activeRenderPhase === 2;
+      const compactEars = scaleX <= 1.15 && scaleY <= 1.15 && (progress >= 0.25 || live.earBoost < 0.15);
+      if (boundedMorph && (progress >= 0.62 || compactEars)) {
+        setMorphViewport(gl, backing, activeRenderPhase, progress, posX, posY);
+        reducedViewport = true;
+      } else if (reducedViewport) {
+        gl.viewport(0, 0, backing, backing);
+        reducedViewport = false;
+      }
+      if (uploadedDark !== isDarkRef.current) {
+        uploadedDark = isDarkRef.current;
+        gl.uniform1f(U.u_dark, uploadedDark ? 1.0 : 0.0);
+      }
+      if (uploadedPhase !== activeRenderPhase) {
+        uploadedPhase = activeRenderPhase;
+        gl.uniform1i(U.u_phase, activeRenderPhase);
+      }
       gl.uniform2f(U.u_pos, posX, posY);
-      gl.uniform2f(U.u_scale, scaleX, scaleY);
-      gl.uniform1f(U.u_tilt, tilt * morphRelax);
-      gl.uniform1f(U.u_shear, live.shear * morphRelax);
-      gl.uniform1f(U.u_taper, live.taper * morphRelax);
-      gl.uniform2f(U.u_look, lookX, lookY);
-      gl.uniform2f(U.u_lid, lidL, lidR);
-      gl.uniform1f(U.u_eyePulse, eyePulse);
-      gl.uniform1f(U.u_susp, live.susp * morphRelax);
-      gl.uniform1f(U.u_shock, live.shock * morphRelax);
-      gl.uniform1f(U.u_happy, live.happy * morphRelax);
-      gl.uniform1f(U.u_angry, live.angry * morphRelax);
-      gl.uniform1f(U.u_sleep, live.sleep * morphRelax);
-      gl.uniform1f(U.u_listen, live.listen * morphRelax);
-      gl.uniform1f(U.u_focus, live.focus * morphRelax);
-      gl.uniform1f(U.u_earAsym, live.earAsym * morphRelax);
-      gl.uniform1f(U.u_earBoost, live.earBoost * morphRelax);
-      gl.uniform1f(U.u_pawShow, morphActive ? 0 : live.pawShow);
-      gl.uniform2f(U.u_pawLift, live.pawLiftL, live.pawLiftR);
-      gl.uniform1f(U.u_splitU, splitU);
-      gl.uniform1f(U.u_alertU, alertU);
-      gl.uniform1f(U.u_waveU, waveU);
-      gl.uniform1f(U.u_bounceT, target.bounceT);
-      gl.uniform1f(U.u_earTwitch, earTwitch);
-      gl.uniform1f(U.u_earLag, live.earLag);
-      gl.uniform1f(U.u_earSway, live.earSway);
+
+      if (morphActive) {
+        gl.uniform1f(U.u_morph, progress);
+        gl.uniform1f(U.u_bounceT, target.bounceT);
+      } else {
+        gl.uniform1f(U.u_tilt, tilt);
+        gl.uniform1f(U.u_shear, live.shear);
+        gl.uniform1f(U.u_taper, live.taper);
+        gl.uniform2f(U.u_lid, lidL, lidR);
+        gl.uniform1f(U.u_eyePulse, eyePulse);
+        gl.uniform1f(U.u_susp, live.susp);
+        gl.uniform1f(U.u_shock, live.shock);
+        gl.uniform1f(U.u_happy, live.happy);
+        gl.uniform1f(U.u_angry, live.angry);
+        gl.uniform1f(U.u_sleep, live.sleep);
+        gl.uniform1f(U.u_listen, live.listen);
+        gl.uniform1f(U.u_focus, live.focus);
+        gl.uniform1f(U.u_pawShow, live.pawShow);
+        if (live.pawShow > 0) gl.uniform2f(U.u_pawLift, live.pawLiftL, live.pawLiftR);
+      }
+
+      if (!morphActive || live.morphU < 1) {
+        const morphRelax = morphActive ? 1 - smoothstep(0, 0.45, live.morphU) : 1;
+        gl.uniform2f(U.u_scale, scaleX, scaleY);
+        gl.uniform2f(U.u_look, lookX, lookY);
+        gl.uniform1f(U.u_earAsym, live.earAsym * morphRelax);
+        gl.uniform1f(U.u_earBoost, live.earBoost * morphRelax);
+        gl.uniform1f(U.u_earTwitch, earTwitch);
+        gl.uniform1f(U.u_earLag, live.earLag);
+        gl.uniform1f(U.u_earSway, live.earSway);
+      }
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
@@ -1919,12 +1971,12 @@ export function CindyCatSdfPet({
     const canDraw = () => inViewportRef.current && !document.hidden;
     const tick = (nowMs: number) => {
       rafId = 0;
-      if (!canDraw() || stillRef.current) return;
-      rafId = requestAnimationFrame(tick);
-      const minGap = isSoftwareGPU ? 32 : 0;
-      if (minGap > 0 && nowMs - lastDrawMs < minGap) return;
-      lastDrawMs = nowMs;
+      if (disposed || !canDraw() || stillRef.current) return;
       drawFrame(nowMs, false);
+      const interacting = isInteracting();
+      const state = companionStateRef.current;
+      const idle = !interacting && (state === 'idle' || state === 'offline');
+      rafId = companionFrames.request(tick, interacting && !isSoftwareGPU ? undefined : nowMs, idle);
     };
 
     const syncRunState = () => {
@@ -1932,7 +1984,7 @@ export function CindyCatSdfPet({
       const visible = canDraw();
       if (!visible || stillRef.current) {
         if (rafId) {
-          cancelAnimationFrame(rafId);
+          companionFrames.cancel(rafId);
           rafId = 0;
         }
         resetDrag();
@@ -1947,8 +1999,7 @@ export function CindyCatSdfPet({
       }
       if (!rafId) {
         prevMs = performance.now();
-        lastDrawMs = 0;
-        rafId = requestAnimationFrame(tick);
+        rafId = companionFrames.request(tick);
       }
     };
 

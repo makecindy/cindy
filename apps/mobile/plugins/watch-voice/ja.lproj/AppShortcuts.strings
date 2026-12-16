@@ -1,0 +1,3 @@
+"Ask ${applicationName}" = "${applicationName}に頼む";
+"New task in ${applicationName}" = "${applicationName}で新規タスク";
+"What needs me in ${applicationName}" = "${applicationName}の対応待ち";
