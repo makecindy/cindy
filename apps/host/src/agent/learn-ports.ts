@@ -91,6 +91,7 @@ export function createLearnPorts(
       effort: route.model === desiredModel ? origin?.effort : route.effort as Effort | undefined,
       fastMode: route.fastMode ?? origin?.fastMode,
       permissionMode: 'acceptEdits',
+      consumesStartupUserPrompt: false,
     }, signal);
   };
 

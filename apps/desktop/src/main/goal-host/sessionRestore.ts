@@ -90,7 +90,9 @@ export async function restoreSessionForGoal(
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const opts = { ...baseOpts };
       if (localTask) {
-        await whenColdCodexMarkerSweepSettled();
+        if (baseOpts.agentKind === 'codex') {
+          await whenColdCodexMarkerSweepSettled();
+        }
         if (readPrompt) {
           const snapshot = await readPrompt();
           if (snapshot.status === 'read-failed') {

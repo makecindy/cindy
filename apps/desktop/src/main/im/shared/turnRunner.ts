@@ -2838,7 +2838,9 @@ export function createTurnRunner(
       rebuildingRuntimeCloses.add(current ?? previous);
       let rebuiltPromptPatch: { userPrompt: string; startupUserPromptRevision: string } | undefined;
       if (agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
-        await whenColdCodexMarkerSweepSettled();
+        if (agentKind === 'codex') {
+          await whenColdCodexMarkerSweepSettled();
+        }
         const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
         if (latestPrompt.status === 'read-failed') {
           throw new Error('IM_REBUILD_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
@@ -3262,7 +3264,9 @@ export function createTurnRunner(
     } = {};
     if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId
       && !maker.isIsolatedBotSession?.(row.id)) {
-      await whenColdCodexMarkerSweepSettled();
+      if (row.agentKind === 'codex') {
+        await whenColdCodexMarkerSweepSettled();
+      }
       const applyStartupPromptPatch = async (): Promise<void> => {
         const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
         if (latestPrompt.status === 'read-failed') {

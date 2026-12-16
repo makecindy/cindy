@@ -1617,7 +1617,9 @@ export function createMakerHookSessionRunner(
             await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
           }
           if (effectiveAgentKind !== 'acp' && !createOpts.agentDeviceId) {
-            await whenColdCodexMarkerSweepSettled();
+            if (effectiveAgentKind === 'codex') {
+              await whenColdCodexMarkerSweepSettled();
+            }
             const resolved = await readImRuntimePorts()
               .maker()
               .readLatestStartupUserPrompt(readStartupUserPrompt);

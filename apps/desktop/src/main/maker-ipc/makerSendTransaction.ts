@@ -327,6 +327,7 @@ export interface MakerSendTransactionSession {
   readSendToSessionHint?(): Promise<AgentSendToSessionHint | undefined>;
   readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
+  readonly startupUserPromptRevision?: string | null;
   id: string;
   instanceId: string;
   agentKind: EngineKind;
@@ -1175,7 +1176,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     );
     const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId,
       ...(sess.hostStartupPreferences ? { hostStartupPreferences: sess.hostStartupPreferences,
-        userPrompt: sess.hostStartupPreferences.userPrompt } : {}) };
+        userPrompt: sess.hostStartupPreferences.userPrompt } : {}),
+      ...(sess.hostStartupPreferences && typeof sess.hostStartupPreferences.userPrompt === 'string'
+        && createOpts.startupUserPromptRevision === undefined
+        && typeof sess.startupUserPromptRevision === 'string'
+        ? { startupUserPromptRevision: sess.startupUserPromptRevision } : {}) };
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
@@ -1656,6 +1661,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ...preferences,
             ...(sess.hostStartupPreferences ? { hostStartupPreferences: sess.hostStartupPreferences,
               userPrompt: sess.hostStartupPreferences.userPrompt } : {}),
+            ...(sess.hostStartupPreferences && typeof sess.hostStartupPreferences.userPrompt === 'string'
+              && supplied.startupUserPromptRevision === undefined
+              && typeof sess.startupUserPromptRevision === 'string'
+              ? { startupUserPromptRevision: sess.startupUserPromptRevision } : {}),
             id: sessionId,
             workingDir: needsCwdRefresh
               ? (liveDirNeedsRecovery ? recoveredDir : fallbackDir!)

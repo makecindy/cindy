@@ -2508,7 +2508,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     throwIfFireAborted(ctx.signal, 'session creation');
     let promptPatch: { userPrompt?: string; startupUserPromptRevision?: string } = {};
     if (this.deps.readCurrentUserPrompt && effectiveAgentKind !== 'acp' && !agentDeviceId) {
-      await this.deps.waitForStartupPromptSweep?.();
+      if (effectiveAgentKind === 'codex') {
+        await this.deps.waitForStartupPromptSweep?.();
+      }
       try {
         promptPatch = await this.readStartupPromptPatch();
       } catch (error) {
@@ -2863,7 +2865,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
         let refreshedPromptPatch: { userPrompt?: string; startupUserPromptRevision?: string } = {};
         if (this.deps.readCurrentUserPrompt && session.agentKind !== 'acp' && !session.agentDeviceId && !session.remoteHostId) {
-          await this.deps.waitForStartupPromptSweep?.();
+          if (session.agentKind === 'codex') {
+            await this.deps.waitForStartupPromptSweep?.();
+          }
           refreshedPromptPatch = await this.readStartupPromptPatch();
         }
         session = await this.createSession({
