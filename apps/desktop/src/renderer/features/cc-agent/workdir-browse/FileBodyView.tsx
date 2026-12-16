@@ -546,7 +546,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       window.dispatchEvent(new CustomEvent('workdir-open-project-search'));
       return true;
     },
-    { stopImmediate: true },
+    { enabled: visible, stopImmediate: true },
   );
 
   useAppShortcut(
@@ -557,7 +557,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       if (!saving) void writeToDisk();
       return true;
     },
-    { stopImmediate: true },
+    { enabled: visible, stopImmediate: true },
   );
 
   useLayoutEffect(() => {
