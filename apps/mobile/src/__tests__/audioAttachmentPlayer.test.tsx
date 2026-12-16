@@ -267,6 +267,34 @@ describe('full-screen audio attachment controls', () => {
     expect(runtime.statusBar).toHaveBeenLastCalledWith({ barStyle: 'light-content' });
   });
 
+  it('bypasses the failed source result when explicitly retrying a PDF preview', async () => {
+    runtime.os = 'android';
+    let restored!: (file: { url: string; mimeType: string }) => void;
+    const pending = new Promise<{ url: string; mimeType: string }>((resolve) => { restored = resolve; });
+    const resolve = vi.fn(async (_signal: AbortSignal, forceRefresh?: boolean) => {
+      if (!forceRefresh) throw new Error('synthetic cached preview failure');
+      return pending;
+    });
+    await act(async () => root.render(
+      <RemoteAttachmentPreview name="fixture.pdf" resolve={resolve} onClose={vi.fn()} />,
+    ));
+    expect(container.textContent).toContain('files.preview.readFailed');
+    expect(resolve).toHaveBeenNthCalledWith(1, expect.any(AbortSignal), false);
+
+    await act(async () => {
+      const retry = node('attachmentPreviewRetry');
+      retry.onPress();
+      retry.onPress();
+    });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(resolve).toHaveBeenNthCalledWith(2, expect.any(AbortSignal), true);
+
+    await act(async () => restored({ url: 'file:///synthetic/fixture.pdf', mimeType: 'application/pdf' }));
+    expect(container.textContent).not.toContain('files.preview.readFailed');
+    expect(runtime.nodes.get('preview.header')?.detail).toBe('application/pdf');
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { os: 'ios', name: 'Remote.pdf', mimeType: 'application/pdf' },
     { os: 'android', name: 'Remote.mp4', mimeType: 'video/mp4' },
