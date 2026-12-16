@@ -72,6 +72,7 @@ import {
   releaseObsoleteRecoverySnapshots, startWorktreeRecycleMaintenance,
   stopWorktreeRecycleMaintenance, WORKTREE_RECYCLE_STARTUP_DELAY_MS, WorktreeRecycleMaintenance,
 } from '../worktree/recycleMaintenance';
+import { WorktreeRecycleMaintenance as MaintenanceCore } from '../worktree/recycleMaintenanceCore';
 import { isLowPriorityGitScope } from '../worktree/gitPriority';
 import { notifyWorktreeRecycleOpportunity, notifyWorktreeRecycleRecordChanged } from '../worktree/recycleEvents';
 import { worktreeResourceId } from '../worktree/resourceLock';
@@ -784,6 +785,7 @@ describe('durable worktree maintenance', () => {
       const isFile = files.has(file);
       return { ...identity, size: 100n, isDirectory: () => !isFile, isFile: () => isFile, isSymbolicLink: () => false };
     };
+    const readdir = vi.fn(() => [{ name: '.git', isSymbolicLink: () => false, isDirectory: () => false }]);
     const realPath = { ...path };
     const realFs = { ...fs };
     git.mockReset().mockResolvedValue({ stdout: '' });
@@ -793,13 +795,15 @@ describe('durable worktree maintenance', () => {
         lstat: inspect, stat: inspect,
         readFile: (file: string) => { inspect(file); return files.get(file); },
         realpath: (file: string) => { inspect(file); return file; },
-        readdir: () => [{ name: '.git', isSymbolicLink: () => false, isDirectory: () => false }],
+        readdir,
       });
+      maintenance = new MaintenanceCore(maintenance.options, { recycleManagedWorktree: remove, physicalFs: fs });
       await maintenance.start();
     } finally {
       Object.assign(fs, realFs);
       Object.assign(path, realPath);
     }
+    for (const item of paused) expect(readdir).toHaveBeenCalledWith(item.meta.path, { withFileTypes: true });
     expect(accessed.filter(file => file.startsWith(external))).toEqual([]);
     expect(git.mock.calls.filter(([, cwd]) => paused.some(item => item.meta.path === cwd))).toEqual([]);
     expect(state.records.slice(0, 2)).toEqual(paused);
