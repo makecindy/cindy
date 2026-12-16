@@ -139,7 +139,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareWorkdirModelRestore'].includes(name)) {
+    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'rememberLocalWorkdirModelChoice', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -5285,6 +5285,48 @@ describe('per-workdir model memory end-to-end linkage', () => {
       clear: () => { map.clear(); },
     };
   }
+
+  it('replaces the SSH project builtin preference when the user selects a model group', () => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    workdirModelMemory.__resetForTest();
+    const dataOwnerId = 'owner-ssh-group';
+    const workingDir = '/work/repo';
+    const remoteHostId = 'studio';
+    const builtin = { kind: 'builtin', vendor: 'pi', model: modelId, providerId } as const;
+    const group = { type: 'route', id: 'my-route' } as const;
+    workdirModelMemory.setWorkdirModelMemoryOwner(dataOwnerId);
+    try {
+      for (const host of [null, remoteHostId, 'notebook']) {
+        workdirModelMemory.setWorkdirModelChoice(workingDir, builtin, { ownerId: dataOwnerId, remoteHostId: host });
+      }
+      const clearPendingLocalWorkdirModelRestore = vi.fn();
+      const rememberLocalWorkdirModelChoice = runInNewContext(executable('rememberLocalWorkdirModelChoice'), {
+        clearPendingLocalWorkdirModelRestore,
+        dataOwnerId,
+        workdirModelMemoryTarget: { workingDir, remoteHostId },
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+      const props = runInNewContext(executable('modelGroupsProps'), {
+        modelGroupsAllowed: true, modelGroupsConfig: { routes: [] }, effectiveDisplayModelGroup: null,
+        isDeviceLinkDraft: false, effectiveRemoteHostId: remoteHostId, modelGroupDevices: [],
+        sourcePinnedForRouting: true, unresolvedDraftPluginEngine: false, routeTaskEffortKey: null,
+        setRouteTaskEffort: vi.fn(), setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+        setRemoteDraftPluginEngine: vi.fn(), patchDraft: vi.fn(),
+        rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore,
+      })();
+      props.onSelect(group);
+      expect(workdirModelMemory.getWorkdirModelChoice(workingDir, { remoteHostId })).toEqual({
+        kind: 'model-group', modelGroup: group,
+      });
+      expect(workdirModelMemory.getWorkdirModelChoice(workingDir, { remoteHostId: 'notebook' })).toEqual(builtin);
+      expect(workdirModelMemory.getWorkdirModelChoice(workingDir)).toEqual(builtin);
+      expect(clearPendingLocalWorkdirModelRestore).toHaveBeenCalledOnce();
+    } finally {
+      workdirModelMemory.__resetForTest();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('preserves merged local plugin-engine route across select, effort tune, and switching back without mutating global default', async () => {
     const storage = makeStorage();

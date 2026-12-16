@@ -3091,7 +3091,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             setRemoteDraftPluginEngine(null);
             patchDraft({ modelGroup: selection, sourcePinned: false, pluginModel: null, pluginEngine: null });
-            if (!isDeviceLinkDraft && !effectiveRemoteHostId && !selection.deviceId) {
+            if (!isDeviceLinkDraft && !selection.deviceId) {
               rememberLocalWorkdirModelChoice({ kind: 'model-group', modelGroup: selection });
             } else {
               clearPendingLocalWorkdirModelRestore();
