@@ -596,8 +596,12 @@ function resolveMobileMessageHistoryAnchorOffset(
   state: MobileHistoryAnchorResolveState,
   topOffsetAdjustment: number,
 ): number | null {
+  if (typeof state.positionByKey !== 'function' && typeof state.positionAtIndex !== 'function') {
+    return null;
+  }
   return resolveMobileHistoryAnchorOffset(anchor, {
     ...state,
+    positionByKey: typeof state.positionByKey === 'function' ? state.positionByKey : () => undefined,
     topOffsetAdjustment,
     keyByIdentity: state.data
       ? (identityKey) => mobileMessageHistoryRowKeyByIdentity(
@@ -2869,13 +2873,15 @@ export function MessageRenderer({
       if (atExpandedEnd && !repinnedByViewportExpand) {
         pendingViewportExpandPreviousHeightRef.current = viewportBeforeExpansion;
       }
-      const userControllingNow = isDragSample
-        || isMomentumScrollingRef.current
-        || historyTouchStartYRef.current !== null;
-      const preserveReopeningAnchor = Boolean(reopening) && !userControllingNow;
+      const preserveReopeningAnchor = Boolean(reopening)
+        && !isDragSample
+        && !isMomentumScrollingRef.current
+        && historyTouchStartYRef.current === null;
       const preserveHistoryBrowseIntent = !repinnedByViewportExpand && shouldPreserveMobileHistoryBrowseIntent({
         historyBrowseIntent: (userScrollForOlderRef.current || processViewport.inspecting.current) && !nearBottomRef.current,
-        userControllingScroll: userControllingNow,
+        userControllingScroll: isDragSample
+          || isMomentumScrollingRef.current
+          || historyTouchStartYRef.current !== null,
       });
       const preserveFollowIntent = nearBottomRef.current && !isMomentumScrollingRef.current;
       const nearBottom = preserveReopeningAnchor || preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
@@ -3470,8 +3476,12 @@ export function MessageRenderer({
       return;
     }
     if (!nearBottomRef.current) {
-      nearBottomRef.current = true;
-      userScrollForOlderRef.current = false;
+      const hadActiveTurnTopAnchor =
+        typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null;
+      if (!hadActiveTurnTopAnchor) {
+        nearBottomRef.current = true;
+        userScrollForOlderRef.current = false;
+      }
       const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
         ? checkTurnTopAnchorRef.current
         : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
@@ -3479,6 +3489,7 @@ export function MessageRenderer({
       if (typeof anchorChecker === 'function') {
         const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
         if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+          nearBottomRef.current = false;
           anchored = true;
         }
       }

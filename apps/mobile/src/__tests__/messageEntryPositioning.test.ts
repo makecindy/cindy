@@ -259,4 +259,35 @@ it('re-enables automatic ownership before checking turn-top anchor when a stale 
   effect();
   expect(checkTurnTopAnchor).toHaveBeenCalledExactlyOnceWith(1800);
   expect(scrollToBottom).not.toHaveBeenCalled();
+
+  const holdNearBottomRef = ref(false);
+  const holdCheckTurnTopAnchor = vi.fn(() => {
+    expect(holdNearBottomRef.current).toBe(false);
+    return 'hold-reply-top';
+  });
+  const holdEffect = callback('if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK)', {
+    historyActive: true,
+    historyPositioning: true,
+    initialAnchorDoneRef: ref(true),
+    focusedItemKeyRef: ref(null),
+    entryBookmarkRef: ref(saved),
+    WAITING_FOR_ENTRY_BOOKMARK: 'waiting',
+    bookmarkHydrating: false,
+    readingPositionActiveRef: ref(() => true),
+    readingPosition: { read: () => saved, write: vi.fn() },
+    seekReadingBookmark: vi.fn(),
+    anchoredTurnTopKeyRef: ref('new-completed-reply'),
+    canUseReadingTail: () => true,
+    shouldRestoreMobileReadingPosition,
+    readingTailRef: ref({ clientId: 'new-completed-reply' }),
+    nearBottomRef: holdNearBottomRef,
+    userScrollForOlderRef: ref(false),
+    checkTurnTopAnchorRef: ref(holdCheckTurnTopAnchor),
+    scrollMetricsRef: ref({ contentHeight: 1800, offsetY: 200, viewportHeight: 800 }),
+    scrollToBottom,
+  });
+  holdEffect();
+  expect(holdCheckTurnTopAnchor).toHaveBeenCalledExactlyOnceWith(1800);
+  expect(holdNearBottomRef.current).toBe(false);
+  expect(scrollToBottom).not.toHaveBeenCalled();
 });
