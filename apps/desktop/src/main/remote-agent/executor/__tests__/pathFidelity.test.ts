@@ -462,6 +462,12 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'cat <<EOF\n/tmp/\\$(printf INJECTED)/config.json\nEOF'`);
       expect(metacharWorkspace.mapCommand(`bash -c "cat <<'EOF'\n/agent/project/config.json\nEOF"`))
         .toBe(`bash -c "cat <<'EOF'\n/tmp/\\$(printf INJECTED)/config.json\nEOF"`);
+      expect(metacharWorkspace.mapCommand(`cat <<<'data'\nprintf '%s\\n' /agent/project`))
+        .toBe(`cat <<<'data'\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
+      expect(metacharWorkspace.mapCommand(`# note <<'EOF'\nprintf '%s\\n' /agent/project`))
+        .toBe(`# note <<'EOF'\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
+      expect(spacedCmdWorkspace.mapCommand(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '/agent/project'`))
+        .toBe(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '${spacedLocal}'`);
 
       const manyQuoted = 'echo ' + "'abcdefghij' ".repeat(4000) + SHADOW;
       const startedAt = performance.now();
@@ -475,6 +481,10 @@ describe('remote provider file paths', () => {
         .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localWork}/sub dir" ; echo "a\\b"'`);
       expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item C:\\Agent\\workspace\\sub -Recurse; echo a\\b'`))
         .toBe(`powershell -NoProfile -Command 'Remove-Item ${localWork}/sub -Recurse; echo a\\b'`);
+      expect(windowsWorkspace.mapCommand(`name=report; bash -c "printf '%s\\n' 'C:/Agent/workspace/$name'"`))
+        .toBe(`name=report; bash -c "printf '%s\\n' '${localWork}/$name'"`);
+      expect(windowsWorkspace.mapCommand(`name=report; bash -c "printf '%s\\n' 'C:\\\\Agent\\\\workspace\\\\$name'"`))
+        .toBe(`name=report; bash -c "printf '%s\\n' '${localWork}/$name'"`);
     } finally {
       await executor.close();
     }

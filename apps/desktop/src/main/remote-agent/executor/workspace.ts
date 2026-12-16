@@ -927,22 +927,32 @@ export class ExecutorWorkspace {
     };
     const MAX_SHELL_DEPTH = 8;
 
+    const stripCommandPrefixes = (text: string): string => {
+      let rest = text.trimStart();
+      for (;;) {
+        const keyword = /^(?:(?:\{|!|then|do|else|elif|command|exec|nohup|time)(?:\s+|$)|env(?:\s+-[A-Za-z0-9-]+)*\s+|[A-Za-z_][A-Za-z0-9_]*=(?:[^\s'";|&()<>]+|'[^']*'|"[^"]*")\s+)/.exec(rest);
+        if (!keyword) return rest;
+        rest = rest.slice(keyword[0].length).trimStart();
+      }
+    };
+
     const shellCommandQuoteKind = (
       input: string,
       segmentStart: number,
       quoteStart: number,
     ): CommandDialect | null => {
+      if (quoteStart - segmentStart > 512) return null;
       let probe = quoteStart - 1;
       while (probe >= segmentStart && /\s/.test(input[probe])) probe -= 1;
       if (probe < segmentStart || !/[cCkKrRdDmMnNoOaA:=]/.test(input[probe])) return null;
-      const before = input.slice(Math.max(segmentStart, quoteStart - 256), quoteStart);
-      if (/(?:^|[\s;|&(])(?:[^\s;|&()]*[\\/])?(?:ba|z|da|k|a)?sh(?:\.exe)?\s+(?:-\S+\s+)*-[a-zA-Z]*c\s*$/.test(before)) {
+      const before = stripCommandPrefixes(input.slice(segmentStart, quoteStart));
+      if (/^(?:[^\s;|&()'"]*[\\/])?(?:ba|z|da|k|a)?sh(?:\.exe)?\s+(?:-(?:o\s+[^\s;|&()'"]+|[a-bd-zA-Z]+|-[a-zA-Z0-9-]+)\s+)*-[a-zA-Z]*c\s*$/.test(before)) {
         return 'bash';
       }
-      if (/(?:^|[\s;|&(])(?:[^\s;|&()]*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:[^\r\n;|&()]*\s+)?-(?:c|co|com|comm|comma|comman|command)(?:\s+|[:=])$/i.test(before)) {
+      if (/^(?:[^\s;|&()'"]*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:-(?!(?:f|fi|fil|file|c|co|com|comm|comma|comman|command)\b)[a-zA-Z]+(?:\s+[^\s;|&()'"-]+)?\s+)*-(?:c|co|com|comm|comma|comman|command)(?:\s+|[:=])$/i.test(before)) {
         return 'powershell';
       }
-      if (/(?:^|[\s;|&(])(?:[^\s;|&()]*[\\/])?cmd(?:\.exe)?\s+(?:\/\/?[a-zA-Z](?::\S*)?\s+)*\/\/?[ckr]\s*$/i.test(before)) {
+      if (/^(?:[^\s;|&()'"]*[\\/])?cmd(?:\.exe)?\s+(?:\/\/?(?![ckr]\b)[a-zA-Z](?::[^\s;|&()'"]*)?\s+)*\/\/?[ckr]\s*$/i.test(before)) {
         return 'cmd';
       }
       return null;
@@ -1197,13 +1207,30 @@ export class ExecutorWorkspace {
             continue;
           }
           if (state.quote === 'none') {
+            if (char === '#' && i === state.wordStart) {
+              const nl = input.indexOf('\n', i);
+              if (nl === -1 || nl >= end) {
+                state.pos = end;
+                return;
+              }
+              state.pos = nl;
+              continue;
+            }
             if (char === '\n' && state.pendingHeredocs.length > 0) {
               state.activeHeredoc = state.pendingHeredocs.shift() ?? null;
               state.pos += 1;
               state.atLineStart = true;
               continue;
             }
-            if (char === '<') {
+            if (char === '<' && input[i + 1] === '<') {
+              if (input[i + 2] === '<') {
+                let k = i + 3;
+                while (input[k] === '<') k += 1;
+                if (k > end) return;
+                state.pos = k;
+                state.wordStart = k;
+                continue;
+              }
               const parsed = parseHeredocStart(input, i);
               if (parsed) {
                 if (parsed.nextPos > end) return;
@@ -1239,6 +1266,15 @@ export class ExecutorWorkspace {
           }
         } else if (currentDialect === 'powershell') {
           if (state.quote === 'none') {
+            if (char === '#' && i === state.wordStart) {
+              const nl = input.indexOf('\n', i);
+              if (nl === -1 || nl >= end) {
+                state.pos = end;
+                return;
+              }
+              state.pos = nl;
+              continue;
+            }
             if (char === '\x60') {
               state.escaped = true;
               state.pos += 1;
@@ -1467,9 +1503,22 @@ export class ExecutorWorkspace {
         }
         const suffixSeparators = windowsPath && currentDialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
         const mappedBase = alias.to.replace(/[\\/]+$/, '');
-        const replacement = quoteForDialect(mappedBase, currentDialect, context, heredoc)
-          + input.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
-        edits.push({ start, end: suffixEnd, replacement });
+        edits.push({
+          start,
+          end: hit.end,
+          replacement: quoteForDialect(mappedBase, currentDialect, context, heredoc),
+        });
+        if (suffixEnd > suffixStart) {
+          const suffix = input.slice(suffixStart, suffixEnd);
+          for (const match of suffix.matchAll(suffixSeparators)) {
+            if (match[0] === separator || match.index === undefined) continue;
+            edits.push({
+              start: suffixStart + match.index,
+              end: suffixStart + match.index + match[0].length,
+              replacement: separator,
+            });
+          }
+        }
         searchFrom = suffixEnd;
       }
       while (spanIndex < payloadSpans.length) {
