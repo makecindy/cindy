@@ -48,17 +48,23 @@ export async function loadMobileAgentCapabilities(options: {
   if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
 
   try {
-    let attemptGeneration = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
     let unwrappedError: unknown;
-    const raw = await withTransientRemoteRetry(
+    const result = await withTransientRemoteRetry(
       async () => {
         unwrappedError = undefined;
         if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
         if (deviceId && openLink) await openLink(deviceId);
         if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
-        attemptGeneration = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
+        const attemptGeneration = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
         try {
-          return await getCapabilities(agentKind);
+          const raw = await getCapabilities(agentKind);
+          if ((isCurrent && !isCurrent()) || (deviceId && getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration)) {
+            throw new Error('Capabilities read superseded');
+          }
+          const capabilities = normalizeMobileAgentCapabilities(raw);
+          if (!capabilities) throw new Error('Capabilities unavailable');
+          if (deviceId) commitAgentCapabilities(deviceId, agentKind, attemptGeneration, capabilities, raw);
+          return capabilities;
         } catch (error) {
           if (isAgentCapabilitiesSupersededError(error) && (!isCurrent || isCurrent())) {
             unwrappedError = error;
@@ -75,12 +81,6 @@ export async function loadMobileAgentCapabilities(options: {
       throw unwrappedError ?? error;
     });
     if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
-    const result = normalizeMobileAgentCapabilities(raw);
-    if (!result) throw new Error('Capabilities unavailable');
-    if (deviceId && getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {
-      throw new Error('Capabilities read superseded');
-    }
-    if (deviceId) commitAgentCapabilities(deviceId, agentKind, attemptGeneration, result, raw);
     return result;
   } catch (error) {
     if (

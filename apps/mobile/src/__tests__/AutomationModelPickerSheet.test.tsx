@@ -8,6 +8,8 @@ import {
   automationDraftModelLabel,
 } from '@/scheduler/AutomationModelPickerSheet';
 
+import { markAgentCapabilitiesStaleForDevice } from '@/session/agentCapabilitiesCache';
+
 const h = vi.hoisted(() => {
   const getCapabilities = vi.fn(async () => ({ supportsScheduleAgentDeviceSelection: true }));
   return {
@@ -91,6 +93,34 @@ describe('AutomationModelPickerSheet', () => {
   });
 
   afterEach(() => act(() => root.unmount()));
+
+  it.each(['open', 'closed', 'churn'] as const)('rechecks cold capabilities after a provider push while %s', async mode => {
+    vi.useFakeTimers();
+    const deviceId = 'cold-device-' + mode;
+    const read = h.getCapabilities;
+    read.mockClear();
+    const invalidate = async () => {
+      markAgentCapabilitiesStaleForDevice(deviceId, 'provider-push');
+      return { supportsScheduleAgentDeviceSelection: false };
+    };
+    read.mockImplementationOnce(invalidate);
+    if (mode === 'churn') read.mockImplementationOnce(invalidate).mockImplementationOnce(invalidate);
+    try {
+      await act(async () => root.render(createElement(AutomationModelPickerSheet, {
+        visible: true, deviceId, draft: createMobileScheduleDraft(), onChange: vi.fn(), onClose: vi.fn(),
+      })));
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(h.picker.unified.remote).toBeUndefined();
+      if (mode === 'closed') await act(async () => root.render(null));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(read).toHaveBeenCalledTimes(mode === 'open' ? 2 : mode === 'closed' ? 1 : 3);
+      if (mode === 'open') expect(h.picker.unified.remote?.hostDeviceId).toBe(deviceId);
+      if (mode === 'churn') expect(h.picker.unified.remote).toBeUndefined();
+    } finally {
+      read.mockReset();
+      vi.useRealTimers();
+    }
+  });
 
   it('formats follow-default, follow-task, smart route, and concrete model labels', () => {
     const t = ((key: string) => key) as any;
