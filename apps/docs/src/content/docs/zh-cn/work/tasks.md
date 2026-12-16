@@ -14,6 +14,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
+  - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -35,14 +38,16 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-15
-verifiedRevision: 76fc7f007554dbaf30a8bfef60a46d6b43d89bcc
+verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
-2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，先选 **改用 worktree**。
+2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，勾选 **worktree**，再点左侧的分支名。
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 ### 选择什么时候创建独立副本
+
+如果当前电脑和引擎支持按需创建，在桌面或手机上打开独立副本开关时，Cindy 会默认选用 **按需创建**。要提前准备副本，在分支菜单里选择 **立即创建**。手机上的菜单叫 **分支与工作区**。
 
 - **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
 - **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。

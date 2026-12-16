@@ -634,7 +634,8 @@ export function WorktreeChipsRow({
           return;
         }
         setInternalMainOnce(false);
-        onEnabledChange(true);
+        if (onIsolationChange) onIsolationChange(true);
+        else onEnabledChange(true);
       } else {
         if (effectiveOneOff) {
           handleCancelOneOff();
@@ -643,7 +644,7 @@ export function WorktreeChipsRow({
         onEnabledChange(false);
       }
     },
-    [setExistingWorktreeSelection, effectiveOneOff, onPromoteOneOff, onEnabledChange, handleCancelOneOff],
+    [setExistingWorktreeSelection, effectiveOneOff, onPromoteOneOff, onIsolationChange, onEnabledChange, handleCancelOneOff],
   );
 
   const handleSourceBranchPick = useCallback(
