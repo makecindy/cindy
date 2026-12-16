@@ -697,3 +697,239 @@ it('persists durable dismissal ledger (hashed for legacy shares), expires stale 
   expect(currentIncomingShareBatch()).toBeNull();
   __resetIncomingShareForTest();
 });
+
+describe('cold-start anonymous incoming share across multi-step first sign-in (#14708)', () => {
+  const imageUri = 'file:///data/user/0/com.xd.cindy/files/cindy-incoming-share/cindy-share-dca55732-ff00-4140-8543-56d826cd1544/readable-text.png';
+  const imageDir = 'file:///data/user/0/com.xd.cindy/files/cindy-incoming-share/cindy-share-dca55732-ff00-4140-8543-56d826cd1544';
+
+  beforeEach(() => {
+    __resetIncomingShareForTest();
+    authOwnerTesting.reset();
+    asyncStorageStore.clear();
+    deleteAsync.mockClear();
+  });
+
+  it.each(['direct', 'switching'] as const)(
+    'retains native slot, copied file, and staged batch across %s cold-start first sign-in and consumes once',
+    async (loginMode) => {
+      let raw = [{ value: imageUri, shareType: 'image' as const, mimeType: 'image/png' }];
+      const clearSharedPayloads = vi.fn((expected: typeof raw) => {
+        if (expected === raw) raw = [];
+      });
+      const discardSharedPayloads = vi.fn(() => { raw = []; });
+      const native = {
+        getSharedPayloads: () => raw,
+        getSharedPayloadId: () => 'caa8c7f0-abfa-481e-9a62-19030b459c8a',
+        clearSharedPayloads,
+        discardSharedPayloads,
+      };
+      const stop = watchIncomingShareAccount(native);
+      try {
+        receiveIncomingShare(native);
+        const staged = currentIncomingShareBatch();
+        expect(staged?.id).toBe('caa8c7f0-abfa-481e-9a62-19030b459c8a');
+        expect(staged?.owner.accountKey).toBe('');
+        const initialToken = staged?.stageToken;
+
+        if (loginMode === 'switching') {
+          invalidateMobileAuthOwnerForSwitch();
+          expect(selectIncomingShareDestination(staged!.id, 'task-1')).toBe(false);
+          expect(consumeIncomingShareBatch(staged!.id)).toBe(false);
+          expect(clearSharedPayloads).not.toHaveBeenCalled();
+          expect(discardSharedPayloads).not.toHaveBeenCalled();
+        }
+
+        setMobileAuthOwner('account-a', 'cn');
+        await Promise.resolve();
+
+        expect(clearSharedPayloads).not.toHaveBeenCalled();
+        expect(discardSharedPayloads).not.toHaveBeenCalled();
+        expect(deleteAsync).not.toHaveBeenCalled();
+        expect(raw).toHaveLength(1);
+
+        const afterLogin = currentIncomingShareBatch();
+        expect(afterLogin?.id).toBe('caa8c7f0-abfa-481e-9a62-19030b459c8a');
+        expect(afterLogin?.stageToken).toBe(initialToken);
+        expect(afterLogin?.owner.accountId).toBe('account-a');
+        expect(isMobileAuthOwnerCurrent(afterLogin!.owner)).toBe(true);
+
+        expect(selectIncomingShareDestination(afterLogin!.id, 'task-1')).toBe(true);
+        expect(consumeIncomingShareBatch(afterLogin!.id)).toBe(true);
+        expect(clearSharedPayloads).toHaveBeenCalledTimes(1);
+        expect(discardSharedPayloads).not.toHaveBeenCalled();
+        expect(consumeIncomingShareBatch(afterLogin!.id)).toBe(false);
+        expect(raw).toEqual([]);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it('retains successive anonymous shares across a switching first sign-in without clearing the newer native slot', () => {
+    let raw = [{ value: 'file:///group/cindy-share-11111111-1111-1111-1111-111111111111/a.pdf', shareType: 'file' as const }];
+    const native = {
+      getSharedPayloads: () => raw,
+      clearSharedPayloads: vi.fn((expected: typeof raw) => {
+        if (expected === raw) raw = [];
+      }),
+    };
+    const stop = watchIncomingShareAccount(native);
+    try {
+      receiveIncomingShare(native);
+      const firstId = currentIncomingShareBatch()!.id;
+      raw = [{ value: 'file:///group/cindy-share-22222222-2222-2222-2222-222222222222/b.pdf', shareType: 'file' as const }];
+      receiveIncomingShare(native);
+      const secondId = currentIncomingShareBatch()!.id;
+      expect(secondId).not.toBe(firstId);
+
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-a', 'cn');
+
+      expect(native.clearSharedPayloads).not.toHaveBeenCalled();
+      expect(consumeIncomingShareBatch(firstId)).toBe(true);
+      expect(native.clearSharedPayloads).toHaveBeenCalledTimes(1);
+      expect(raw).toHaveLength(1);
+      expect(consumeIncomingShareBatch(secondId)).toBe(true);
+      expect(native.clearSharedPayloads).toHaveBeenCalledTimes(2);
+      expect(raw).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('retains an anonymous share across a failed switching login rollback and subsequent retry sign-in', async () => {
+    let raw = [{ value: imageUri, shareType: 'image' as const, mimeType: 'image/png' }];
+    const clearSharedPayloads = vi.fn(() => { raw = []; });
+    const discardSharedPayloads = vi.fn(() => { raw = []; });
+    const native = {
+      getSharedPayloads: () => raw,
+      getSharedPayloadId: () => 'retry-login-share-1',
+      clearSharedPayloads,
+      discardSharedPayloads,
+    };
+    const stop = watchIncomingShareAccount(native);
+    try {
+      receiveIncomingShare(native);
+      expect(currentIncomingShareBatch()?.id).toBe('retry-login-share-1');
+
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner(null, 'global');
+      await Promise.resolve();
+      expect(discardSharedPayloads).not.toHaveBeenCalled();
+      expect(currentIncomingShareBatch()?.id).toBe('retry-login-share-1');
+      expect(currentIncomingShareBatch()?.owner.accountKey).toBe('');
+
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-a', 'cn');
+      await Promise.resolve();
+      expect(discardSharedPayloads).not.toHaveBeenCalled();
+      expect(deleteAsync).not.toHaveBeenCalled();
+      expect(currentIncomingShareBatch()?.owner.accountId).toBe('account-a');
+      expect(consumeIncomingShareBatch('retry-login-share-1')).toBe(true);
+      expect(clearSharedPayloads).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('retains the native slot when watchIncomingShareAccount mounts during cold-start first-login switch', () => {
+    const initialOwner = getMobileAuthOwner();
+    invalidateMobileAuthOwnerForSwitch();
+    let raw = [{ value: imageUri, shareType: 'image' as const, mimeType: 'image/png' }];
+    const clearSharedPayloads = vi.fn(() => { raw = []; });
+    const native = { getSharedPayloads: () => raw, clearSharedPayloads };
+    const stop = watchIncomingShareAccount(native, initialOwner);
+    try {
+      expect(clearSharedPayloads).not.toHaveBeenCalled();
+      setMobileAuthOwner('account-a', 'cn');
+      expect(clearSharedPayloads).not.toHaveBeenCalled();
+      expect(raw).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('still discards and clears when switching accounts or realms after cold-start first sign-in', async () => {
+    let raw = [{ value: imageUri, shareType: 'image' as const, mimeType: 'image/png' }];
+    const clearSharedPayloads = vi.fn(() => { raw = []; });
+    const discardSharedPayloads = vi.fn(() => { raw = []; });
+    const native = {
+      getSharedPayloads: () => raw,
+      getSharedPayloadId: () => 'share-after-first-login',
+      clearSharedPayloads,
+      discardSharedPayloads,
+    };
+    const stop = watchIncomingShareAccount(native);
+    try {
+      receiveIncomingShare(native);
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-a', 'cn');
+      expect(currentIncomingShareBatch()?.owner.accountId).toBe('account-a');
+
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-b', 'cn');
+      expect(currentIncomingShareBatch()).toBeNull();
+      expect(raw).toEqual([]);
+      expect(discardSharedPayloads).toHaveBeenCalled();
+      await vi.waitFor(() => expect(deleteAsync).toHaveBeenCalledWith(imageDir, { idempotent: true }));
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps an uncleared account-a native share fenced after logout and switching sign-in into account-b', () => {
+    setMobileAuthOwner('account-a');
+    let raw = [{ value: imageUri, shareType: 'image' as const, mimeType: 'image/png' }];
+    let failClear = true;
+    const clearSharedPayloads = vi.fn(() => {
+      if (failClear) throw new Error('storage locked');
+      raw = [];
+    });
+    const native = {
+      getSharedPayloads: () => raw,
+      getSharedPayloadId: () => 'account-a-share',
+      clearSharedPayloads,
+    };
+    const stop = watchIncomingShareAccount(native);
+    try {
+      setMobileAuthOwner(null);
+      invalidateMobileAuthOwnerForSwitch();
+      setMobileAuthOwner('account-b', 'cn');
+      receiveIncomingShare(native);
+      expect(currentIncomingShareBatch()).toBeNull();
+
+      failClear = false;
+      receiveIncomingShare(native);
+      expect(currentIncomingShareBatch()).toBeNull();
+      expect(raw).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('fails closed when watchIncomingShareAccount mounts late after an unobserved intermediate account', () => {
+    const anonymousInitial = getMobileAuthOwner();
+    setMobileAuthOwner('account-a');
+    invalidateMobileAuthOwnerForSwitch();
+    const clear1 = vi.fn();
+    const stop1 = watchIncomingShareAccount({ getSharedPayloads: () => [], clearSharedPayloads: clear1 }, anonymousInitial);
+    try {
+      setMobileAuthOwner('account-b', 'cn');
+      expect(clear1).toHaveBeenCalledOnce();
+    } finally {
+      stop1();
+    }
+
+    const accountBInitial = getMobileAuthOwner();
+    setMobileAuthOwner('account-c');
+    invalidateMobileAuthOwnerForSwitch();
+    const clear2 = vi.fn();
+    const stop2 = watchIncomingShareAccount({ getSharedPayloads: () => [], clearSharedPayloads: clear2 }, accountBInitial);
+    try {
+      setMobileAuthOwner('account-b', 'cn');
+      expect(clear2).toHaveBeenCalledOnce();
+    } finally {
+      stop2();
+    }
+  });
+});
