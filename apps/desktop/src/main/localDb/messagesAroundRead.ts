@@ -1,48 +1,64 @@
-import { and, asc, desc, eq, gt, isNull, lt, or } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 import type { DbClient } from './client/DbClient.js';
 import { clampAroundRadius } from './ipc/history.js';
-import { getMessageSelectFields, hydrateLegacyUserTurnCosts, messageToCamelWithRowid } from './ipc/localHistoryViewReader.js';
-import { messageRowid } from './retriedUserTurnSupersede.js';
-import { messages, sessions } from './schema.js';
+import { hydrateLegacyUserTurnCosts, messageToCamelWithRowid } from './ipc/localHistoryViewReader.js';
+import { sessions } from './schema.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 
-const fields = () => ({ ...getMessageSelectFields(), rowid: messageRowid });
-type AroundRow = Awaited<ReturnType<typeof selectAnchor>>;
+type AroundRow = Parameters<typeof messageToCamelWithRowid>[0];
+type SnapshotRow = AroundRow & { clearedAtMs: number | null };
 
-function selectAnchor(client: DbClient, sessionId: string, messageId: string, visible: ReturnType<typeof gt>[]) {
-  return client.drizzle.select(fields()).from(messages)
-    .where(and(eq(messages.id, messageId), eq(messages.sessionId, sessionId), isNull(messages.rewindAt), ...visible))
-    .limit(1).then(([row]) => row);
+function neighborRowids(side: 'before' | 'after'): string {
+  const comparison = side === 'before' ? '<' : '>';
+  const order = side === 'before' ? 'DESC' : 'ASC';
+  return `SELECT m.rowid AS message_rowid
+    FROM anchor a CROSS JOIN messages m
+    WHERE m.session_id = a.session_id AND m.rewind_at IS NULL
+      AND (a.cleared_at IS NULL OR m.created_at > a.cleared_at)
+      AND (m.created_at, m.rowid) ${comparison} (a.created_at, a.message_rowid)
+    ORDER BY m.created_at ${order}, m.rowid ${order}
+    LIMIT ?`;
 }
 
 export async function readMessagesAround(
   client: DbClient,
   sessionId: unknown,
-  messageId: unknown,
+  anchorId: unknown,
   opts: unknown,
-  restoreTaskImages?: (client: DbClient, rows: NonNullable<AroundRow>[]) => Promise<NonNullable<AroundRow>[]>,
+  restoreTaskImages?: (client: DbClient, rows: AroundRow[]) => Promise<AroundRow[]>,
+  anchorField: 'messageId' | 'clientId' = 'messageId',
 ) {
   const sid = requireString(sessionId, 'sessionId');
-  const mid = requireString(messageId, 'messageId');
+  const id = requireString(anchorId, anchorField);
   const radius = clampAroundRadius((opts as { radius?: unknown } | undefined)?.radius);
-  const db = client.drizzle;
-  const [sessionRow] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions).where(eq(sessions.id, sid)).limit(1);
-  if (!sessionRow) throwIpcError('NOT_FOUND', 'Session 不存在');
-  const visible = sessionRow.clearedAt == null ? [] : [gt(messages.createdAt, sessionRow.clearedAt)];
-  const anchor = await selectAnchor(client, sid, mid, visible);
-  if (!anchor) throwIpcError('NOT_FOUND', 'Message 不存在');
-  const side = (older: boolean) => db.select(fields()).from(messages)
-    .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt), ...visible, older
-      ? or(lt(messages.createdAt, anchor.createdAt), and(eq(messages.createdAt, anchor.createdAt), lt(messageRowid, anchor.rowid)))
-      : or(gt(messages.createdAt, anchor.createdAt), and(eq(messages.createdAt, anchor.createdAt), gt(messageRowid, anchor.rowid)))))
-    .orderBy(...(older ? [desc(messages.createdAt), desc(messageRowid)] : [asc(messages.createdAt), asc(messageRowid)]))
-    .limit(radius);
-  const before = await side(true);
-  const after = await side(false);
-  const rows = [...before.reverse(), anchor, ...after];
-  return hydrateLegacyUserTurnCosts(
-    (restoreTaskImages ? await restoreTaskImages(client, rows) : rows).map(messageToCamelWithRowid),
-    { clearedAtMs: sessionRow.clearedAt ?? null, contiguousWindow: true },
+  const anchorColumn = anchorField === 'clientId' ? 'client_id' : 'id';
+  const rows = await client.query<SnapshotRow>(
+    `WITH anchor AS (
+      SELECT m.rowid AS message_rowid, m.session_id, m.created_at, s.cleared_at
+      FROM messages m JOIN sessions s ON s.id = m.session_id
+      WHERE m.session_id = ? AND m.${anchorColumn} = ? AND m.rewind_at IS NULL
+        AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+      LIMIT 1
+    ), window_rowids AS (
+      SELECT message_rowid FROM (${neighborRowids('before')})
+      UNION ALL SELECT message_rowid FROM anchor
+      UNION ALL SELECT message_rowid FROM (${neighborRowids('after')})
+    )
+    SELECT m.rowid AS rowid, m.id, m.client_id AS clientId, m.session_id AS sessionId,
+      m.role, m.content, m.tool_use_id AS toolUseId, m.agent_meta AS agentMeta,
+      m.agent_kind AS agentKind, m.created_at AS createdAt, m.rewind_at AS rewindAt,
+      a.cleared_at AS clearedAtMs
+    FROM window_rowids w JOIN messages m ON m.rowid = w.message_rowid
+    CROSS JOIN anchor a
+    ORDER BY m.created_at, m.rowid`,
+    [sid, id, radius, radius],
   );
+  if (!rows.length) {
+    const [session] = await client.drizzle.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sid)).limit(1);
+    throwIpcError('NOT_FOUND', session ? 'Message 不存在' : 'Session 不存在');
+  }
+  const { clearedAtMs } = rows[0];
+  const restored = restoreTaskImages ? await restoreTaskImages(client, rows) : rows;
+  return hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), { clearedAtMs, contiguousWindow: true });
 }
