@@ -405,9 +405,7 @@ export class ProjectAutomationLoader {
           throw new Error('Project automation changed; retry the model update');
         }
         if (candidate.workingDir !== workingDir || candidate.projectConfigId !== projectConfigId) return;
-        const modelChanged = (candidate.model?.trim() ?? '') !== (current.model?.trim() ?? '');
-        const groupChanged = (candidate.modelGroup?.trim() ?? '') !== (current.modelGroup?.trim() ?? '');
-        if (!modelChanged && !groupChanged) return;
+        if (JSON.stringify(scheduleModelFields(candidate)) === JSON.stringify(scheduleModelFields(current))) return;
         const read = await this.readProjectAutomationsFromDisk(workingDir);
         const previous = read.kind === 'loaded' && read.schedules.find(item => item.id === projectConfigId);
         if (!previous || read.kind !== 'loaded') {

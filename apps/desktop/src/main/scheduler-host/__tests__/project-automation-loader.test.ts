@@ -724,6 +724,36 @@ describe('project automation model resolution during saves', () => {
     });
   });
 
+  it('keeps an effort-only model update in the project file through reconcile', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true, model: 'pinned-model', modelAgentKind: 'pi', providerId: 'pinned-provider', effort: 'medium' });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      await loader.updateScheduleModelRoute(snapshot.id, async () => ({ effort: 'high' }), undefined, () => {});
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      expect(files.get(filename)).toContain('"effort": "high"');
+      await loader.reconcile(dir);
+      const [after] = await scheduler.list();
+      expect(after.effort).toBe('high');
+      expect(after.model).toBe('pinned-model');
+    });
+  });
+
+  it('keeps a provider-only model update in the project file through reconcile', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true, model: 'pinned-model', modelAgentKind: 'pi', providerId: 'pinned-provider', effort: 'medium' });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      await loader.updateScheduleModelRoute(snapshot.id, async () => ({ providerId: 'other-provider' }), undefined, () => {});
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      expect(files.get(filename)).toContain('"providerId": "other-provider"');
+      await loader.reconcile(dir);
+      const [after] = await scheduler.list();
+      expect(after.providerId).toBe('other-provider');
+      expect(after.model).toBe('pinned-model');
+    });
+  });
+
   it('clears a group-only model update in the project file and host row', async () => {
     await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
       const config = projectConfig({ followTeammateModel: true });
