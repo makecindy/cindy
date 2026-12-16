@@ -5,8 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { requestHostProviders } from './control.mjs';
-import { describeProvidersRequestFailure, formatContextWindow, runProvidersCommand } from './providers-cli.ts';
+import { createEventHub } from './events.mjs';
+import { createHostIpcRoute } from './ipc-route.mjs';
+import { createHostServer } from './server.mjs';
+import {
+  PROVIDER_REMOTE_ACCESS_SET_CHANNEL, describeProvidersRequestFailure, formatContextWindow, runProvidersCommand,
+} from './providers-cli.ts';
 
 const model = (id: string, name: string, contextWindow: number, extra: Record<string, unknown> = {}) =>
   ({ id, name, contextWindow, efforts: [], defaultEffort: null, ...extra });
@@ -34,17 +40,26 @@ const RESPONSE = {
     { id: 'gone', name: 'Gone', source: 'user', connected: true, removed: true, agents: [], auth: { method: 'apiKey' }, models: {} },
   ],
 };
+const POOL_MEMBER = {
+  id: 'claude-pool-member', name: 'Claude account 2', source: 'builtin', connected: true, subscriptionPoolAlias: true,
+  agents: ['claude-code'], auth: { method: 'oauth' }, models: {},
+};
 
-async function run(args: string[], request: (profile: string) => Promise<unknown> = async () => RESPONSE) {
+type RemoteCallsSetter = (profile: string, providerId: string, enabled: boolean) => Promise<unknown>;
+
+async function run(args: string[], request: (profile: string) => Promise<unknown> = async () => RESPONSE,
+  setRemoteCalls: RemoteCallsSetter = async (_profile, _id, enabled) => ({ ok: true, enabled })) {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const profiles: string[] = [];
+  const changes: [string, string, boolean][] = [];
   const exitCode = await runProvidersCommand('/profile', args, {
     stdout: text => stdout.push(text),
     stderr: text => stderr.push(text),
     request: profile => { profiles.push(profile); return request(profile); },
+    setRemoteCalls: (profile, providerId, enabled) => { changes.push([profile, providerId, enabled]); return setRemoteCalls(profile, providerId, enabled); },
   });
-  return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n'), profiles };
+  return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n'), profiles, changes };
 }
 
 test('list shows connected and turned-off providers in the saved order and counts the rest', async () => {
@@ -119,12 +134,128 @@ test('show reports an unknown provider with exit code 1', async () => {
 });
 
 test('rejects bad actions, flags and arguments with exit code 2 before contacting the Host', async () => {
-  for (const args of [['bogus'], ['list', '--verbose'], ['list', 'extra'], ['show'], ['show', 'a', 'b'], ['show', 'a', '--all']]) {
+  for (const args of [
+    ['bogus'], ['list', '--verbose'], ['list', 'extra'], ['show'], ['show', 'a', 'b'], ['show', 'a', '--all'],
+    ['remote'], ['remote', 'anthropic'], ['remote', 'anthropic', 'maybe'], ['remote', 'anthropic', 'on', 'extra'],
+    ['remote', 'anthropic', 'on', '--all'], ['constructor'],
+  ]) {
     const result = await run(args, async () => { throw new Error('should not be called'); });
     assert.equal(result.exitCode, 2, args.join(' '));
     assert.equal(result.profiles.length, 0);
+    assert.equal(result.changes.length, 0);
     assert.match(result.stderr, /cindy-host help providers/);
   }
+});
+
+test('remote on saves the switch under the provider id the Host uses and explains what it allows', async () => {
+  const result = await run(['remote', 'ANTHROPIC', 'on']);
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(result.changes, [['/profile', 'anthropic', true]]);
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, [
+    'Remote calls are now on for Anthropic (anthropic). Your other computers signed in to this account can run tasks with it.',
+    "Other computers also need remote access to this one. Check it with 'cindy-host remote status'.",
+  ].join('\n'));
+});
+
+test('remote off and --json report the state the Host saved', async () => {
+  const off = await run(['remote', 'anthropic', 'off']);
+  assert.equal(off.exitCode, 0);
+  assert.deepEqual(off.changes, [['/profile', 'anthropic', false]]);
+  assert.equal(off.stdout, 'Remote calls are now off for Anthropic (anthropic). Your other computers can no longer start tasks with it.');
+  const json = await run(['remote', 'openrouter', 'on', '--json']);
+  assert.equal(json.exitCode, 0);
+  assert.deepEqual(JSON.parse(json.stdout), { id: 'openrouter', name: 'OpenRouter', remoteCalls: true });
+});
+
+test('remote on warns when the provider cannot serve other computers yet', async () => {
+  const unconnected = await run(['remote', 'gemini', 'on']);
+  assert.equal(unconnected.exitCode, 0);
+  assert.match(unconnected.stdout, /^Note: this provider is not connected, so other computers cannot use it until that is fixed\.$/m);
+  const engineless = await run(['remote', 'secret-hidden', 'on']);
+  assert.equal(engineless.exitCode, 0);
+  assert.match(engineless.stdout, /^Note: this provider has no engine that can run tasks, so other computers cannot use it\.$/m);
+});
+
+test('remote refuses unknown providers and account-pool members without changing anything', async () => {
+  const unknown = await run(['remote', 'nope', 'on']);
+  assert.equal(unknown.exitCode, 1);
+  assert.deepEqual(unknown.changes, []);
+  assert.equal(unknown.stderr, "No provider with ID 'nope'. Run 'cindy-host providers list --all' to see provider IDs.");
+  const pooled = await run(['remote', 'claude-pool-member', 'on'],
+    async () => ({ ...RESPONSE, providers: [...RESPONSE.providers, POOL_MEMBER] }));
+  assert.equal(pooled.exitCode, 1);
+  assert.deepEqual(pooled.changes, []);
+  assert.equal(pooled.stderr,
+    'Claude account 2 (claude-pool-member) is part of an account pool. Change remote calls on the pool provider instead.');
+});
+
+test('remote maps Host refusals to actionable messages', async () => {
+  const cases: [string, string][] = [
+    ['Host control request failed (409): owner_scope_changed', 'The Host account or process changed during the request. Run the command again.'],
+    ['Host control request failed (409): contract_mismatch', 'The running Cindy Host is a different version from this command. Restart the Host and try again.'],
+    ['Host control request failed (501): channel_unsupported', 'The running Cindy Host is a different version from this command. Restart the Host and try again.'],
+    ['Host control request failed (412): PRECONDITION_FAILED', 'Cindy Host could not change remote calls (HTTP 412, PRECONDITION_FAILED).'],
+  ];
+  for (const [failure, message] of cases) {
+    const result = await run(['remote', 'anthropic', 'on'], async () => RESPONSE, async () => { throw new Error(failure); });
+    assert.equal(result.exitCode, 1, failure);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, message);
+  }
+});
+
+async function startRealHost(t: test.TestContext, input: { authGeneration: number; routeGeneration: number; unsupported?: boolean }) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-remote-calls-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const entry = findHostIpcEntry(PROVIDER_REMOTE_ACCESS_SET_CHANNEL);
+  assert.ok(entry);
+  const saved: (readonly unknown[])[] = [];
+  const route = createHostIpcRoute({
+    instanceId: 'host-1', entries: [entry], assertWritable() {},
+    readOwnerStamp: () => ({ dataOwnerId: 'owner-1', ownerGeneration: input.routeGeneration }),
+    ...(input.unsupported ? { bindings: {}, unsupported: [PROVIDER_REMOTE_ACCESS_SET_CHANNEL] } : {
+      bindings: { [PROVIDER_REMOTE_ACCESS_SET_CHANNEL]: async (args: readonly unknown[]) => {
+        saved.push(args);
+        return { ok: true, enabled: (args[0] as { enabled: boolean }).enabled };
+      } },
+    }),
+  });
+  const server = createHostServer({
+    instanceId: 'host-1', token: 'token-1', ipcRoute: route, events: createEventHub(), isOwnerReady: () => true,
+    providers: async () => RESPONSE,
+    getAuthState: async () => ({ canEnterApp: true, dataOwnerId: 'owner-1', ownerGeneration: input.authGeneration }),
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  fs.writeFileSync(path.join(profile, 'host-endpoint.json'),
+    JSON.stringify({ pid: process.pid, baseUrl: `http://127.0.0.1:${address.port}`, instanceId: 'host-1' }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), 'token-1\n');
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const exec = (args: string[]) => runProvidersCommand(profile, args, { stdout: line => stdout.push(line), stderr: line => stderr.push(line) });
+  return { saved, stdout, stderr, exec };
+}
+
+test('remote reaches the Host settings channel through the real local route with the current account stamp', async (t) => {
+  const host = await startRealHost(t, { authGeneration: 3, routeGeneration: 3 });
+  assert.equal(await host.exec(['remote', 'anthropic', 'on']), 0);
+  assert.deepEqual(host.saved, [[{ providerId: 'anthropic', enabled: true }]]);
+  assert.deepEqual(host.stderr, []);
+  assert.match(host.stdout.join('\n'), /^Remote calls are now on for Anthropic \(anthropic\)\./);
+});
+
+test('remote changes nothing when the Host account changed or the Host does not offer the switch', async (t) => {
+  const moved = await startRealHost(t, { authGeneration: 3, routeGeneration: 4 });
+  assert.equal(await moved.exec(['remote', 'anthropic', 'on']), 1);
+  assert.deepEqual(moved.saved, []);
+  assert.deepEqual(moved.stderr, ['The Host account or process changed during the request. Run the command again.']);
+  const older = await startRealHost(t, { authGeneration: 3, routeGeneration: 3, unsupported: true });
+  assert.equal(await older.exec(['remote', 'anthropic', 'off']), 1);
+  assert.deepEqual(older.saved, []);
+  assert.deepEqual(older.stderr, ['The running Cindy Host is a different version from this command. Restart the Host and try again.']);
 });
 
 test('warns on stderr when the Host returned a partial list', async () => {
