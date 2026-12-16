@@ -55,7 +55,6 @@ vi.mock("@/components/AppText", () => ({
     onKeyDown={event => {
       if (event.key !== "Enter") return;
       onSubmitEditing({ nativeEvent: { text: event.currentTarget.value } });
-      // A single-line RN Android input blurs on submit unless requested otherwise.
       if (submitBehavior !== "submit") event.currentTarget.blur();
     }} />,
 }));

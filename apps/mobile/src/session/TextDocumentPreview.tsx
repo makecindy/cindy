@@ -168,7 +168,6 @@ export function TextDocumentPreview({
                 jump(match + 1);
                 return;
               }
-              // Android can deliver the final text with Submit before React repaints.
               setQuery(submitted);
               setMatch(firstUnselectedMatch);
               jump(0, findTextPreviewMatches(lines, submitted));
