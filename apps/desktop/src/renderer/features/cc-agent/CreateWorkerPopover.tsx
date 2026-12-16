@@ -92,7 +92,7 @@ import {
   type WorkerRolePrefs,
   type WorkerSavedModelRoute,
 } from '@/state/workerCreationPrefs';
-import { findModelGroupRoute, isExpandedModelGroupId } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isExpandedModelGroupId, isModelGroupTaskEffort } from '../../../shared/modelGroups';
 import type { Effort } from '@/lib/userPreferences.types';
 import { extractIpcError } from '@/utils/ipcError';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -558,13 +558,17 @@ function CreateWorkerPopoverForm({
   }, [appendTeamLimits, leadDeviceId, leadSessionId, open, owner, showTeam]);
   const {
     selectedRole, selectedBotKey, carrySourceContext, agent, model, effort, fast,
-    providerSource, modelGroup, modelGroupOrigin, pluginEngine, pluginEngineOrigin, initialTask,
+    providerSource, modelGroup, modelGroupOrigin, routeTaskEffort, pluginEngine, pluginEngineOrigin, initialTask,
     selectedWorkerPermissionMode, permissionChosen, executionDeviceId, remoteDirMode: requestedRemoteDirMode,
     remoteDir, agentDeviceId,
   } = draft;
   const patchDraft = useCallback((patch: Partial<WorkerDraftValues>) => {
     const keys = Object.keys(patch) as (keyof WorkerDraftValues)[];
-    setDraft((current) => keys.some((key) => current[key] !== patch[key]) ? { ...current, ...patch } : current);
+    setDraft((current) => {
+      if (!keys.some((key) => current[key] !== patch[key])) return current;
+      const changedRoute = 'modelGroup' in patch && patch.modelGroup !== current.modelGroup;
+      return { ...current, ...(changedRoute ? { routeTaskEffort: null } : {}), ...patch };
+    });
   }, []);
   const setProjectDraft = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
     setDraft((current) => {
@@ -927,6 +931,15 @@ function CreateWorkerPopoverForm({
     ? {
         config: modelGroupsConfig,
         active: modelGroup ? { type: 'route', id: modelGroup } : null,
+        taskEffort: {
+          value: routeTaskEffort ?? null,
+          onChange: (next) => {
+            interactedRef.current = true;
+            setModelSelectionStatus(true, false);
+            patchDraft({ routeTaskEffort: next, modelSettingsEdited: true });
+            rememberRoleEdit('effort');
+          },
+        },
         onSelect: (selection) => {
           interactedRef.current = true;
           setModelSelectionStatus(true, false);
@@ -940,13 +953,24 @@ function CreateWorkerPopoverForm({
           rememberRoleEdit('model');
         },
         ...(sshRemote ? {} : {
-          onAttach: (selection) => {
+          onAttach: (selection, taskEffort) => {
             interactedRef.current = true;
             setModelSelectionStatus(true, false);
             if (!isExpandedModelGroupId(selection.id)) {
               patchDraft({ pluginEngine: null, pluginEngineOrigin: null });
             }
-            patchDraft({ modelGroup: selection.id, modelGroupOrigin: 'picked' });
+            patchDraft({
+              modelGroup: selection.id, modelGroupOrigin: 'picked',
+              routeTaskEffort: isModelGroupTaskEffort(taskEffort) ? taskEffort : null,
+            });
+            rememberRoleEdit('model');
+          },
+          onAttachSourceModel: (selection, picked) => {
+            const effort = picked.resetToRecommended ? null
+              : isModelGroupTaskEffort(picked.effort) && (picked.effortChosen || picked.favoriteUid)
+                ? picked.effort
+                : selection.id === modelGroup ? routeTaskEffort ?? null : null;
+            setDraft((current) => ({ ...current, modelGroup: selection.id, modelGroupOrigin: 'picked', routeTaskEffort: effort }));
             rememberRoleEdit('model');
           },
         }),
@@ -1563,14 +1587,18 @@ function CreateWorkerPopoverForm({
   const updateEffort = useCallback(
     (next: Effort) => {
       interactedRef.current = true;
-      if (followsRemoteDefault) setModelSelectionStatus(false, false);
-      patchDraft({ effort: next, modelSettingsEdited: true });
+      if (modelGroup) setModelSelectionStatus(true, false);
+      else if (followsRemoteDefault) setModelSelectionStatus(false, false);
+      patchDraft({
+        effort: next, modelSettingsEdited: true,
+        ...(modelGroup ? { routeTaskEffort: isModelGroupTaskEffort(next) ? next : null } : {}),
+      });
       rememberRoleEdit('effort');
       if (modelMemory && activeMemorySourceId && model) {
         modelMemory.setEffort(agent, activeMemorySourceId, model, next);
       }
     },
-    [activeMemorySourceId, agent, followsRemoteDefault, model, modelMemory, patchDraft, rememberRoleEdit, setModelSelectionStatus],
+    [activeMemorySourceId, agent, followsRemoteDefault, model, modelGroup, modelMemory, patchDraft, rememberRoleEdit, setModelSelectionStatus],
   );
   const updateFast = useCallback(
     (enabled: boolean | 'ultrafast') => {
@@ -2017,15 +2045,17 @@ function CreateWorkerPopoverForm({
           model: activePluginEngine.modelId,
           ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
           agentDeviceId: activePluginEngine.engine.deviceId ?? null,
-          ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
+          ...(attachedSourceRoute && modelGroupsAllowed
+            ? { modelGroup: attachedSourceRoute, routeTaskEffort: routeTaskEffort ?? null } : {}),
         };
       } else if (customModelGroup) {
-        route = { kind: 'model-group', modelGroup: customModelGroup };
+        route = { kind: 'model-group', modelGroup: customModelGroup, routeTaskEffort: routeTaskEffort ?? null };
       } else {
         route = {
           ...builtIn,
           agentDeviceId,
-          ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
+          ...(attachedSourceRoute && modelGroupsAllowed
+            ? { modelGroup: attachedSourceRoute, routeTaskEffort: routeTaskEffort ?? null } : {}),
         };
       }
     }
@@ -2085,8 +2115,12 @@ function CreateWorkerPopoverForm({
 
   const preparedMemberId = teamMember?.member.id;
   const memberModelId = activePluginEngine?.modelId ?? selectedWorkerModelId(model, modelGroup);
-  const routeName = modelGroup && modelGroupsConfig
-    ? findModelGroupRoute(modelGroupsConfig, { type: 'route', id: modelGroup })?.name : undefined;
+  const selectedModelGroup = modelGroup && modelGroupsConfig
+    ? findModelGroupRoute(modelGroupsConfig, { type: 'route', id: modelGroup }) : undefined;
+  const routeName = selectedModelGroup?.name;
+  const shownModelEffort = modelGroup
+    ? routeTaskEffort ?? selectedModelGroup?.effort ?? routeEffortMetaFor(model)?.defaultEffort ?? ''
+    : effort;
   const memberModelName = formatWorkerModelName({
     modelId: memberModelId,
     modelName: currentModel && currentModel.id === memberModelId ? currentModel.displayName : undefined,
@@ -2315,7 +2349,7 @@ function CreateWorkerPopoverForm({
         rememberRoleEdit('model');
       },
       modelId: model,
-      effort,
+      effort: shownModelEffort,
       onModelChange: (...args: Parameters<typeof updateModel>) => {
         patchDraft({ pluginEngine: null, pluginEngineOrigin: null, modelGroup: null, modelGroupOrigin: null });
         updateModel(...args);
