@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  EXIT_ISOLATION_STOP,
+  buildIsolatedEnv,
+  cloneDirectoryCow,
+  findInheritedGitEnvKeys,
+  slimSandboxDirectory,
+} from "../run-isolated-test.mjs";
+
+const RUNNER_PATH = fileURLToPath(new URL("../run-isolated-test.mjs", import.meta.url));
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("buildIsolatedEnv rejects inherited GIT_* in strict mode and scrubs them when requested", () => {
+  const sandbox = makeTempDir("cindy-iso-unit-");
+  try {
+    assert.deepEqual(
+      findInheritedGitEnvKeys({ GIT_DIR: "/x", GIT_WORK_TREE: "/y", PATH: "/usr/bin" }),
+      ["GIT_DIR", "GIT_WORK_TREE"],
+    );
+    assert.deepEqual(
+      findInheritedGitEnvKeys({ Git_Dir: "C:\\repo\\.git", Path: "C:\\Windows" }, { platform: "win32" }),
+      ["Git_Dir"],
+    );
+
+    assert.throws(
+      () =>
+        buildIsolatedEnv({
+          sandboxRoot: sandbox,
+          baseEnv: { PATH: "/usr/bin", GIT_DIR: "/shared/.git" },
+          strictGitEnv: true,
+        }),
+      (err) => err?.code === "ISOLATION_GIT_ENV",
+    );
+
+    const scrubbed = buildIsolatedEnv({
+      sandboxRoot: sandbox,
+      baseEnv: {
+        PATH: "/usr/bin",
+        GIT_DIR: "/shared/.git",
+        SSH_AUTH_SOCK: "/tmp/agent.sock",
+      },
+      strictGitEnv: false,
+    });
+    assert.equal(scrubbed.env.TSX_DISABLE_CACHE, "1");
+    assert.equal(scrubbed.env.GIT_DIR, undefined);
+    assert.equal(scrubbed.env.SSH_AUTH_SOCK, undefined);
+    assert.equal(scrubbed.env.HOME, path.join(sandbox, "home"));
+    assert.equal(scrubbed.env.TMPDIR, path.join(sandbox, "tmp"));
+    assert.equal(
+      scrubbed.env.NODE_COMPILE_CACHE,
+      path.join(sandbox, "tmp", "node-compile-cache"),
+    );
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("slimSandboxDirectory removes read-only heavy assets while keeping logs and symlink targets intact", () => {
+  const sandbox = makeTempDir("cindy-iso-slim-");
+  const outside = makeTempDir("cindy-iso-outside-");
+  try {
+    const outsideFile = path.join(outside, "precious.txt");
+    fs.writeFileSync(outsideFile, "keep-me\n", "utf8");
+
+    const logFile = path.join(sandbox, "logs", "failure.log");
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    fs.writeFileSync(logFile, "trace\n", "utf8");
+
+    const depsTar = path.join(sandbox, "deps.tar");
+    fs.writeFileSync(depsTar, "tarbytes", "utf8");
+
+    const offlineDir = path.join(sandbox, "offline-deps", "pkg");
+    fs.mkdirSync(offlineDir, { recursive: true });
+    fs.writeFileSync(path.join(offlineDir, "index.js"), "export default 1;\n", "utf8");
+
+    const nmPkg = path.join(sandbox, "repo", "node_modules", "ro-pkg");
+    fs.mkdirSync(nmPkg, { recursive: true });
+    const roFile = path.join(nmPkg, "entry.js");
+    fs.writeFileSync(roFile, "module.exports = 1;\n", "utf8");
+    fs.symlinkSync(
+      outside,
+      path.join(sandbox, "repo", "escape-link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    if (process.platform !== "win32") {
+      fs.chmodSync(roFile, 0o400);
+      fs.chmodSync(nmPkg, 0o500);
+      fs.chmodSync(path.join(sandbox, "repo", "node_modules"), 0o500);
+    }
+
+    const dry = slimSandboxDirectory(sandbox, { dryRun: true });
+    assert.equal(dry.removed.length, 3);
+    assert.equal(fs.existsSync(depsTar), true);
+
+    const applied = slimSandboxDirectory(sandbox, { dryRun: false });
+    assert.equal(applied.removed.length, 3);
+    assert.equal(fs.existsSync(depsTar), false);
+    assert.equal(fs.existsSync(path.join(sandbox, "offline-deps")), false);
+    assert.equal(fs.existsSync(path.join(sandbox, "repo", "node_modules")), false);
+    assert.equal(fs.readFileSync(logFile, "utf8"), "trace\n");
+    assert.equal(fs.readFileSync(outsideFile, "utf8"), "keep-me\n");
+  } finally {
+    if (process.platform !== "win32") {
+      try {
+        fs.chmodSync(path.join(sandbox, "repo", "node_modules"), 0o700);
+      } catch {}
+    }
+    fs.rmSync(sandbox, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("CLI blocks inherited GIT_DIR with exit 78 and slims heavy assets on failing exit", () => {
+  const sandbox = makeTempDir("cindy-iso-cli-");
+  try {
+    const blocked = spawnSync(
+      process.execPath,
+      [RUNNER_PATH, "--sandbox", sandbox, "--", process.execPath, "-e", "process.exit(0)"],
+      {
+        env: { ...process.env, GIT_DIR: "/tmp/shared.git" },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(blocked.status, EXIT_ISOLATION_STOP);
+    assert.match(blocked.stderr, /ISOLATION STOP/);
+
+    const nmDir = path.join(sandbox, "node_modules", "sample");
+    fs.mkdirSync(nmDir, { recursive: true });
+    fs.writeFileSync(path.join(nmDir, "a.js"), "1", "utf8");
+    const logPath = path.join(sandbox, "failure.log");
+    const receiptPath = path.join(sandbox, "receipt.json");
+
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")),
+    );
+    const probeScript = [
+      "const fs = require('node:fs');",
+      "if (process.env.TSX_DISABLE_CACHE !== '1') process.exit(91);",
+      "if (Object.keys(process.env).some((k) => k.toUpperCase().startsWith('GIT_'))) process.exit(92);",
+      "fs.writeFileSync(process.argv[1], 'kept-on-fail', 'utf8');",
+      "process.exit(23);",
+    ].join(" ");
+
+    const run = spawnSync(
+      process.execPath,
+      [
+        RUNNER_PATH,
+        "--sandbox",
+        sandbox,
+        "--cleanup",
+        "slim",
+        "--receipt",
+        receiptPath,
+        "--",
+        process.execPath,
+        "-e",
+        probeScript,
+        logPath,
+      ],
+      { env: cleanEnv, encoding: "utf8" },
+    );
+
+    assert.equal(run.status, 23);
+    assert.equal(fs.existsSync(path.join(sandbox, "node_modules")), false);
+    assert.equal(fs.readFileSync(logPath, "utf8"), "kept-on-fail");
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    assert.equal(receipt.exitCode, 23);
+    assert.equal(receipt.tsxDisableCache, "1");
+    assert.equal(receipt.cleanup.removed.length, 1);
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("cloneDirectoryCow refuses non-macOS or existing destination and clones cleanly on macOS", () => {
+  const root = makeTempDir("cindy-iso-cow-");
+  try {
+    const src = path.join(root, "src");
+    const dst = path.join(root, "dst");
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(src, "file.txt"), "hello", "utf8");
+
+    assert.throws(
+      () => cloneDirectoryCow(src, dst, { platform: "linux" }),
+      /requires macOS/,
+    );
+
+    if (process.platform === "darwin") {
+      cloneDirectoryCow(src, dst);
+      assert.equal(fs.readFileSync(path.join(dst, "file.txt"), "utf8"), "hello");
+      assert.throws(() => cloneDirectoryCow(src, dst), /already exists/);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
