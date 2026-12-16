@@ -37,6 +37,7 @@ import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_HOST_TOOLS_ONLY_ARG,
+  GHOST_HARNESS_SESSION_SHARING_ARG,
   GHOST_HARNESS_HOST_MODEL_ID_ENV,
   GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV,
   GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV,
@@ -1513,6 +1514,7 @@ export class GhostNodeRuntimeBroker {
       remoteWorkspace?: boolean;
       guestWorkspace?: boolean;
       hostToolsOnly?: boolean;
+      sessionSharing?: 'isolated' | 'shared';
       accountDir?: string;
       hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
@@ -1608,6 +1610,7 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
         ...(options?.hostToolsOnly ? [GHOST_HARNESS_HOST_TOOLS_ONLY_ARG] : []),
+        ...(options?.sessionSharing ? [GHOST_HARNESS_SESSION_SHARING_ARG, options.sessionSharing] : []),
       ];
       const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
       const pendingProxy = isLocalWorkspace

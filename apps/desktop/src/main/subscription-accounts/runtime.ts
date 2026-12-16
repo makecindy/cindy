@@ -57,14 +57,18 @@ import type {
   SubscriptionAccountCommand,
   SubscriptionAccountConfig,
   SubscriptionAccountUsage,
+  SubscriptionPoolConfig,
   SubscriptionProvider,
   SubscriptionPoolView,
   SubscriptionSessionAccountView,
+  SubscriptionSessionSharingView,
   SubscriptionPoolScheduling,
 } from '../../shared/subscriptionAccounts.js';
 import {
   DEFAULT_SUBSCRIPTION_ACCOUNT,
+  DEFAULT_SUBSCRIPTION_SESSION_SHARING,
   MAX_SUBSCRIPTION_ACCOUNTS,
+  effectiveSubscriptionSessionSharing,
   parseSubscriptionSessionAccountView,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   CODEX_POOL_RESET_PREFIX,
@@ -955,6 +959,88 @@ function isolatedCodexHistoryDir(provider: SubscriptionProvider, id: string, aut
   const key = createHash('sha256').update(JSON.stringify([id, authDir])).digest('hex').slice(0, 32);
   const candidate = legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, `linked-${key}`);
   return samePhysicalPath(candidate, authDir) ? undefined : candidate;
+}
+
+type CodexHistoryBridgeResult =
+  | { bridged: true }
+  | { bridged: false; reason: 'keyring-credential-store' | 'credential-bridge-unavailable' };
+
+async function evaluateCodexHistoryBridge(
+  state: OwnerRuntime,
+  account: SubscriptionAccountConfig | undefined,
+  authDir: string,
+): Promise<CodexHistoryBridgeResult> {
+  if (!isFileBackedCodexCredentialStore(authDir)) {
+    return { bridged: false, reason: 'keyring-credential-store' };
+  }
+  const key = account ? keyOf('openai', account.id) : undefined;
+  const bridged = await readNativeCodexTokens(authDir)
+    .then((tokens) => {
+      if (!tokens.canDispatch()) return false;
+      const linked = account?.linkedLogin;
+      if (linked?.accountKey
+        && codexAccountDisplayKey(linked.identity, tokens.chatgptAccountId) !== linked.accountKey) {
+        return false;
+      }
+      const probedIdentity = (
+        (key ? state.cache.get(key)?.auth.identity : undefined)
+        ?? linked?.identity
+        ?? account?.lastConfirmedIdentity
+      )?.trim().toLowerCase();
+      if (probedIdentity && tokens.identity && tokens.identity.trim().toLowerCase() !== probedIdentity) {
+        return false;
+      }
+      return true;
+    })
+    .catch(() => false);
+  return bridged ? { bridged: true } : { bridged: false, reason: 'credential-bridge-unavailable' };
+}
+
+async function subscriptionSessionSharingView(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  pool: SubscriptionPoolConfig,
+  listed: readonly SubscriptionAccountConfig[],
+): Promise<SubscriptionSessionSharingView> {
+  const policy = effectiveSubscriptionSessionSharing(pool.sessionSharing);
+  if (provider !== 'openai') {
+    return {
+      outbound: policy.outbound,
+      inbound: policy.inbound,
+      outboundSupported: false,
+      inboundSupported: true,
+    };
+  }
+  if (policy.outbound === 'shared') {
+    return {
+      outbound: policy.outbound,
+      inbound: policy.inbound,
+      outboundSupported: true,
+      inboundSupported: true,
+      effectiveOutbound: 'shared',
+    };
+  }
+  let fallbackReason: 'keyring-credential-store' | 'credential-bridge-unavailable' | undefined;
+  for (const account of listed) {
+    const dir = directoryFor('openai', account.id);
+    if (isolatedCodexHistoryDir('openai', account.id, dir) === undefined) continue;
+    const bridge = await evaluateCodexHistoryBridge(state, account, dir);
+    if (!bridge.bridged) {
+      if (bridge.reason === 'keyring-credential-store') {
+        fallbackReason = 'keyring-credential-store';
+        break;
+      }
+      fallbackReason ??= bridge.reason;
+    }
+  }
+  return {
+    outbound: policy.outbound,
+    inbound: policy.inbound,
+    outboundSupported: true,
+    inboundSupported: true,
+    effectiveOutbound: fallbackReason ? 'fallback-shared' : 'isolated',
+    ...(fallbackReason ? { fallbackReason } : {}),
+  };
 }
 
 export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'): Promise<void> {
@@ -3146,8 +3232,9 @@ export function readSubscriptionPool(
   previewDefault = false,
   taskId?: string,
   nativeSessionId?: string,
+  includeSessionSharing = false,
 ): Promise<SubscriptionPoolView> {
-  return readSubscriptionPoolView(providerId, previewDefault, taskId, false, nativeSessionId);
+  return readSubscriptionPoolView(providerId, previewDefault, taskId, false, nativeSessionId, includeSessionSharing);
 }
 
 async function readSubscriptionPoolView(
@@ -3156,6 +3243,7 @@ async function readSubscriptionPoolView(
   taskId?: string,
   forceUsage = false,
   nativeSessionId?: string,
+  includeSessionSharing = false,
 ): Promise<SubscriptionPoolView> {
   const state = currentRuntime();
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -3269,6 +3357,10 @@ async function readSubscriptionPoolView(
       status: (checks.length && checks.some(check => !check.blocked) ? 'ready' : 'unavailable') as 'ready' | 'unavailable',
       running: state.running.get(keyOf(provider, member.id))?.size ?? 0 };
   }) : [];
+  const sessionSharing = includeSessionSharing
+    ? await subscriptionSessionSharingView(state, provider, pool, listed)
+    : undefined;
+  assertOwner(state);
   return {
     providerId: ref.providerId,
     kind: provider,
@@ -3276,6 +3368,7 @@ async function readSubscriptionPoolView(
     strategy: providerStrategy(ref.providerId, provider, pool),
     ...(taskId ? { boundAccountId: bound ?? null } : {}),
     accounts: apiAccounts.length ? poolDispatchOrder(providerId, [...visibleAccounts, ...apiAccounts]) : visibleAccounts,
+    ...(sessionSharing ? { sessionSharing } : {}),
     ...(previewDefault
       ? { defaultAdded: defaultLoginAdded(state, provider, accounts.find((account) => account.id === 'default')) }
       : {}),
@@ -3921,33 +4014,13 @@ export async function acquireSubscriptionAccount(
     return currentModel;
   } : undefined;
   const accountConfigDir = api ? undefined : directoryFor(provider, selected);
-  let accountHistoryDir = accountConfigDir
+  const sessionSharing = effectiveSubscriptionSessionSharing(readPool(provider)?.sessionSharing);
+  let accountHistoryDir = accountConfigDir && sessionSharing.outbound !== 'shared'
     ? isolatedCodexHistoryDir(provider, selected, accountConfigDir)
     : undefined;
   if (accountHistoryDir && accountConfigDir) {
-    const fileBackedStore = isFileBackedCodexCredentialStore(accountConfigDir);
-    const bridged = fileBackedStore
-      ? await readNativeCodexTokens(accountConfigDir)
-          .then((tokens) => {
-            if (!tokens.canDispatch()) return false;
-            const accountEntry = readPool(provider)?.accounts.find((a) => a.id === selected);
-            const linked = accountEntry?.linkedLogin;
-            if (linked?.accountKey
-              && codexAccountDisplayKey(linked.identity, tokens.chatgptAccountId) !== linked.accountKey) {
-              return false;
-            }
-            const probedIdentity = (
-              state.cache.get(key)?.auth.identity
-              ?? linked?.identity
-              ?? accountEntry?.lastConfirmedIdentity
-            )?.trim().toLowerCase();
-            if (probedIdentity && tokens.identity && tokens.identity.trim().toLowerCase() !== probedIdentity) {
-              return false;
-            }
-            return true;
-          })
-          .catch(() => false)
-      : false;
+    const accountEntry = readPool(provider)?.accounts.find((a) => a.id === selected);
+    const bridge = await evaluateCodexHistoryBridge(state, accountEntry, accountConfigDir);
     try {
       assertCurrent();
     } catch (error) {
@@ -3957,7 +4030,7 @@ export async function acquireSubscriptionAccount(
       }
       throw error;
     }
-    if (!bridged) accountHistoryDir = undefined;
+    if (!bridge.bridged) accountHistoryDir = undefined;
   }
   return {
     logicalModel,
@@ -4235,6 +4308,7 @@ export async function runSubscriptionAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
   reviewedDefault?: import('../../shared/subscriptionAccounts.js').LinkedLogin,
+  includeSessionSharing = false,
 ): Promise<SubscriptionPoolView> {
   const state = currentRuntime();
   assertOwner(state);
@@ -4242,8 +4316,10 @@ export async function runSubscriptionAccountCommand(
   if (!ref) throw new Error('Unknown subscription provider');
   const provider = ref.kind;
   const owned = ref.providerId;
-  if (command.action === 'read') return readSubscriptionPool(owned, false, command.taskId);
-  if (command.action === 'preview') return readSubscriptionPool(provider, true);
+  const readView = (id: string, preview = false, taskId?: string) =>
+    readSubscriptionPool(id, preview, taskId, undefined, includeSessionSharing);
+  if (command.action === 'read') return readView(owned, false, command.taskId);
+  if (command.action === 'preview') return readView(provider, true);
   if (command.action === 'reorder') {
     const members = () => [
       ...providerAccounts(provider, readPool(provider)?.accounts ?? [], owned),
@@ -4260,11 +4336,11 @@ export async function runSubscriptionAccountCommand(
       if (!isDeepStrictEqual(members(), current)) throw new Error('Subscription accounts changed');
     }, order);
     changed(provider);
-    return readSubscriptionPool(owned);
+    return readView(owned);
   }
   if (command.action === 'cancel') {
     state.logins.get(`${provider}:${command.loginKey}`)?.abort.abort();
-    return readSubscriptionPool(owned);
+    return readView(owned);
   }
   const target = command.action === 'configure' || command.action === 'remove' || command.action === 'login'
     || command.action === 'place' || command.action === 'token-login' || command.action === 'token-remove'
@@ -4272,7 +4348,7 @@ export async function runSubscriptionAccountCommand(
   if (target && accountProviderId(provider, target) !== owned) throw new Error('Account not found');
   const api = provider === 'openai' && target ? apiKeyPoolMember(target) : undefined;
   if (api) {
-    if (command.action === 'configure' && !command.strategy) {
+    if (command.action === 'configure' && !command.strategy && !command.sessionSharing) {
       await saveApiKeyPoolMembers(owned, [{ connectionId: api.connectionId,
         ...(command.limit === undefined ? {} : concurrencyLimitPatch(command.limit)),
         ...(command.weight === undefined ? {} : { weight: command.weight }),
@@ -4284,12 +4360,12 @@ export async function runSubscriptionAccountCommand(
       assertOwner(state);
     } else throw new Error('Unsupported API key account action');
     changed(provider);
-    return readSubscriptionPool(owned);
+    return readView(owned);
   }
   if (command.action === 'token-login' || command.action === 'token-remove') {
     await changeLongLivedToken(state, provider, command);
     assertOwner(state);
-    const view = await readSubscriptionPool(owned);
+    const view = await readView(owned);
     changed(provider);
     return view;
   }
@@ -4299,7 +4375,7 @@ export async function runSubscriptionAccountCommand(
     await changeAccountPlacement(state, ref, command, managed, assertCanMerge);
     assertOwner(state);
     changed(provider);
-    return readSubscriptionPool(command.action === 'merge' ? command.target
+    return readView(command.action === 'merge' ? command.target
       : command.action === 'place' && command.target ? command.target
         : command.action === 'remove-provider' ? provider : owned);
   }
@@ -4311,6 +4387,13 @@ export async function runSubscriptionAccountCommand(
     await updatePool(provider, (pool) => ({
       ...pool,
       ...(command.strategy && owned === provider ? { strategy: command.strategy } : {}),
+      ...(command.sessionSharing ? {
+        sessionSharing: {
+          ...DEFAULT_SUBSCRIPTION_SESSION_SHARING,
+          ...pool.sessionSharing,
+          ...command.sessionSharing,
+        },
+      } : {}),
       accounts: pool.accounts.map((a) =>
         !managed.has(a.id)
           ? a
@@ -4584,7 +4667,7 @@ export async function runSubscriptionAccountCommand(
     if (createdProviderId) resultProviderId = createdProviderId;
   }
   assertOwner(state);
-  const view = await readSubscriptionPool(resultProviderId);
+  const view = await readView(resultProviderId);
   changed(provider);
   return view;
 }

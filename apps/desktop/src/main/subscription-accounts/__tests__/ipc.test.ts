@@ -154,7 +154,7 @@ import { onSubscriptionAccountsChanged, readSubscriptionUsage } from '../runtime
 import { broadcast } from '../../device-link/index.js';
 import { accountDirectory, accountOwnerPrefix, deleteAccountBindings, migrateLegacyCodexAccounts, readAccountBinding, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
   readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
-import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, SUBSCRIPTION_ACCOUNTS_V2_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
 import { AccountServiceUnreachableError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
@@ -175,6 +175,7 @@ import {
 import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
 registerSubscriptionAccountsIpc();
 const invoke = (command: unknown) => h.handlers.get(SUBSCRIPTION_ACCOUNTS_CHANNEL)!({}, command);
+const invokeV2 = (command: unknown) => h.handlers.get(SUBSCRIPTION_ACCOUNTS_V2_CHANNEL)!({}, command);
 
 it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement without relocating its home', async kind => {
   const directory = accountDirectory(kind, 'default');
@@ -877,4 +878,57 @@ it('serves desensitized subscription usage only to own computers and rejects gue
     return { scope: 'local', accounts: [] };
   });
   await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
+});
+
+it('validates and normalizes pool sessionSharing settings on configure and persistence', async () => {
+  expect(normalizePoolFile({
+    pools: {
+      openai: {
+        strategy: 'order',
+        sessionSharing: { outbound: 'shared', inbound: 'off' },
+        accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+      },
+      anthropic: {
+        strategy: 'order',
+        sessionSharing: { outbound: 'bogus' as never, inbound: 'off' },
+        accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+      },
+    },
+    bindings: {},
+  }).pools).toMatchObject({
+    openai: { sessionSharing: { outbound: 'shared', inbound: 'off' } },
+    anthropic: { sessionSharing: { outbound: 'isolated', inbound: 'off' } },
+  });
+
+  await expect(invoke({ action: 'configure', providerId: 'openai', sessionSharing: { outbound: 'shared' } }))
+    .rejects.toThrow('[INVALID_PARAMS]');
+
+  await invoke({ action: 'read', providerId: 'openai' });
+  expect(h.execute).toHaveBeenLastCalledWith({ action: 'read', providerId: 'openai' });
+
+  await invokeV2({ action: 'configure', providerId: 'openai', sessionSharing: { outbound: 'shared' } });
+  expect(h.execute).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'configure',
+      providerId: 'openai',
+      sessionSharing: { outbound: 'shared' },
+    }),
+    undefined,
+    true,
+  );
+  await invokeV2({ action: 'configure', providerId: 'anthropic', sessionSharing: { inbound: 'off' } });
+  expect(h.execute).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'configure',
+      providerId: 'anthropic',
+      sessionSharing: { inbound: 'off' },
+    }),
+    undefined,
+    true,
+  );
+
+  for (const invalid of [{}, { outbound: 'invalid' }, { inbound: 'invalid' }, { extra: 'isolated' }, 'isolated', []]) {
+    await expect(invokeV2({ action: 'configure', providerId: 'openai', sessionSharing: invalid }))
+      .rejects.toThrow('[INVALID_PARAMS]');
+  }
 });

@@ -53,6 +53,7 @@ export interface PluginHarnessSpawnOptions {
   remoteWorkspace?: boolean;
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
+  sessionSharing?: 'isolated' | 'shared';
   hostModelProxy?: PluginHarnessHostModelProxyConfig;
 }
 
@@ -63,6 +64,7 @@ export interface PluginHarness {
   remoteWorkspace?: true;
   guestWorkspace?: true;
   hostToolsOnly?: true;
+  sessionSharing?: true;
   hostModelRouting?: GhostHarnessHostModelRouting;
   hostModelRoutingDeclared?: true;
   standaloneProvider?: true;
@@ -224,6 +226,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
+        ...(status?.sessionSharing ? { sessionSharing: true } : {}),
         ...(effectiveBindings !== undefined ? { boundByokModels: harness.byokModelRelay ? effectiveBindings : {} } : {}),
         ...(activeHostModelRouting?.protocols.includes('anthropic-messages') && canRelayByok && harness.byokModelRelay
           && (effectiveBindings !== undefined ? Object.values(effectiveBindings).some(models => models.length) : approvedRelay)
@@ -674,6 +677,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ...(options?.remoteWorkspace || options?.guestWorkspace ? { remoteWorkspace: true } : {}),
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
+        ...(options?.sessionSharing && harness.sessionSharing ? { sessionSharing: options.sessionSharing } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };

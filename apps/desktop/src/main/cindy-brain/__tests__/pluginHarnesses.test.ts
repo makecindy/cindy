@@ -600,18 +600,19 @@ describe('plugin harness registry', () => {
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, guestWorkspace: true });
 
-    r.publish({ harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }] });
+    r.publish({ harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true, sessionSharing: true }] });
     r.registry.reconcile();
-    expect(r.registry.list()[0]).toMatchObject({ hostToolsOnly: true });
-    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, hostToolsOnly: true })).resolves.toBe(r.process);
-    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
+    expect(r.registry.list()[0]).toMatchObject({ hostToolsOnly: true, sessionSharing: true });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, hostToolsOnly: true, sessionSharing: 'isolated' })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true, sessionSharing: 'isolated' });
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }))
       .rejects.toThrow('REMOTE_AGENT_UNSUPPORTED');
-    r.publish({ harnesses: [{ id: 'dsh', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }] });
+    r.publish({ harnesses: [{ id: 'dsh', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true, sessionSharing: true }] });
     r.registry.reconcile();
     expect(r.registry.list()[0]).not.toHaveProperty('remoteWorkspace');
     expect(r.registry.list()[0]).not.toHaveProperty('guestWorkspace');
     expect(r.registry.list()[0]).not.toHaveProperty('hostToolsOnly');
+    expect(r.registry.list()[0]).not.toHaveProperty('sessionSharing');
   });
 
   it('reconciles stale empty cache on list() once ownerScopeKey changes after startup boundary', () => {

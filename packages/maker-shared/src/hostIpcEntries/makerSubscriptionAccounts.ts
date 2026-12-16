@@ -31,9 +31,29 @@ const SUBSCRIPTION_ACTIONS = [
   'configure',
 ] as const;
 
-const SUBSCRIPTION_REQUEST: HostIpcSchema = {
+const SESSION_SHARING_PATCH: HostIpcSchema = {
   type: 'object',
+  optional: true,
   properties: {
+    outbound: { type: 'string', enum: ['isolated', 'shared'], optional: true },
+    inbound: { type: 'string', enum: ['import', 'off'], optional: true },
+  },
+};
+
+const SESSION_SHARING_VIEW: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    outbound: { type: 'string', enum: ['isolated', 'shared'] },
+    inbound: { type: 'string', enum: ['import', 'off'] },
+    outboundSupported: { type: 'boolean' },
+    inboundSupported: { type: 'boolean' },
+    effectiveOutbound: { type: 'string', enum: ['isolated', 'shared', 'fallback-shared'], optional: true },
+    fallbackReason: { type: 'string', enum: ['keyring-credential-store', 'credential-bridge-unavailable'], optional: true },
+  },
+};
+
+const SUBSCRIPTION_REQUEST_PROPERTIES: Record<string, HostIpcSchema> = {
     action: { type: 'string', enum: SUBSCRIPTION_ACTIONS },
     providerId: { ...bounded(300), optional: true },
     sessionId: optionalString(256),
@@ -59,6 +79,18 @@ const SUBSCRIPTION_REQUEST: HostIpcSchema = {
     weight: { type: 'number', integer: true, optional: true },
     label: { type: 'string', maxLength: 64, nullable: true, optional: true },
     receipt: optionalString(36),
+};
+
+const SUBSCRIPTION_REQUEST: HostIpcSchema = {
+  type: 'object',
+  properties: SUBSCRIPTION_REQUEST_PROPERTIES,
+};
+
+const SUBSCRIPTION_REQUEST_V2: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    ...SUBSCRIPTION_REQUEST_PROPERTIES,
+    sessionSharing: SESSION_SHARING_PATCH,
   },
 };
 
@@ -103,9 +135,7 @@ const USAGE_VIEW: HostIpcSchema = {
   },
 };
 
-const POOL_VIEW: HostIpcSchema = {
-  type: 'object',
-  properties: {
+const POOL_VIEW_PROPERTIES: Record<string, HostIpcSchema> = {
     providerId: bounded(300),
     kind: { type: 'string', enum: ['anthropic', 'openai'], optional: true },
     configured: { type: 'boolean' },
@@ -123,6 +153,18 @@ const POOL_VIEW: HostIpcSchema = {
         statusReadOnly: { type: 'boolean', literal: true, optional: true },
       },
     },
+};
+
+const POOL_VIEW: HostIpcSchema = {
+  type: 'object',
+  properties: POOL_VIEW_PROPERTIES,
+};
+
+const POOL_VIEW_V2: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    ...POOL_VIEW_PROPERTIES,
+    sessionSharing: SESSION_SHARING_VIEW,
   },
 };
 
@@ -135,5 +177,14 @@ export const MAKER_SUBSCRIPTION_ACCOUNTS_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [SUBSCRIPTION_REQUEST],
     result: { type: 'oneOf', variants: [SESSION_VIEW, USAGE_VIEW, POOL_VIEW] },
+  },
+  {
+    channel: 'maker:subscription-accounts:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [SUBSCRIPTION_REQUEST_V2],
+    result: { type: 'oneOf', variants: [SESSION_VIEW, USAGE_VIEW, POOL_VIEW_V2] },
   },
 ];

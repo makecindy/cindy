@@ -16,8 +16,13 @@ export interface MakerSubscriptionAccountsDeps {
   readSession(provider: SubscriptionProvider, query: SubscriptionSessionAccountQuery): Promise<unknown>;
   readPluginEngineSession(providerId: string, query: PluginEngineSessionAccountQuery): unknown;
   readUsage(providerId?: string): Promise<unknown>;
-  readPool(providerId: string, options: { taskId?: string; previewDefault?: boolean; localView?: boolean }): Promise<unknown>;
-  readPluginEnginePool(providerId: string, taskId?: string): unknown;
+  readPool(providerId: string, options: {
+    taskId?: string;
+    previewDefault?: boolean;
+    localView?: boolean;
+    includeSessionSharing?: boolean;
+  }): Promise<unknown>;
+  readPluginEnginePool(providerId: string, taskId?: string, includeSessionSharing?: boolean): unknown;
 }
 
 function readFailure(error: unknown): never {
@@ -28,8 +33,7 @@ function readFailure(error: unknown): never {
 export function makerSubscriptionAccountsIpcBindings(
   deps: MakerSubscriptionAccountsDeps,
 ): Record<string, HostIpcBinding> {
-  return {
-    'maker:subscription-accounts': async ([raw]) => {
+  const handle = async ([raw]: readonly unknown[], includeSessionSharing: boolean) => {
       const value = raw && typeof raw === 'object' && !Array.isArray(raw)
         ? raw as Record<string, unknown> : null;
       if (!value) throwIpcError('INVALID_PARAMS', 'Invalid subscription account request');
@@ -68,7 +72,7 @@ export function makerSubscriptionAccountsIpcBindings(
           );
         }
 
-        const command = parseSubscriptionAccountCommand(value, true);
+        const command = parseSubscriptionAccountCommand(value, true, includeSessionSharing);
         if (command.action !== 'read' && command.action !== 'preview') {
           throwIpcError(
             'UNSUPPORTED_CAPABILITY',
@@ -79,34 +83,51 @@ export function makerSubscriptionAccountsIpcBindings(
           if (command.action !== 'read') {
             throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engine account preview is unavailable on Node Host');
           }
-          return deps.readPluginEnginePool(command.providerId, command.taskId);
+          return deps.readPluginEnginePool(command.providerId, command.taskId, includeSessionSharing);
         }
         return await deps.readPool(command.providerId, command.action === 'preview'
-          ? { previewDefault: true, localView: true } : { taskId: command.taskId, localView: true });
+          ? { previewDefault: true, localView: true, includeSessionSharing }
+          : { taskId: command.taskId, localView: true, includeSessionSharing });
       } catch (error) {
         readFailure(error);
       }
-    },
+  };
+  return {
+    'maker:subscription-accounts': args => handle(args, false),
+    'maker:subscription-accounts:v2': args => handle(args, true),
   };
 }
 
+const MAKER_SUBSCRIPTION_ACCOUNTS_BASE_RESULT_FIELDS = {
+  'result|0': {
+    providerId: 'required', state: 'required', replacementProviderId: 'optional',
+    routeProviderId: 'optional', switchAvailable: 'optional', account: 'optional',
+  },
+  'result|0.account': {
+    kind: 'optional', isDefault: 'required', number: 'required', identity: 'optional',
+    plan: 'optional', planTier: 'optional', planDisplayName: 'optional', planType: 'optional',
+    paused: 'required', status: 'required', usage: 'optional', usageUpdatedAt: 'optional',
+    blocked: 'optional', switchAvailable: 'optional', ownerProviderId: 'optional',
+  },
+  'result|1': { scope: 'required', accounts: 'required' },
+  'result|2': {
+    providerId: 'required', kind: 'optional', configured: 'required', strategy: 'required',
+    boundAccountId: 'optional', accounts: 'required', defaultAdded: 'optional', pluginEngine: 'optional',
+  },
+  'result|2.pluginEngine': { engineKey: 'required', methods: 'required', separate: 'optional', statusReadOnly: 'optional' },
+} as const;
+
 export const MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS: HostIpcResultFields = {
-  'maker:subscription-accounts': {
-    'result|0': {
-      providerId: 'required', state: 'required', replacementProviderId: 'optional',
-      routeProviderId: 'optional', switchAvailable: 'optional', account: 'optional',
-    },
-    'result|0.account': {
-      kind: 'optional', isDefault: 'required', number: 'required', identity: 'optional',
-      plan: 'optional', planTier: 'optional', planDisplayName: 'optional', planType: 'optional',
-      paused: 'required', status: 'required', usage: 'optional', usageUpdatedAt: 'optional',
-      blocked: 'optional', switchAvailable: 'optional', ownerProviderId: 'optional',
-    },
-    'result|1': { scope: 'required', accounts: 'required' },
+  'maker:subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_BASE_RESULT_FIELDS,
+  'maker:subscription-accounts:v2': {
+    ...MAKER_SUBSCRIPTION_ACCOUNTS_BASE_RESULT_FIELDS,
     'result|2': {
-      providerId: 'required', kind: 'optional', configured: 'required', strategy: 'required',
-      boundAccountId: 'optional', accounts: 'required', defaultAdded: 'optional', pluginEngine: 'optional',
+      ...MAKER_SUBSCRIPTION_ACCOUNTS_BASE_RESULT_FIELDS['result|2'],
+      sessionSharing: 'optional',
     },
-    'result|2.pluginEngine': { engineKey: 'required', methods: 'required', separate: 'optional', statusReadOnly: 'optional' },
+    'result|2.sessionSharing': {
+      outbound: 'required', inbound: 'required', outboundSupported: 'required', inboundSupported: 'required',
+      effectiveOutbound: 'optional', fallbackReason: 'optional',
+    },
   },
 };

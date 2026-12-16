@@ -7,6 +7,7 @@ import { getDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../dev
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  SUBSCRIPTION_ACCOUNTS_V2_CHANNEL,
   isPluginEngineProviderIdShape,
   pluginLoginErrorKeys,
   isSubscriptionPoolProviderIdShape,
@@ -103,7 +104,11 @@ export function registerSubscriptionAccountsIpc(): void {
       ...(usage !== undefined ? { schedulingVersion: 1 } : {}),
     };
   });
-  ipcMain.handle(SUBSCRIPTION_ACCOUNTS_CHANNEL, async (event, raw: unknown) => {
+  const handleSubscriptionAccountsRequest = async (
+    event: Electron.IpcMainInvokeEvent,
+    raw: unknown,
+    includeSessionSharing: boolean,
+  ) => {
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask)
       throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
@@ -180,11 +185,13 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not verify the selected subscription login');
       }
     }
-    const command = parseSubscriptionAccountCommand(raw, !context);
+    const command = parseSubscriptionAccountCommand(raw, !context, includeSessionSharing);
     if (context && 'secret' in command && command.secret !== undefined)
       throwIpcError('PERMISSION_DENIED', 'Enter the key on the computer that has the plugin');
     try {
-      return await executeSubscriptionAccountCommand(command);
+      return await (includeSessionSharing
+        ? executeSubscriptionAccountCommand(command, undefined, true)
+        : executeSubscriptionAccountCommand(command));
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
       const unreachable = isAccountServiceUnreachable(error);
@@ -238,5 +245,11 @@ export function registerSubscriptionAccountsIpc(): void {
         'Could not update the subscription account',
       );
     }
-  });
+  };
+  ipcMain.handle(SUBSCRIPTION_ACCOUNTS_CHANNEL, (event, raw: unknown) =>
+    handleSubscriptionAccountsRequest(event, raw, false),
+  );
+  ipcMain.handle(SUBSCRIPTION_ACCOUNTS_V2_CHANNEL, (event, raw: unknown) =>
+    handleSubscriptionAccountsRequest(event, raw, true),
+  );
 }

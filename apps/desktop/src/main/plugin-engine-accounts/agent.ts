@@ -27,6 +27,7 @@ function accountCapability(lease: PluginEngineAccountLease): NativeSubscriptionA
   return {
     id: `plugin-engine:${lease.accountId}`,
     configDir: lease.accountDir ?? '',
+    ...(lease.sessionSharing ? { sessionSharing: lease.sessionSharing } : {}),
     defaultProfile: lease.accountDir === undefined,
     assertCurrent: () => lease.assertDispatchable(),
     readState: async () => ({ authenticated: true }),

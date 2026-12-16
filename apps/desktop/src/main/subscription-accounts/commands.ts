@@ -2,11 +2,14 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   isAccountProviderIdShape,
   isPluginEngineProviderIdShape,
+  isSubscriptionInboundSessionSharing,
+  isSubscriptionOutboundSessionSharing,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
   type PluginEngineSessionAccountQuery,
   type SubscriptionAccountCommand,
   type SubscriptionSessionAccountQuery,
+  type SubscriptionSessionSharingPolicy,
 } from '../../shared/subscriptionAccounts.js';
 import { knownRouteStrategy } from '../../shared/routeStrategy.js';
 import { accountIdValid } from './store.js';
@@ -79,7 +82,11 @@ export function parseSubscriptionSessionAccountQuery(
   };
 }
 
-export function parseSubscriptionAccountCommand(raw: unknown, localSettings = false): SubscriptionAccountCommand {
+export function parseSubscriptionAccountCommand(
+  raw: unknown,
+  localSettings = false,
+  allowSessionSharing = false,
+): SubscriptionAccountCommand {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throwIpcError('INVALID_PARAMS', 'Invalid account command');
   const value = raw as Record<string, unknown>;
@@ -173,6 +180,25 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
         throwIpcError('INVALID_PARAMS', 'Invalid account name');
       label = trimmed;
     }
+    let sessionSharing: Partial<SubscriptionSessionSharingPolicy> | undefined;
+    if (value.sessionSharing !== undefined) {
+      if (!allowSessionSharing)
+        throwIpcError('INVALID_PARAMS', 'Invalid session sharing setting');
+      if (!value.sessionSharing || typeof value.sessionSharing !== 'object' || Array.isArray(value.sessionSharing))
+        throwIpcError('INVALID_PARAMS', 'Invalid session sharing setting');
+      const rawSharing = value.sessionSharing as Record<string, unknown>;
+      const keys = Object.keys(rawSharing);
+      if (keys.length === 0 || !keys.every(key => key === 'outbound' || key === 'inbound'))
+        throwIpcError('INVALID_PARAMS', 'Invalid session sharing setting');
+      if (rawSharing.outbound !== undefined && !isSubscriptionOutboundSessionSharing(rawSharing.outbound))
+        throwIpcError('INVALID_PARAMS', 'Invalid session sharing setting');
+      if (rawSharing.inbound !== undefined && !isSubscriptionInboundSessionSharing(rawSharing.inbound))
+        throwIpcError('INVALID_PARAMS', 'Invalid session sharing setting');
+      sessionSharing = {
+        ...(rawSharing.outbound !== undefined ? { outbound: rawSharing.outbound } : {}),
+        ...(rawSharing.inbound !== undefined ? { inbound: rawSharing.inbound } : {}),
+      };
+    }
     if (
       accountId === undefined &&
       (value.paused !== undefined || value.limit !== undefined || value.weight !== undefined || label !== undefined)
@@ -183,6 +209,7 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       providerId,
       accountId,
       ...(value.strategy !== undefined ? { strategy: knownRouteStrategy(value.strategy)! } : {}),
+      ...(sessionSharing !== undefined ? { sessionSharing } : {}),
       paused: value.paused,
       limit: value.limit,
       weight: value.weight,

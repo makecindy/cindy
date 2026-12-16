@@ -3,7 +3,12 @@ import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf, type RouteStrategy } from '../../shared/routeStrategy.js';
-import { MAX_SUBSCRIPTION_ACCOUNTS } from '../../shared/subscriptionAccounts.js';
+import {
+  MAX_SUBSCRIPTION_ACCOUNTS,
+  effectiveSubscriptionSessionSharing,
+  normalizeSubscriptionSessionSharing,
+  type SubscriptionSessionSharingPolicy,
+} from '../../shared/subscriptionAccounts.js';
 import { isPluginEngineAccountId, removePluginEngineAccountsOfPlugin } from './paths.js';
 
 export interface PluginEngineAccountConfig {
@@ -20,6 +25,7 @@ export interface PluginEngineAccountConfig {
 export interface PluginEnginePoolConfig {
   strategy: RouteStrategy;
   accounts: PluginEngineAccountConfig[];
+  sessionSharing?: SubscriptionSessionSharingPolicy;
   providers?: Record<string, { strategy: RouteStrategy }>;
   placement?: Record<string, string>;
 }
@@ -84,9 +90,11 @@ export function normalizePluginEngineAccountsFile(raw: unknown): PoolFile {
       .map(([suffix, provider]) => [suffix, { strategy: strategyOf((provider as { strategy?: unknown }).strategy) }]));
     const placement = Object.fromEntries(Object.entries(pool.placement ?? {})
       .filter(([accountId, suffix]) => seen.has(accountId) && typeof suffix === 'string' && Object.hasOwn(providers, suffix)));
+    const sessionSharing = normalizeSubscriptionSessionSharing(pool.sessionSharing);
     engines[key] = {
       strategy: strategyOf(pool.strategy),
       accounts,
+      ...(sessionSharing ? { sessionSharing } : {}),
       ...(Object.keys(providers).length ? { providers } : {}),
       ...(Object.keys(placement).length ? { placement } : {}),
     };
@@ -120,6 +128,15 @@ const store = createOverrideSettingsFile<PoolFile>({
 export function readPluginEnginePool(engineKey: string): PluginEnginePoolConfig | null {
   store.invalidateIfChanged();
   return store.read().engines[engineKey] ?? null;
+}
+
+export function readPluginEnginePools(): Readonly<Record<string, PluginEnginePoolConfig>> {
+  store.invalidateIfChanged();
+  return store.read().engines;
+}
+
+export function readPluginEngineSessionSharing(engineKey: string): SubscriptionSessionSharingPolicy {
+  return effectiveSubscriptionSessionSharing(readPluginEnginePool(engineKey)?.sessionSharing);
 }
 
 export function effectivePluginEnginePool(engineKey: string): PluginEnginePoolConfig {
