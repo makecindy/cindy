@@ -10,6 +10,8 @@ import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   GitContextService,
   type GitContextSnapshot,
+  type GitWatchAuthorizer,
+  type GitWatchOptions,
   type GitWatchSubscribeFn,
 } from './GitContextService.js';
 import {
@@ -205,9 +207,9 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
 
   return {
     service,
-    get(workdir: unknown): Promise<GitContextSnapshot> {
+    get(workdir: unknown, options?: GitWatchOptions): Promise<GitContextSnapshot> {
       const dir = requireString(workdir, 'workdir');
-      return service.get(dir);
+      return service.get(dir, options);
     },
     async getForSession(payload: unknown): Promise<SessionGitDirResult> {
       const parsed = parseGetForSessionPayload(payload);
@@ -237,18 +239,27 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         deps.resolveRemoteGitHost,
       );
     },
-    async watchForController(controllerId: string, workdir: unknown, consumer?: unknown): Promise<void> {
+    async watchForController(
+      controllerId: string,
+      workdir: unknown,
+      consumer?: unknown,
+      options?: { authorizeGitDir?: GitWatchAuthorizer },
+    ): Promise<void> {
       if (disposed) return;
       const dir = requireString(workdir, 'workdir');
       const key = path.resolve(dir);
       const epoch = ownerEpoch;
       const hasExplicitConsumer = consumer !== undefined && consumer !== null && consumer !== '';
+      const enforceCap = checkDeviceLink();
+      const watchOptions: GitWatchOptions | undefined = options?.authorizeGitDir
+        ? { authorizeGitDir: options.authorizeGitDir }
+        : undefined;
 
       if (hasExplicitConsumer) {
         const label = requireBoundedString(consumer, 'watch consumer', 128);
         const consumerId = `remote:${controllerId}:c:${label}`;
         const existingNamed = namedWatches.get(controllerId)?.get(key)?.has(consumerId) ?? false;
-        if (!existingNamed && countControllerWatches(controllerId) >= MAX_WATCHES_PER_CONTROLLER) {
+        if (enforceCap && !existingNamed && countControllerWatches(controllerId) >= MAX_WATCHES_PER_CONTROLLER) {
           throwIpcError('PRECONDITION_FAILED', 'Too many Git context watches');
         }
         let map = namedWatches.get(controllerId);
@@ -263,7 +274,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         }
         set.add(consumerId);
         try {
-          await service.watch(key, consumerId);
+          await service.watch(key, consumerId, watchOptions);
         } catch (error) {
           removeNamedConsumer(controllerId, key, consumerId);
           throw error;
@@ -274,7 +285,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
         return;
       }
 
-      if (countControllerWatches(controllerId) >= MAX_WATCHES_PER_CONTROLLER) {
+      if (enforceCap && countControllerWatches(controllerId) >= MAX_WATCHES_PER_CONTROLLER) {
         throwIpcError('PRECONDITION_FAILED', 'Too many Git context watches');
       }
       const consumerId = `remote:${controllerId}#${++watchSeq}`;
@@ -290,7 +301,7 @@ export function createGitContextCore(deps: GitContextCoreDeps) {
       }
       list.push(consumerId);
       try {
-        await service.watch(key, consumerId);
+        await service.watch(key, consumerId, watchOptions);
       } catch (error) {
         removeAnonConsumer(controllerId, key, consumerId);
         throw error;

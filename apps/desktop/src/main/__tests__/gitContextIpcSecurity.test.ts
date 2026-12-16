@@ -59,7 +59,16 @@ describe('git-context remote IPC security contract', () => {
     expect(ipcSource).toContain('onDeviceLinkControllerReleased');
     expect(ipcSource).toContain('gitContextCore?.releaseController(peer)');
     expect(ipcSource).toContain('gitContextCore?.releaseAllControllers()');
-    expect(ipcSource.indexOf('watchForController(controllerId, workdir, consumer)', watchHandler)).toBeGreaterThan(watchHandler);
-    expect(ipcSource.indexOf('unwatchForController(controllerId, workdir, consumer)', unwatchHandler)).toBeGreaterThan(unwatchHandler);
+    expect(ipcSource.indexOf('watchForController(controllerId, target, consumer, {', watchHandler)).toBeGreaterThan(watchHandler);
+    expect(ipcSource.indexOf('unwatchForController(controllerId, target, consumer)', unwatchHandler)).toBeGreaterThan(unwatchHandler);
+    expect(ipcSource).not.toContain("?? 'local'");
+  });
+
+  it('requires controller context and owner directory scope for device-link git context calls', () => {
+    expect(ipcSource).toContain('function requireDeviceLinkControllerId(): string');
+    expect(ipcSource).toContain("const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));");
+    expect(ipcSource).toContain('authorizeGitDir: createDeviceGitRereadAuthorizer(target)');
+    expect(ipcSource).toContain('if (deviceLinkInvoke) requireDeviceLinkControllerId();');
+    expect(ipcSource).toContain('authorizeGitDir: (gitDir) => authorizeDeviceGitDir(scope, gitDir)');
   });
 });

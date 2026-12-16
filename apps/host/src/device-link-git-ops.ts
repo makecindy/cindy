@@ -3,11 +3,12 @@ import path from 'node:path';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 
-import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import type { createInboundDispatch } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import type { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.js';
+import { getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
 import {
   createGitContextCore,
   GIT_CONTEXT_CHANGED_CHANNEL,
@@ -18,6 +19,8 @@ import type { GitReviewRemoteOpArgs } from '../../desktop/src/main/git-review/re
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { GitReviewSshPool } from './agent/git-review-ssh.js';
 import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
+import { authorizeGitDir } from './agent/git-read-admission.js';
+import { readOwnerWorktreeScope, resolveOwnedDirectory } from './agent/worktree-read-scope.js';
 import { assembleDeviceGitReviewReads } from './assembly/git-review-commands-stage5.js';
 import { gitWorktreeIpcBindings } from './ipc-bindings/git-worktree.js';
 
@@ -172,6 +175,28 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
     return (result as { workdir: string }).workdir;
   }
 
+  function createWatchAuthorizer(target: string, controllerDeviceId: string): (gitDir: string | null) => Promise<boolean> {
+    return async (gitDir) => {
+      const owner = getActiveDataOwnerPushStamp();
+      const database = getCurrentDbClientSnapshot();
+      if (!owner.dataOwnerId || !database || database.userId !== owner.dataOwnerId
+        || isAppSessionBoundaryPending() || !access.isControllerAccessAllowed(controllerDeviceId)) return false;
+      try {
+        const scope = await readOwnerWorktreeScope(database);
+        const resolved = await resolveOwnedDirectory(target, scope);
+        if (resolved !== target) return false;
+        if (gitDir !== null && !(await authorizeGitDir(scope)(gitDir))) return false;
+        const ownerNow = getActiveDataOwnerPushStamp();
+        const databaseNow = getCurrentDbClientSnapshot();
+        return !isAppSessionBoundaryPending() && ownerNow.dataOwnerId === owner.dataOwnerId
+          && ownerNow.ownerGeneration === owner.ownerGeneration && databaseNow === database
+          && access.isControllerAccessAllowed(controllerDeviceId);
+      } catch {
+        return false;
+      }
+    };
+  }
+
   registry.register(GIT_CONTEXT_CORE_INVOKE.GET, async ([workdir]) => {
     assertCurrent();
     const result = await gitContextReads['git-context:get']!([workdir], createReadContext());
@@ -191,7 +216,9 @@ export function registerHostDeviceLinkGitOps(deps: HostDeviceLinkGitOpsDeps): Ho
     assertCurrent();
     const controllerDeviceId = requireControllerDeviceId();
     const target = await resolveWatchTarget(workdir);
-    await gitContext.watchForController(controllerDeviceId, target, consumer);
+    await gitContext.watchForController(controllerDeviceId, target, consumer, {
+      authorizeGitDir: createWatchAuthorizer(target, controllerDeviceId),
+    });
     assertCurrent();
   });
 

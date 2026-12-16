@@ -52,6 +52,13 @@ import type { GithubReadMethod } from '@cindy/maker-shared';
 import { optionalNullableString, requireString, throwIpcError } from '../utils/ipcValidate';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
 import { createGitContextCore } from './gitContextCore.js';
+import {
+  authorizeDeviceGitDir,
+  createDeviceGitRereadAuthorizer,
+  readDeviceGitOwnerScope,
+  requireDeviceOwnedGitDirectory,
+  resolveDeviceOwnedDirectory,
+} from './deviceGitScope.js';
 import { createGitWatchHandlers } from './watchIpc.js';
 import { watcherHostClient } from '../watcher-host/index.js';
 import { onDeviceLinkControllerReleased } from '../device-link/dispatch.desktop.js';
@@ -181,6 +188,14 @@ async function fetchPrRemoteBatch(token: string, queries: readonly PrStatusQuery
 }
 
 let gitContextCore: ReturnType<typeof createGitContextCore> | null = null;
+
+function requireDeviceLinkControllerId(): string {
+  const controllerDeviceId = getDeviceLinkInvokeContext()?.controllerDeviceId;
+  if (typeof controllerDeviceId !== 'string' || controllerDeviceId.length === 0) {
+    throwIpcError('PERMISSION_DENIED', 'Controller context is required');
+  }
+  return controllerDeviceId;
+}
 let prStatusService: PrStatusService | null = null;
 let githubReadService: GithubReadService | null = null;
 const isPrWatchTargetInTurn = (sessionId: string) =>
@@ -519,6 +534,11 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET, async (_e, workdir: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      requireDeviceLinkControllerId();
+      const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));
+      return gitContextCore!.get(target, { authorizeGitDir: createDeviceGitRereadAuthorizer(target) });
+    }
     return gitContextCore!.get(workdir);
   });
 
@@ -538,6 +558,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     let remoteHostId = requestedRemoteHostId;
 
     const deviceLinkInvoke = isDeviceLinkInvoke();
+    if (deviceLinkInvoke) requireDeviceLinkControllerId();
     if (requestedRemoteHostId !== null && !deviceLinkInvoke) {
       assertTrustedAppRendererEvent(event);
     }
@@ -589,6 +610,18 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         host,
       });
     }
+    if (deviceLinkInvoke) {
+      const scope = await readDeviceGitOwnerScope();
+      const result = await resolveSessionGitDirLive({ sessionId, fallbackWorktreePath, fallbackWorkingDir }, {
+        authorizeDir: async (dir) => {
+          scope.assertCurrent();
+          return (await resolveDeviceOwnedDirectory(dir, scope)) !== null;
+        },
+        authorizeGitDir: (gitDir) => authorizeDeviceGitDir(scope, gitDir),
+      });
+      scope.assertCurrent();
+      return result;
+    }
     return resolveSessionGitDirLive({ sessionId, fallbackWorktreePath, fallbackWorkingDir });
   });
 
@@ -628,15 +661,19 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   const watchHandlers = createGitWatchHandlers(gitContextCore.service);
   ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (event, workdir: unknown, consumer: unknown) => {
     if (isDeviceLinkInvoke()) {
-      const controllerId = getDeviceLinkInvokeContext()?.controllerDeviceId ?? 'local';
-      return gitContextCore!.watchForController(controllerId, workdir, consumer);
+      const controllerId = requireDeviceLinkControllerId();
+      const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));
+      return gitContextCore!.watchForController(controllerId, target, consumer, {
+        authorizeGitDir: createDeviceGitRereadAuthorizer(target),
+      });
     }
     return watchHandlers.watch(event, workdir, consumer);
   });
   ipcMain.handle(GIT_CONTEXT_INVOKE.UNWATCH, async (event, workdir: unknown, consumer: unknown) => {
     if (isDeviceLinkInvoke()) {
-      const controllerId = getDeviceLinkInvokeContext()?.controllerDeviceId ?? 'local';
-      return gitContextCore!.unwatchForController(controllerId, workdir, consumer);
+      const controllerId = requireDeviceLinkControllerId();
+      const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));
+      return gitContextCore!.unwatchForController(controllerId, target, consumer);
     }
     return watchHandlers.unwatch(event, workdir, consumer);
   });
