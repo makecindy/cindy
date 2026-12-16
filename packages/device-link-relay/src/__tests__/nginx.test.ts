@@ -341,6 +341,7 @@ it.each([
   ['HTTP after', '80', `${conditionalRedirect} ${tenantLocation}`, false],
   ['include before', '80', `${includedLocation} ${conditionalRedirect}`, false],
   ['include after', '80', `${conditionalRedirect} ${includedLocation}`, false],
+  ['include range', '80', `location /catalog { include snippets/tenant[0-9].conf; } ${conditionalRedirect}`, false],
   ['inherited root', '80', `root /var/www/$1; ${conditionalRedirect}`, false],
   ['existing TLS', '443 ssl', `${includedLocation} ${conditionalRedirect}`, true],
   ['cloned TLS', '443 ssl', `${includedLocation} ${conditionalRedirect}`, false],
@@ -348,6 +349,7 @@ it.each([
   h.files.set(site, `server { listen ${listen}; ${tenantCapture} ${rules} }`);
   h.files.set('/etc/nginx/snippets/catalog.conf', 'include snippets/catalog/*.conf;');
   h.files.set('/etc/nginx/snippets/catalog/result.conf', 'return 200 "tenant=$1";');
+  h.files.set('/etc/nginx/snippets/tenant1.conf', 'return 200 "tenant=$1";');
   const before = new Map(h.files);
   expect(() => prepare(existingCertificate)).toThrow('Cannot safely preserve the Nginx conditional redirect');
   expect(h.files).toEqual(before);

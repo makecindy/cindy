@@ -136,13 +136,17 @@ function escapeRegex(value: string): string {
 
 function included(pattern: string, files: Map<string, string>, main: string): string[] {
   const absolute = path.posix.resolve(path.posix.dirname(main), pattern);
+  if (absolute.includes('[')) {
+    if (!path.posix.matchesGlob) throw new Error('Cannot safely expand the Nginx include pattern');
+    return [...files.keys()].filter((file) => path.posix.matchesGlob(path.posix.normalize(file), absolute));
+  }
   const match = new RegExp(
     `^${absolute
       .split('*')
       .map((part) => part.split('?').map(escapeRegex).join('[^/]'))
       .join('[^/]*')}$`,
   );
-  return [...files.keys()].filter((file) => match.test(file));
+  return [...files.keys()].filter((file) => match.test(path.posix.normalize(file)));
 }
 
 function children(nodes: Directive[], files: Map<string, string>, main: string, seen: string[] = []): Directive[] {

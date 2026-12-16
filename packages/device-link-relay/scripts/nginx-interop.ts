@@ -182,11 +182,11 @@ async function inside() {
     challenge = undefined;
     const redirectSite = `server { listen 80 default_server;
       if ($host ~ ^([^.]+)) { set $saved $1; }
-      location /catalog { include tenant.conf; }
+      location /catalog { include tenant[0-9].conf; }
       if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }
       location / { return 200 "website-home"; }
     }`;
-    const snippet = '/etc/nginx/tenant.conf';
+    const snippet = '/etc/nginx/tenant1.conf';
     fs.writeFileSync(snippet, 'return 200 "tenant=$1";');
     fs.writeFileSync(site, redirectSite);
     command('nginx', ['-t']);
