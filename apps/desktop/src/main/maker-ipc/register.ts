@@ -1449,7 +1449,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
 import { createOrcaTeamEnd } from './orcaTeamEnd.js';
 import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
-import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from './orcaLifecycleService.js';
+import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE, type OrcaEnableTeamParams } from './orcaLifecycleService.js';
 import { hasCurrentOrcaReportMembers, readOrcaReportMembers } from './orcaReportRestore.js';
 import {
   createOrcaUiAssignmentDispatchClaims,
@@ -5041,25 +5041,8 @@ interface OrcaCollabService {
 }
 
 
-interface EnableOrcaOptions {
-  modelGroup?: string;
-  workerAgent: EngineKind;
-  delegateTask?: string;
-  role?: string;
-  label?: string;
-  model?: string;
-  effort?: OrcaWorkerEffort;
-  fast?: boolean | 'ultrafast';
-  providerId?: string | null;
-  workerPermissionMode?: OrcaWorkerPermissionMode;
-  deferDelegateTask?: boolean;
-  executionDeviceId?: string;
-  workingDir?: string;
-  botId?: string;
-  sourceContextHandoff?: string;
-  agentDeviceId?: string | null;
+interface EnableOrcaOptions extends Omit<OrcaEnableTeamParams, 'leadSessionId' | 'admittedLeadAgentKind'> {
   worktree?: WorkerWorktreeRequest;
-  workerDialogue?: true;
 }
 
 let orcaCollabServiceHolder: OrcaCollabService | null = null;
@@ -14911,6 +14894,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       label: opts.label,
       model: opts.model,
       modelGroup: opts.modelGroup,
+      routeTaskEffort: opts.routeTaskEffort,
       effort: opts.effort,
       fast: opts.fast,
       providerId: opts.providerId,
@@ -25919,6 +25903,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         return;
       }
+      if (inputCoordinator.getProjection(sessionId).errorReason === ACP_ACTION_REQUIRED_REASON) return;
       const failureKind = classifyChildTaskTerminalFailure(error);
       if (!failureKind) return;
       const db = getCurrentDbClientSnapshot();

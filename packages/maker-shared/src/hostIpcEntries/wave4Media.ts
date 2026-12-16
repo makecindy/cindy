@@ -36,6 +36,10 @@ const appearance = object({
 export const WAVE4_MEDIA_IPC = [
   { ...write, channel: 'appearance-settings:remove-wallpaper', params: [], result: appearance },
   {
+    ...write, channel: 'cindy-media:chat-attachments-clear', awaitsAcceptedWork: 'write',
+    params: [], result: object({ cleared: boolean }),
+  },
+  {
     ...windowScope, channel: 'cindy-media:report-draft-urls', access: 'write', ipcKind: 'event',
     params: [urls], result: { type: 'void' },
   },

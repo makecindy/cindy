@@ -28446,6 +28446,7 @@
       "ownTitleWithRest_many": "Amigos com modelo próprio · {{count}} outros usam o padrão",
       "ownTitleWithRest_one": "Amigos com modelo próprio · {{count}} outro usa o padrão",
       "ownTitleWithRest_other": "Amigos com modelo próprio · {{count}} outros usam o padrão",
+      "chooseDefaultFirst": "Escolha primeiro um modelo padrão.",
       "addOwn": "Dar a um amigo um modelo próprio",
       "allFollow": "Todos os amigos usam o modelo padrão.",
       "otherComputers": "Amigos em outros computadores",

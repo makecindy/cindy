@@ -146,8 +146,11 @@ void mountPage({
         const chain = input.args?.patch.capabilities.modelChain;
         calls.push({ deviceId, op: input.op, ...(resourceRef && { buddyId: resourceRef.id }), ...(chain && { chain }) });
         if (input.op === 'caps') return ok({ version: 1, ops: ['models.default', 'profile.get', 'profile.update'] });
-        if (input.op === 'models.default') return ok({ modelChain: [asConcrete(B, 'b-plain')], modelGroups: routes(B) });
+        if (input.op === 'models.default') return ok({ modelChain: ctx.case === 'empty-default' ? [] : [asConcrete(B, 'b-plain')], modelGroups: routes(B) });
         if (resourceRef?.id !== buddy.id) throw new Error('Unexpected fixture buddy');
+        if (input.op === 'profile.get' && ctx.case === 'empty-default') {
+          return ok({ profile: { ...profile, capabilities: { ...profile.capabilities, modelChainOverride: null, modelOverride: null } } });
+        }
         if (input.op === 'profile.get') return ok({ profile });
         if (input.op === 'profile.update' && chain?.[0]) {
           const chosen = chain[0];

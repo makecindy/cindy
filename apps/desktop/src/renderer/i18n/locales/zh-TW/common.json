@@ -27928,6 +27928,7 @@
       "defaultHint": "夥伴預設都用它，新建的和從別台電腦接過來的夥伴也用它。",
       "ownTitle": "單獨設定的夥伴",
       "ownTitleWithRest_other": "單獨設定的夥伴 · 其餘 {{count}} 位用預設",
+      "chooseDefaultFirst": "請先選擇預設模型。",
       "addOwn": "為一位夥伴單獨設定",
       "allFollow": "現在所有夥伴都用預設模型。",
       "otherComputers": "其他電腦上的夥伴",
