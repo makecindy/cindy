@@ -17832,6 +17832,7 @@
     "branchChip": {
       "label": "Branch",
       "loading": "Branches werden geladen…",
+      "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "loadFailed": "Branches konnten nicht geladen werden — zum Wiederholen klicken",
       "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "currentTooltip": "Aktueller Branch",

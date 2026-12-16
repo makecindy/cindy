@@ -17746,6 +17746,7 @@
     "branchChip": {
       "label": "分支",
       "loading": "載入分支中…",
+      "empty": "目前沒有可選的分支，點此重新整理",
       "loadFailed": "分支列表載入失敗，點此重試",
       "empty": "暫無可選分支，點此重新整理",
       "currentTooltip": "當前分支",
