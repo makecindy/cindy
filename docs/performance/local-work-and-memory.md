@@ -27,6 +27,7 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 | 字段 | 含义 |
 | --- | --- |
 | `main.rss`、`main.heapUsed`、`main.external`、`main.arrayBuffers` | 进程常驻集、主线程已用堆、外部内存和其中的二进制缓冲，单位 MiB |
+| `mainCodeSpaceUsedBytes`、`mainCodeSpaceCommittedBytes` | 主进程 V8 机器码空间（`code_space` 与 `code_large_object_space`）的已用与已提交字节数。不含 Worker 的用量。arm64 上机器码使用进程级 256 MiB 保留区，独立于堆上限；已提交量达到其 55% 时触发空闲会话回收，降到 40% 以下时解除 |
 | `processPrivateKiB`、`processSharedKiB` | Electron 可提供时记录进程私有与共享内存 |
 | `db`、`libraryDb`、`cliProxy`、`speaker` 前缀 | 按工作线程用途汇总。比较 `HeapUsedBytes`、`HeapPhysicalBytes`、`ExternalBytes` 和 `V8MallocBytes` 的变化 |
 | `dbRpcInFlight`、`dbRpcQueued` | 采样时正在处理和排队的数据库请求数 |
@@ -34,3 +35,5 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 | `remoteMediaPayloadBytes`、`remoteMediaBackingBytes` | 本地缓存有效载荷与按底层缓冲区去重后的容量。多个视图可以共享同一缓冲区 |
 
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
+
+arm64 上主进程在 `startDesktop()` 开头通过 `v8.setFlagsFromString` 打开 `--regexp-interpret-all`，并同时显式设置 `--no-regexp-tier-up`（运行时改 flag 不会重新应用启动期的 flag 联动，不关掉 tier-up 会让同一正则每次执行都重编字节码），此后编译的正则都走字节码解释器，不再占用机器码保留区（字节码位于普通堆内）。设置 `XDT_REGEXP_NATIVE=1` 可恢复正则的原生编译。代价是正则执行变慢。

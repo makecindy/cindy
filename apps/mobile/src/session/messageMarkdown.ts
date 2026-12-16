@@ -462,6 +462,15 @@ export function parseMobileMarkdownDocument(
         header,
         rows,
       }, tableStart, table.endIndex + 1);
+      const followingLine = lines[index + 1];
+      if (!inHtmlComment && index + 2 < lines.length && followingLine?.trim() && !followingLine.includes('|')) {
+        checkpoints.push({
+          charOffset: lineEndOffset(index),
+          lineIndex: lineNumber(index + 1),
+          blockCount: blockNumber(),
+          ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
+        });
+      }
       continue;
     }
 

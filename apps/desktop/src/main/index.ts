@@ -1,3 +1,4 @@
+import { windowsTempStartup } from './windowsTempStartup.js';
 import './personalBuildMonitor.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
@@ -20,7 +21,12 @@ import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
-import { attachAdoptedDesktop, authenticatedClientSingleton } from './host-cutover-launch.js';
+import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
+import {
+  applyAttachedClientElectronPaths,
+  prepareAttachedClientDataDir,
+  type AttachedClientDataLayout,
+} from './attachedClientDataCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
@@ -34,7 +40,7 @@ import { initializeInstanceConfig } from './instance-runtime/config.js';
 import { configureIsolatedDevDeviceName } from './device-link/deviceName.js';
 import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
-import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
+import { configureGpuRenderingPolicy, readPersistedGpuRenderingPolicy } from './gpuRenderingPolicy.js';
 import { registerGpuCompositingBroadcast } from './gpuCompositingBroadcast.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
@@ -56,6 +62,7 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
+import { applyRegExpPolicy } from './process-monitor/v8-regexp-policy.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -67,6 +74,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  const regExpPolicy = applyRegExpPolicy();
   registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
@@ -117,6 +125,7 @@ async function startDesktop(): Promise<void> {
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
+  let attachedClientData: AttachedClientDataLayout | null = null;
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     let managedAttach = false;
@@ -147,6 +156,18 @@ async function startDesktop(): Promise<void> {
       if (linuxPaths && linuxTarget) {
         if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
         app.setPath('userData', linuxTarget);
+      } else {
+        attachedClientData = prepareAttachedClientDataDir({
+          appDataDir: app.getPath('appData'),
+          profileDir: source,
+          region: CURRENT_CINDY_REGION,
+          platform: process.platform,
+          sameDirectoryCutover: true,
+          expectedScope: cutoverScope(source),
+        });
+        if (attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)) {
+          earlyGpuPolicy = configureGpu(false, attachedClientData.root);
+        }
       }
     }
   } catch (error) {
@@ -234,13 +255,22 @@ async function startDesktop(): Promise<void> {
 
   setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
-  const profileDir = devFlags.userDataDirOverride ?? app.getPath('userData');
+  const profileDir = attachedClientData?.root ?? devFlags.userDataDirOverride ?? app.getPath('userData');
   initLogger({
     isPackaged: app.isPackaged,
     userDataDir: profileDir,
     logDir: desktopRuntimeKind(process.env) === 'client' ? path.join(profileDir, 'logs') : undefined,
     version: app.getVersion(),
   });
+  if (windowsTempStartup) {
+    const tempLog = createLogger('windows-temp-startup');
+    const { reason } = windowsTempStartup;
+    if (reason === 'user-directory-unavailable' || reason === 'electron-temp-unavailable' || reason === 'identity-unavailable') {
+      tempLog.warn('Windows temporary directory check', windowsTempStartup);
+    } else {
+      tempLog.info('Windows temporary directory check', windowsTempStartup);
+    }
+  }
   configureGhostSnapshotProcess((parentDir) => utilityProcess.fork(
     path.join(__dirname, 'ghostSnapshotWorkerProcess.js'), [], {
       cwd: parentDir,
@@ -377,7 +407,15 @@ async function startDesktop(): Promise<void> {
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
+  if (regExpPolicy.interpretAll) {
+    log.info('V8 regexp interpreter-only on arm64 to protect the machine-code range (set XDT_REGEXP_NATIVE=1 to opt out)');
+  } else if (regExpPolicy.reason === 'opt-out') {
+    log.info('V8 regexp native compilation kept via XDT_REGEXP_NATIVE=1');
+  }
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+  if (attachedClientData) {
+    applyAttachedClientElectronPaths(app, attachedClientData);
+  }
   configureWindowsDirectoryPin(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'tools/windows-directory-pin/directory_pin.node'));
   configureWindowsAtomicRename({
     packagedBinary: app.isPackaged ? path.join(process.resourcesPath, 'tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : undefined,
@@ -397,6 +435,7 @@ async function startDesktop(): Promise<void> {
     platform: process.platform,
     resourcesPath: process.resourcesPath,
     homeDir: app.getPath('home'),
+    ...(attachedClientData ? { forbiddenProfileDir: attachedClientData.profileDir } : {}),
   });
 
   async function dispatch(): Promise<void> {

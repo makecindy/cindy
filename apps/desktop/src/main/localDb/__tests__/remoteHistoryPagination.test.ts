@@ -223,9 +223,13 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     }
     const found: string[] = [];
     const registry = new XdtHelperToolRegistry();
-    registerSearchChatHistoryTool(registry, { history: {
+    const searchCompanionRooms = vi.fn(async () => null);
+    registerSearchChatHistoryTool(registry, { getSessionContext: () => ({
+      sessionId: 'ordinary', agentKind: 'pi', workingDir: '/work',
+    }), history: {
       listWorkdirs: vi.fn(), listSessions: vi.fn(), getMessages: vi.fn(),
       searchChatHistory: async args => ({ ok: true, result: await searchChatHistoryHybrid(args) }),
+      searchCompanionRooms,
     } });
     let cursor: string | undefined;
     for (let i = 0; i < 3; i++) {
@@ -249,6 +253,10 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       if (page.nextCursor !== null) { expect(page.nextCursor).not.toBe(cursor); cursor = page.nextCursor; }
     }
     expect(found.sort()).toEqual(ids.sort());
+    expect(searchCompanionRooms).toHaveBeenCalledTimes(1);
+    expect(searchCompanionRooms).toHaveBeenCalledWith(expect.objectContaining({
+      localCandidateIds: expect.arrayContaining(ids),
+    }));
     const internal = await searchChatHistoryHybrid({ ...searchArgs, query: 'budgetneedle', limit: 10, contextRadius: radius });
     expect(internal.hits.map(hit => hit.messageId).sort()).toEqual(ids.sort());
     expect(internal.hasMore).toBe(false);

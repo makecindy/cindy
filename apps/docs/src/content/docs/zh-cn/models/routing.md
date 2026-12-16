@@ -6,6 +6,12 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/InterruptedTurnBanner.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
+  - "apps/desktop/src/main/messagePersistBroadcaster.ts"
+  - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
@@ -31,3 +37,5 @@ verifiedRevision: 98610377c3cb85ab938b4eac004d29e155f1ce96
 同档有多个来源时，系统会综合剩余额度、并发任务和近期表现。带图片的消息会优先选择能看图的可用来源。自动换来源时也会考虑已有对话的长度。
 
 例如，你想先用订阅，最后才考虑按量付费的来源，可以把订阅设为 **主力**，把按量付费的来源设为 **兜底**。
+
+自动切换到插件来源后，如果后续一轮达到账号用量上限，额度提示以失败那一轮的来源为准。来源无法确认时，提示不点名，并保留已知的恢复时间。

@@ -105,7 +105,7 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
   | 'consumePendingHandoff' | 'createDbMessage' | 'reconcileCreateOptsWithDb' | 'readScheduledPermissions'>
   & Partial<Pick<MakerSendTransactionDeps, 'readAutoReviewHistory' | 'onSharedReconnectClaimed'
     | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'
-    | 'prepareSendUserMessage'>>) {
+    | 'prepareSendUserMessage' | 'isSessionRunningError'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
     planOrcaRosterNote: async () => null,
@@ -327,6 +327,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     isAppSessionBoundaryPending: () => false,
     providerShareAccessEpoch: () => 0,
     findReceivedShare: () => ({ status: 'active' }),
+    retainGuardedProviderShareInvoke: () => () => {},
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,

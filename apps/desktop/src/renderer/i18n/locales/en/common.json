@@ -2530,6 +2530,22 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "userBubble": {
+        "title": "My message bubble color",
+        "presets": "Color",
+        "default": "Default",
+        "peach": "First Draft",
+        "yellow": "Daybreak",
+        "sage": "Spark",
+        "blue": "Dreamscape",
+        "lavender": "Night Cat",
+        "red": "Red Collar",
+        "custom": "Custom color",
+        "preview": "Message preview",
+        "sampleUser": "Help me organize today’s ideas.",
+        "sampleAssistant": "Sure, let’s work through your ideas together.",
+        "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",
@@ -12253,6 +12269,7 @@
       "cancellingAction": "Cancelling cleanup…",
       "finalizingAction": "Finishing up…",
       "cancelHint": "You can cancel safely. Cindy will keep the original database and continue starting.",
+      "recoveryHint": "Recovering the database. You can’t cancel right now.",
       "cancellingHint": "Stopping cleanup. The original database will not be changed.",
       "finalizingHint": "Safely replacing the database. Do not close Cindy."
     },
@@ -14337,6 +14354,10 @@
         "stepUnavailable": "{{name}} is unavailable and can’t do this step",
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} didn’t start processing in time, so this request ended.\nAsk the buddy’s owner to check that Cindy is running and online on its computer."
+        },
+        "effortRecovery": {
+          "buddy": "{{name}}’s model doesn’t support the selected reasoning effort.\nChoose a model or reasoning effort in the buddy settings, then mention the buddy again.",
+          "group": "{{name}}’s model doesn’t support the selected reasoning effort.\nChoose a model or reasoning effort in Group runtime settings, then mention the buddy again."
         },
         "modelUnavailableRecovery": {
           "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New session, then try a new topic.",
@@ -17739,6 +17760,7 @@
       "label": "Branch",
       "loading": "Loading branches…",
       "loadFailed": "Failed to load branches — click to retry",
+      "empty": "No branches available. Click to refresh",
       "currentTooltip": "Current branch",
       "sourceTooltip": "Worktree source branch",
       "searchPlaceholder": "Search branches",
@@ -18925,6 +18947,7 @@
       "viewBalance": "View balance",
       "pluginEngineSignIn": "Sign in",
       "pluginLoginRequired": "{{pluginName}} needs you to sign in. Sign in from the plugin settings, then try again.",
+      "openNamedPluginSettings": "Open {{pluginName}} settings",
       "openPluginSettings": "Open plugin settings",
       "viewBalanceTitle": "Open Usage and billing to check your balance and add funds",
       "credentialSwitchBusy": "Another Codex session is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those sessions finish.",
@@ -24470,8 +24493,7 @@
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
       "companionModel": "Buddy’s own model",
-      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
-      "viewProgress": "View progress",
+      "viewTeam": "View team",
       "retryFailed": "Retry failed members",
       "taskComputer": "Computer running this session",
       "append": {
@@ -24492,6 +24514,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
+      "unassignedByLead": "The Lead assigns work to members without initial instructions",
       "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
@@ -24615,15 +24638,18 @@
       "templateLabel": "What the Worker Does",
       "templates": {
         "developer": {
-          "name": "Develop"
+          "name": "Develop",
+          "example": "For example, implement sign-in"
         },
         "reviewer": {
           "name": "Review",
-          "task": "Take a look at the Lead’s work and give some suggestions."
+          "task": "Take a look at the Lead’s work and give some suggestions.",
+          "example": "For example, check for gaps in these changes"
         },
         "tester": {
           "name": "Test",
-          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce."
+          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce.",
+          "example": "For example, add tests for the new feature"
         }
       },
       "removePreset": "Remove {{role}}",
@@ -24687,6 +24713,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Reorder {{name}}",
+      "reorderListHint": "Drag to reorder.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",
@@ -24700,6 +24728,7 @@
       "layoutMenuLabel": "Worker list layout",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Drag to reorder. Order is remembered on this computer.",
       "scrollWorkersLeft": "Scroll to earlier workers",
       "scrollWorkersRight": "Scroll to more workers",
       "scrollWorkersLeftEdge": "Already at the earliest worker",
@@ -27702,12 +27731,12 @@
       "entry_other": "Sessions that can move under the new settings: {{count}} · View",
       "title_one": "Adjust sessions to match the new settings ({{count}})",
       "title_other": "Adjust sessions to match the new settings ({{count}})",
-      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions stay put.",
+      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions go last and switch after the current turn. Sessions on disabled sources are included regardless of the selected range.",
       "plannedTarget": "After applying → {{target}}",
       "pendingEntry_one": "{{count}} session waiting to switch · View",
       "pendingEntry_other": "{{count}} sessions waiting to switch · View",
-      "otherComputers_other": "Excludes {{count}} sessions on other computers",
-      "otherComputers_one": "Excludes {{count}} session on another computer",
+      "otherComputers_other": "Excludes {{count}} sessions created on other computers.",
+      "otherComputers_one": "Excludes {{count}} session created on another computer.",
       "pendingTitle": "Pending source changes",
       "pendingDescription_one": "{{count}} session waiting to switch · It switches on its next message",
       "pendingDescription_other": "{{count}} sessions waiting to switch · Each switches on its next message",
@@ -27721,6 +27750,8 @@
       "waiting": "Waiting for the next message",
       "taskCount_one": "{{count}} session",
       "taskCount_other": "{{count}} sessions",
+      "unchangedSources_one": "{{count}} other source unchanged",
+      "unchangedSources_other": "{{count}} other sources unchanged",
       "unchanged": "Keep {{count}} in place ({{reasons}})",
       "older_one": "Older sessions staying in place: {{count}}.",
       "older_other": "Older sessions staying in place: {{count}}.",
