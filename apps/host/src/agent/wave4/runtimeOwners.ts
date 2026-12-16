@@ -27,6 +27,7 @@ import { createHostTeammateRuntime } from '../im-teammate-runtime.js';
 import { createHostImSources } from '../im-host-sources.js';
 import { captureImOwnerDatabase } from '../im-personal-sources.js';
 import { createOfficialHookSettingsAdapter } from '../official-hook-settings.js';
+import { captureHookControl, hookControls } from './hookControlsCore.js';
 import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
 import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
@@ -645,7 +646,7 @@ type BatchTwoNative = {
 const personalControls = ['telegramBot:set-config', 'telegramBot:set-online', 'telegramBot:disconnect',
   'discordBot:set-config', 'discordBot:reconnect', 'discordBot:disconnect', 'feishuBot:clear'];
 const imKeys = new Set<string>([...personalControls, ...IM_PERSONAL_CHANNELS.filter(key =>
-  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS]);
+  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS, ...hookControls]);
 const historyChannel = 'local-db:history:query';
 const recordKeys: readonly History[] = [historyChannel, 'local-db:messages:updateContent', 'local-db:sessions:discard-unused',
   'local-db:sessions:patch-meta', 'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived'];
@@ -829,6 +830,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     };
   }
   function invokeIm(name: string, args: unknown[], ctx: Request, grant: Wave4Scope) {
+    const control = hookControls.find(key => key === name);
+    if (control) return enqueue(grant, captureHookControl(control, args, ctx, grant, {
+      connection, assertOwner: input.assertImOwner, publish: input.publish,
+      changeCompanion: payload => officialSettings(grant)['maker:hook-control:set-provider-companion']([payload], ctx),
+    }));
     return enqueue(grant, async () => {
       if (personalControls.includes(name) || name === 'botImConnection:list-adoptable' || name.startsWith('maker:hook-control:')) {
         input.assertImOwner();

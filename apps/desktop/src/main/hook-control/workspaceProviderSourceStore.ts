@@ -9,7 +9,7 @@ import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSess
 import { createOverrideSettingsFile, type OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 
 export type HookProviderChannel = HookWorkspaceProviderSourceEntry['channel'];
-export type WorkspaceProviderSourceEntry = HookWorkspaceProviderSourceEntry;
+export type WorkspaceProviderSourceEntry = HookWorkspaceProviderSourceEntry & { adoptionProof?: string };
 
 interface StoreFile {
   entries: WorkspaceProviderSourceEntry[];
@@ -66,8 +66,12 @@ const sameKey = (
   workspace: string,
 ): boolean => e.channel === channel && e.teamId === teamId && e.workspace === workspace;
 
+function publicRoutes(entries: WorkspaceProviderSourceEntry[]): HookWorkspaceProviderSourceEntry[] {
+  return entries.map(({ adoptionProof: _proof, ...entry }) => entry);
+}
+
 export function listWorkspaceProviderSources(): WorkspaceProviderSourceEntry[] {
-  return readFileEntries(filePath());
+  return publicRoutes(readFileEntries(filePath()));
 }
 
 export function getWorkspaceProviderSource(
@@ -78,17 +82,51 @@ export function getWorkspaceProviderSource(
   return getWorkspaceProviderRoute(channel, teamId, workspace)?.providerId ?? null;
 }
 
-export function getWorkspaceProviderRoute(
+export function findWorkspaceProviderRoute(
+  entries: readonly WorkspaceProviderSourceEntry[],
   channel: HookProviderChannel,
   teamId: string | null,
   workspace: string,
 ): WorkspaceProviderSourceEntry | null {
-  const entries = readFileEntries(filePath());
   return (
     entries.find((e) => sameKey(e, channel, teamId, workspace)) ??
     entries.find((e) => sameKey(e, channel, null, workspace)) ??
     null
   );
+}
+
+export function applyWorkspaceProviderSourceEntry(
+  entries: readonly WorkspaceProviderSourceEntry[],
+  channel: HookProviderChannel,
+  teamId: string | null,
+  workspace: string,
+  providerId: string | null,
+  agentDeviceId?: string | null,
+  modelGroup?: string | null,
+): WorkspaceProviderSourceEntry[] {
+  const rest = entries.filter((e) => !sameKey(e, channel, teamId, workspace));
+  const trimmedGroup = typeof modelGroup === 'string' && modelGroup.trim() ? modelGroup.trim() : null;
+  return providerId === null
+    ? rest
+    : [
+        ...rest,
+        {
+          channel,
+          teamId,
+          workspace,
+          providerId,
+          ...(agentDeviceId ? { agentDeviceId } : {}),
+          ...(trimmedGroup ? { modelGroup: trimmedGroup } : {}),
+        },
+      ];
+}
+
+export function getWorkspaceProviderRoute(
+  channel: HookProviderChannel,
+  teamId: string | null,
+  workspace: string,
+): WorkspaceProviderSourceEntry | null {
+  return findWorkspaceProviderRoute(listWorkspaceProviderSources(), channel, teamId, workspace);
 }
 
 export function setWorkspaceProviderSource(
@@ -100,14 +138,17 @@ export function setWorkspaceProviderSource(
   modelGroup?: string | null,
 ): WorkspaceProviderSourceEntry[] {
   const fp = filePath();
-  const rest = readFileEntries(fp).filter((e) => !sameKey(e, channel, teamId, workspace));
-  const trimmedGroup = typeof modelGroup === 'string' && modelGroup.trim() ? modelGroup.trim() : null;
-  const next =
-    providerId === null ? rest : [...rest, { channel, teamId, workspace, providerId,
-      ...(agentDeviceId ? { agentDeviceId } : {}),
-      ...(trimmedGroup ? { modelGroup: trimmedGroup } : {}) }];
+  const next = applyWorkspaceProviderSourceEntry(
+    readFileEntries(fp),
+    channel,
+    teamId,
+    workspace,
+    providerId,
+    agentDeviceId,
+    modelGroup,
+  );
   writeFileEntries(fp, next);
-  return next;
+  return publicRoutes(next);
 }
 
 interface WorkspaceRouteRow {
@@ -136,7 +177,7 @@ export function clearWorkspaceProviderSourcesForRemoteModelChanges(
   const next = entries.filter((e) => e.channel !== channel || !changed(e));
   if (next.length === entries.length) return null;
   writeFileEntries(fp, next);
-  return next;
+  return publicRoutes(next);
 }
 
 export function moveWorkspaceProviderSourcesToRenamed(
@@ -159,7 +200,7 @@ export function moveWorkspaceProviderSourcesToRenamed(
   }
   if (!changed) return null;
   writeFileEntries(fp, entries);
-  return entries;
+  return publicRoutes(entries);
 }
 
 export function clearWorkspaceProviderSourcesFor(
@@ -172,7 +213,7 @@ export function clearWorkspaceProviderSourcesFor(
   const kept = entries.filter((entry) => !released.has(entry.workspace));
   if (kept.length === entries.length) return null;
   writeFileEntries(fp, kept);
-  return kept;
+  return publicRoutes(kept);
 }
 
 const hostSourceStore = createOverrideSettingsFile<StoreFile>({

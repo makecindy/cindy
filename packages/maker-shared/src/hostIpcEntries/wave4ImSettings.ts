@@ -55,7 +55,7 @@ const lane = object({
 });
 const slackUser = { slackUserName: nullable, teamName: nullable };
 const pending = { message: nullable, authorizeUrl: nullable, reason: nullable, installUrl: nullable };
-const hookResult = object({ hook: object({
+export const hookResult = object({ hook: object({
   enabled: flag, companionBotId: optional(nullable), lifecycleAnnouncement: flag, url: string,
   workspaces: { type: 'record', values: string }, status: connection, lastError: nullable,
   binding: { ...object({ state: choice(...bindingStates), slackUserId: nullable, ...slackUser, ...pending }), nullable: true },

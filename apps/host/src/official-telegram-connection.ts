@@ -7,11 +7,13 @@ import { fetchOfficialGroupImage } from '../../desktop/src/main/hook-control/gro
 import { projectOfficialTelegramStatus } from '../../desktop/src/main/hook-control/officialTelegramStatus.js';
 import { resolveOfficialOwnerDisplayName } from '../../desktop/src/main/hook-control/providerRouting.js';
 import { retiredAliasPairs } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
-import { projectSharedOntoChannel, settleSharedProjectPrefs } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
+import {
+  hasSharedChannelProjectionChanges, projectHostSharedOntoChannel, settleSharedProjectPrefs,
+} from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { createHookTransport, type HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
 import { createWorkspacePrefsMirror } from '../../desktop/src/main/hook-control/workspacePrefsMirror.js';
 import {
-  applyIncomingServerWorkspacePrefs, clearWorkspacePrefsFor, isSharedPrefsAdopted, listWorkspacePrefs,
+  applyIncomingServerWorkspacePrefs, clearWorkspacePrefsFor, getHostWorkspacePrefsStore, listWorkspacePrefs,
   markWorkspacePrefsMigrated, moveWorkspacePrefsToRenamed,
 } from '../../desktop/src/main/hook-control/workspacePrefsStore.js';
 import {
@@ -39,6 +41,7 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   accountFingerprint: string;
   isCurrent(): boolean;
   assertWritable(): void;
+  createTransport?: HookControlManagerDeps['createTransport'];
   assemble?(store: SlackHookStore): Pick<HookControlManagerDeps, 'dispatcher' | 'listRecentSessions' | 'syncProjectWorkspaces'>;
 }
 
@@ -133,18 +136,23 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       accountInitiallyActive: false,
       isAvailable: hasRuntimeAdmission,
       hasRuntimeAdmission,
-      createTransport: options => createHookTransport({
-        ...options,
-        onMessage(message, send) {
-          if (acceptsSharedFrame()) options.onMessage(message, send);
-        },
-        onWelcome(payload) {
-          if (acceptsSharedFrame()) options.onWelcome?.(payload);
-        },
-        onIdentityRejected(failure) {
-          if (acceptsSharedFrame()) options.onIdentityRejected?.(failure);
-        },
-      }, { resolveOutboundAgent: createHostWebSocketAgent }),
+      createTransport: options => {
+        const guarded = {
+          ...options,
+          onMessage(message: Parameters<typeof options.onMessage>[0], send: Parameters<typeof options.onMessage>[1]) {
+            if (acceptsSharedFrame()) options.onMessage(message, send);
+          },
+          onWelcome(payload: Parameters<NonNullable<typeof options.onWelcome>>[0]) {
+            if (acceptsSharedFrame()) options.onWelcome?.(payload);
+          },
+          onIdentityRejected(failure: Parameters<NonNullable<typeof options.onIdentityRejected>>[0]) {
+            if (acceptsSharedFrame()) options.onIdentityRejected?.(failure);
+          },
+        };
+        return ports.createTransport
+          ? ports.createTransport(guarded)
+          : createHookTransport(guarded, { resolveOutboundAgent: createHostWebSocketAgent });
+      },
       onProviderIdentityRejected(provider, failure) {
         if (provider === 'discord') {
           discord?.rejectIdentity(failure);
@@ -241,10 +249,27 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
 
   function settlePrefs(snapshot: Parameters<typeof settleSharedProjectPrefs>[1]): void {
     try {
+      assertCurrent();
+      if (getHostWorkspacePrefsStore().inspect().status !== 'ready') return;
       const renamed = reconcileProjectNames([]);
       settleSharedProjectPrefs(telegram, snapshot);
-      const projected = isSharedPrefsAdopted(telegram) && projectSharedOntoChannel(telegram, [null]);
-      if (renamed || projected) void mirrorPrefs(telegram);
+      if (renamed && liveBindingKey()) void mirrorPrefs(telegram);
+      const after = getHostWorkspacePrefsStore().inspect();
+      if (
+        after.status === 'ready' &&
+        after.value.sharedAdopted?.[telegram] === true &&
+        hasSharedChannelProjectionChanges(after.value, telegram, [null])
+      ) {
+        void projectHostSharedOntoChannel(telegram, [null], {
+          requireAdopted: true,
+          assertWritable: assertCurrent,
+          assertCurrent,
+        }).then(projected => {
+          if (!projected) return;
+          assertCurrent();
+          if (liveBindingKey()) void mirrorPrefs(telegram);
+        }).catch(() => log.warn());
+      }
     } catch { log.warn(); }
   }
 
@@ -436,6 +461,22 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       return discord!.control(action, value);
     },
     status: () => (runtimeReady && !closed ? projectOfficialTelegramStatus(snapshot()) : UNPREPARED_STATUS),
+    async syncSharedPrefs(assertRequest?: () => void) {
+      const check = () => {
+        assertCurrent();
+        assertRequest?.();
+      };
+      check();
+      if (!liveBindingKey()) return;
+      const projected = await projectHostSharedOntoChannel(telegram, [null], {
+        requireAdopted: true,
+        assertWritable: check,
+        assertCurrent: check,
+      });
+      if (!projected) return;
+      check();
+      if (liveBindingKey()) void mirrorPrefs(telegram);
+    },
     officialSettings() {
       assertCurrent();
       return { store, manager, assertCurrent };

@@ -117,7 +117,7 @@ function checkedMethods<T extends object>(target: T & { [K in keyof T]: (...args
   }])) as T;
 }
 
-type ActiveOfficialConnection = OfficialConnection & Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'inboxScope'>;
+type ActiveOfficialConnection = OfficialConnection & { syncSharedPrefs?(assertRequest?: () => void): Promise<void> | void } & Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'inboxScope'>;
 
 export function createOfficialConnectionProjection(connection: ActiveOfficialConnection | null, profileDir: string,
   assertOwner: () => void, holdGeneration: () => number) {
@@ -143,10 +143,18 @@ export function createOfficialConnectionProjection(connection: ActiveOfficialCon
     manager.revokeTeam = (team, assertRequest, ...rest) => revoke(team, () => { check(); assertRequest?.(); }, ...rest);
     const settings = { store, manager, assertCurrent: check };
     return {
+      assertHookIdentity() {
+        if (epoch !== active) throwIpcError('PRECONDITION_FAILED', 'Official IM writer retired');
+      },
+      async syncSharedPrefs(assertRequest?: () => void) {
+        const guard = () => { check(); assertRequest?.(); };
+        guard();
+        await runtime.syncSharedPrefs?.(guard);
+      },
       officialSettings() { check(); return settings; },
       projectsChanged(change: Parameters<OfficialConnection['projectsChanged']>[0]) { check(); runtime.projectsChanged(change); },
       manager(): OfficialBindingManager { check(); return manager; },
-    } satisfies OfficialConnection & { manager(): OfficialBindingManager };
+    } satisfies OfficialConnection & { manager(): OfficialBindingManager; assertHookIdentity(): void; syncSharedPrefs(assertRequest?: () => void): Promise<void> };
   }
   let cached: { lease: DomainAdmissionLease; hold: number; projection: ReturnType<typeof capture> } | undefined;
   return {

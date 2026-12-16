@@ -206,7 +206,7 @@ export interface HookControlManager {
   addBinding(): boolean;
   rebindTeam(teamId: string): boolean;
   revokeTeam(teamId: string, assertCurrent?: () => void, onCommitted?: () => void): boolean | Promise<boolean>;
-  setSlackCommunications(teamId: string, enabled: boolean): Promise<HookSlackToolResult>;
+  setSlackCommunications(teamId: string, enabled: boolean, assertRequest?: () => void): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
   revokeAndDisconnect(): void;
   callSlackTool(
@@ -253,11 +253,13 @@ export interface HookControlManager {
   setTelegramBehavior(
     bindingId: string,
     patch: TelegramHookBehaviorPatch,
+    assertRequest?: () => void,
   ): Promise<TelegramHookBehaviorState>;
   setTelegramGroupActivation(
     bindingId: string,
     chatId: string,
     mode: TelegramHookGroupActivationMode,
+    assertRequest?: () => void,
   ): Promise<TelegramHookBehaviorState>;
   activateAccount(): void;
   deactivateAccount(): Promise<void>;
@@ -446,6 +448,7 @@ interface NeutralProviderLane {
     string,
     {
       bindingId: string;
+      assertRequest?: () => void;
       resolve: (v: TelegramHookBehaviorState) => void;
       reject: (e: Error) => void;
       timer: NodeJS.Timeout;
@@ -1111,6 +1114,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function sendTelegramBehaviorRequest(
     expectedBindingId: string,
     build: (requestId: string, bindingId: string) => HookMessage,
+    assertRequest?: () => void,
   ): Promise<TelegramHookBehaviorState> {
     const lane = telegramLane;
     const transport = lane.transport;
@@ -1137,7 +1141,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         reject(new HookPrefsTimeoutError());
       }, prefsTimeoutMs ?? DEFAULT_PREFS_TIMEOUT_MS);
       timer.unref?.();
-      lane.pendingBehavior.set(requestId, { bindingId, resolve, reject, timer });
+      lane.pendingBehavior.set(requestId, { bindingId, resolve, reject, timer, assertRequest });
     });
   }
 
@@ -2460,6 +2464,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           log.warn('provider behavior state bindingId mismatch, dropped');
           return;
         }
+        try {
+          pending.assertRequest?.();
+        } catch {
+          pending.reject(new HookNotConnectedError('telegram'));
+          return;
+        }
         const view = telegramBehaviorView(msg.payload);
         adoptTelegramEmojiReactions(view.emojiReactions, view.bindingId);
         pending.resolve(view);
@@ -3165,7 +3175,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       notifyStatus(toView());
       return true;
     },
-    async setSlackCommunications(teamId, enabled) {
+    async setSlackCommunications(teamId, enabled, assertRequest) {
       if (!serverFeatures.includes('slack-communications')) {
         return { ok: false, error: { code: 'SERVER_TOO_OLD', message: 'Slack server does not support device communications' } };
       }
@@ -3182,6 +3192,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         pendingBind === pendingBefore &&
         multiBindings.some((b) => b.teamId === teamId && b.slackUserId === target.slackUserId)
       ) {
+        assertRequest?.();
         if (initiateMultiBind(teamId, 'communications')) {
           return { ok: true, result: { authorizing: true } };
         }
@@ -3580,7 +3591,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }),
       );
     },
-    setTelegramBehavior(bindingId, patch) {
+    setTelegramBehavior(bindingId, patch, assertRequest) {
       return sendTelegramBehaviorRequest(bindingId, (requestId, currentBindingId) => {
         const payload: ProviderBehaviorSetPayload = {
           requestId,
@@ -3593,16 +3604,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             : {}),
         };
         return makeProviderBehaviorSet(payload);
-      });
+      }, assertRequest);
     },
-    setTelegramGroupActivation(bindingId, chatId, mode) {
+    setTelegramGroupActivation(bindingId, chatId, mode, assertRequest) {
       return sendTelegramBehaviorRequest(bindingId, (requestId, currentBindingId) =>
         makeProviderBehaviorSet({
           requestId,
           provider: 'telegram',
           bindingId: currentBindingId,
           groupActivation: { chatId, value: mode === 'always' ? 'always' : null },
-        }),
+        }), assertRequest,
       );
     },
     activateAccount() {

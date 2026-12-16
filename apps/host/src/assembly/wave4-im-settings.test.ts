@@ -30,18 +30,19 @@ import { createDiscordPlatformFixture } from '../test-support/discord-platform.m
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
-import { makeWelcome, makeBindState, makeProviderBindState, serializeHookMessage, parseHookMessage,
+import { makeProviderBehaviorState, makeToolResponse, makeWelcome, makeBindState, makeProviderBindState, serializeHookMessage, parseHookMessage,
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_BEHAVIOR, HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_SESSION_NEW } from '@cindy/slack-hook-protocol';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
-import { HOOK_CONTROL_INVOKE as hook } from '../../../desktop/src/shared/hookControlIpc.ts';
+import { HOOK_CONTROL_EVENT as changed, HOOK_CONTROL_INVOKE as hook } from '../../../desktop/src/shared/hookControlIpc.ts';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.ts';
 import { createHostTelegramRuntime } from '../telegram-runtime.ts';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.ts';
 import { batchTwoSources, createSessionControlAdmission } from './wiring/services.ts';
 
 const family = 'wave4-im-settings';
-const entries = HOST_IPC_FAMILIES[family]!;
+const controls = 'hook-controls';
+const entries = [...HOST_IPC_FAMILIES[family]!, ...(HOST_IPC_FAMILIES[controls] ?? [])];
 const team = { teamId: 'T1' };
 const credential = { token: '123456:fixture_token_for_test_only', ownerUserId: '42' };
 
@@ -79,9 +80,10 @@ async function fixture(context: TestContext) {
   const login = (ownerId: string) => configureHostOwner({ userDataDir: profile, ownerId });
   login('fixture');
   const layout = hostRuntimeLayout();
-  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH ?? layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: 'fixture', isPackaged: false,
-    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath });
   const client = createDbClientForHandle(opened);
   setCurrentDbClient(client, 'fixture');
   t.after(() => { clearCurrentDbClient(client); opened.db.close(); });
@@ -110,14 +112,31 @@ async function fixture(context: TestContext) {
   assert.ok(address && typeof address === 'object');
   const url = 'ws://127.0.0.1:' + address.port;
   const frames: string[] = [];
+  const remote = { updates: 0, slackError: '', wrongBinding: false, beforeReply(send: () => void) { send(); } };
   relay.on('connection', (socket, req) => {
     socket.on('message', data => {
       const parsed = parseHookMessage(data.toString());
       assert.ok(parsed.ok);
       frames.push(parsed.message.type);
+      if (parsed.message.type === 'tool.request' && parsed.message.payload.tool === 'communications.set') {
+        const reqId = parsed.message.payload.requestId;
+        remote.beforeReply(() => socket.send(serializeHookMessage(makeToolResponse(remote.slackError
+          ? { replyTo: reqId, ok: false, error: { code: remote.slackError, message: 'declined' } }
+          : { replyTo: reqId, ok: true, result: {} }))));
+      }
+      if (parsed.message.type === 'provider.behavior.set') {
+        const reqPayload = parsed.message.payload;
+        remote.beforeReply(() => socket.send(serializeHookMessage(makeProviderBehaviorState({
+          replyTo: reqPayload.requestId, provider: 'telegram', bound: true,
+          bindingId: remote.wrongBinding ? 'different' : reqPayload.bindingId,
+          emojiReactions: reqPayload.emojiReactions ?? 'minimal', replyQuoteGroup: reqPayload.replyQuoteGroup ?? 'off',
+          replyQuoteDm: reqPayload.replyQuoteDm ?? 'off',
+          groupActivation: reqPayload.groupActivation?.value ? { [reqPayload.groupActivation.chatId]: reqPayload.groupActivation.value } : {},
+        }))));
+      }
       if (parsed.message.type !== 'hello') return;
       const slack = req.url === '/slack';
-      socket.send(serializeHookMessage(makeWelcome({ serverName: 'fixture', features: slack ? ['multi-team'] : [
+      socket.send(serializeHookMessage(makeWelcome({ serverName: 'fixture', features: slack ? ['multi-team', 'slack-communications', 'slack-tools'] : [
         HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_BEHAVIOR, HOOK_FEATURE_PROVIDER_PREFS,
         HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_SESSION_NEW,
       ] })));
@@ -143,6 +162,7 @@ async function fixture(context: TestContext) {
     profileDir: profile, ownerId: 'fixture', ownerRoot, owner: original, credentials, isCurrent: current, assertWritable,
     selection: { imSessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} } }, maker: { listAvailableAgents: () => ['codex'] }, input: inputQueue, publish: events.publish,
     official: {
+      notifyTelegramBehavior() { remote.updates++; },
       admission: lease, isCurrent: current, accountFingerprint: dataOwnerStorageKey('fixture'),
       getTelegramUrl: () => url + '/telegram', getAuthToken: async () => 'fixture', refreshAuthToken: async () => false,
       deviceInfo: () => ({ deviceId: 'fixture', deviceName: 'fixture' }), readHiddenProjects: () => [],
@@ -181,7 +201,8 @@ async function fixture(context: TestContext) {
     rotate: async () => assert.fail('unexpected rotation') });
   t.after(owners.retire);
   const ctx = createHostAssemblyContext(hostAssemblySources(services));
-  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === family), ctx)[family]!;
+  const assembled = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === family || entry.family === controls), ctx);
+  const bindings: typeof assembled[typeof family] = { ...assembled[family], ...assembled[controls] };
   const mismatches: unknown[] = [];
   t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
@@ -205,15 +226,7 @@ async function fixture(context: TestContext) {
   const host = server.address();
   assert.ok(host && typeof host === 'object');
   const base = 'http://127.0.0.1:' + host.port;
-  const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': randomUUID(),
-    'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
-  const ready = Promise.withResolvers<void>();
-  const stream = startHostEventStream({ confirmations: true,
-    open: (query, signal) => fetch(base + '/events' + query, { headers, signal }),
-    onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {} });
-  t.after(() => stream.stop());
-  await ready.promise;
-  async function post(document: string, channel: string, body: object, offline = false, signal?: AbortSignal) {
+  async function post(headers: Record<string, string>, document: string, channel: string, body: object, offline = false, signal?: AbortSignal) {
     const entry = entries.find(e => e.channel === channel);
     const res = await fetch(base + '/api/ipc/' + encodeURIComponent(channel), { method: 'POST', signal,
       headers: { ...headers, ...(offline && { 'x-cindy-model-connection': randomUUID() }), 'content-type': 'application/json',
@@ -222,18 +235,27 @@ async function fixture(context: TestContext) {
     return { status: res.status, ...await res.json() };
   }
   async function open(document: string) {
-    const response = await post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+    const received: string[] = [];
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': randomUUID(),
+      'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
+    const ready = Promise.withResolvers<void>();
+    const stream = startHostEventStream({ confirmations: true,
+      open: (query, signal) => fetch(base + '/events' + query, { headers, signal }),
+      onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent(event) { if (event.type === 'plugin_push') received.push(event.channel); } });
+    t.after(() => stream.stop());
+    await ready.promise;
+    const response = await post(headers, document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
     assert.equal(response.status, 200);
     const call = (key: string, payload?: unknown, name = document, offline = false, signal?: AbortSignal) =>
-      post(name, key, { args: payload === undefined ? [] : [payload], documentTicket: response.result }, offline, signal);
-    return { call, async run(key: string, payload?: unknown) {
+      post(headers, name, key, { args: payload === undefined ? [] : [payload], documentTicket: response.result }, offline, signal);
+    return { call, received, stop: stream.stop, async run(key: string, payload?: unknown) {
       const reply = await call(key, payload);
       assert.equal(reply.ok, true, key + ' ' + JSON.stringify(reply.error));
       return reply.result;
-    }, retire: () => post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket: response.result }) };
+    }, retire: () => post(headers, document, DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket: response.result }) };
   }
   const snapshot = () => telegram.captureOfficialConnection(session.current())!.officialSettings().manager.snapshot();
-  return { snapshot, open, file, owners, root, discord, frames, control, pushes, login, bindings, telegram, db: opened.db, release: gate.release,
+  return { snapshot, remote, ownerRoot, open, file, owners, root, discord, frames, control, pushes, login, bindings, telegram, db: opened.db, release: gate.release,
     hold(value: boolean) { held = value; generation++; } };
 }
 
@@ -293,6 +315,12 @@ test('only live native documents may enter any IM operation', async t => {
   await f.open('second');
   const before = fs.readFileSync(f.file);
   const cases: [string, unknown?][] = [
+    [hook.SHARED_PREFS_GET], [hook.SHARED_PREFS_SET, { workspace: 'demo', patch: { effort: 'high' } }],
+    [hook.WORKSPACE_PROVIDER_SOURCE_SET, { workspace: 'demo', channel: 'shared' }],
+    [hook.SET_LIFECYCLE_ANNOUNCEMENT, { enabled: false }], [hook.SET_SLACK_COMMUNICATIONS, { ...team, enabled: true }],
+    [hook.SET_X_COMPANION, { botId: 'bot', expectedBotId: null }],
+    [hook.TELEGRAM_BEHAVIOR_SET, { bindingId: 'binding', patch: { emojiReactions: 'off' } }],
+    [hook.TELEGRAM_GROUP_ACTIVATION_SET, { bindingId: 'binding', chatId: '-1', mode: 'always' }],
     [hook.GET], [hook.SET_ENABLED, { enabled: true }], [hook.SET_PROVIDER_ENABLED, enable],
     [hook.SET_PROVIDER_COMPANION, assign], [hook.SET_PROVIDER_DEFAULT_WORKSPACE, { provider: 'telegram', alias: null }],
     [hook.ADD_BINDING], [hook.ADD_PROJECT, { directory: f.root }], [hook.PROVIDER_BIND_REVOKE, revoke],
@@ -412,3 +440,179 @@ for (const change of ['hold', 'lease', 'account', 'generation', 'abort']) {
     assert.equal(f.frames.filter(frame => frame === 'bind.revoke').length, 1);
   });
 }
+
+const projectPrefs = { workspace: 'project', patch: { model: 'local' } };
+const route = { channel: 'shared', workspace: 'project', providerId: 'primary' };
+const behavior = { bindingId: 'binding', patch: { emojiReactions: 'expressive' } };
+const group = { bindingId: 'binding', chatId: '-1001', mode: 'always' };
+const communications = { ...team, enabled: true };
+type ImFixture = Awaited<ReturnType<typeof fixture>>;
+const enableOfficial = async (f: ImFixture, doc: Awaited<ReturnType<ImFixture['open']>>, slack: boolean) => {
+  await doc.run(slack ? hook.SET_ENABLED : hook.SET_PROVIDER_ENABLED, slack ? { enabled: true } : enable);
+  await until(() => slack ? f.snapshot().bindings.length === 1 : f.snapshot().telegram.binding?.state === 'confirmed');
+};
+
+test('two native streams share committed preferences, routes, lifecycle and X with one writer', async t => {
+  const f = await fixture(t);
+  const a = await f.open('one'), b = await f.open('two');
+  assert.deepEqual(await a.run(hook.SHARED_PREFS_GET), { prefs: { prefs: [] } });
+  await Promise.all([
+    a.run(hook.SHARED_PREFS_SET, projectPrefs),
+    b.run(hook.SHARED_PREFS_SET, { workspace: 'project', patch: { effort: 'high' } }),
+  ]);
+  const expected = { prefs: { prefs: [{
+    workspace: 'project', teamId: null, model: 'local', effort: 'high', agentKind: null, permissionMode: null,
+  }] } };
+  assert.deepEqual(await a.run(hook.SHARED_PREFS_GET), expected);
+  assert.deepEqual(await b.run(hook.SHARED_PREFS_GET), expected);
+  const channel = changed.SHARED_PREFS_CHANGED;
+  await until(() => a.received.includes(channel) && b.received.includes(channel));
+  assert.equal(f.pushes.filter(push => push.channel === channel).length, 2);
+  const first = await a.run(hook.WORKSPACE_PROVIDER_SOURCE_SET, { ...route, agentDeviceId: 'test', modelGroup: ' g ' });
+  assert.equal(first.entries[0].modelGroup, 'g');
+  const other = { ...route, channel: 'slack', teamId: 'T1' };
+  await b.run(hook.WORKSPACE_PROVIDER_SOURCE_SET, other);
+  const replaced = await a.run(hook.WORKSPACE_PROVIDER_SOURCE_SET, route);
+  assert.deepEqual(replaced.entries, [other, { ...route, teamId: null }]);
+  assert.deepEqual((await b.run(hook.WORKSPACE_PROVIDER_SOURCE_SET, { ...route, providerId: null })).entries, [other]);
+  assert.equal((await a.run(hook.SET_LIFECYCLE_ANNOUNCEMENT, { enabled: true })).hook.lifecycleAnnouncement, true);
+  assert.equal((await b.run(hook.GET)).hook.lifecycleAnnouncement, true);
+  const assignX = { expectedBotId: null, botId: 'bot' };
+  assert.equal((await b.run(hook.SET_X_COMPANION, assignX)).hook.x.companionBotId, 'bot');
+  assert.notEqual((await a.call(hook.SET_X_COMPANION, { ...assignX, botId: null })).status, 200);
+  assert.equal((await a.run(hook.GET)).hook.x.companionBotId, 'bot');
+  await a.run(hook.SET_X_COMPANION, { expectedBotId: 'bot', botId: null });
+  assert.notEqual((await a.call(hook.SET_X_COMPANION, { ...assignX, botId: 'missing' })).status, 200);
+});
+
+test('malformed workspace settings fail closed without overwriting, then recover', async t => {
+  const f = await fixture(t);
+  const a = await f.open('one');
+  const file = path.join(f.ownerRoot, 'hook-workspace-prefs.json');
+  fs.writeFileSync(file, '{');
+  assert.notEqual((await a.call(hook.SHARED_PREFS_GET)).status, 200);
+  assert.notEqual((await a.call(hook.SHARED_PREFS_SET, projectPrefs)).status, 200);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{');
+  fs.writeFileSync(file, '{"version":1,"entries":[]}');
+  assert.equal((await a.run(hook.SHARED_PREFS_SET, projectPrefs)).prefs.prefs.length, 1);
+  for (const [channel, payload] of [[hook.SHARED_PREFS_SET, { ...projectPrefs, workspace: 'file:bad' }],
+    [hook.WORKSPACE_PROVIDER_SOURCE_SET, { ...route, providerId: null, agentDeviceId: 'target' }],
+    [hook.WORKSPACE_PROVIDER_SOURCE_SET, { ...route, agentDeviceId: '../escape' }],
+    [hook.TELEGRAM_BEHAVIOR_SET, { ...behavior, patch: {} }], [hook.TELEGRAM_GROUP_ACTIVATION_SET, { ...group, chatId: 'bad' }]] as const)
+    assert.equal((await a.call(channel, payload)).status, 400, channel);
+  assert.equal(f.frames.length, 0);
+});
+
+test('Telegram validates the active binding, accepts retries and returns the server group override', async t => {
+  const f = await fixture(t);
+  const a = await f.open('telegram');
+  assert.notEqual((await a.call(hook.TELEGRAM_BEHAVIOR_SET, behavior)).status, 200);
+  await enableOfficial(f, a, false);
+  f.remote.wrongBinding = true;
+  assert.notEqual((await a.call(hook.TELEGRAM_BEHAVIOR_SET, behavior)).status, 200);
+  assert.equal(f.remote.updates, 0);
+  f.remote.wrongBinding = false;
+  assert.equal((await a.run(hook.TELEGRAM_BEHAVIOR_SET, behavior)).behavior.emojiReactions, 'expressive');
+  assert.deepEqual((await a.run(hook.TELEGRAM_GROUP_ACTIVATION_SET, group)).behavior.groupActivation, { '-1001': 'always' });
+  assert.deepEqual((await a.run(hook.TELEGRAM_GROUP_ACTIVATION_SET, { ...group, mode: 'mention' })).behavior.groupActivation, {});
+  assert.equal(f.remote.updates, 3);
+  assert.equal(f.frames.filter(key => key === 'provider.behavior.set').length, 4);
+  assert.equal(f.pushes.filter(e => e.channel === changed.TELEGRAM_BEHAVIOR_CHANGED).length, 3);
+});
+
+test('Slack requires server support and the selected team, preserves failure then permits explicit retry', async t => {
+  const f = await fixture(t);
+  const a = await f.open('slack');
+  assert.notEqual((await a.call(hook.SET_SLACK_COMMUNICATIONS, communications)).status, 200);
+  await enableOfficial(f, a, true);
+  assert.equal((await a.call(hook.SET_SLACK_COMMUNICATIONS, { ...communications, teamId: 'missing' })).status, 400);
+  f.remote.slackError = 'INTERNAL';
+  assert.notEqual((await a.call(hook.SET_SLACK_COMMUNICATIONS, communications)).status, 200);
+  f.remote.slackError = '';
+  assert.equal((await a.run(hook.SET_SLACK_COMMUNICATIONS, communications)).hook.serverSlackCommunications, true);
+  f.remote.slackError = 'NO_USER_TOKEN';
+  const before = f.frames.filter(key => key === 'bind.start').length;
+  await a.run(hook.SET_SLACK_COMMUNICATIONS, communications);
+  await until(() => f.frames.filter(key => key === 'bind.start').length > before);
+  assert.equal(f.frames.filter(key => key === 'tool.request').length, 3);
+});
+
+for (const [key, payload] of [[hook.SET_SLACK_COMMUNICATIONS, communications],
+  [hook.TELEGRAM_BEHAVIOR_SET, behavior], [hook.TELEGRAM_GROUP_ACTIVATION_SET, group]] as const) {
+  test(key + ' fences late updates after document retirement and a completed hold cycle', async t => {
+    const f = await fixture(t);
+    const slack = key === hook.SET_SLACK_COMMUNICATIONS;
+    const a = await f.open('main');
+    await enableOfficial(f, a, slack);
+    if (slack) f.remote.slackError = 'NO_USER_TOKEN';
+    const before = f.frames.filter(frame => frame === 'bind.start').length;
+    for (const boundary of ['document', 'generation']) {
+      const b = await f.open(boundary);
+      const entered = Promise.withResolvers<() => void>();
+      f.remote.beforeReply = entered.resolve;
+      const pending = b.call(key, payload);
+      const reply = await Promise.race([entered.promise, pending.then(() => assert.fail('no request on the wire'))]);
+      if (boundary === 'document') assert.equal((await b.retire()).status, 200);
+      else { f.hold(true); f.hold(false); }
+      reply();
+      assert.notEqual((await pending).status, 200);
+      await a.run(hook.GET);
+      assert.equal(f.remote.updates, 0);
+      assert.equal(f.snapshot().pendingBind, null);
+      assert.equal(f.frames.filter(frame => frame === 'bind.start').length, before);
+      assert.equal(f.pushes.filter(e => e.channel === changed.TELEGRAM_BEHAVIOR_CHANGED).length, 0);
+    }
+  });
+}
+
+for (const change of ['hold', 'account', 'generation', 'lease']) {
+  test('one preference commit delivers only to the original owner across ' + change, async t => {
+    const f = await fixture(t);
+    const a = await f.open('original');
+    let replies = 0;
+    f.control.onReply = key => {
+      if (key !== hook.SHARED_PREFS_SET) return;
+      replies++;
+      if (change === 'hold') f.hold(true);
+      if (change === 'lease') f.release();
+      if (change === 'account' || change === 'generation') f.login('other');
+      if (change === 'generation') f.login('fixture');
+    };
+    const result = await a.call(hook.SHARED_PREFS_SET, projectPrefs);
+    assert.equal(result.status, change === 'hold' ? 200 : 409);
+    assert.equal(replies, 1);
+    assert.equal(f.pushes.filter(e => e.channel === changed.SHARED_PREFS_CHANGED).length, 1);
+    if (change === 'hold') assert.equal(result.result.prefs.prefs[0].model, 'local');
+    else assert.equal(result.result, undefined);
+  });
+}
+
+test('a retired window cannot publish queued preferences behind another window’s Slack request', async t => {
+  const f = await fixture(t);
+  const a = await f.open('holder'), b = await f.open('queued');
+  await enableOfficial(f, a, true);
+  const waiting = Promise.withResolvers<() => void>(), entered = Promise.withResolvers<void>();
+  f.remote.beforeReply = waiting.resolve;
+  const first = a.call(hook.SET_SLACK_COMMUNICATIONS, communications);
+  const reply = await Promise.race([waiting.promise, first.then(() => assert.fail('Slack was not contacted'))]);
+  const key = hook.SHARED_PREFS_SET;
+  const original = f.bindings[key]!;
+  f.bindings[key] = (args, req) => {
+    const result = original(args, req);
+    entered.resolve();
+    return result;
+  };
+  const queued = b.call(key, projectPrefs);
+  try {
+    await Promise.race([entered.promise, queued.then(() => assert.fail('not queued'))]);
+    assert.equal((await b.retire()).status, 200);
+  } finally {
+    reply();
+    f.bindings[key] = original;
+  }
+  assert.equal((await first).status, 200);
+  assert.notEqual((await queued).status, 200);
+  assert.deepEqual(await a.run(hook.SHARED_PREFS_GET), { prefs: { prefs: [] } });
+  assert.equal(f.pushes.filter(e => e.channel === changed.SHARED_PREFS_CHANGED).length, 0);
+  assert.equal((await a.run(key, projectPrefs)).prefs.prefs[0].model, 'local');
+});
