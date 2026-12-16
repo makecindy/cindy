@@ -81,6 +81,57 @@ afterEach(() => {
 const receive = (message: Record<string, unknown>) =>
   runtime.post?.({ epoch: 'lease', ...message });
 
+it('clears a stopped lease immediately and ignores a pending screenshot and later media events', async () => {
+  receive({ type: 'framePresented' });
+  let finish!: (value: unknown) => void;
+  const frame = new Promise((resolve) => { finish = resolve; });
+  const original = api.request;
+  vi.spyOn(api, 'request').mockImplementation((generation, request, attempt) => {
+    if (request.op === 'frame') return frame;
+    if (request.op === 'heartbeat') return Promise.reject(new Error('DESKTOP_STOPPED'));
+    return original(generation, request, attempt);
+  });
+  runtime.receive.mockClear();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'disconnected', controlling: false });
+  finish({ jpeg: 'bGF0ZQ==' });
+  receive({ type: 'streaming' });
+  receive({ type: 'framePresented' });
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'frame' }));
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, status: 'stopped' });
+});
+
+it('blocks inputs across media recovery, including fallback before the next presentation', async () => {
+  const request = vi.spyOn(api, 'request');
+  receive({ type: 'streaming' });
+  expect(snapshot.controlling).toBe(true);
+  receive({ type: 'reconnecting' });
+  expect(runtime.receive).toHaveBeenCalledWith(expect.objectContaining({ type: 'control', enabled: false }));
+  await vi.advanceTimersByTimeAsync(3000);
+  receive({ type: 'input', sequence: 2, events: [{ kind: 'move', x: 0.2, y: 0.7 }] });
+  receive({ type: 'fallback', reason: 'disconnected' });
+  expect(snapshot).toMatchObject({ status: 'reconnecting', ready: false, controlling: false });
+  receive({ type: 'input', sequence: 3, events: [{ kind: 'move', x: 0.2, y: 0.7 }] });
+  expect(request.mock.calls.some(([, r]) => r.op === 'input')).toBe(false);
+  receive({ type: 'framePresented' });
+  expect(snapshot).toMatchObject({ controlling: true, ready: true });
+});
+
+it('clears the retained image at the reconnect deadline and ignores a late video notification', async () => {
+  receive({ type: 'streaming' });
+  runtime.receive.mockClear();
+  receive({ type: 'reconnecting' });
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(snapshot).toMatchObject({ status: 'reconnecting', controlling: false });
+  expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'stop' }));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  receive({ type: 'streaming' });
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'connectionTimeout', ready: false, controlling: false });
+});
+
 it('identifies the first screenshot before video negotiation settles', () => {
   receive({ type: 'framePresented' });
   expect(snapshot).toMatchObject({ ready: true, transport: 'screenshots', latency: null });

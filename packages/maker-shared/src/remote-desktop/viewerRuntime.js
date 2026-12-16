@@ -412,7 +412,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     status.style.clipPath = `polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,${left}px ${top}px,${right}px ${top}px,${right}px ${bottom}px,${left}px ${bottom}px,${left}px ${top}px)`;
   }
   function paintBackground() {
-    if (nativeVideoActive) {
+    if (nativeVideoActive || (!epoch && !image.src)) {
       if (bg) bg.style.display = "none";
       return;
     }
@@ -576,6 +576,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function clearBackground() {
     stopBackgroundLoop();
+    if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
+    bgDrawFrame = null;
     bgRects = null;
     if (bgCanvas) bgCanvas.width = bgCanvas.width;
   }
@@ -922,13 +924,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteCursor = value;
     render();
   }
-  function resetCursor() {
+  function clearCursor() {
     clearTimeout(touchCursorTimer);
     touchCursorVisible = false;
     touchCursor = null;
     localCursorAwake = false;
     remoteCursor = null;
     cursorImage.removeAttribute("src");
+  }
+  function resetCursor() {
+    clearCursor();
     render();
   }
   function queue(event) {
@@ -2735,6 +2740,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           );
         break;
       case "frame": {
+        if (!epoch || (message.epoch !== undefined && message.epoch !== epoch)) break;
         if ("cursor" in message) receiveCursor(message.cursor);
         else resetCursor();
         const frameEpoch = epoch;
@@ -2876,6 +2882,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         epoch = null;
         hostPaste = null;
+        clearCursor();
         closeRtc(message.preserveFrame === true);
         updateMouseButtons();
         render();
@@ -2900,11 +2907,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     dispose: () => {
       release();
       epoch = null;
+      image.onload = null;
+      clearCursor();
       closeRtc(false);
-      if (bgDrawFrame !== null) cancelAnimationFrame(bgDrawFrame);
-      bgDrawFrame = null;
-      clearTimeout(bgTrailing);
-      bgTrailing = null;
       for (const cleanup of cleanups) cleanup();
     },
   };

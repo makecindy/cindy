@@ -102,6 +102,29 @@ it('keeps a frameless picture hidden by the viewer stylesheet so it never paints
   }
 });
 
+it('discards retained pixels, cursor and late frames after a terminal stop', () => {
+  const image = document.getElementById('image') as HTMLImageElement;
+  const cursor = document.getElementById('cursor-image') as HTMLImageElement;
+  viewer.receive({ type: 'frame', jpeg: 'QUJD' });
+  const late = image.onload;
+  viewer.receive({ type: 'stop', preserveFrame: true });
+  expect(image.hasAttribute('src')).toBe(true);
+  cursor.src = 'data:image/png;base64,QUJD';
+  viewer.receive({ type: 'stop', preserveFrame: false });
+  expect(image.hasAttribute('src')).toBe(false);
+  expect(cursor.hasAttribute('src')).toBe(false);
+  expect(image.onload).toBeNull();
+  viewer.receive({ type: 'frame', jpeg: 'bGF0ZQ==' });
+  late?.call(image, new Event('load'));
+  expect(image.hasAttribute('src')).toBe(false);
+  expect(messages.some((message) => message.type === 'framePresented')).toBe(false);
+  viewer.receive({ type: 'init', epoch: 'next', width: 1000, height: 600 });
+  viewer.receive({ type: 'frame', epoch: 'lease', jpeg: 'bGF0ZQ==' });
+  expect(image.hasAttribute('src')).toBe(false);
+  viewer.receive({ type: 'frame', epoch: 'next', jpeg: 'QUJD' });
+  expect(image.hasAttribute('src')).toBe(true);
+});
+
 it('zooms locally within bounds and fit restores scale and position', () => {
   const image = document.getElementById('image')!;
   viewer.receive({ type: 'zoom', factor: 1.25 });

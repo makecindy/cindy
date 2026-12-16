@@ -248,6 +248,12 @@ export function RemoteDesktopViewerWindow() {
     };
   }, [api, requestClose]);
   const desktop = !state?.target?.handoff && !state?.target?.screen;
+  const stopped = state?.status === 'stopped';
+  const connectionLabel = state?.error
+    ? 'remoteDesktop.disconnected'
+    : state?.status === 'reconnecting'
+      ? 'remoteDesktop.reconnecting'
+      : 'remoteDesktop.connecting';
   const windowDisplay = desktop && supportsWindowDisplay(state?.caps);
   const systemModes =
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
@@ -262,8 +268,13 @@ export function RemoteDesktopViewerWindow() {
     wasEditing.current = editing;
   }, [editing, settings]);
   useEffect(() => {
-    if (settings === 'resolution' && !editing) setSettings('display');
-  }, [settings, editing]);
+    if (stopped) {
+      setCloseGeneration(null);
+      setSettings(null);
+      setSelectOpen(false);
+      setNotice(null);
+    } else if (settings === 'resolution' && !editing) setSettings('display');
+  }, [settings, editing, stopped]);
   const resolutionMode = state?.fittedDisplay?.fixed
     ? 'fixed'
     : state?.fittedDisplay
@@ -430,7 +441,7 @@ export function RemoteDesktopViewerWindow() {
                   )
                 : state?.ready && state.controlling
                   ? t('remoteDesktop.controlling')
-                  : t('remoteDesktop.connecting')}
+                  : t(connectionLabel)}
             </span>
             {state?.ready && (
               <span className="remote-viewer-toolbar-network">
@@ -448,7 +459,7 @@ export function RemoteDesktopViewerWindow() {
             )}
           </div>
         </div>
-        {!state?.target?.handoff && (
+        {!stopped && !state?.target?.handoff && (
           <div
             className="remote-viewer-toolgroup"
             role="group"
@@ -510,7 +521,7 @@ export function RemoteDesktopViewerWindow() {
             )}
           </div>
         )}
-        <div className="remote-viewer-zoom-group" role="group" aria-label={t('remoteDesktop.fit')}>
+        {!stopped && <div className="remote-viewer-zoom-group" role="group" aria-label={t('remoteDesktop.fit')}>
           <ViewerTool
             label={t('remoteDesktop.zoomOut')}
             disabled={!state?.ready}
@@ -542,8 +553,8 @@ export function RemoteDesktopViewerWindow() {
           >
             <ZoomIn size={18} />
           </ViewerTool>
-        </div>
-        <div
+        </div>}
+        {!stopped && <div
           className="remote-viewer-panels"
           role="group"
           aria-label={t('remoteDesktop.viewer.settings')}
@@ -1008,7 +1019,7 @@ export function RemoteDesktopViewerWindow() {
               )}
             </div>
           </ViewerPanel>
-        </div>
+        </div>}
         {!isMac && <WindowControls onClose={requestClose} />}
       </header>
       <div ref={root} className="remote-viewer-content">
@@ -1043,6 +1054,9 @@ export function RemoteDesktopViewerWindow() {
             state.error ||
             state.status === 'reconnecting') && (
             <div className="remote-viewer-connection" role="status">
+              {stopped && state.error !== 'disconnected' && (
+                <span>{t('remoteDesktop.disconnected')}</span>
+              )}
               <span>
                 {state?.error
                   ? t(
@@ -1051,14 +1065,15 @@ export function RemoteDesktopViewerWindow() {
                         : `remoteDesktop.${state.error}`,
                     )
                   : t(
-                      state?.controlPending
+                      state?.controlPending && state.status !== 'reconnecting'
                         ? 'remoteDesktop.viewer.controlPending'
-                        : state?.status === 'reconnecting'
-                          ? 'remoteDesktop.reconnecting'
-                          : 'remoteDesktop.connecting',
+                        : connectionLabel,
                     )}
               </span>
-              {state?.error && (
+              {stopped && state.error === 'disconnected' && (
+                <span>{t('settings.devices.toast.remoteSessionEnded')}</span>
+              )}
+              {state?.error && !stopped && (
                 <Button
                   variant="secondary"
                   className={action}
@@ -1071,7 +1086,7 @@ export function RemoteDesktopViewerWindow() {
                   )}
                 </Button>
               )}
-              {state?.error === 'permissionHint' && (
+              {!stopped && state?.error === 'permissionHint' && (
                 <Button
                   variant="secondary"
                   className={action}
@@ -1101,7 +1116,7 @@ export function RemoteDesktopViewerWindow() {
             </Button>
           </div>
         )}
-        {(notice || persistentSafetyNotice) && (
+        {!stopped && (notice || persistentSafetyNotice) && (
           <div className="remote-viewer-feedback" role="status">
             <span>{notice ?? t(`remoteDesktop.${persistentSafetyNotice}`)}</span>
             {!notice && persistentSafetyNotice && (
@@ -1125,7 +1140,7 @@ export function RemoteDesktopViewerWindow() {
       </div>
       <ToastContainer />
       <ConfirmDialog
-        open={closeGeneration !== null}
+        open={!stopped && closeGeneration !== null}
         onOpenChange={(open) => {
           if (!open) setCloseGeneration(null);
         }}

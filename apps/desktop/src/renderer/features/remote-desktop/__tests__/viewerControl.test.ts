@@ -336,7 +336,7 @@ it('discards delayed screenshots and waits for a presentation from this display 
   previous.resolve({ jpeg: 'b2xk' });
   await vi.advanceTimersByTimeAsync(350);
   expect(runtime.receive.mock.calls.filter(([message]) => message.type === 'frame')).toEqual([
-    [{ type: 'frame', jpeg: 'bmV3', displayRevision: 1 }],
+    [{ type: 'frame', epoch: 'lease', jpeg: 'bmV3', displayRevision: 1 }],
   ]);
   runtime.post?.({ type: 'framePresented', epoch: 'lease', displayRevision: 0 });
   expect(inputEnabled()).toBe(false);
@@ -794,7 +794,7 @@ it('stops input and viewing after input queue overflow', async () => {
   present();
   runtime.post?.({ type: 'inputOverflow', epoch: 'lease' });
   expect(snapshot).toMatchObject({ controlling: false, ready: false, error: 'controlUnavailable' });
-  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: true });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
   await expect(controller.clipboard('paste')).rejects.toThrow('DESKTOP_VIEW_ONLY');
 });
 
@@ -818,7 +818,7 @@ it('requires control again after the host revokes it and the viewer reconnects',
   expect(snapshot.controlling).toBe(false);
   expect(snapshot.ready).toBe(false);
   expect(snapshot.error).toBe('controlUnavailable');
-  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: true });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
   controller.retry();
   await vi.advanceTimersByTimeAsync(0);
   present();
@@ -1257,7 +1257,23 @@ it.each(['resize', 'fixed resolution'])(
   },
 );
 
-it('resumes a pending window resize only after a failed disconnect', async () => {
+it('clears before the close acknowledgement and leaves stop and exit protection to the main process', async () => {
+  const pending = deferred<void>();
+  const f = await fixture(undefined, false, { api: { close: () => pending.promise } });
+  present();
+  const request = vi.spyOn(f.api, 'request');
+  runtime.receive.mockClear();
+  const closing = controller.close();
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  present();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, closing: true });
+  expect(request.mock.calls.some(([, r]) => r.op === 'stop')).toBe(false);
+  pending.resolve();
+  await closing;
+});
+
+it('discards a pending window resize on disconnect and requires an explicit retry after close fails', async () => {
   const pending = deferred<void>();
   const f = await fixture(undefined, false, {
     api: {
@@ -1276,6 +1292,13 @@ it('resumes a pending window resize only after a failed disconnect', async () =>
   expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay')).toBe(false);
   pending.resolve();
   await expect(closing).rejects.toThrow('DESKTOP_CLOSE_FAILED');
+  await vi.advanceTimersByTimeAsync(3600);
+  expect(snapshot).toMatchObject({ error: 'disconnected', ready: false, controlling: false });
+  expect(request.mock.calls.some(([, r]) => r.op === 'viewerDisplay' || r.op === 'start')).toBe(false);
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  present();
+  await controller.followWindow();
   await vi.advanceTimersByTimeAsync(600);
   expect(snapshot.fittedDisplay).toEqual({ width: 1154, height: 711 });
   expect(request.mock.calls.filter(([, r]) => r.op === 'viewerDisplay')).toHaveLength(1);
@@ -1338,6 +1361,48 @@ const channelFixture = async (caps: Record<string, unknown> = { channelRequests:
   return { ...f, channelReply, ask };
 };
 const control = { op: 'control', lease: 'lease', enabled: true };
+
+it('clears on a matching channel stop before the main process receives the reply', async () => {
+  const f = await channelFixture();
+  present();
+  f.ask(control);
+  const stopped = { type: 'channelReply', id: 'id-1', ok: false, error: 'DESKTOP_STOPPED' };
+  runtime.post?.({ ...stopped, epoch: 'previous' });
+  runtime.post?.({ ...stopped, epoch: 'lease', id: 'unknown' });
+  expect(snapshot.controlling).toBe(true);
+  runtime.receive.mockClear();
+  runtime.post?.({ ...stopped, epoch: 'lease' });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  expect(snapshot.status).toBe('stopped');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.channelReply).toHaveBeenCalledWith(1, 'id-1', { kind: 'error', code: 'DESKTOP_STOPPED' });
+});
+
+it('clears on a clipboard stop and ignores an old safety response on a new lease', async () => {
+  const safety = deferred<void>();
+  const current = deferred<void>();
+  let response = safety.promise;
+  const stopped = new Error('[PRECONDITION_FAILED] DESKTOP_STOPPED');
+  const f = await fixture(undefined, false, {
+    api: { safety: async () => { await response; throw stopped; } },
+  });
+  present();
+  const refresh = controller.refreshSafety();
+  f.clipboard.mockRejectedValueOnce(stopped);
+  await expect(controller.clipboard('copy')).rejects.toThrow(/^DESKTOP_STOPPED$/);
+  expect(snapshot.status).toBe('stopped');
+  response = current.promise;
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  present();
+  safety.resolve();
+  await refresh;
+  expect(snapshot.controlling).toBe(true);
+  current.resolve();
+  await controller.refreshSafety();
+  expect(snapshot.status).toBe('stopped');
+  expect(snapshot.controlling).toBe(false);
+});
 
 it('carries Main’s small requests over the live media data channel', async () => {
   const f = await channelFixture();
