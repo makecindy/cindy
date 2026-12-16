@@ -1028,14 +1028,11 @@ import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLan
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
 import { ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
 import {
-  firstLocalLinkedProjectDir,
+  createGroupBotSettingsService,
   groupBotGroupIdSchema,
   groupBotKeySchema,
   groupBotSettingsPatchSchema,
-  readAllGroupBotSettings,
   readGroupBotSettingsEntry,
-  resumeGroupBotGuests,
-  saveGroupBotSettingsPatch,
 } from './groupBotSettingsStore.js';
 import { restartBotRuntime } from './botRuntimeRestart.js';
 import { registerBotLifecycleHandlers } from './botLifecycleService.js';
@@ -17949,53 +17946,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return documents.room(event, input?.groupId, async chat =>
       chat ? chat.manage(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
-  const resolveGroupBotSettingsView = async (
-    groupId: string,
-    botId: string,
-    entry = readGroupBotSettingsEntry(groupId, botId),
-  ) => {
-    let effectiveProjectDir: string | null = null;
-    if (entry.settings.projectMode === 'project' && entry.settings.projectDir) {
-      effectiveProjectDir = entry.settings.projectDir;
-    } else if (entry.settings.projectMode === 'follow') {
+  const groupBotSettingsService = createGroupBotSettingsService({
+    getGroupProjectDir: async (groupId) => {
       const detail = await botGroupChatServiceHolder?.getGroup(groupId).catch(() => null);
-      effectiveProjectDir = (detail && detail.ok ? detail.group.projectDir : null)
-        ?? await firstLocalLinkedProjectDir(botId).catch(() => null);
-    }
-    const listed = await listVisibleRegisteredProjectPaths().catch(() => ({ ok: false as const, paths: [] as string[] }));
-    const rawPaths = listed.ok ? listed.paths : [];
-    const availableProjects = rawPaths.map((dir) => ({
-      path: dir,
-      name: path.basename(dir) || dir,
-    }));
-    return { ...entry, effectiveProjectDir, availableProjects };
-  };
+      return detail && detail.ok ? detail.group.projectDir ?? null : null;
+    },
+    listVisibleProjectPaths: async () => {
+      const listed = await listVisibleRegisteredProjectPaths().catch(() => ({ ok: false as const, paths: [] as string[] }));
+      return listed.ok ? listed.paths : [];
+    },
+    validateProjectDir: validateGroupProjectDir,
+  });
   ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_LIST, async (event, groupIdRaw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const groupId = groupBotGroupIdSchema.parse(groupIdRaw);
-    return readAllGroupBotSettings(groupId);
+    return groupBotSettingsService.list(groupId);
   });
   ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_GET, async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
     const { groupId, botId } = groupBotKeySchema.parse(input);
-    return resolveGroupBotSettingsView(groupId, botId);
+    return groupBotSettingsService.get(groupId, botId);
   });
   ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_SET, async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
     const parsed = groupBotKeySchema.extend({ patch: groupBotSettingsPatchSchema }).parse(input);
-    if (parsed.patch.projectMode === 'project' && parsed.patch.projectDir) {
-      const checked = await validateGroupProjectDir(parsed.patch.projectDir);
-      if (!checked.ok) throwIpcError('INVALID_PARAMS', '所选项目目录不可用');
-      parsed.patch.projectDir = checked.dir;
-    }
-    const entry = saveGroupBotSettingsPatch(parsed.groupId, parsed.botId, parsed.patch);
-    return resolveGroupBotSettingsView(parsed.groupId, parsed.botId, entry);
+    return groupBotSettingsService.set(parsed.groupId, parsed.botId, parsed.patch);
   });
   ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_RESUME_GUESTS, async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
     const { groupId, botId } = groupBotKeySchema.parse(input);
-    const entry = resumeGroupBotGuests(groupId, botId);
-    return resolveGroupBotSettingsView(groupId, botId, entry);
+    return groupBotSettingsService.resumeGuests(groupId, botId);
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_OWNEDBOTS, async (event, input) => {
     return documents.room(event, undefined, async chat =>
