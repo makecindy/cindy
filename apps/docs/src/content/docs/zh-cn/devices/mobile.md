@@ -19,13 +19,15 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-16
-verifiedRevision: 65094d039bc13cf6e9b7e330fd134c603e31e101
+verifiedRevision: 39e46ddbe330b10f4d98a08785b8f67a698928d5
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -46,6 +48,12 @@ verifiedRevision: 65094d039bc13cf6e9b7e330fd134c603e31e101
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在手机上保存群聊附件
+
+点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
+
+如果下载失败，网络恢复后再点一次**导出 / 分享**。如果提示没有权限，请先确认当前账号仍能访问该群和附件。
 
 ## 在 Apple Watch 上派活
 
