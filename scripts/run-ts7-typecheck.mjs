@@ -1,3 +1,4 @@
+import { acquireLocalWorkBudget, isWorkBudgetCI } from './shared/local-work-budget.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -10,9 +11,7 @@ const DEFAULT_POLL_MS = 250;
 const HIGH_MEM_THRESHOLD_BYTES = 48 * 1024 ** 3;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
-export function isCiEnv(env = process.env) {
-  return env.CI === 'true' || env.GITHUB_ACTIONS === 'true';
-}
+export const isCiEnv = isWorkBudgetCI;
 
 function parseNonNegativeInt(raw) {
   if (raw === undefined || raw === '') return null;
@@ -163,7 +162,7 @@ export function acquireConcurrencySlot({
   }
 }
 
-export function runTs7Typecheck({
+export async function runTs7Typecheck({
   cwd = process.cwd(),
   tscArgs = [],
   limitMb,
@@ -180,7 +179,17 @@ export function runTs7Typecheck({
   const cleanup = () => slot.release();
   process.once('exit', cleanup);
 
+  let budget;
   try {
+    if (maxSlots > 0 && !tscArgs.some(arg => ['--watch', '-w'].includes(arg))) {
+      budget = await acquireLocalWorkBudget({
+        label: 'typecheck',
+        requested: parseNonNegativeInt(childEnv.GOMAXPROCS) || 1,
+        env,
+        onWait: () => console.error('[typecheck] 正在等待本机其他测试或编译释放并发额度…'),
+      });
+      if (!env.GOMAXPROCS && !env.CINDY_TYPECHECK_MAX_PROCS) childEnv.GOMAXPROCS = String(budget.workers);
+    }
     const run = spawnSync(process.execPath, [tsc, ...tscArgs], {
       cwd,
       encoding: 'utf8',
@@ -193,6 +202,7 @@ export function runTs7Typecheck({
   } finally {
     process.off('exit', cleanup);
     slot.release();
+    await budget?.release();
   }
 }
 
@@ -231,9 +241,9 @@ export function parseCliArgs(argv) {
   return { limitMb, label, tscArgs };
 }
 
-function main() {
+async function main() {
   const { limitMb, label, tscArgs } = parseCliArgs(process.argv.slice(2));
-  const run = runTs7Typecheck({ cwd: process.cwd(), tscArgs, limitMb, label });
+  const run = await runTs7Typecheck({ cwd: process.cwd(), tscArgs, limitMb, label });
   if (run.signal) {
     console.error(`[run-ts7-typecheck] ${label}: tsc 被信号 ${run.signal} 终止（OOM 时为 SIGKILL / SIGABRT）`);
     return 1;
@@ -242,5 +252,5 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

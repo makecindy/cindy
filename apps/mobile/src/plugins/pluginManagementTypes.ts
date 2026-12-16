@@ -125,6 +125,7 @@ export interface PluginManagementReceipt {
   consent?: {
     requestId: string;
     installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
+    pluginScope?: 'public' | 'organization';
     initiator: 'user' | 'agent';
     origin: 'market' | 'custom-market' | 'local-file' | 'forge';
     originLabel?: string;
@@ -269,6 +270,10 @@ export function parsePluginManagementReceipt(value: unknown, operationId: string
   if (value.phase === 'confirmation' && !value.consent) {
     const { consent: _withdrawn, ...rest } = value as Record<string, unknown>;
     return { ...rest, phase: 'running' } as unknown as PluginManagementReceipt;
+  }
+  if (record(value.consent) && value.consent.pluginScope !== undefined && !oneOf(value.consent.pluginScope, ['public', 'organization'])) {
+    const { pluginScope: _unknownScope, ...consent } = value.consent;
+    return { ...value, consent } as unknown as PluginManagementReceipt;
   }
   return value as unknown as PluginManagementReceipt;
 }

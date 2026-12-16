@@ -1351,6 +1351,55 @@ describe('working directory conversation recovery', () => {
     await expect(fsp.lstat(aliasDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each(['in-process', 'restart'] as const)('uses a fallback after a parent alias is removed for a worktree subdirectory (%s)', async (mode) => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-parent-alias-'));
+    roots.push(root);
+    const userDataDir = path.join(root, 'user-data');
+    configureUserDataDir(userDataDir);
+    configureOwnerContext({
+      read: () => ({ dataOwnerId: 'parent-alias-owner', generation: 1, boundaryPending: false }),
+      fallbackBaseDir: () => path.join(userDataDir, 'no-owner'),
+    });
+    const physicalParent = path.join(root, 'physical');
+    const worktree = path.join(physicalParent, 'worktree');
+    const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'external');
+    const alias = path.join(root, 'alias');
+    const workingDir = path.join(alias, 'worktree', 'sub');
+    await fsp.mkdir(path.join(worktree, 'sub'), { recursive: true });
+    await fsp.mkdir(gitDir, { recursive: true });
+    await fsp.writeFile(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+    await fsp.symlink(physicalParent, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const mkdir = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const fallback = path.join(root, 'fallback');
+    const allocate = vi.fn(async () => fallback);
+    const makeRecovery = () => createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir,
+      resolveLinkedGitWorktreeRoot: (dir) => resolveLinkedGitWorktreeRoot(dir),
+      recordExternalWorktreeMarker,
+      probeExternalWorktree: (sid, dir) => probeMissingExternalWorktree(sid, dir, {
+        readSessionMeta: async () => ({ projectDir: path.join(root, 'repo') }),
+        readWorktreeMarker: readExternalWorktreeMarker,
+      }),
+    }, allocate);
+    const observed = makeRecovery();
+    await observed.observe('parent-alias-session', workingDir);
+    expect(await readExternalWorktreeMarker('parent-alias-session')).toEqual({
+      status: 'ok',
+      worktreeRoot: await fsp.realpath(worktree),
+      observedWorkingDir: path.resolve(workingDir),
+      observedIsWorktreeRoot: false,
+    });
+    await fsp.unlink(alias);
+    const recovery = mode === 'restart' ? makeRecovery() : observed;
+    expect(await recovery.recover('parent-alias-session', workingDir)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(allocate).toHaveBeenCalledWith('parent-alias-session', workingDir, 'missing-directory', expect.any(Function));
+    expect(recovery.resolve('parent-alias-session', workingDir)).toBe(fallback);
+    expect((await fsp.stat(path.join(worktree, 'sub'))).isDirectory()).toBe(true);
+    await expect(fsp.lstat(alias)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('clears stale worktree markers once replaced by an ordinary main repo and preserves markers on unavailable observation', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-marker-clear-ordinary-'));
     roots.push(root);

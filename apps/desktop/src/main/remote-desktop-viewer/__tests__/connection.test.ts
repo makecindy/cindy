@@ -784,12 +784,16 @@ describe('remembered viewer resolution', () => {
     await expect(connection.resolution(generation, 'other', fit)).rejects.toThrow(
       'INVALID_REQUEST',
     );
+    const fixed = { kind: 'fixed', width: 1920, height: 1080 };
+    await connection.resolution(generation, 'screen', fixed);
+    await expect(connection.resolution(generation, 'screen')).resolves.toEqual(fixed);
     await connection.resolution(generation, 'screen', null);
     await expect(connection.resolution(generation, 'screen')).resolves.toBeNull();
   });
 
   it.each([
     { kind: 'fit', width: 4000, height: 2000 },
+    { kind: 'fixed', width: 1200, height: 2561 },
     { kind: 'mode', modeId: '', width: 1920, height: 1080 },
     { kind: 'mode', modeId: 'hd', width: 1.5, height: 1080 },
     { kind: 'other', width: 1920, height: 1080 },

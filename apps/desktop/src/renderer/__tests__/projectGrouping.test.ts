@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  attachArchivedWorkerSearchSessionIds,
   buildPersistentLocalProjects,
   deviceLinkProjectKey,
   extractDisplayName,
   filterPersistentLocalProjectsByLastActivity,
+  filterSidebarProjectNodes,
   groupSessions,
   normalizeProjectKey,
   normalizeWorkingDir,
   projectIdentityKey,
+  projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
 } from '@/features/cc-agent/lib/projectGrouping';
@@ -51,6 +54,7 @@ function s(partial: Partial<Session>): Session {
     userSendAt,
     status: partial.status ?? 'active',
     agentKind: partial.agentKind ?? 'cc',
+    orcaRole: partial.orcaRole,
     source: partial.source,
     remoteHostId: partial.remoteHostId ?? null,
     deviceLinkDeviceId: partial.deviceLinkDeviceId,
@@ -1349,4 +1353,133 @@ it('groups a group lane under its buddy before the first message without changin
   expect(result.unclassified).toHaveLength(0);
   expect(result.projects[0].workingDir).toBe('/buddy/workspace');
   expect(result.projects[0].sessions[0].workingDir).toBe('/group/repo');
+});
+
+it('excludes active and archived Orca workers from projects, dialogues, unclassified, and pinned rows', () => {
+  const lead = s({ id: 'lead', workingDir: '/repos/app', orcaRole: 'lead' });
+  const activeWorker = s({
+    id: 'worker-active',
+    workingDir: '/tmp/eval-runs/uuid-active',
+    orcaRole: 'worker',
+    status: 'active',
+  });
+  const archivedWorker = s({
+    id: 'worker-archived',
+    workingDir: '/tmp/eval-runs/uuid-archived',
+    orcaRole: 'worker',
+    status: 'archived',
+    pinnedAt: '2026-06-01T00:00:00.000Z',
+  });
+  const dialogueWorker = s({
+    id: 'worker-dialogue',
+    workingDir: '/dialogues/lead/eval-runs/uuid-dialogue',
+    workspaceKind: 'dialogue',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const result = groupSessions([lead, activeWorker, archivedWorker, dialogueWorker], {
+    includePinnedInProjects: true,
+  });
+  expect(result.projects.map(p => p.workingDir)).toEqual(['/repos/app']);
+  expect(result.projects[0].sessions.map(item => item.id)).toEqual(['lead']);
+  expect(result.dialogues).toHaveLength(0);
+  expect(result.unclassified).toHaveLength(0);
+  expect(result.pinned).toHaveLength(0);
+});
+
+it('attaches archived Orca worker IDs to existing local projects for scoped search without creating standalone projects', () => {
+  const lead = s({ id: 'lead-1', workingDir: 'C:/Repos/App', orcaRole: 'lead' });
+  const archivedProjectWorker = s({
+    id: 'worker-archived-in-project',
+    workingDir: 'c:/repos/app/packages/sub',
+    projectDir: 'c:/repos/app',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const activeProjectWorker = s({
+    id: 'worker-active-in-project',
+    workingDir: 'c:/repos/app',
+    orcaRole: 'worker',
+    status: 'active',
+  });
+  const archivedOrphanWorker = s({
+    id: 'worker-archived-orphan',
+    workingDir: 'C:/Temp/eval-runs/uuid-99',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const archivedDialogueWorker = s({
+    id: 'worker-archived-dialogue',
+    workingDir: 'C:/Repos/App',
+    workspaceKind: 'dialogue',
+    orcaRole: 'worker',
+    status: 'archived',
+  });
+  const all = [lead, archivedProjectWorker, activeProjectWorker, archivedOrphanWorker, archivedDialogueWorker];
+  const grouped = groupSessions(all, { localPlatform: 'win32' });
+  const searchable = attachArchivedWorkerSearchSessionIds(grouped.projects, all, 'win32');
+
+  expect(searchable).toHaveLength(1);
+  expect(searchable[0].sessions.map(item => item.id)).toEqual(['lead-1']);
+  expect(projectSearchSessionIds(searchable[0])).toEqual(['lead-1', 'worker-archived-in-project']);
+});
+
+describe('hideEmptyProjects view filtering', () => {
+  it('hides empty local projects while preserving custom display name across status switches, restore, and new tasks', () => {
+    const workingDir = '/repos/custom-app';
+    const projectKey = 'local:/repos/custom-app';
+    const aliases = new Map([[projectKey, 'Custom App']]);
+    const persistent = [{ workingDir, lastUsedAt: '2026-10-01T00:00:00Z', knownAgentKinds: ['cc'] }];
+    const archivedTask = s({ id: 'archived-1', workingDir, status: 'archived' });
+
+    const defaultActive = groupSessions([], { projectAliases: aliases, persistentLocalProjects: persistent });
+    expect(filterSidebarProjectNodes(defaultActive.projects, { hideEmptyProjects: false }).map((p) => [p.projectKey, p.displayName, p.sessions.length])).toEqual([
+      [projectKey, 'Custom App', 0],
+    ]);
+
+    const hiddenActive = groupSessions([], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    expect(filterSidebarProjectNodes(hiddenActive.projects, { hideEmptyProjects: true })).toEqual([]);
+
+    const archivedView = groupSessions([archivedTask], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    expect(filterSidebarProjectNodes(archivedView.projects, { hideEmptyProjects: true }).map((p) => [p.projectKey, p.displayName, p.sessions.map((row) => row.id)])).toEqual([
+      [projectKey, 'Custom App', ['archived-1']],
+    ]);
+
+    const restoredTask = s({ id: 'archived-1', workingDir, status: 'active' });
+    const restoredView = groupSessions([restoredTask], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    const restoredProjects = filterSidebarProjectNodes(restoredView.projects, { hideEmptyProjects: true });
+    expect(restoredProjects.map((p) => [p.projectKey, p.displayName, p.isPersistentLocal, p.sessions.map((row) => row.id)])).toEqual([
+      [projectKey, 'Custom App', true, ['archived-1']],
+    ]);
+
+    const pinnedOnly = groupSessions([s({ id: 'pinned-1', workingDir, pinnedAt: '2026-10-02T00:00:00Z' })], {
+      projectAliases: aliases,
+      includePinnedInProjects: true,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    expect(filterSidebarProjectNodes(pinnedOnly.projects, { hideEmptyProjects: true })).toEqual([]);
+    expect(filterSidebarProjectNodes(pinnedOnly.projects, { hideEmptyProjects: false }).map((p) => p.sessions)).toEqual([[]]);
+
+    const codexOnly = groupSessions([s({ id: 'codex-1', workingDir, agentKind: 'codex' })], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    const ccOnly = (row: { agentKind?: string | null }) => (row.agentKind ?? 'cc') === 'cc';
+    expect(filterSidebarProjectNodes(codexOnly.projects, { vendorPredicate: ccOnly, hideEmptyProjects: true })).toEqual([]);
+    expect(filterSidebarProjectNodes(codexOnly.projects, { vendorPredicate: ccOnly, hideEmptyProjects: false })).toHaveLength(1);
+  });
 });

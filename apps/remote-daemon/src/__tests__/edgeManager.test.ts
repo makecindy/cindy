@@ -13,7 +13,7 @@ import {
   certificatePayload,
   type DeviceCertificate,
 } from '@cindy/agent-net-protocol';
-import { publicBytes } from '@cindy/agent-net-relay';
+import { publicBytes, verifyRequestProof } from '@cindy/agent-net-relay';
 import {
   createRelaySigningKey,
   issueRelayDeviceCert,
@@ -224,6 +224,53 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('leaves foreground routing to desktop and reconnects a new viewer after losing both desktop and the network', async () => {
+    relay = await createTestRelay();
+    const rootDir = path.join(tmpRoot, 'standby');
+    daemon = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: 'darwin',
+      listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+      canControl: async () => true,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: ['blocked'] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    bridge = new RemoteDaemonBridgeClient({
+      rootDir, desktopStandby: true, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null,
+    });
+    await bridge.connect();
+    await bridge.configureEdge({ mode: 'delegated-relay', deviceName: 'host', wsUrl: relay.url,
+      accessToken: 'temporary', expiresAt: Date.now() + 60000 });
+    const first = await bridge.requestDesktop('phone', { op: 'start', displayId: '1', control: true }) as { lease: string };
+    expect(first.lease).toBeTruthy();
+    expect(relay.connections).toBe(0);
+    bridge.disconnect();
+    await vi.waitFor(() => expect(daemon?.getStatus().deviceLinkConnected).toBe(true));
+    expect(daemon.remoteDesktop.getActiveSummary()?.lease).toBe(first.lease);
+    daemon.remoteDesktop.stop('phone');
+    relay.closeActive(1011, 'test outage');
+    await vi.waitFor(() => expect(relay?.connections).toBeGreaterThan(1), { timeout: 10000 });
+    await vi.waitFor(() => expect(daemon?.getStatus().deviceLinkConnected).toBe(true));
+    const start = async (src: string) => {
+      const id = crypto.randomUUID();
+      const reply = relay!.nextFrame(e => e.kind === 'invoke-result' && e.id === id);
+      relay!.send({ v: PROTOCOL_VERSION, kind: 'invoke', src, id, dst: 'daemon-edge-1',
+        payload: { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start', displayId: '1', control: true }] } });
+      return (await reply).payload;
+    };
+    expect(await start('blocked')).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(await start('phone')).toMatchObject({ ok: true });
+    expect(daemon.remoteDesktop.getActiveSummary()?.lease).not.toBe(first.lease);
+    await bridge.connect();
+    expect(edgeManager.edge).toBeNull();
+    expect(bridge.currentRemoteDesktop?.peer).toBe('phone');
+    await bridge.revokeEdgeAndWait('logout');
+    bridge.disconnect();
+    await vi.waitFor(() => expect(daemon?.getStatus().upstream.attached).toBe(false));
+    expect(edgeManager.edge).toBeNull();
+    expect(daemon.remoteDesktop.getActiveSummary()).toBeNull();
+  }, 15000);
+
   it('keeps the connection epoch increasing across edge rebuilds so attached push guards stay valid (#15119)', async () => {
     relay = await createTestRelay();
     const daemonRoot = path.join(tmpRoot, 'daemon-epoch');
@@ -258,6 +305,103 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     bridge.disconnect();
     const second = await bridge.connect();
     expect(second.connectionEpoch).toBeGreaterThan(first.connectionEpoch);
+  });
+
+  it('retries an unchanged standby identity when the key store unlocks after login', async () => {
+    const store = createMemoryCredentialStore();
+    const write = vi.spyOn(store.store, 'write').mockRejectedValueOnce(new Error('locked'));
+    const config = createSignedAgentNetConfig({ relayUrl: 'https://agent.invalid' });
+    daemon = new RemoteDaemonServer({
+      rootDir: tmpRoot,
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store.store });
+    daemon.attachEdgeManager(edgeManager);
+    edgeManager.setStandby(true);
+    await edgeManager.applyConfig(config);
+    expect(store.stored).toBeNull();
+    await edgeManager.applyConfig(config);
+    expect(store.stored).toMatchObject({ certificate: config.certificate });
+    await edgeManager.applyConfig(config);
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a new signed desktop grant proof for a live lease and invalidates it when a controller is revoked', async () => {
+    const store = createMemoryCredentialStore();
+    const config = createSignedAgentNetConfig({ relayUrl: 'https://agent.invalid' });
+    const grantId = crypto.randomBytes(32).toString('base64url');
+    const desktopTurn = { baseUrl: 'https://relay.invalid', grantId, expiresAt: Date.now() + 600000 };
+    daemon = new RemoteDaemonServer({
+      rootDir: tmpRoot, adapter: {
+        platform: 'darwin', listDisplays: async () => [{ id: '1', name: 'Main', width: 800, height: 600 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+      iceServers: [{ urls: ['turn:relay.invalid:3478'], username: 'test', credential: 'test-only' }],
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    }));
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, fetchImpl, credentialStore: store.store });
+    daemon.attachEdgeManager(edgeManager);
+    edgeManager.setStandby(true);
+    await edgeManager.applyConfig({ ...config, desktopTurn });
+    await edgeManager.applyConfig(config);
+    expect(store.stored).toMatchObject({ desktopTurn });
+    expect(await edgeManager.loadDesktopVideoIce('phone')).toEqual({ kind: 'stun' });
+    await daemon.routeInboundInvoke('phone', REMOTE_DESKTOP_CHANNEL, [{ op: 'start', displayId: '1', control: true }]);
+    expect(await edgeManager.loadDesktopVideoIce('wrong')).toEqual({ kind: 'stun' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) expect(await edgeManager.loadDesktopVideoIce('phone')).toMatchObject({ kind: 'flat' });
+    daemon.updateSettings({ revokedControllers: ['phone'] });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(3));
+    expect(store.stored).not.toHaveProperty('desktopTurn');
+    expect(await edgeManager.loadDesktopVideoIce('phone')).toEqual({ kind: 'stun' });
+    const nonces = new Set<string>();
+    for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
+      const revoke = index === 2;
+      const body = revoke ? { grantId } : { grantId, peerDeviceId: 'phone' };
+      expect(url).toBe('https://relay.invalid/api/device-link/desktop-turn/' + (revoke ? 'revoke' : 'ice-servers'));
+      expect(init).toMatchObject({ method: 'POST', body: JSON.stringify(body), redirect: 'error', cache: 'no-store' });
+      const header = new Headers(init?.headers).get('authorization')!;
+      expect(header).toMatch(/^AgentNet /);
+      const { proof } = JSON.parse(Buffer.from(header.slice(9), 'base64url').toString());
+      expect(verifyRequestProof(config.certificate.signingKey, proof, 'POST', '/api/agent-net/desktop-turn',
+        JSON.stringify({ action: revoke ? 'revoke' : 'ice', ...body }), Date.now())).toBe(true);
+      nonces.add(proof.nonce);
+    }
+    expect(nonces.size).toBe(3);
+  });
+
+  it('requests fresh peer-scoped TURN credentials without an app and drops late results on revocation', async () => {
+    relay = await createTestRelay();
+    daemon = new RemoteDaemonServer({
+      rootDir: tmpRoot, version: '0.1.0',
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: ['denied'] },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+      iceServers: [{ urls: ['turn:relay.example.test:3478'], username: 'temporary', credential: 'test-only' }],
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    }));
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, fetchImpl });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay', deviceName: 'host', wsUrl: relay.httpBase.replace('http:', 'ws:') + '/prefix/api/device-link/ws',
+      accessToken: 'short-lived', expiresAt: Date.now() + 60000,
+    });
+    expect(await edgeManager.loadDesktopVideoIce('denied')).toEqual({ kind: 'stun' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await edgeManager.loadDesktopVideoIce('phone+/')).toMatchObject({ kind: 'flat' });
+    expect(fetchImpl).toHaveBeenCalledWith(relay.httpBase + '/prefix/api/device-link/ice-servers?peerDeviceId=phone%2B%2F',
+      expect.objectContaining({ headers: { authorization: 'Bearer short-lived' }, redirect: 'error' }));
+    const pending = edgeManager.loadDesktopVideoIce('phone');
+    await edgeManager.revoke('logout');
+    expect(await pending).toEqual({ kind: 'stun' });
+    expect(await edgeManager.loadDesktopVideoIce('phone')).toEqual({ kind: 'stun' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it('rejects refreshToken, keeps delegated-relay memory-only with zero-drop token refresh, and revokes on logout or 4410', async () => {
@@ -697,5 +841,534 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     const hbPayload = (await hbPromise).payload as { ok: boolean; result: { controlling: boolean } };
     expect(hbPayload.ok).toBe(true);
     expect(hbPayload.result.controlling).toBe(true);
+  });
+
+  it('serializes concurrent applyConfig, revoke, dispose, and startup store reads without reviving stale edges', async () => {
+    relay = await createTestRelay();
+    const daemonRoot = path.join(tmpRoot, 'daemon-serial');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+
+    let stored: Awaited<ReturnType<RevocableEdgeCredentialStore['read']>> = null;
+    const gates: { read: (() => void) | null; firstWrite: (() => void) | null } = {
+      read: null,
+      firstWrite: null,
+    };
+    let writeCount = 0;
+    const store: RevocableEdgeCredentialStore = {
+      async read() {
+        if (!gates.read) await new Promise<void>((resolve) => { gates.read = resolve; });
+        return stored;
+      },
+      async write(cfg) {
+        writeCount += 1;
+        if (writeCount === 1) {
+          await new Promise<void>((resolve) => { gates.firstWrite = resolve; });
+        }
+        stored = cfg;
+      },
+      async clear() {
+        stored = null;
+      },
+    };
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const mkSelfHosted = (
+      credential: string,
+    ): Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }> => ({
+      mode: 'self-hosted-relay',
+      deviceName: 'Serial-Host',
+      relayId: 'relay-serial',
+      baseUrl: relay!.httpBase,
+      wsUrl: relay!.url,
+      deviceId: 'daemon-serial-1',
+      ownerPublicKey: '',
+      credential,
+    });
+    stored = mkSelfHosted('stale-store-cred');
+
+    const startupPromise = edgeManager.startFromEnvOrStore();
+    const firstApply = edgeManager.applyConfig(mkSelfHosted('cred-1'));
+    const secondApply = edgeManager.applyConfig(mkSelfHosted('cred-2'));
+    gates.read?.();
+    gates.firstWrite?.();
+    await Promise.all([startupPromise, firstApply, secondApply]);
+
+    expect(stored).toMatchObject({ credential: 'cred-2' });
+    expect(edgeManager.authMode).toBe('self-hosted-relay');
+
+    writeCount = 0;
+    const racingApply = edgeManager.applyConfig(mkSelfHosted('cred-3'));
+    const revokePromise = edgeManager.revoke('logout');
+    gates.firstWrite?.();
+    await Promise.all([racingApply, revokePromise]);
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+    expect(stored).toBeNull();
+
+    writeCount = 0;
+    const disposeRace = edgeManager.applyConfig(mkSelfHosted('cred-4'));
+    edgeManager.dispose();
+    gates.firstWrite?.();
+    await disposeRace;
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+  });
+
+  it('preserves 4401/4410 handling after delegated-relay hot-update and keeps self-hosted frameAuth and cert refresh alive after idempotent reapply', async () => {
+    relay = await createTestRelay();
+    const credStore = createMemoryCredentialStore();
+    const owner = createRelaySigningKey(nodeRelayAuthCrypto);
+    const device = createRelaySigningKey(nodeRelayAuthCrypto);
+    const viewer = createRelaySigningKey(nodeRelayAuthCrypto);
+    const relayId = 'relay-hot-update';
+    const deviceId = 'daemon-edge-1';
+    const viewerId = 'viewer-hot';
+    const cert = issueRelayDeviceCert(nodeRelayAuthCrypto, owner.seed, {
+      relayId,
+      deviceId,
+      publicKey: device.publicKey,
+      role: 'member',
+      issuedAt: Date.now(),
+    });
+    const peer = new RelayFrameAuthenticator({
+      crypto: nodeRelayAuthCrypto,
+      relayId,
+      deviceId: viewerId,
+      seed: viewer.seed,
+      ownerPublicKey: owner.publicKey,
+    });
+    peer.setCertificates([cert]);
+
+    let fakeNow = Date.now();
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ certs: [cert] }));
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-hot-update'),
+      version: '0.1.0',
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon,
+      credentialStore: credStore.store,
+      fetchImpl,
+      now: () => fakeNow,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const hello1 = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v1',
+      expiresAt: fakeNow + 60_000,
+    });
+    await hello1;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v2',
+      expiresAt: fakeNow + 120_000,
+    });
+    expect(relay.connections).toBe(1);
+
+    relay.closeActive(4401, 'unauthorized');
+    await vi.waitFor(() => expect(edgeManager!.issue).toBe('auth-failed'));
+    expect(daemon.getStatus().edgeIssue).toBe('auth-failed');
+
+    const hello2 = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v3',
+      expiresAt: fakeNow + 180_000,
+    });
+    await hello2;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+    expect(edgeManager.issue).toBeNull();
+    expect(relay.authHeaders.at(-1)).toBe('Bearer delegated-v3');
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Hot',
+      wsUrl: relay.url,
+      accessToken: 'delegated-v4',
+      expiresAt: fakeNow + 240_000,
+    });
+    expect(relay.connections).toBe(2);
+
+    relay.closeActive(4410, 'device-removed');
+    await vi.waitFor(() => expect(edgeManager!.authMode).toBeNull());
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.issue).toBe('device-removed');
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const selfHostedConfig = {
+        mode: 'self-hosted-relay',
+        deviceName: 'Mac-Hot',
+        relayId,
+        baseUrl: relay.httpBase,
+        wsUrl: relay.url,
+        deviceId,
+        ownerPublicKey: owner.publicKey,
+        credential: 'self-hosted-hot-cred',
+        signingSeed: device.seed,
+      } satisfies RemoteDaemonEdgeConfig;
+      const selfHostedHello = relay.nextFrame((e) => e.kind === 'hello');
+      await edgeManager.applyConfig(selfHostedConfig);
+      await selfHostedHello;
+      await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+      const connectionsBeforeReapply = relay.connections;
+      await edgeManager.applyConfig({ ...selfHostedConfig, wsUrl: `${selfHostedConfig.wsUrl}/` });
+      expect(relay.connections).toBe(connectionsBeforeReapply);
+
+      const outbound = relay.nextFrame((frame) => frame.dst === viewerId);
+      edgeManager.sendPush(viewerId, REMOTE_DESKTOP_CHANNEL, { event: 'after-reapply' });
+      const signedFrame = await outbound;
+      expect(signedFrame.payload).toMatchObject({ channel: RELAY_AUTH_CHANNEL });
+      expect(peer.verify({ ...signedFrame, src: deviceId })).toBe('ok');
+
+      fakeNow += 10 * 60 * 1000 + 1;
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+
+      relay.closeActive(4410, 'device-removed');
+      await vi.waitFor(() => expect(edgeManager!.authMode).toBeNull());
+      expect(edgeManager.issue).toBe('device-removed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a queued invalid agent-net config clobber a subsequent valid applyConfig', async () => {
+    relay = await createTestRelay();
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-queued-invalid'),
+      version: '0.1.0',
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+
+    let stored: Awaited<ReturnType<RevocableEdgeCredentialStore['read']>> = null;
+    let releaseFirstWrite: (() => void) | null = null;
+    let gateNextWrite = false;
+    const store: RevocableEdgeCredentialStore = {
+      async read() {
+        return stored;
+      },
+      async write(cfg) {
+        if (gateNextWrite) {
+          gateNextWrite = false;
+          await new Promise<void>((resolve) => {
+            releaseFirstWrite = resolve;
+          });
+        }
+        stored = structuredClone(cfg);
+      },
+      async clear() {
+        stored = null;
+      },
+    };
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const mkSelfHosted = (
+      credential: string,
+    ): Extract<RemoteDaemonEdgeConfig, { mode: 'self-hosted-relay' }> => ({
+      mode: 'self-hosted-relay',
+      deviceName: 'Queued-Host',
+      relayId: 'relay-queued',
+      baseUrl: relay!.httpBase,
+      wsUrl: relay!.url,
+      deviceId: 'daemon-queued-1',
+      ownerPublicKey: '',
+      credential,
+    });
+
+    const initialHello = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig(mkSelfHosted('cred-seed'));
+    await initialHello;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    gateNextWrite = true;
+    releaseFirstWrite = null;
+    const blockingApply = edgeManager.applyConfig(mkSelfHosted('cred-middle'));
+    await vi.waitFor(() => expect(releaseFirstWrite).not.toBeNull());
+
+    const invalidAgentNet = createSignedAgentNetConfig({
+      relayUrl: relay.httpBase,
+      tamperSignature: true,
+    });
+    const invalidApply = edgeManager.applyConfig(invalidAgentNet);
+    const newestHello = relay.nextFrame((e) => e.kind === 'hello');
+    const newestApply = edgeManager.applyConfig(mkSelfHosted('cred-newest'));
+
+    releaseFirstWrite!();
+    await expect(invalidApply).rejects.toThrow('AGENT_NET_IDENTITY_INVALID');
+    await Promise.all([blockingApply, newestApply]);
+    await newestHello;
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    expect(stored).toMatchObject({ credential: 'cred-newest' });
+    expect(edgeManager.authMode).toBe('self-hosted-relay');
+    expect(edgeManager.edge).not.toBeNull();
+    expect(relay.authHeaders.at(-1)).toBe('CindyRelay cred-newest');
+  });
+
+  it('stops active edge and remote desktop immediately on revoke while agent-net renewal holds config lock', async () => {
+    const now = Date.now();
+    const rootKey = crypto.generateKeyPairSync('ed25519').privateKey;
+    const relayUrl = 'https://fixture.example.test';
+    const initial = createSignedAgentNetConfig({ relayUrl, rootKey, now: now - 5_000 });
+    const renewed = createSignedAgentNetConfig({ relayUrl, rootKey, now, identity: initial });
+    let releaseReplace: (() => void) | null = null;
+    const socket = Object.assign(new EventEmitter(), {
+      close: vi.fn(),
+      replaceClient: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseReplace = resolve;
+          }),
+      ),
+    });
+    const credStore = createMemoryCredentialStore();
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-revoke-during-renewal'),
+      version: '0.1.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    const stopDesktopSpy = vi.spyOn(daemon.remoteDesktop, 'stop');
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon,
+      credentialStore: credStore.store,
+      openAgentNetSocket: async () => socket as never,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    await edgeManager.applyConfig(initial);
+    const liveEdge = edgeManager.edge;
+    await vi.waitFor(() => expect(liveEdge?.getActiveAgentNetSocket()).toBe(socket));
+
+    const renewalPromise = edgeManager.applyConfig(renewed);
+    await vi.waitFor(() => expect(releaseReplace).not.toBeNull());
+
+    const revokePromise = edgeManager.revoke('logout');
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+    expect(stopDesktopSpy).toHaveBeenCalledWith(undefined, undefined, 'host-stop');
+    expect(socket.close).toHaveBeenCalled();
+
+    releaseReplace!();
+    await Promise.all([renewalPromise, revokePromise]);
+    expect(credStore.stored).toBeNull();
+    expect(edgeManager.edge).toBeNull();
+    expect(edgeManager.authMode).toBeNull();
+  });
+
+  async function bootRevocation(store?: RevocableEdgeCredentialStore) {
+    const rootDir = path.join(tmpRoot, 'revoke');
+    daemon = new RemoteDaemonServer({ rootDir, version: '1.0.0',
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    const connect = async () => {
+      bridge = new RemoteDaemonBridgeClient({ rootDir, kind: 'host', appVersion: '1.0.0', onInvoke: async () => null });
+      await bridge.connect();
+      return bridge;
+    };
+    return { connect, manager: edgeManager, journal: path.join(daemon.store.paths.stateDir, 'edge-revocation.json') };
+  }
+
+  async function diskFixture() {
+    relay = await createTestRelay();
+    const file = path.join(tmpRoot, 'synthetic-store');
+    const store: RevocableEdgeCredentialStore = {
+      async read() { return JSON.parse(await fs.readFile(file, 'utf8')); },
+      async write(value) { await fs.writeFile(file, JSON.stringify(value)); },
+      clear: vi.fn(async () => { await fs.writeFile(file, 'null'); }),
+    };
+    const config = (owner: string) => ({
+      mode: 'self-hosted-relay' as const, deviceName: 'test', relayId: 'fixture', baseUrl: relay!.httpBase,
+      wsUrl: relay!.url, credential: crypto.randomUUID(), deviceId: owner, ownerPublicKey: '',
+    });
+    const { connect, manager, journal } = await bootRevocation(store);
+    const client = await connect();
+    const first = config('first');
+    const opened = relay.nextFrame(e => e.kind === 'hello');
+    await client.configureEdge(first);
+    await opened;
+    return { client, store, journal, manager, connect, first, config };
+  }
+
+  it.each([false, true])('durable revoke reconciles a failed clear before startup, replacement=%s', async replacement => {
+    const { client, store, journal, manager, first, config } = await diskFixture();
+    vi.mocked(store.clear).mockRejectedValueOnce(new Error('disk unavailable'));
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({
+      status: 'pending_reconcile', reason: 'cleanup_failed',
+    });
+    expect(manager.edge).toBeNull();
+    const raw = await fs.readFile(journal, 'utf8');
+    expect(raw).not.toContain(first.credential);
+    expect(JSON.parse(raw)).toMatchObject({ pending: true, targets: [expect.stringMatching(/^[a-f0-9]{64}$/)] });
+    client.disconnect();
+    await daemon!.close();
+    const next = config('second');
+    if (replacement) await store.write(next);
+    const reboot = await bootRevocation(store);
+    const count = relay!.connections;
+    expect(await reboot.manager.startFromEnvOrStore()).toBe(replacement);
+    expect(store.clear).toHaveBeenCalledTimes(replacement ? 1 : 2);
+    expect(await store.read()).toEqual(replacement ? next : null);
+    if (!replacement) {
+      expect(reboot.manager.edge).toBeNull();
+      expect(relay!.connections).toBe(count);
+    }
+    await expect(fs.stat(journal)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('durable revoke includes a config written before its store acknowledgement failed', async () => {
+    const { client, store, config } = await diskFixture();
+    const write = store.write;
+    store.write = async value => {
+      await write(value);
+      throw new Error('save response lost');
+    };
+    await expect(client.configureEdge(config('pending'))).rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    expect(await store.read()).toMatchObject({ deviceId: 'pending' });
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+    expect(await store.read()).toBeNull();
+    client.disconnect();
+    await daemon!.close();
+    const reboot = await bootRevocation(store);
+    expect(await reboot.manager.startFromEnvOrStore()).toBe(false);
+  });
+
+  it('durable revoke commits once across lost response and rejects a late revision or superseded window', async () => {
+    const { client, store, config, connect, manager } = await diskFixture();
+    const send = globalThis.fetch;
+    let replay!: () => Promise<Response>;
+    const lost = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (...args) => {
+      const [url, init] = args;
+      replay = () => send(url, { ...init, signal: undefined });
+      const response = await replay();
+      await response.text();
+      throw new Error('response lost');
+    });
+    try {
+      expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'failed', reason: 'unconfirmed' });
+    } finally { lost.mockRestore(); }
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+    expect(store.clear).toHaveBeenCalledTimes(1);
+    await client.configureEdge(config('next'));
+    expect((await replay()).status).toBe(409);
+    const current = manager.edge;
+    const next = await connect();
+    expect((await replay()).status).toBe(409);
+    expect(manager.edge).toBe(current);
+    expect(await store.read()).toMatchObject({ deviceId: 'next' });
+    client.disconnect();
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'failed' });
+    expect(await next.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+    expect(store.clear).toHaveBeenCalledTimes(2);
+  });
+
+  it('durable revoke never confirms a disconnected upstream or a store that fails silently', async () => {
+    const { client, store, journal, connect, config } = await diskFixture();
+    vi.mocked(store.clear).mockResolvedValueOnce(undefined);
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'pending_reconcile' });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const clear = store.clear;
+    const clearDisk = vi.mocked(clear).getMockImplementation()!;
+    vi.mocked(clear).mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      await clearDisk();
+    });
+    const request = client.revokeEdgeAndWait('logout', { receipt: true });
+    await started.promise;
+    expect(JSON.parse(await fs.readFile(journal, 'utf8')).pending).toBe(true);
+    const next = await connect();
+    const opening = next.configureEdge(config('replacement'));
+    release.resolve();
+    expect(await request).toMatchObject({ status: 'failed', reason: 'stale_connection' });
+    await opening;
+    expect(await store.read()).toMatchObject({ deviceId: 'replacement' });
+  });
+
+  it('durable revoke suppresses unchanged environment bootstrap across a daemon restart without a store', async () => {
+    relay = await createTestRelay();
+    vi.stubEnv('CINDY_REMOTE_DAEMON_EDGE_WS_URL', relay.url);
+    vi.stubEnv('CINDY_REMOTE_DAEMON_EDGE_TOKEN', crypto.randomUUID());
+    try {
+      const { connect, manager } = await bootRevocation();
+      const opened = relay.nextFrame(e => e.kind === 'hello');
+      expect(await manager.startFromEnvOrStore()).toBe(true);
+      await opened;
+      const client = await connect();
+      expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
+      client.disconnect();
+      await daemon!.close();
+      vi.stubEnv('CINDY_REMOTE_DAEMON_DEVICE_NAME', 'renamed');
+      const reboot = await bootRevocation();
+      expect(await reboot.manager.startFromEnvOrStore()).toBe(false);
+      expect(reboot.manager.edge).toBeNull();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('durable revoke bounds the wait on missing replies and does not send an unscoped fallback', async () => {
+    const { client } = await diskFixture();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort());
+    const legacy = vi.spyOn(client, 'revokeEdge');
+    try {
+      expect(await client.revokeEdgeAndWait('logout')).toMatchObject({ status: 'failed', reason: 'unconfirmed' });
+      expect(timeout).toHaveBeenCalledWith(2000);
+      expect(legacy).not.toHaveBeenCalled();
+    } finally { timeout.mockRestore(); legacy.mockRestore(); }
+  });
+
+  it('durable revoke fails closed on marker failure and never treats a non-success response as confirmation', async () => {
+    const { client, store, journal, manager } = await diskFixture();
+    const failed = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 503 }));
+    try {
+      expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'failed' });
+    } finally { failed.mockRestore(); }
+    await fs.mkdir(journal);
+    expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'failed', reason: 'marker_failed' });
+    expect(manager.edge).toBeNull();
+    expect(store.clear).not.toHaveBeenCalled();
+    expect(await manager.startFromEnvOrStore()).toBe(false);
   });
 });

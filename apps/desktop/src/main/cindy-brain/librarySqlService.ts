@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { trackMemoryWorker } from '../process-monitor/worker-memory.js';
 import * as path from 'node:path';
 
 import {
@@ -46,6 +47,7 @@ export class LibrarySqlService {
           betterSqliteNativeBinding: this.deps.betterSqliteNativeBinding?.(),
         },
       });
+      trackMemoryWorker('libraryDb', worker, () => ({ libraryDbRpcInFlight: this.pending.size }));
       this.worker = worker;
       worker.on('message', (reply: WorkerReply) => {
         const entry = this.pending.get(reply.id);

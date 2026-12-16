@@ -42,6 +42,8 @@ import { linuxClipboardVersion, linuxSelection } from './linuxClipboard';
 import {
   openWindowsDesktopConnection,
   readWindowsDesktopSupport,
+  resolveWindowsCargoExecutable,
+  windowsCargoTarget,
   type WindowsDesktopConnection,
 } from './windowsHost';
 import { holdSystemLockShortcut } from './systemLockShortcut';
@@ -96,6 +98,7 @@ async function resolveBinary(): Promise<string> {
       digest.update(await fs.readFile(path.join(sourceRoot, 'macos-input-Info.plist')));
     }
     if (process.platform === 'win32') {
+      digest.update(windowsCargoTarget());
       digest.update(await fs.readFile(path.join(sourceRoot, '.cargo', 'config.toml')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'desktop.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'privacy.rs')));
@@ -139,13 +142,17 @@ async function resolveBinary(): Promise<string> {
         await fs.rm(buildDirectory, { recursive: true, force: true });
       }
     } else {
+      const cargoTarget = windowsCargoTarget();
+      const cargo = await resolveWindowsCargoExecutable();
       const manifest = path.join(sourceRoot, 'windows-input', 'Cargo.toml');
       await exec(
-        'cargo',
+        cargo,
         [
           'build',
           '--release',
           '--locked',
+          '--target',
+          cargoTarget,
           '--config',
           path.join(sourceRoot, '.cargo', 'config.toml'),
           '--manifest-path',
@@ -153,9 +160,12 @@ async function resolveBinary(): Promise<string> {
           '--target-dir',
           path.join(directory, 'build'),
         ],
-        { timeout: 180_000 },
+        { timeout: 180_000, windowsHide: true },
       );
-      await fs.copyFile(path.join(directory, 'build', 'release', inputBinaryName()), temporary);
+      await fs.copyFile(
+        path.join(directory, 'build', cargoTarget, 'release', inputBinaryName()),
+        temporary,
+      );
     }
     await fs.rename(temporary, binary);
     return binary;
@@ -321,8 +331,9 @@ export class DesktopInputHost {
   private writing = Promise.resolve();
   private child: ChildProcessWithoutNullStreams | null = null;
   private activity: HumanDesktopInput | null = null;
-  private acknowledge: ((error?: Error) => void) | null = null;
+  private acknowledge: ((error?: Error, applied?: boolean) => void) | null = null;
   private displayId = '';
+  private followingDisplay = false;
   private generation = 0;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopping: Promise<void> = Promise.resolve();
@@ -344,6 +355,7 @@ export class DesktopInputHost {
         spawn(binary, args, { stdio: 'pipe', windowsHide: true }),
     },
     private readonly onPointer?: (points: { x: number; y: number }[]) => (() => void) | void,
+    private readonly onWindowDisplay?: (id: string, serial: number) => void,
   ) {}
   async start(displayId: string, window?: { windowId: number; pid: number }): Promise<void> {
     this.stop();
@@ -427,6 +439,7 @@ export class DesktopInputHost {
       }
       const binary = await this.runtime.resolveBinary();
       if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      const follow = !window && platform === 'darwin' && !!this.onWindowDisplay && screen.getAllDisplays().length > 1;
       const child = window
         ? this.runtime.spawn(binary, ['--window', String(window.windowId), String(window.pid)])
         : this.runtime.spawn(
@@ -435,9 +448,10 @@ export class DesktopInputHost {
               ? ['--x11', ...this.x11Geometry]
               : gnome
                 ? ['--gnome', displayId.slice('gnome:'.length)]
-                : [],
+                : follow ? ['--follow-display'] : [],
           );
       this.child = child;
+      this.followingDisplay = follow;
       this.displayId = displayId;
       this.window = window ? { windowId: window.windowId, pid: window.pid } : null;
       child.stderr.resume();
@@ -482,7 +496,10 @@ export class DesktopInputHost {
           const end = output.indexOf('\n');
           const line = output.slice(0, end).trim();
           output = output.slice(end + 1);
-          if (line === 'ok') this.acknowledge?.();
+          const focus = follow && /^focus (\d+) (\d+)$/.exec(line);
+          if (focus) this.onWindowDisplay?.(focus[2], Number(focus[1]));
+          else if (line === 'unmoved' && follow) this.acknowledge?.(undefined, false);
+          else if (line === 'ok') this.acknowledge?.();
           else {
             this.acknowledge?.(new Error('DESKTOP_INPUT_UNAVAILABLE'));
             this.onFailure();
@@ -497,7 +514,20 @@ export class DesktopInputHost {
       throw error;
     }
   }
-  input(events: DesktopInput[]): void | Promise<boolean> {
+  async switchInput(displayId: string): Promise<boolean> {
+    const child = this.child;
+    if (!child || this.window || this.privacyPaused || !this.followingDisplay) return false;
+    if (!(await this.write([{ kind: 'release' }])) || child !== this.child ||
+        !screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+    this.displayId = displayId;
+    return true;
+  }
+  moveWindowHere(displayId: string): Promise<boolean> {
+    if (!this.child || this.window || this.privacyPaused || !this.followingDisplay || this.displayId !== displayId)
+      return Promise.resolve(false);
+    return this.write([{ kind: 'moveWindowHere', displayId }], this.activity!.begin([]));
+  }
+  input(events: DesktopInput[], sequence?: number): void | Promise<boolean> {
     if (this.privacyPaused) return;
     if ((this.runtime.platform ?? process.platform) === 'linux' && !this.linuxX11) {
       if (!this.child) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
@@ -551,7 +581,9 @@ export class DesktopInputHost {
       return { ...event, ...mapped };
     });
     return this.write(
-      native,
+      this.followingDisplay && sequence !== undefined
+        ? native.map((event) => ({ ...event, windowSequence: sequence }))
+        : native,
       batch,
       points,
       events.some((event) => event.kind === 'scroll'),
@@ -586,6 +618,7 @@ export class DesktopInputHost {
     const generation = this.generation;
     const send = async () => {
       if (generation !== this.generation) return false;
+      let applied = true;
       this.writing = this.writing.then(async () => {
         if (generation !== this.generation) return;
         const settled =
@@ -603,7 +636,8 @@ export class DesktopInputHost {
           } else {
             await new Promise<void>((resolve, reject) => {
               const timer = setTimeout(() => finish(new Error('DESKTOP_INPUT_TIMEOUT')), 10_000);
-              const finish = (error?: Error) => {
+              const finish = (error?: Error, success = true) => {
+                applied = success;
                 clearTimeout(timer);
                 if (this.acknowledge === finish) this.acknowledge = null;
                 if (error) reject(error);
@@ -620,7 +654,7 @@ export class DesktopInputHost {
         }
       });
       await this.writing;
-      return generation === this.generation;
+      return applied && generation === this.generation;
     };
     return (batch ? batch.ready.then(send) : send())
       .catch(() => {
@@ -658,6 +692,7 @@ export class DesktopInputHost {
   }
   stop(): void {
     this.generation++;
+    this.followingDisplay = false;
     this.privacyPaused = false;
     this.window = null;
     this.x11Geometry = null;
@@ -936,7 +971,11 @@ export async function readDesktopSelection(portable = false): Promise<string> {
     )
       throw new Error('INVALID_SELECTION');
     return value.text;
-  } catch {
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 3)
+      throw new Error('DESKTOP_CLIPBOARD_PROTECTED');
+    if (error && typeof error === 'object' && 'code' in error && error.code === 4)
+      throw new Error('CLIPBOARD_TOO_LONG');
     throw new Error('DESKTOP_CLIPBOARD_COPY_FAILED');
   }
 }

@@ -1,3 +1,6 @@
+import { createMaintenanceDrain } from '../maintenance-drain.ts';
+import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
+import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker-ipc/sessionSendHandler.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -7,6 +10,7 @@ import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
@@ -28,11 +32,14 @@ import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore
 import { createHostAttachments } from '../attachments.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
-import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
+import { markSessionTurnStartedDurable, markSessionTurnEnded, markSessionTurnEndedDurable, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
 import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
-import { startupResumeQueuePorts } from './startupResumeDispatcher.ts';
+import { createNetworkRecoveryStore } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.ts';
+import { createUsageLimitRecoveryStore } from '../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.ts';
+import { createStartupResumeCore } from './startupResumeCore.ts';
+import { createStartupResumeDispatcher, startupResumeQueuePorts } from './startupResumeDispatcher.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
@@ -55,13 +62,19 @@ import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+  UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
+import { createPiTranslateContext, translatePiEvent } from '../../../../packages/maker-core/src/agents/pi/translator.ts';
 import { RECOVERY_SHUTDOWN_WAIT_MS, contextRecoveryKind, createHostContextRecovery } from './context-recovery.ts';
 import { createHostCodexThreadStorage } from './codex-thread-storage.ts';
 import { createHostContextRecoveryWiring } from './context-recovery-wiring.ts';
@@ -90,6 +103,7 @@ import { acceptSessionRuntimeMutation, getSessionRuntimeControlSnapshot } from '
 import { readHostSession } from '../session-reads.ts';
 import { createHostSessionUpdate } from './session-update.ts';
 import { createHostTaskRestore } from './task-restore.ts';
+import { setSessionRestoreObserver } from '../../../desktop/src/main/localDb/sessionRestoreRetention.ts';
 import { createHostRuntimePluginSettings, createHostTaskRuntimePlugins } from './task-runtime-plugins.ts';
 import { createRuntimePluginHost } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.ts';
 import { writeRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.ts';
@@ -121,15 +135,16 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
-import { GATEWAY_PROXY_TOKEN_INVALID_REASON } from '@cindy/maker-shared/error-redaction';
+import { GATEWAY_PROXY_TOKEN_INVALID_REASON, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { applyLiveSessionSettings } from './session-settings.mjs';
 import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.ts';
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreInterruptedContinuationScope } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
 import { AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_SOURCE_CONTENT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { GIT_SETTLEMENT_SEQUENCES } from '../../../desktop/src/main/maker-ipc/__tests__/gitBaselineSettlementSequences.ts';
+import { pendingTurnEndSnapshot } from '../../../desktop/src/main/git-snapshot/turnEndSnapshot.ts';
 import { GitSnapshotCoordinator } from '../../../desktop/src/main/git-snapshot/gitSnapshotCoordinator.ts';
 import { createHash } from 'node:crypto';
 import { createHostGeneratedImages } from './generated-images.ts';
@@ -593,6 +608,48 @@ test('an undispatched Goal turn settles its start marker after the caller discon
   await executor.close('goal');
 });
 
+for (const writerLocked of [false, true]) {
+  const reason = writerLocked ? 'start marker hits SQLite writer lock' : 'undispatched reservation is cancelled';
+  test(`IM turn keeps late background history and writes no end marker when ${reason}`, async t => {
+    ensureUnitOwner();
+    const maker = createFakeMaker();
+    const id = 'undispatched-im';
+    const session = await maker.createSession({ id, agentKind: 'codex' });
+    const history = [];
+    let endWrites = 0;
+    let releases = 0;
+    const executor = createTurnExecutor({
+      getMaker: () => maker, assertCurrent() {}, isCurrent: () => true, isStoppingRuntime: () => false,
+      hub: { publish() {} }, persistMessage: async (_id, row) => { history.push(row); return row; },
+      onPersistenceError: (_id, error) => { throw new Error(error); }, onTerminal() {},
+      async markStarted(_id, _check, _markerWritten, _deferMarker, failOnWriterLock) {
+        assert.equal(failOnWriterLock, writerLocked);
+        session.emit({ type: 'tool_use', turnScope: 'background',
+          data: { toolUseId: 'child', toolName: 'collab:spawnAgent', input: {} } });
+        if (writerLocked) throw Object.assign(new Error('synthetic writer lock'), { code: 'SQLITE_BUSY' });
+      },
+      async markEnded() { endWrites++; }, onImReservationReleased() { releases++; },
+    });
+    let closed = false;
+    t.after(() => { if (!closed) return executor.close(id); });
+    const started = executor.beginHostTurn(id, () => {}, undefined, undefined, () => {}, writerLocked);
+    if (writerLocked) await assert.rejects(started, { code: 'SQLITE_BUSY' });
+    else await (await started)();
+    assert.equal(executor.isRunning(id), false);
+    assert.equal(executor.isSettling(id), false);
+    assert.equal(releases, writerLocked ? 0 : 1);
+    session.emit({ type: 'done', data: {} });
+    session.emit({ type: 'tool_result_full', turnScope: 'background',
+      data: { toolUseId: 'child', fullText: 'complete background output' } });
+    session.emit({ type: 'tool_result', turnScope: 'background',
+      data: { toolUseIds: ['child'], summary: 'background summary' } });
+    await executor.close(id);
+    closed = true;
+    assert.equal(endWrites, 0);
+    assert.deepEqual(history.filter(row => row.role === 'tool_result').map(row => row.content), ['complete background output']);
+  });
+}
+
 test('Host turn status pushes carry an opaque host runtime and the turn sequence', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());
@@ -711,7 +768,8 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   await enqueue(h, 'scheduled-task', { clientId: 'user', text: 'user input' });
   const bridge = h.queue.schedulerQueue();
   let accepted = 0;
-  const request = scheduledInput({ onAccepted: modes => {
+  const queued = [];
+  const request = scheduledInput({ onQueuedPermissions: modes => queued.push(modes), onAccepted: modes => {
     assert.deepEqual(modes, { permissionMode: 'ask', planMode: false }); accepted++;
   } });
   const result = await bridge.enqueuePrompt(request);
@@ -719,6 +777,7 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.equal(bridge.hasQueuedPrompt('scheduled-task', 'schedule'), true);
   assert.equal(bridge.hasPendingInput('scheduled-task'), true);
   assert.deepEqual(await bridge.enqueuePrompt(request), { duplicate: true });
+  assert.deepEqual(queued, [{ permissionMode: 'ask', planMode: false }]);
   assert.equal(accepted, 0);
   h.maker.getSession('scheduled-task').emit({ type: 'done' });
   await waitFor(() => h.maker.getSession('scheduled-task').sent.length === 2);
@@ -784,6 +843,9 @@ test('a startup scheduled continuation keeps its run origin, accepts once and re
     async item => { if (!(await h.queue.enqueueStartupContinuation('scheduled-task', item, () => true))) throw new Error('refused'); });
   await sent.completion;
   await waitFor(() => h.maker.getSession('scheduled-task')?.sent.length === 1);
+  assert.deepEqual(h.maker.getSession('scheduled-task').sent, [
+    `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`,
+  ]);
   assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[0].origin, requests[0].request.origin);
   await waitFor(() => requests[0].accepted.length === 1);
   assert.deepEqual(requests[0].accepted, [{ permissionMode: 'ask', planMode: false }]);
@@ -813,6 +875,85 @@ test('removing a scheduled queue row notifies the runner once and never starts t
   assert.equal(h.maker.getSession('scheduled-task').sent.length, 1);
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
 });
+
+for (const models of [['primary', 'pi-a'], ['primary', 'pi-a', 'pi-b']]) {
+  test(`scheduled model group re-prepares the original Host input across ${models.join(' → ')}`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const prepared = [];
+    let accepted = 0;
+    let switched = 0;
+    let engine = 'codex';
+    const h = createHarness({
+      readSession: async id => ({ id, status: 'active', agentKind: engine, model: models[switched],
+        workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
+      readModelGroupAutoSwitchMode: async () => 'enabled',
+      maybeApplySessionRuntimeFallback: async () => {
+        switched++;
+        engine = 'pi';
+        return { session: null, outcome: 'switched' };
+      },
+    });
+    t.after(() => h.queue.dispose());
+    const create = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async opts => {
+      if (engine === 'codex') {
+        const rpc = new AppServerResponseError('thread/start', { code: -32000, message: 'model_not_found: unavailable' });
+        throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+      }
+      if (switched < models.length - 1) throw new AgentStartupStoppedError(new Error('Pi startup failed: model unavailable'));
+      return create(opts);
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      onPreparing: async () => { prepared.push([engine, models[switched]]); },
+      onAccepted: () => { accepted++; },
+    }));
+    await waitFor(() => {
+      const projection = h.queue.projection('scheduled-task');
+      return accepted === 1 || (projection?.error && !projection.autoResumePending);
+    });
+    assert.equal(switched, models.length - 1);
+    assert.deepEqual(prepared, models.map((model, i) => [i === 0 ? 'codex' : 'pi', model]));
+    assert.equal(accepted, 1);
+    assert.deepEqual(h.maker.getSession('scheduled-task').sent, ['scheduled input']);
+    assert.equal(h.persisted.filter(row => row.clientId === result.clientId && row.role === 'user').length, 1);
+    assert.equal(h.maker.getSession('scheduled-task').agentKind, 'pi');
+    assert.equal(bridge.modelFallbackAllowed('scheduled-task', { clientId: result.clientId, origin: scheduledInput().origin }), false);
+  });
+}
+
+for (const explicitModelRoute of [false, true]) {
+  test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const h = createHarness({ readSession: async id => ({ id, status: 'active', agentKind: 'codex',
+      model: 'primary', workingDir: os.tmpdir(), permissionMode: 'ask' }) });
+    t.after(() => h.queue.dispose());
+    const code = explicitModelRoute ? 'model_not_found' : 'not_found';
+    const message = `unexpected status 404 Not Found: {"error":{"code":"${code}"}}, request id: fixture`;
+    let attempts = 0;
+    const failures = [];
+    h.maker.createSession = async () => {
+      attempts++;
+      const rpc = new AppServerResponseError('thread/resume', { code: -32000, message });
+      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      explicitModelRoute,
+      onAccepted: () => assert.fail('startup rejection reached acceptance'),
+      onPersistedFailure: (reason, recovering) => failures.push({ reason, recovering }),
+    }));
+    await waitFor(() => failures.length > 0);
+    assert.equal(attempts, 1);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].reason.includes(message));
+    assert.equal(failures[0].recovering, false);
+    assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+    assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
+  });
+}
 
 test('scheduler preparation failure reaches the runner before any model or user-row write', async t => {
   t = lifoCleanup(t);
@@ -1209,9 +1350,15 @@ for (const facts of [{ remoteHostId: 'ssh-host' }, { agentDeviceId: 'another-dev
       },
     });
     t.after(() => h.queue.dispose());
-    await h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
-    await waitFor(() => Boolean(h.queue.projection('unsupported').error));
-    assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
+    const enqueue = h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
+    if (facts.source === 'review') {
+      await assert.rejects(enqueue, /\[UNSUPPORTED_CAPABILITY\]/);
+      assert.deepEqual(h.queue.projection('unsupported').pendingQueue, []);
+    } else {
+      await enqueue;
+      await waitFor(() => Boolean(h.queue.projection('unsupported').error));
+      assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
+    }
     assert.equal(h.maker.getSession('unsupported'), null);
     assert.equal(h.persisted.length, 0);
   });
@@ -1531,11 +1678,11 @@ test('delegated input cannot dispatch when authorization history is unavailable'
 
 test('a remote input keeps its source device and tells the model', async () => {
   const h = createHarness();
-  await runDeviceLinkInvokeContext({ controllerDeviceId: 'verified-phone', controllerPlatform: 'ios', channel: 'maker:input:enqueue' }, () =>
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'verified-phone', controllerName: 'Test phone', controllerPlatform: 'ios', channel: 'maker:input:enqueue' }, () =>
     h.queue.enqueue('remote-note', { clientId: 'remote-note-1', text: 'from phone' }));
   await waitFor(() => h.maker.getSession('remote-note')?.sent.length === 1);
   const row = h.persisted.find(message => message.clientId === 'remote-note-1' && message.role === 'user');
-  assert.deepEqual(row.agentMeta.sourceDevice, { deviceId: 'verified-phone', platform: 'mobile' });
+  assert.deepEqual(row.agentMeta.sourceDevice, { deviceId: 'verified-phone', platform: 'mobile', name: 'Test phone' });
   const sent = h.maker.getSession('remote-note').sent[0];
   assert.match(String(sent), /from phone/);
   assert.notEqual(String(sent), 'from phone', 'the device note precedes the text');
@@ -1544,6 +1691,13 @@ test('a remote input keeps its source device and tells the model', async () => {
   await h.queue.enqueue('local-note', { clientId: 'local-note-1', text: 'from here' });
   await waitFor(() => h.maker.getSession('local-note')?.sent.length === 1);
   assert.equal(h.maker.getSession('local-note').sent[0], 'from here');
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'verified-desktop', controllerName: 'Test desktop',
+    controllerPlatform: 'darwin', channel: 'maker:input:enqueue' }, () =>
+    h.queue.enqueue('other-window', { clientId: 'window-note', text: 'from another desktop' }));
+  await settleUntil(() => h.maker.getSession('other-window')?.sent.length === 1, 'desktop input claimed');
+  assert.deepEqual(h.queue.maintenanceTurns(['remote-note', 'remote-note']), {
+    count: 3, devices: [{ name: 'Test phone', count: 1 }, { name: 'Test desktop', count: 1 }],
+  });
 });
 
 test('a remote device note is deduplicated until the native context is compacted', async t => {
@@ -2272,6 +2426,26 @@ test('updateText and move modify pending queue entries', async () => {
   assert.deepEqual(proj2.pendingQueue.map((item) => item.clientId), ['c', 'b']);
 });
 
+test('move resolves a neighbour anchor against the current queue and rejects a vanished one', async () => {
+  const h = createHarness();
+  await enqueue(h, 'task-anchor', { clientId: 'a', text: 'running' });
+  for (const clientId of ['b', 'c', 'd', 'e']) await enqueue(h, 'task-anchor', { clientId, text: clientId });
+  await h.queue.remove('task-anchor', 'b');
+
+  const anchored = await h.queue.move('task-anchor', 'e', 2, { beforeClientId: 'd', expectedClearBoundaryMs: null });
+  assert.deepEqual(anchored.pendingQueue.map((item) => item.clientId), ['c', 'e', 'd']);
+
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'b' }), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'c', afterClientId: 'e' }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'c', expectedClearBoundaryMs: 12345 }),
+    { code: 'PRECONDITION_FAILED', message: /REMOTE_OPTIMISTIC_INPUT_CLEARED/ });
+  const unchanged = await h.queue.move('task-anchor', 'c', 1);
+  assert.deepEqual(unchanged.pendingQueue.map((item) => item.clientId), ['c', 'e', 'd']);
+
+  const legacy = await h.queue.move('task-anchor', 'd', 0);
+  assert.deepEqual(legacy.pendingQueue.map((item) => item.clientId), ['d', 'c', 'e']);
+});
+
 test('editing a local task action preserves the full delivery guard', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());
@@ -2380,6 +2554,76 @@ test('local text edits reuse the queued route without reading the session store'
   const saved = await harness.queue.updateText(sessionId, 'queued', 'Edited draft', { sessionRefDevices: { example: 'desktop' } });
   assert.equal(saved.pendingQueue[0].text, 'Edited draft');
   assert.equal(reads, readsBeforeEdit);
+});
+
+test('queued controls reject a replaced writer and edits reject another Host instance', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'original-writer';
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'row', text: 'original' });
+  const initial = h.queue.projection(id);
+  const host = initial.queueSnapshot.host;
+  await assert.rejects(h.queue.updateText(id, 'row', 'wrong', undefined, 'other'), /QUEUE_EDIT_HOST_CHANGED/);
+  assert.throws(() => h.queue.updateContent(id, 'row', { text: 'wrong' }, 'other'), /QUEUE_EDIT_HOST_CHANGED/);
+
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const blocking = h.queue.sessionControlCommand(id, async () => { entered.resolve(); await release.promise; });
+  await entered.promise;
+  const attempts = [
+    h.queue.updateText(id, 'row', 'stale', undefined, host),
+    h.queue.updateContent(id, 'row', { text: 'stale' }, host),
+    h.queue.setEditLock(id, 'row', true),
+    h.queue.setInteractionLock(id, 'panel', true),
+    h.queue.compactInput(id, { agentKind: 'claude-code' }),
+  ].map(work => assert.rejects(work, /admission changed/));
+  lease = makeLease();
+  release.resolve();
+  await Promise.all([blocking, ...attempts]);
+  const projection = h.queue.projection(id);
+  assert.deepEqual(projection.queueEditLocks, []);
+  assert.deepEqual(projection.queueInteractionLocks, initial.queueInteractionLocks);
+  assert.equal(projection.pendingQueue[0].text, 'original');
+  assert.equal((await h.queue.updateText(id, 'row', 'accepted', undefined, host)).pendingQueue[0].text, 'accepted');
+});
+
+test('panel holders retire independently and a queued compact rechecks the original writer', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'compact-behind-panel';
+  const first = new AbortController();
+  const second = new AbortController();
+  const set = (signal, locked) => h.queue.setDocumentPanelLock(id, signal, locked);
+  await set(first.signal, true);
+  await set(second.signal, true);
+  first.abort();
+  assert.deepEqual(h.queue.projection(id).queueInteractionLocks, ['pending-queue-panel']);
+  await h.queue.compactInput(id, { agentKind: 'claude-code' });
+  assert.equal(h.maker.getSession(id), null);
+  lease = makeLease();
+  second.abort();
+  await waitFor(() => h.queue.projection(id).error?.includes('admission changed'));
+  assert.deepEqual(h.queue.projection(id).queueInteractionLocks, []);
+  assert.equal(h.maker.getSession(id), null);
+});
+
+test('native expansion rechecks admission in the serialized queue before changing the projection', async () => {
+  const h = createHarness();
+  let permitted = true;
+  const queued = h.queue.setExpandedLocal('task-7', true, undefined, () => {
+    if (!permitted) throw Error('writer retired');
+  });
+  permitted = false;
+  await assert.rejects(queued, /writer retired/);
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  await assert.rejects(h.queue.setExpandedLocal('task-7', true, { expectedClearBoundaryMs: 123 }, () => {}));
+  assert.equal(h.queue.projection('task-7').queueExpanded, false);
+  assert.equal((await h.queue.setExpandedLocal('task-7', true, undefined, () => {})).queueExpanded, true);
 });
 
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
@@ -3091,6 +3335,23 @@ test('a queued-row steer retried after its row was delivered reports the deliver
   await h.queue.dispose();
 });
 
+test('remote queue edit unlocks are scoped to the device and edit attempt', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'edit-recovery';
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'queued' });
+  const lock = (device, editLockId, locked) => runDeviceLinkInvokeContext({
+    controllerDeviceId: device, controllerPlatform: 'ios', channel: 'maker:input:set-edit-lock',
+  }, () => h.queue.setEditLock(id, 'queued', locked, { editLockId }));
+  assert.equal((await lock('a', 'one', true)).editLockId, 'one');
+  assert.deepEqual((await lock('b', 'one', false)).queueEditLocks, ['queued']);
+  await lock('a', 'two', true);
+  await lock('a', 'one', false);
+  assert.deepEqual((await lock('a', 'one', false)).queueEditLocks, ['queued']);
+  assert.deepEqual((await lock('a', 'two', false)).queueEditLocks, []);
+});
+
 test('a queued row another controller is editing cannot be steered', async () => {
   const h = createHarness();
   await enqueue(h, 'steer-editing', { clientId: 'running', text: 'running' });
@@ -3109,6 +3370,29 @@ test('a queued row another controller is editing cannot be steered', async () =>
 });
 
 const trustedHandoff = fields => ({ validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {}, ...fields });
+
+test('silent script dispatch hands the original archive policy to the last queued turn', { timeout: 30_000 }, async t => {
+  const archived = Promise.withResolvers();
+  const calls = [];
+  const h = createHarness({ onQuietSilentTurnArchive(id, policy) {
+    calls.push({ id, policy });
+    archived.resolve();
+  } });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-script';
+  const policy = { startedAtMs: 100, priorArchivedAt: 50, createdForSilentDispatch: false };
+  const handoff = trustedHandoff({ silent: true, origin: { kind: 'scheduler', scheduleId: 'weekly', scheduleName: 'Weekly' } });
+  await enqueueUntilSent(h, id, { clientId: 'first', text: 'first' }, 1, { ...handoff, quietArchiveOnSilentComplete: policy });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' }, handoff);
+  const second = Promise.withResolvers();
+  t.after(h.maker.onSent(sessionId => { if (sessionId === id) second.resolve(); }));
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await second.promise;
+  assert.deepEqual(calls, []);
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await archived.promise;
+  assert.deepEqual(calls, [{ id, policy }]);
+});
 
 for (const [kind, handoff] of [
   ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
@@ -3416,8 +3700,8 @@ test('a failed turn in one task leaves the next turn of another task in the same
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
   const snapshotEnded = Promise.withResolvers();
   const onTurnEnd = snapshot.onTurnEnd.bind(snapshot);
-  snapshot.onTurnEnd = id => {
-    const completion = onTurnEnd(id);
+  snapshot.onTurnEnd = (...args) => {
+    const completion = onTurnEnd(...args);
     completion.then(snapshotEnded.resolve, snapshotEnded.reject);
     return completion;
   };
@@ -3436,7 +3720,13 @@ test('a failed turn in one task leaves the next turn of another task in the same
   writeFileSync(path.join(repo, 'a.txt'), 'two\n');
   const b = h.maker.getSession('repo-task-b');
   b.emit({ type: 'done', data: {}, sessionTurnGeneration: b.generation });
+  const pending = pendingTurnEndSnapshot(b, b.generation);
+  assert.ok(pending);
+  assert.equal(pendingTurnEndSnapshot(b, b.generation + 1), undefined);
+  assert.equal(pendingTurnEndSnapshot(a, a.generation), undefined);
+  await pending;
   await snapshotEnded.promise;
+  assert.equal(pendingTurnEndSnapshot(b, b.generation), undefined);
   const labels = (await listShadowSavepoints(repo, 'repo-task-b')).entries.map(entry => entry.label);
   assert.deepEqual(labels, ['改动 a.txt', '本轮开始时的工作区基线']);
 });
@@ -3587,6 +3877,138 @@ test('the Auto-review context treats a running plugin-target input as unavailabl
 
   assert.equal(h.queue.acceptedInputProvenance('idle-task'), null);
   assert.equal((await resolve(request('idle-task'))).delegatedTask, undefined);
+});
+
+async function createLocalWorkerReviewFixture(t) {
+  const { createHostReviewContextResolver } = await import('./review-context.ts');
+  const { createOrcaLeadReviewContext } = await import('../../../desktop/src/main/maker-ipc/orcaLeadReviewContext.ts');
+  const { withAutoReviewContext, resolveAutoReviewDecision } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, source TEXT, created_at INTEGER NOT NULL);
+    CREATE TABLE messages (client_id TEXT, session_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, execution_device_id TEXT, remote_session_id TEXT);
+    INSERT INTO sessions VALUES ('lead', NULL, 'desktop', 1), ('worker', NULL, 'desktop', 1);
+    INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+    INSERT INTO orca_workers VALUES ('member', 'team', 'worker', NULL, NULL);`);
+  const owner = { client: createDbClientForHandle({ db, drizzle: drizzle(db) }), clientEpoch: 1, userId: 'input-queue-unit' };
+  const h = createHarness({ getOwner: () => owner, readAuthorizationHistory: undefined });
+  t.after(async () => { await h.queue.dispose(); db.close(); });
+  const session = await h.maker.createSession({ id: 'worker', agentKind: 'pi', model: 'test', workingDir: '/tmp', permissionMode: 'auto' });
+  session.running = true;
+  const prepareRequest = createHostReviewContextResolver({
+    acceptedInput: id => h.queue.acceptedInputProvenance(id),
+    reviewOrcaLead: createOrcaLeadReviewContext({
+      getOwner: () => owner,
+      getSession: id => h.maker.getSession(id),
+      drainLeadHistory: id => h.queue.drainHistory(id),
+    }),
+  });
+  const delegate = Object.assign(async () => ({ verdict: 'allow' }), { prepareRequest });
+  const review = (action, userIntent = 'Review the draft.') => withAutoReviewContext({
+    sessionId: 'worker', agentKind: 'pi', model: 'test', userIntent,
+    workspaceRoots: ['/tmp'], platform: process.platform, action,
+  }, delegate, prepared => resolveAutoReviewDecision(prepared, delegate));
+  const read = { kind: 'read', path: '/tmp/report.txt' };
+  const write = { kind: 'file-write', path: '/tmp/report.txt' };
+  const insertLeadInput = db.prepare("INSERT INTO messages VALUES (?, 'lead', 'user', 'Read the summary.', NULL, ?, ?, NULL)");
+  const addGuest = () => insertLeadInput.run('guest', JSON.stringify({
+    sharedTaskAuthor: { memberId: 'guest' }, delivery: 'turn', autoReviewUserText: 'Read the summary.',
+  }), 2);
+  const appendOwnerHistory = () => {
+    const meta = JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Review the draft.' });
+    for (let at = 3; at < 404; at++) insertLeadInput.run(`owner-${at}`, meta, at);
+  };
+  return { db, queue: h.queue, review, read, write, addGuest, appendOwnerHistory };
+}
+
+test('Host input queue drains the Lead before reviewing a local Worker action', { timeout: 10_000 }, async t => {
+  const { queue, review, read, write, addGuest } = await createLocalWorkerReviewFixture(t);
+  assert.equal((await review(read)).verdict, 'allow');
+  assert.equal((await review(write)).verdict, 'allow');
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-guest-input', async () => {
+    started.resolve();
+    await release.promise;
+    addGuest();
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(write);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'ask');
+    assert.equal((await review(read)).verdict, 'allow');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
+});
+
+test('Host input queue preserves Worker revocation when an interrupted continuation replaces the current approval scope', { timeout: 10_000 }, async t => {
+  const { appendAutoReviewUserIntent, normalizeAutoReviewUserIntent } = await import('../../../../packages/maker-core/src/agents/shared/auto-review-decision.ts');
+  const { db, queue, review, read, write, addGuest } = await createLocalWorkerReviewFixture(t);
+  addGuest();
+  const addWorkerInput = db.prepare("INSERT INTO messages VALUES (?, 'worker', 'user', ?, NULL, ?, ?, NULL)");
+  addWorkerInput.run('worker-start', 'Review the draft.', JSON.stringify({
+    delivery: 'turn', autoReviewUserText: 'Review the draft.',
+  }), 3);
+  addWorkerInput.run('worker-resume', 'Continue the task.', JSON.stringify({
+    delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true },
+  }), 4);
+
+  const history = await queue.readAutoReviewHistory('worker');
+  assert.equal(history.activeTurnInterrupted, true);
+  assert.equal(history.latestTurnStart?.clientId, 'worker-start');
+  assert.equal(history.orcaLeadRevocation?.workerSessionId, 'worker');
+  const restored = restoreInterruptedContinuationScope(history);
+  assert.equal(restored.scoped, true);
+  db.exec("UPDATE messages SET rewind_at=5 WHERE session_id='lead' AND client_id='guest'");
+  const userIntent = normalizeAutoReviewUserIntent(appendAutoReviewUserIntent('Review the draft.', 'Continue the task.', {
+    [AUTO_REVIEW_USER_INTENT]: restored.intent,
+  }));
+  assert.equal((await review(read, userIntent)).verdict, 'allow');
+  assert.equal((await review(write, userIntent)).verdict, 'ask');
+});
+
+for (const kind of ['owner inputs only', 'an older guest']) {
+  test(`Host input queue reviews long Lead history with ${kind}`, { timeout: 10_000 }, async t => {
+    const { review, read, write, addGuest, appendOwnerHistory } = await createLocalWorkerReviewFixture(t);
+    if (kind === 'an older guest') addGuest();
+    appendOwnerHistory();
+    const verdicts = [(await review(read)).verdict, (await review(write)).verdict];
+    assert.deepEqual(verdicts, ['allow', kind === 'an older guest' ? 'ask' : 'allow']);
+  });
+}
+
+test('Host input queue rejects a failed Lead history query', { timeout: 10_000 }, async t => {
+  const { db, review, read } = await createLocalWorkerReviewFixture(t);
+  assert.equal((await review(read)).verdict, 'allow');
+  db.exec('DROP TABLE messages');
+  assert.equal((await review(read)).verdict, 'block');
+});
+
+test('Host input queue rejects a Worker when membership changes during Lead history drain', { timeout: 10_000 }, async t => {
+  const { db, queue, review, read } = await createLocalWorkerReviewFixture(t);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const pendingWrite = queue.imBehindDurableWrites('lead', 'fixture-team-change', async () => {
+    started.resolve();
+    await release.promise;
+    db.exec("UPDATE orca_teams SET status='completed' WHERE id='team'");
+  });
+  try {
+    await started.promise;
+    const pendingReview = review(read);
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await pendingReview).verdict, 'block');
+  } finally {
+    release.resolve();
+    await pendingWrite;
+  }
 });
 
 function holdSendLock(sessionId) {
@@ -3777,7 +4199,7 @@ for (const { name, agentKind, prepare } of [
       const [result] = await Promise.all([delivery, preparation]);
       assert.deepEqual(order, ['runtime prepared', 'target validated']);
       assert.deepEqual(result, { ok: true, agentKind, wakeKind: 'queued',
-        targetTitle: stored.title, targetLastUserSendAt: null });
+        queuedMessageId: clientId, targetTitle: stored.title, targetLastUserSendAt: null });
       await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
       assert.deepEqual(h.persisted.filter(row => row.clientId === clientId).map(row => row.clientId), [clientId]);
     } finally {
@@ -4240,6 +4662,29 @@ test('context usage: a Done status arriving after the turn ended still writes th
   session.emit({ type: 'status', data: { isRunning: false, status: 'Done', contextTokens: 42_000, contextWindow: 128_000 }, ...stamp });
   await waitFor(() => row().context_tokens !== 0);
   assert.deepEqual(row(), { context_tokens: 42_000, context_window: 128_000 });
+});
+
+test('context usage: the ACP terminal persists a known zero and ignores a late prompt end', async t => {
+  const db = await recoveryDatabase(t);
+  const { h } = assembledRuntime(t, db);
+  const id = 'acp-usage';
+  await db.createTask(id);
+  db.db.prepare('UPDATE sessions SET context_tokens = 150, context_window = 200 WHERE id = ?').run(id);
+  const session = await h.maker.createSession({ id, agentKind: 'acp', workingDir: db.root });
+  session.generation = 1;
+  h.queue.wireHostSession(session);
+  await h.queue.beginHostTurn(id);
+  const stamp = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+  const data = { type: 'acp/prompt_end', stopReason: 'end_turn', status: 'completed',
+    contextSnapshot: { contextTokens: 0, contextWindow: 500 } };
+  const row = () => db.db.prepare('SELECT context_tokens, context_window, context_window_runtime FROM sessions WHERE id = ?').get(id);
+  session.emit({ type: 'status', data: { isRunning: true, ...data.contextSnapshot }, ...stamp });
+  assert.equal(row().context_tokens, 150);
+  session.emit({ type: 'done', data, ...stamp });
+  await waitFor(() => row().context_window_runtime === 500);
+  session.emit({ type: 'done', data: { ...data, contextSnapshot: { contextTokens: 4, contextWindow: 100 } }, ...stamp });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(row(), { context_tokens: 0, context_window: 500, context_window_runtime: 500 });
 });
 
 const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000, 'xai/big': 200_000 };
@@ -5852,6 +6297,61 @@ test('context recovery assembly: a steer in flight when the replay is accepted i
   assert.deepEqual(replayed.sent, [`${r.marker('assembled-steer').handoff}\n\nlong task`, 'steer:also this']);
 });
 
+for (const [failure, switchAfter] of [
+  ['none', 0], ['reject', 0], ['throw', 0], ['reject', 1], ['throw', 2],
+]) test(`context recovery assembly: account retry sends the failed input once after persistence (${failure}, switch after ${switchAfter})`, { timeout: 30_000 }, async t => {
+  const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false });
+  const id = 'account-retry';
+  const first = await r.overflow(id, 'retry this input');
+  const { queue, maker } = r.h;
+  await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn');
+  const switchAccount = async () => {
+    const previous = queue.projection(id).recovery.item.clientId;
+    await queue.contextRecoveryRollover().prepareNativeSessionRecovery(id, 'retain-route', () => {}, undefined,
+      { accountSelection: true, replay: queue.accountSelectionReplay(id) });
+    assert.equal(queue.projection(id).recovery?.item.clientId, previous);
+    assert.match(await r.handoffs.peek(id), /retry this input/);
+  };
+  if (!switchAfter) await switchAccount();
+  if (failure !== 'none') {
+    const create = maker.createSession.bind(maker);
+    let remaining = 2;
+    const intercept = session => {
+      const send = session.send.bind(session);
+      session.send = async (message, options) => {
+        if (!remaining) return send(message, options);
+        remaining--;
+        options.onTurnReserved?.(++session.generation);
+        await options.beforeProviderStart?.();
+        await options.onAccepted?.(options.signal);
+        if (failure === 'throw') throw new Error('provider did not start');
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      };
+      return session;
+    };
+    if (switchAfter) intercept(first);
+    maker.createSession = async opts => intercept(await create(opts));
+    for (let i = 0; i < 2; i++) {
+      const previous = queue.projection(id).recovery.item.clientId;
+      await queue.retryLastError(id);
+      await waitFor(() => queue.projection(id).recovery?.kind === 'active-turn'
+        && queue.projection(id).recovery.item.clientId !== previous);
+      assert.equal(r.rows(id, 'user').length, i + 2);
+      if (i + 1 < switchAfter) continue;
+      if (i + 1 === switchAfter) await switchAccount();
+      assert.equal(r.marker(id).consumed, false);
+      r.handoffs.clear(id);
+      assert.match(await r.handoffs.peek(id, 'unrelated'), /retry this input/);
+    }
+  }
+  await queue.retryLastError(id);
+  await waitFor(() => maker.getSession(id) && maker.getSession(id) !== first && maker.getSession(id).sent.length);
+  assert.equal(maker.getSession(id).sent.length, 1);
+  assert.equal(maker.getSession(id).sent[0].split('retry this input').length, 2);
+  await waitFor(() => r.marker(id).consumed);
+  assert.equal(await r.handoffs.peek(id), null);
+});
+
 test('context recovery assembly: onRebuilt changes nothing once the runtime is closing, the task is closed or the owner changed', { timeout: 30_000 }, async t => {
   let owner = { id: 'owner-a' };
   const r = await assembledRecovery(t, { isContextRecoveryOpen: () => false, getOwner: () => owner });
@@ -6087,6 +6587,56 @@ test('pre-send recovery: a healthy decision cannot reuse the next owner\'s live 
   assert.deepEqual(r.first.sent, ['first']);
 });
 
+test('Pi request body rejection after image tools hands off text once on the next ordinary input', async t => {
+  t = lifoCleanup(t);
+  const db = await recoveryDatabase(t);
+  const id = 'pi-body-limit';
+  await db.createTask(id);
+  db.db.prepare("UPDATE sessions SET agent_kind = 'pi' WHERE id = ?").run(id);
+  const { h } = assembledRuntime(t, db, {
+    readSession: async id => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model',
+      workingDir: db.root, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+  });
+  await h.queue.enqueue(id, { clientId: 'original', text: 'Compare the diagrams' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const first = h.maker.getSession(id);
+  db.db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run('old-pi', id);
+  first.getUsageSnapshot = () => ({ contextTokens: 15_600, contextWindow: 100_000 });
+  const ctx = createPiTranslateContext(quiet);
+  const sink = { push: event => first.emit({ ...event, sessionTurnGeneration: first.generation, sessionInstanceId: first.instanceId }) };
+  const tool = { toolCallId: 'read-diagram', toolName: 'read' };
+  const data = Buffer.from('old-image-payload'.repeat(512)).toString('base64');
+  const sdkError = '413 {"error":{"type":"request_too_large","message":"Upstream rejected this request as too large."}}';
+  for (const event of [
+    { type: 'agent_start' },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'First diagram checked' }] } },
+    { type: 'tool_execution_start', ...tool, args: { path: 'diagram.png' } },
+    { type: 'tool_execution_end', ...tool, result: { content: [{ type: 'image', mimeType: 'image/png', data }] } },
+    { type: 'compaction_start', reason: 'threshold' },
+    { type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 30_000, estimatedTokensAfter: 15_600 } },
+    { type: 'message_end', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage: sdkError } },
+    { type: 'agent_end' }, { type: 'agent_settled' },
+  ]) translatePiEvent(event, sink, ctx);
+  const rows = role => db.db.prepare('SELECT content FROM messages WHERE session_id = ? AND role = ?').all(id, role);
+  await waitFor(() => rows('error').length === 1 && !h.queue.projection(id).turnInProgress);
+  assert.equal(JSON.parse(rows('error')[0].content).sdkError, sdkError);
+  assert.equal(rows('tool_result').length, 1);
+  assert.equal(rows('context_rebuild').length, 0);
+  await h.queue.enqueue(id, { clientId: 'follow-up', text: 'Summarize now' });
+  await waitFor(() => h.maker.getSession(id)?.sent.some(text => text.endsWith('Summarize now')));
+  const live = h.maker.getSession(id);
+  assert.equal(rows('context_rebuild').length, 1);
+  assert.notEqual(live, first);
+  assert.equal(db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id, null);
+  assert.deepEqual(first.sent, ['Compare the diagrams']);
+  assert.equal(live.sent.length, 1);
+  assert.equal(live.sent[0].split('Compare the diagrams').length, 2);
+  assert.match(live.sent[0], /First diagram checked/);
+  assert.equal(live.sent[0].split('Summarize now').length, 2);
+  assert.ok(!live.sent[0].includes(data.slice(0, 64)));
+  assert.equal(rows('user').length, 2);
+});
+
 for (const full of [false, true]) {
   test('queued overflow gives way without replay or error: ' + (full ? 'full window rebuilds before dispatch' : 'healthy window keeps the runtime'), async t => {
     const r = await assembledRecovery(lifoCleanup(t));
@@ -6281,6 +6831,18 @@ test('idle release: a task still releases on schedule after a desktop hold', asy
   assert.equal(h.maker.getSession(id), null, 'the next scan releases the idle task');
 });
 
+test('idle release: the Orca Worker watcher reads no settings while Desktop holds the profile', async t => {
+  let reads = 0;
+  const h = createHarness({ readClaudeIdleMinutes: () => 30, readOrcaWorkerIdleMinutes: () => { reads += 1; return 0; } });
+  t.after(() => h.queue.dispose());
+  h.queue.holdForDesktop('Desktop is using the profile');
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 0, 'a held profile is not read');
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  await h.queue.scanIdleRelease();
+  assert.equal(reads, 1, 'the watcher resumes once the hold is released');
+});
+
 test('idle release: a Claude turn\'s start and end reach background-activity detection', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T00:00:00Z') });
   const { recordClaudeApiActivity, getClaudeSessionBackgroundActivity, resetClaudeBackgroundActivityForTests } =
@@ -6298,6 +6860,35 @@ test('idle release: a Claude turn\'s start and end reach background-activity det
   t.mock.timers.tick(5_000);
   recordClaudeApiActivity('native-bg', 'bg');
   assert.equal(getClaudeSessionBackgroundActivity('bg'), true, 'calls after the turn ended are background work');
+});
+
+test('ordinary remote input after an IM query uses the promoted checkout on a cold host', async t => {
+  signInUnitOwner();
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-im-query-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const id = 'im-query';
+  const checkout = path.join(repo, '.cindy-worktrees', 'owned');
+  mkdirSync(checkout, { recursive: true });
+  let workingDir = path.join(repo, '2026-12-12', id);
+  const h = createHarness({
+    statDirectory: undefined,
+    readSession: async () => ({ id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir,
+      providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+    promoteProjectQuery: async (sessionId, signal) => {
+      assert.equal(sessionId, id);
+      assert.ok(!signal?.aborted);
+      workingDir = checkout;
+      return checkout;
+    },
+  });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'first', text: 'continue' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
+  assert.equal(h.queue.projection(id).error ?? null, null);
+  const entry = h.maker.sessions.get(id);
+  assert.equal(entry.options.workingDir, checkout);
+  assert.equal(entry.options.permissionMode, 'ask');
+  assert.deepEqual(h.maker.getSession(id).sent, ['continue']);
 });
 
 test('a send restores the task through the send transaction before the turn is dispatched', async () => {
@@ -6347,6 +6938,41 @@ test('a send to a task whose directory was in another owner\'s namespace does no
   assert.equal(existsSync(other), false, 'the other owner\'s folder is not recreated');
   assert.equal(h.maker.getSession('other-owner-dir') ?? null, null, 'no Agent started');
 });
+
+for (const readiness of ['ready', 'gone']) {
+  test('archived ordinary task with removed worktree resumes only after host restoration: ' + readiness, async t => {
+    signInUnitOwner();
+    const id = 'resume-archived-' + readiness;
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-'));
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const worktree = path.join(repo, '.cindy-worktrees', id);
+    let status = 'archived';
+    const restored = [];
+    const h = createHarness({
+      statDirectory: undefined,
+      readSession: async () => ({ id, status, agentKind: 'claude-code', model: 'm', workingDir: worktree,
+        worktreePath: worktree, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+      restoreArchivedSessionForSend: async sessionId => { assert.equal(sessionId, id); status = 'active'; },
+      restoreManagedWorktree: async (sessionId, directory) => {
+        restored.push({ sessionId, directory, status });
+        if (readiness === 'ready') mkdirSync(worktree, { recursive: true });
+        return readiness;
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'continue-1', text: 'keep the input' }, undefined, {});
+    await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
+    assert.deepEqual(restored[0], { sessionId: id, directory: worktree, status: 'active' });
+    if (readiness === 'ready') {
+      assert.equal(h.maker.getSession(id)?.workDir, worktree);
+      assert.equal(h.maker.getSession(id)?.sent.length, 1);
+    } else {
+      assert.equal(h.maker.getSession(id) ?? null, null);
+      assert.equal(existsSync(worktree), false);
+      assert.match(JSON.stringify(h.queue.projection(id)), /keep the input/);
+    }
+  });
+}
 
 test('a send to a task whose managed worktree is gone fails at once without a recovery directory', async t => {
   const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-worktree-repo-'));
@@ -7229,6 +7855,322 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   } finally {
     t.mock.timers.reset();
     await resumed.h.queue.dispose();
+  }
+});
+
+test('auto-resume Antigravity stale model catalog with model-group routing: Host recovers fresh first beat, caps consecutive rebuilds at 2, and rebuilds on manual retry', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_STALE_CATALOG = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readModelGroupAutoSwitchMode: async () => 'enabled',
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+  const assertContinuationOnly = session => {
+    const resumedInput = String(session.sent.at(-1));
+    assert.notEqual(resumedInput, 'long job', 'the original message must not be sent again');
+    assert.match(resumedInput, /continue from where it left off/);
+  };
+  const waitForRebuild = async (r, previous) => {
+    for (let i = 0; i < 100; i += 1) {
+      const current = r.h.maker.sessions.get('r');
+      if (current && current !== previous && current.sent.length >= 1) return current;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    return r.h.maker.sessions.get('r');
+  };
+
+  const emitStaleCatalog = session => {
+    const token = session.sendOptions.at(-1)?.turnAttemptToken;
+    session.emit({
+      type: 'error',
+      data: AGY_STALE_CATALOG,
+      ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+    });
+  };
+
+  const fresh = await resumeHarness(t, { ...agyOverrides, hasAssistantProgressAfter: async () => false });
+  try {
+    const firstSession = fresh.session;
+    emitStaleCatalog(firstSession);
+    await settle();
+    assert.equal(fresh.response.writableEnded, false, 'fresh first-beat stale catalog must auto-rebuild');
+    const pending = fresh.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    const secondSession = await waitForRebuild(fresh, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession, 'fresh first-beat stale agy process must be closed and rebuilt');
+    assert.equal(String(secondSession.sent.at(-1)), 'long job', 'fresh first-beat rebuild without prior progress must replay the original prompt');
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(fresh, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second fresh first-beat stale catalog must rebuild once more');
+    assert.equal(String(thirdSession.sent.at(-1)), 'long job', 'second fresh first-beat rebuild with zero progress must still replay the original prompt');
+    thirdSession.emit({ type: 'text', data: { text: 'first-beat recovered', isFinal: true } });
+    thirdSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true);
+    assert.deepEqual(fresh.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  const recovered = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = recovered.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(recovered.response.writableEnded, false, 'stale catalog after progress must auto-resume');
+    const pending = recovered.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    const rebuiltSession = await waitForRebuild(recovered, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be closed and rebuilt before continuing');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    assertContinuationOnly(rebuiltSession);
+    rebuiltSession.emit({ type: 'text', data: { text: 'finished after rebuild', isFinal: true } });
+    rebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(recovered.response.writableEnded, true);
+    assert.deepEqual(recovered.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await recovered.h.queue.dispose();
+  }
+
+  const resumed = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = resumed.session;
+    firstSession.resumedFromNativeSession = true;
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(resumed.response.writableEnded, false, 'resumed native session must auto-resume without prior output');
+    const pending = resumed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    const rebuiltSession = await waitForRebuild(resumed, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be rebuilt for a resumed native session');
+    assertContinuationOnly(rebuiltSession);
+  } finally {
+    t.mock.timers.reset();
+    await resumed.h.queue.dispose();
+  }
+
+  const repeated = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = repeated.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    emitStaleCatalog(firstSession);
+    await settle();
+    const secondSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession);
+    secondSession.resumedFromNativeSession = true;
+    emitStaleCatalog(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(repeated, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second consecutive stale catalog must rebuild once more');
+    thirdSession.resumedFromNativeSession = true;
+    emitStaleCatalog(thirdSession);
+    await settle();
+    for (let i = 0; i < 30; i += 1) {
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third stale catalog in a row must not auto-rebuild again');
+    assert.equal(repeated.response.writableEnded, true);
+    const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
+    assert.equal(last.autoResumePending, undefined);
+    assert.equal(repeated.errorRows().length, 1);
+
+    await repeated.h.queue.retryLastError('r');
+    const manualRebuiltSession = await waitForRebuild(repeated, thirdSession);
+    assert.ok(manualRebuiltSession && manualRebuiltSession !== thirdSession, 'manual retryLastError must close and rebuild the poisoned agy process');
+    manualRebuiltSession.emit({ type: 'text', data: { text: 'recovered on manual retry', isFinal: true } });
+    manualRebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(repeated.h.queue.projection('r').error, null);
+  } finally {
+    t.mock.timers.reset();
+    await repeated.h.queue.dispose();
+  }
+});
+
+test('auto-resume Antigravity executor missing-tool-step failure: Host rebuilds after progress, caps consecutive rebuilds at 2, and rebuilds poisoned runtime on manual retry', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_EXECUTOR_STEP_ERROR = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+  const assertContinuationOnly = session => {
+    const resumedInput = String(session.sent.at(-1));
+    assert.notEqual(resumedInput, 'long job', 'the original message must not be sent again');
+    assert.match(resumedInput, /continue from where it left off/);
+  };
+  const waitForRebuild = async (r, previous) => {
+    for (let i = 0; i < 100; i += 1) {
+      const current = r.h.maker.sessions.get('r');
+      if (current && current !== previous && current.sent.length >= 1) return current;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    return r.h.maker.sessions.get('r');
+  };
+  const emitExecutorStepError = session => {
+    const token = session.sendOptions.at(-1)?.turnAttemptToken;
+    session.emit({
+      type: 'error',
+      data: AGY_EXECUTOR_STEP_ERROR,
+      ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+    });
+  };
+
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = fresh.session;
+    emitExecutorStepError(firstSession);
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh turn without observed progress must not auto-continue');
+    assert.equal(fresh.errorRows().length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  const repeated = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = repeated.session;
+    firstSession.emit({ type: 'tool_use', data: { id: 'tool-1', name: 'run_command', input: { command: 'ls' } } });
+    emitExecutorStepError(firstSession);
+    await settle();
+    assert.equal(repeated.response.writableEnded, false, 'executor step error after tool_use must auto-rebuild and continue');
+    const pending = repeated.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS);
+
+    const secondSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(secondSession && secondSession !== firstSession, 'poisoned agy runtime must be closed and rebuilt');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    assertContinuationOnly(secondSession);
+
+    secondSession.resumedFromNativeSession = true;
+    emitExecutorStepError(secondSession);
+    await settle();
+    const thirdSession = await waitForRebuild(repeated, secondSession);
+    assert.ok(thirdSession && thirdSession !== secondSession, 'second consecutive executor step error must rebuild once more');
+    assertContinuationOnly(thirdSession);
+
+    thirdSession.resumedFromNativeSession = true;
+    emitExecutorStepError(thirdSession);
+    await settle();
+    for (let i = 0; i < 30; i += 1) {
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    assert.equal(repeated.h.maker.sessions.get('r'), thirdSession, 'a third executor step error in a row must stop auto-rebuilding');
+    assert.equal(repeated.response.writableEnded, true);
+    const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
+    assert.equal(last.autoResumePending, undefined);
+    assert.equal(repeated.errorRows().length, 1);
+
+    await repeated.h.queue.retryLastError('r');
+    const manualRebuiltSession = await waitForRebuild(repeated, thirdSession);
+    assert.ok(manualRebuiltSession && manualRebuiltSession !== thirdSession, 'manual retryLastError must close and rebuild the poisoned agy process');
+    manualRebuiltSession.emit({ type: 'text', data: { text: 'recovered on manual retry', isFinal: true } });
+    manualRebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(repeated.h.queue.projection('r').error, null);
+  } finally {
+    t.mock.timers.reset();
+    await repeated.h.queue.dispose();
+  }
+});
+
+test('host auto-resume recovers verified upstream-server-error turns and caps consecutive retries', async t => {
+  const upstreamError = {
+    type: 'error',
+    data: {
+      reason: UPSTREAM_SERVER_ERROR_REASON,
+      message: 'The upstream model service returned a server error.',
+      isTerminal: true,
+    },
+  };
+  const r = await resumeHarness(t);
+  try {
+    r.session.emit(upstreamError);
+    await settle();
+    assert.equal(r.response.writableEnded, false);
+    const pending = r.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, UPSTREAM_SERVER_ERROR_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS);
+
+    await r.backoff(2);
+    assert.equal(r.session.sent.length, 2);
+    r.session.emit({ type: 'text', data: { text: 'recovered after upstream server error', isFinal: true } });
+    r.session.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(r.response.writableEnded, true);
+    assert.deepEqual(r.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await r.h.queue.dispose();
+  }
+
+  const exhausted = await resumeHarness(t);
+  try {
+    const emitUpstreamError = () => {
+      const token = exhausted.session.sendOptions.at(-1)?.turnAttemptToken;
+      exhausted.session.emit({
+        ...upstreamError,
+        ...(typeof token === 'number' ? { turnAttemptToken: token } : {}),
+      });
+    };
+    for (let attempt = 1; attempt <= UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS; attempt += 1) {
+      emitUpstreamError();
+      await settle();
+      assert.equal(exhausted.response.writableEnded, false);
+      await exhausted.backoff(attempt + 1);
+    }
+    emitUpstreamError();
+    await settle();
+    assert.equal(exhausted.response.writableEnded, true);
+    assert.equal(exhausted.errorRows().length, 1);
+    assert.equal(exhausted.session.sent.length, UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS + 1);
+  } finally {
+    t.mock.timers.reset();
+    await exhausted.h.queue.dispose();
   }
 });
 
@@ -9712,6 +10654,32 @@ test('list activity: a dispatched or steered input moves the task\'s activity ti
     patch: { lastActivityAt: new Date(row.last_activity_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString() } });
 });
 
+test('a silent group final stays out of the task history and list activity', async t => {
+  const { beginScheduledGroupOutput } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
+  const db = await recoveryDatabase(t);
+  const { createHostSessionActivity } = await import('./session-activity.ts');
+  const write = createHostSessionActivity({ getOwner: getCurrentDbClientSnapshot, publish: () => {} });
+  const { h } = assembledRuntime(t, db, { touchSessionActivity: write });
+  const sessionId = 'group-check';
+  await db.createTask(sessionId);
+  db.db.prepare('UPDATE sessions SET last_activity_at = 1000 WHERE id = ?').run(sessionId);
+  const turnOrigin = { kind: 'scheduler', scheduleId: 'check', scheduleName: 'Check', runId: 'quiet' };
+  t.after(beginScheduledGroupOutput(turnOrigin.scheduleId, turnOrigin.runId));
+  await h.queue.schedulerQueue().enqueuePrompt({
+    sessionId, text: 'check', persistedContent: 'check', origin: turnOrigin, onAccepted: () => {},
+  });
+  await waitFor(() => h.maker.sessions.get(sessionId)?.sent.length === 1);
+  const session = h.maker.sessions.get(sessionId);
+  session.emit({ type: 'status', data: { isRunning: true }, turnOrigin });
+  session.emit({ type: 'text', data: { text: 'NO_REPLY', isFinal: true }, turnOrigin });
+  session.emit({ type: 'status', data: { isRunning: false }, turnOrigin });
+  session.emit({ type: 'done', data: { result: 'NO_REPLY' }, turnOrigin });
+  await waitFor(() => !h.queue.isTurnRunning(sessionId));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(db.db.prepare('SELECT last_activity_at FROM sessions WHERE id = ?').get(sessionId).last_activity_at, 1000);
+  assert.deepEqual(db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant'").all(sessionId), []);
+});
+
 test('list activity: a silenced scheduler turn leaves last_activity_at unchanged while notified and failed turns advance it', { timeout: 30_000 }, async t => {
   const { setSilencedRunProbe } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
   const silencedRuns = new Set(['run-silent']);
@@ -10732,4 +11700,1368 @@ test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CIND
     } catch (error) { write({ seq, error: String(error?.stack ?? error) }); }
   }
   lines.close();
+});
+
+test('maintenance refuses IM and Hook direct markers under the send lock', async t => {
+  let starts = 0;
+  const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance, markStarted: async () => { starts++; } });
+  t.after(() => h.queue.dispose());
+  const session = await h.maker.createSession({ id: 'im', agentKind: 'claude-code', workingDir: os.tmpdir() });
+  h.queue.wireHostSession(session);
+  const early = maintenance.captureAdmission();
+  const fence = maintenance.prepare(new AbortController().signal);
+  await fence.result;
+  const [closed] = await Promise.allSettled([h.queue.beginImTurnUnderSendLock('im')]);
+  assert.equal(starts, 0);
+  assert.match(String(closed.reason), /MAINTENANCE_RETRY/);
+  fence.cancel();
+  await assert.rejects(h.queue.beginImTurnUnderSendLock('im', early), /MAINTENANCE_RETRY/);
+  assert.equal(starts, 0);
+});
+
+test('releasing a queued IM reservation ends only a dispatched turn', async t => {
+  const ended = [];
+  const h = createHarness({ markEnded: id => ended.push(id) });
+  t.after(() => h.queue.dispose());
+  const session = await h.maker.createSession({ id: 'queued-im', agentKind: 'claude-code', workingDir: os.tmpdir() });
+  h.queue.wireHostSession(session);
+  for (const dispatched of [false, true]) {
+    const abandon = await h.queue.beginImTurnUnderSendLock(session.id, () => {}, () => {});
+    await abandon(dispatched);
+    assert.deepEqual(ended, dispatched ? [session.id] : []);
+  }
+});
+
+async function countStartupMarkerContinuations(id, row, workingDir, isTurnRunning) {
+  let continuations = 0;
+  const coordinator = { canResumeStartupInterruptedTurn: () => true, getGeneration: () => 1 };
+  const startup = createStartupResumeDispatcher({
+    coordinator: () => coordinator, ensureQueueRestored: async () => {}, isTurnRunning,
+    readRow: async () => ({ ...row, id, status: 'active', workingDir }),
+    networkWaits: () => ({ readAllStrict: () => [] }), usageLimitWaits: () => ({ readAllStrict: () => [] }),
+    isSharedTaskActive: () => false, goalOwnsProbe: async () => false, scope: () => 'synthetic',
+    isBoundaryPending: () => false, resumeScheduled: async () => null,
+    async enqueue() { continuations++; return true; },
+  });
+  await startup.resume(id, 'synthetic-continuation', () => true, () => {});
+  return continuations;
+}
+
+test('a replaced runtime ends its committed start marker without queuing a startup continuation', async t => {
+  t = lifoCleanup(t);
+  const database = await recoveryDatabase(t);
+  const id = 'replaced-runtime-marker';
+  await database.createTask(id);
+  const maker = createFakeMaker();
+  const sessionOptions = { id, agentKind: 'claude-code', workingDir: database.root };
+  const original = await maker.createSession(sessionOptions);
+  let endWrites = 0;
+  let terminalEvents = 0;
+  const executor = createTurnExecutor({
+    getMaker: () => maker, assertCurrent() {}, isCurrent: () => true, isStoppingRuntime: () => false,
+    hub: { publish() {} }, persistMessage: database.persistMessage,
+    onPersistenceError: (_id, error) => { throw new Error(error); }, onTerminal() { terminalEvents++; },
+    async markStarted(...args) {
+      await markSessionTurnStartedDurable(...args);
+      await maker.createSession(sessionOptions);
+    },
+    async markEnded(sessionId, at) {
+      endWrites++;
+      await markSessionTurnEndedDurable(sessionId, at);
+    },
+  });
+  t.after(() => executor.close(id));
+  await assert.rejects(executor.beginHostTurn(id, () => {}), /Host Session was replaced/);
+  assert.notEqual(maker.getSession(id), original);
+  assert.equal(executor.isRunning(id), false);
+  const row = database.db.prepare('SELECT active_turn_started_at AS activeTurnStartedAt, last_turn_ended_at AS lastTurnEndedAt FROM sessions WHERE id = ?').get(id);
+  assert.ok(row.activeTurnStartedAt > 0);
+  const continuations = await countStartupMarkerContinuations(id, row, database.root, executor.isRunning);
+  assert.deepEqual({ endWrites, continuations, terminalEvents }, { endWrites: 1, continuations: 0, terminalEvents: 0 });
+  assert.ok(row.lastTurnEndedAt >= row.activeTurnStartedAt);
+});
+
+function readStartupTurnMarkers(database, id) {
+  const reader = new Database(database.db.name, { readonly: true, fileMustExist: true });
+  try {
+    return reader.prepare('SELECT active_turn_started_at AS activeTurnStartedAt, last_turn_ended_at AS lastTurnEndedAt FROM sessions WHERE id = ?').get(id);
+  } finally { reader.close(); }
+}
+
+for (const recovery of ['dispose', 'shutdown boundary', 'resume', 'owner change']) {
+  test('a replaced runtime with a locked end marker handles ' + recovery, async t => {
+    t = lifoCleanup(t);
+    const database = await recoveryDatabase(t);
+    const id = 'locked-replaced-runtime-marker';
+    await database.createTask(id);
+    database.db.pragma('busy_timeout = 0');
+    const writer = new Database(database.db.name, { fileMustExist: true });
+    const sessionOptions = { id, agentKind: 'claude-code', workingDir: database.root };
+    const attempted = [];
+    const writeFailures = [];
+    const harness = createHarness({
+      getOwner: getCurrentDbClientSnapshot,
+      async markStarted(...args) {
+        await markSessionTurnStartedDurable(...args);
+        await harness.maker.createSession(sessionOptions);
+        writer.exec('BEGIN IMMEDIATE');
+      },
+      async markEnded(sessionId, at, _assertAdmission, assertUndispatchedCurrent) {
+        attempted.push(at);
+        try { return await markSessionTurnEndedDurable(sessionId, at, assertUndispatchedCurrent); }
+        catch (error) { writeFailures.push(error.code); throw error; }
+      },
+    });
+    await harness.maker.createSession(sessionOptions);
+    try {
+      await assert.rejects(harness.queue.beginHostTurn(id), /Host Session was replaced/);
+    } finally { writer.close(); }
+    const before = readStartupTurnMarkers(database, id);
+    assert.ok(before.activeTurnStartedAt > 0);
+    assert.equal(before.lastTurnEndedAt, null);
+    assert.equal(attempted.length, 1);
+    assert.deepEqual(writeFailures, ['SQLITE_BUSY']);
+    if (recovery === 'owner change') {
+      const next = await recoveryDatabase(t);
+      await next.createTask(id);
+      await assert.rejects(harness.queue.dispose(), { name: 'AggregateError' });
+      assert.deepEqual(readStartupTurnMarkers(next, id), { activeTurnStartedAt: null, lastTurnEndedAt: null });
+      assert.deepEqual(readStartupTurnMarkers(database, id), before);
+      assert.equal(attempted.length, 1);
+      return;
+    }
+    if (recovery === 'shutdown boundary') {
+      const boundary = createOwnerBoundaryStop({ beginStop: () => harness.queue.beginStop() });
+      const result = await runOwnerBoundary(boundary, { dispose: () => harness.queue.dispose() });
+      assert.deepEqual(result.errors, []);
+    } else {
+      if (recovery === 'resume') await harness.queue.resume(id, { resumeExecution: false });
+      await harness.queue.dispose();
+    }
+    const after = readStartupTurnMarkers(database, id);
+    const continuations = await countStartupMarkerContinuations(id, after, database.root, () => false);
+    const terminalEvents = harness.events.filter(event => event.event?.type === 'done').length;
+    assert.deepEqual({ endedAt: after.lastTurnEndedAt, continuations, terminalEvents, attempted }, {
+      endedAt: attempted[0], continuations: 0, terminalEvents: 0, attempted: [attempted[0], attempted[0]],
+    });
+  });
+}
+
+for (const outcome of ['release', 'dispose', 'release interrupted by another hold', 'owner change after interrupted release']) {
+  test('profile hold defers a replaced runtime end marker before ' + outcome, async t => {
+    t = lifoCleanup(t);
+    const database = await recoveryDatabase(t);
+    const id = 'held-replaced-runtime-marker';
+    await database.createTask(id);
+    const startedAt = Date.now();
+    const endedAt = startedAt + 1;
+    let now = startedAt;
+    t.mock.method(Date, 'now', () => now);
+    const owner = getCurrentDbClientSnapshot();
+    const sessionOptions = { id, agentKind: 'claude-code', workingDir: database.root };
+    const endWrites = [];
+    const harness = createHarness({
+      getOwner: getCurrentDbClientSnapshot,
+      async markStarted(...args) {
+        await markSessionTurnStartedDurable(...args);
+        now = endedAt;
+        harness.queue.holdForDesktop(HELD);
+        await harness.maker.createSession(sessionOptions);
+      },
+      async markEnded(sessionId, at, _assertAdmission, assertUndispatchedCurrent) {
+        const written = await markSessionTurnEndedDurable(sessionId, at, assertUndispatchedCurrent);
+        if (written) endWrites.push(at);
+        return written;
+      },
+    });
+    t.after(() => harness.queue.dispose());
+    await harness.maker.createSession(sessionOptions);
+    await assert.rejects(harness.queue.beginHostTurn(id), /Host Session was replaced/);
+    assert.equal(getCurrentDbClientSnapshot(), owner);
+    assert.equal(harness.queue.isHeldForDesktop(), true);
+    assert.deepEqual({ row: readStartupTurnMarkers(database, id), endWrites }, {
+      row: { activeTurnStartedAt: startedAt, lastTurnEndedAt: null }, endWrites: [],
+    });
+    await assert.rejects(harness.queue.resume(id), isHeldRefusal);
+    now = endedAt + 10_000;
+    if (outcome === 'dispose') {
+      await harness.queue.dispose();
+      assert.deepEqual(readStartupTurnMarkers(database, id), { activeTurnStartedAt: startedAt, lastTurnEndedAt: null });
+      assert.deepEqual(endWrites, []);
+      return;
+    }
+    if (outcome === 'release interrupted by another hold' || outcome === 'owner change after interrupted release') {
+      const first = harness.queue.releaseDesktopHold();
+      harness.queue.holdForDesktop(HELD);
+      assert.equal(await first, false);
+      assert.equal(harness.queue.isHeldForDesktop(), true);
+      assert.equal(harness.maker.getSession(id), null);
+      assert.deepEqual(readStartupTurnMarkers(database, id), { activeTurnStartedAt: startedAt, lastTurnEndedAt: null });
+      assert.deepEqual(endWrites, []);
+    }
+    if (outcome === 'owner change after interrupted release') {
+      const next = await recoveryDatabase(t);
+      await next.createTask(id);
+      await assert.rejects(harness.queue.dispose(), { name: 'AggregateError' });
+      assert.deepEqual(readStartupTurnMarkers(next, id), { activeTurnStartedAt: null, lastTurnEndedAt: null });
+      assert.deepEqual(readStartupTurnMarkers(database, id), { activeTurnStartedAt: startedAt, lastTurnEndedAt: null });
+      assert.deepEqual(endWrites, []);
+      return;
+    }
+    assert.equal(await harness.queue.releaseDesktopHold(), true);
+    assert.equal(harness.queue.isHeldForDesktop(), false);
+    const row = readStartupTurnMarkers(database, id);
+    assert.deepEqual({ row, endWrites, continuations: await countStartupMarkerContinuations(id, row, database.root, () => false) }, {
+      row: { activeTurnStartedAt: startedAt, lastTurnEndedAt: endedAt }, endWrites: [endedAt], continuations: 0,
+    });
+  });
+}
+
+for (const writerLocked of [true, false]) {
+  const reason = writerLocked ? 'a SQLite writer lock refuses the start marker' : 'the reservation is cancelled';
+  test('resuming the input queue does not end an undispatched IM turn after ' + reason, async t => {
+    t = lifoCleanup(t);
+    const database = await recoveryDatabase(t);
+    const id = 'im-recovery-marker';
+    await database.createTask(id);
+    const startedAt = getSessionInterruptionBootAt() - 10_000;
+    if (writerLocked) database.db.prepare('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?').run(startedAt, id);
+    database.db.exec('CREATE TABLE end_marker_writes (session_id TEXT);'
+      + 'CREATE TRIGGER observe_end_marker AFTER UPDATE OF last_turn_ended_at ON sessions '
+      + 'BEGIN INSERT INTO end_marker_writes VALUES (NEW.id); END;');
+    const h = createHarness({
+      markStarted: markSessionTurnStartedDurable,
+      async markEnded(sessionId, at) { markSessionTurnEnded(sessionId, at); await drainSessionActiveTurnWrites(sessionId); },
+    });
+    t.after(() => h.queue.dispose());
+    await h.maker.createSession({ id, agentKind: 'claude-code', workingDir: database.root });
+    const pending = () => listInterruptedPendingRows({ sessionId: id });
+    const expectedPending = writerLocked ? [{ sessionId: id, startedAt }] : [];
+    assert.deepEqual(await pending(), expectedPending);
+    const reserve = () => h.queue.beginImTurnUnderSendLock(id, () => {}, () => {}, writerLocked);
+    if (writerLocked) {
+      const writer = new Database(database.db.name, { fileMustExist: true });
+      try {
+        writer.exec('BEGIN IMMEDIATE');
+        await assert.rejects(reserve(), { code: 'SQLITE_BUSY' });
+      } finally { writer.close(); }
+    } else {
+      await (await reserve())();
+    }
+    await h.queue.resume(id, { resumeExecution: false });
+    const { endedAt } = database.db.prepare('SELECT last_turn_ended_at AS endedAt FROM sessions WHERE id = ?').get(id);
+    const { writes } = database.db.prepare('SELECT COUNT(*) AS writes FROM end_marker_writes WHERE session_id = ?').get(id);
+    assert.deepEqual({ endedAt, writes, pending: await pending() }, { endedAt: null, writes: 0, pending: expectedPending });
+  });
+}
+
+test('maintenance refuses an MCP card after the first boundary read spans a fence', async t => {
+  const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const h = createHarness({ maintenance, getOwner: () => 'owner', loadClearBoundary: async () => {
+    reading.resolve(); await resume.promise; return null;
+  } });
+  t.after(() => h.queue.dispose());
+  const send = h.queue.sendAppMessage('card', { serverId: 'test', tool: { name: 'test' } },
+    [{ type: 'text', text: 'late card' }], async () => {});
+  await reading.promise;
+  maintenance.prepare(new AbortController().signal).cancel();
+  resume.resolve();
+  const [result] = await Promise.allSettled([send]);
+  assert.match(String(result.reason), /MAINTENANCE_RETRY/);
+  assert.deepEqual(h.maker.getSession('card')?.sent ?? [], []);
+  assert.equal(h.queue.hasQueuedItems('card'), false);
+});
+
+test('maintenance rejects Device Link direct sends before opening a turn, including across its lock', { timeout: 10000 }, async t => {
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate });
+  t.after(() => h.queue.dispose());
+  const id = 'direct-maintenance';
+  let boundary = Promise.resolve();
+  let invoke;
+  registerMakerSessionSendHandler({ handle(_, handler) { invoke = () => handler(null, id, 'new', {}); } },
+    { captureNewInput: gate.captureAdmission, sendToAgentAccepted: h.queue.send,
+      assertRemoteInputControlBoundary: async (...args) => { await boundary; return h.queue.assertRemoteInputControlBoundary(...args); } });
+  const blocked = gate.prepare(new AbortController().signal);
+  await blocked.result;
+  const [refused] = await Promise.allSettled([invoke()]);
+  assert.deepEqual(h.maker.sessions.get(id)?.sent ?? [], []);
+  assert.match(String(refused.reason), /MAINTENANCE_RETRY/);
+  blocked.cancel();
+  const authorized = Promise.withResolvers();
+  boundary = authorized.promise;
+  const delayedAuthorization = invoke();
+  gate.prepare(new AbortController().signal).cancel();
+  authorized.resolve();
+  await assert.rejects(delayedAuthorization, /MAINTENANCE_RETRY/);
+  const lock = await holdSendLock(id);
+  const delayed = h.queue.send(id, 'late', {});
+  gate.prepare(new AbortController().signal).cancel();
+  await lock.release();
+  await assert.rejects(delayed, /MAINTENANCE_RETRY/);
+  assert.deepEqual(h.maker.sessions.get(id)?.sent ?? [], []);
+});
+
+test('maintenance rejects priority reservation before changing queue or interrupting a worker', async t => {
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate });
+  t.after(() => h.queue.dispose());
+  const queue = h.queue.orcaCoordinator();
+  const id = 'worker';
+  await queue.ensureQueueRestored(id);
+  const beforeNewInput = gate.captureAdmission(true);
+  const attempt = gate.prepare(new AbortController().signal);
+  await attempt.result;
+  let interrupted = 0;
+  const reserve = opts => queue.reserveNextInput(id, { clientId: 'interrupt', text: 'new', createdAt: 1,
+    chatMessage: { role: 'user', content: 'new' }, createOpts: {}, persistedContent: 'new' },
+    { onReserved() { interrupted++; }, ...opts });
+  const outcome = await Promise.allSettled([Promise.resolve().then(() => reserve({}))]);
+  assert.equal(interrupted, 0);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.match(String(outcome[0].reason), /MAINTENANCE_RETRY/);
+  attempt.cancel();
+  assert.throws(() => reserve({ beforeNewInput }), /MAINTENANCE_RETRY/);
+  assert.equal(interrupted, 0);
+});
+
+test('maintenance refusal leaves the archived task, notifications and dispatch untouched', async t => {
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const restoring = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let status = 'archived';
+  let published = 0;
+  const h = createHarness({ maintenance: gate, readSession: async id => ({ id, status, agentKind: 'claude-code',
+    model: 'm', workingDir: os.tmpdir(), providerId: 'xd' }),
+    async restoreArchivedSessionForSend(_id, options) {
+      restoring.resolve();
+      await resume.promise;
+      options.assertAdmitted();
+      options.beforeRestoreWrite?.();
+      status = 'active';
+      published++;
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const request = h.queue.enqueue('archived', { clientId: 'click', text: 'new' }, undefined, {});
+  await restoring.promise;
+  const attempt = gate.prepare(new AbortController().signal);
+  resume.resolve();
+  await assert.rejects(request, /MAINTENANCE_RETRY/);
+  assert.deepEqual([status, published, h.maker.sessions.get('archived')?.sent ?? []], ['archived', 0, []]);
+  attempt.cancel();
+});
+
+function trackDatabaseTx(t, after = () => {}) {
+  const original = unitDatabase.tx;
+  const labels = [];
+  unitDatabase.tx = async (label, ...args) => {
+    const result = await original(label, ...args);
+    labels.push(label);
+    await after(label);
+    return result;
+  };
+  t.after(() => { unitDatabase.tx = original; });
+  return labels;
+}
+
+async function archivedRestoreTask(t, id) {
+  await unitDatabase.exec("INSERT OR REPLACE INTO sessions(id,title,source,status,agent_kind,working_dir,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+    [id, 'Archived restore fixture', 'desktop', 'archived', 'claude-code', os.tmpdir(), 1, 1]);
+  t.after(() => unitDatabase.exec('DELETE FROM sessions WHERE id = ?', [id]));
+}
+
+function archivedRestoreReadSession() {
+  return async sessionId => {
+    const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [sessionId]);
+    return { id: sessionId, status: row?.status ?? 'archived', source: 'desktop', agentKind: 'claude-code',
+      model: 'stored-model', workingDir: os.tmpdir(), providerId: 'xd', permissionMode: 'ask', planModeEnabled: false };
+  };
+}
+
+test('maintenance during noteSessionsRestoring keeps the archived task and dispatches nothing', { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const id = 'maintenance-restore-note';
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  setSessionRestoreObserver(async () => { entered.resolve(); await release.promise; });
+  t.after(() => setSessionRestoreObserver(null));
+  await archivedRestoreTask(t, id);
+  const published = [];
+  const taskRestore = createHostTaskRestore({ getOwner: () => getCurrentDbClientSnapshot()?.client,
+    publish: event => published.push(event) });
+  const labels = trackDatabaseTx(t);
+  const h = createHarness({ maintenance: gate, readSession: archivedRestoreReadSession(),
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend });
+  t.after(() => h.queue.dispose());
+  const scope = new AbortController();
+  const request = h.queue.enqueue(id, { clientId: 'restore-note', text: 'continue' }, undefined, {});
+  request.catch(() => {});
+  await entered.promise;
+  const attempt = gate.prepare(scope.signal);
+  release.resolve();
+  await assert.rejects(request, /MAINTENANCE_RETRY/);
+  const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [id]);
+  assert.equal(labels.filter(label => label === 'sessions.setStatus').length, 0);
+  assert.deepEqual([row.status, published.length, h.queue.hasQueuedItems(id), h.maker.getSession(id)?.sent.length ?? 0],
+    ['archived', 0, false, 0]);
+  attempt.cancel();
+});
+
+test('maintenance after the session status write rejects before enqueue', { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const id = 'maintenance-restore-after-write';
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  await archivedRestoreTask(t, id);
+  const taskRestore = createHostTaskRestore({ getOwner: () => getCurrentDbClientSnapshot()?.client, publish: () => {} });
+  let attempt;
+  const labels = trackDatabaseTx(t, label => {
+    if (label === 'sessions.setStatus') attempt = gate.prepare(new AbortController().signal);
+  });
+  const h = createHarness({ maintenance: gate, readSession: archivedRestoreReadSession(),
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend });
+  t.after(() => h.queue.dispose());
+  await assert.rejects(h.queue.enqueue(id, { clientId: 'restore-after-write', text: 'continue' }, undefined, {}),
+    /MAINTENANCE_RETRY/);
+  const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [id]);
+  assert.deepEqual([labels.filter(label => label === 'sessions.setStatus').length, row.status,
+    h.queue.hasQueuedItems(id), h.maker.getSession(id)?.sent.length ?? 0], [1, 'active', false, 0]);
+  attempt.cancel();
+});
+
+test('an archived task restores, enqueues and dispatches without maintenance', { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const id = 'maintenance-restore-open';
+  await archivedRestoreTask(t, id);
+  const published = [];
+  const taskRestore = createHostTaskRestore({ getOwner: () => getCurrentDbClientSnapshot()?.client,
+    publish: event => published.push(event) });
+  const h = createHarness({ readSession: archivedRestoreReadSession(),
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'restore-open', text: 'continue' }, undefined, {});
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [id]);
+  assert.deepEqual([row.status, published.length, h.maker.getSession(id).sent], ['active', 1, ['continue']]);
+});
+
+test('maintenance holds the next claim until the admitted snapshot is durable and dispatches the original work once after reopening SQLite', { timeout: 10000 }, async t => {
+  const database = await recoveryDatabase(t);
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  const job = 'maintenance-queue';
+  await database.createTask(job);
+  const sources = idleMaintenanceSources();
+  const gate = createMaintenanceDrain({ ...sources, turn: () => h.queue.maintenanceTurns([]),
+    'queue-write': () => h.queue.maintenanceWrites() }, () => h.queue.wakeAfterMaintenance());
+  const h = createHarness({ maintenance: gate, loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    async persistQueueSnapshot(id, items, ...markers) {
+      if (items.some(item => item.clientId === 'original')) {
+        writing.resolve();
+        await release.promise;
+      }
+      await saveAgentInputQueueSnapshot(id, items, ...markers);
+    },
+  });
+
+  t.after(h.maker.onSent(() => { if (h.maker.getSession(job)?.sent.includes('original')) sent.resolve(); }));
+  await enqueue(h, job, { clientId: 'active', text: 'active' });
+  const original = h.queue.enqueue(job, { clientId: 'original', text: 'original' });
+  await writing.promise;
+  const owner = new AbortController();
+  t.after(() => { release.resolve(); owner.abort(); });
+  const attempt = gate.prepare(owner.signal);
+  assert.throws(() => h.queue.orcaCoordinator().enqueue(job, { clientId: 'internal', text: 'internal' }), /MAINTENANCE_RETRY/);
+  assert.ok(attempt.blockers.some(b => b.category === 'queue-write' && b.count > 0));
+  const late = { clientId: 'late', text: 'unsent text', files: [{ name: 'report.txt' }] };
+  await assert.rejects(h.queue.enqueue(job, late), /MAINTENANCE_RETRY/);
+  assert.deepEqual(late.files, [{ name: 'report.txt' }]);
+  release.resolve();
+  await original;
+  await h.queue.enqueue(job, { clientId: 'original', text: 'duplicate' });
+  h.maker.getSession(job).emit({ type: 'done', data: {} });
+  assert.equal(await Promise.race([attempt.result, sent.promise.then(() => 'dispatched')]), 'drained');
+  assert.deepEqual(h.maker.getSession(job).sent, ['active']);
+  assert.equal(attempt.commitIfDrained(() => true), true);
+  await h.queue.dispose();
+  const reader = new Database(database.db.name);
+  const previous = getCurrentDbClientSnapshot();
+  setCurrentDbClient({ drizzle: drizzle(reader) }, 'owner-recovery');
+  const restarted = createHarness({ persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState });
+  try {
+    await restarted.queue.ensureQueueRestored(job);
+    assert.deepEqual(restarted.queue.projection(job).pendingQueue.map(item => item.clientId), ['original']);
+    const dispatch = Promise.withResolvers();
+    const off = restarted.maker.onSent(dispatch.resolve);
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup(job), true);
+    await dispatch.promise;
+    off();
+    assert.deepEqual(restarted.maker.getSession(job).sent, ['original']);
+  } finally {
+    await restarted.queue.dispose();
+    setCurrentDbClient(previous.client, previous.userId);
+    reader.close();
+  }
+});
+
+test('maintenance refuses an input prepared before the fence even if admission reopened during preparation', { timeout: 10000 }, async t => {
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate, async readSession(id) {
+    reading.resolve();
+    await resume.promise;
+    return { id, status: 'active', agentKind: 'claude-code', workingDir: '/tmp' };
+  } });
+  t.after(() => h.queue.dispose());
+  const late = h.queue.enqueue('maintenance-preparing', { clientId: 'stale', text: 'draft' });
+  await reading.promise;
+  const scope = new AbortController();
+  const fence = gate.prepare(scope.signal);
+  assert.equal(await fence.result, 'drained');
+  scope.abort();
+  resume.resolve();
+  await assert.rejects(late, /MAINTENANCE_RETRY/);
+  assert.equal(h.persisted.length, 0);
+  assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
+});
+
+test('handoff with delivery="steer" steers an active Host turn and falls back to queue when unsupported', { timeout: 10000 }, async t => {
+  const id = 'handoff-steer-host';
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'initial', text: 'start working' });
+  await waitFor(() => h.queue.orcaCoordinator().hasActiveDispatchedTurn(id));
+  const session = h.maker.getSession(id);
+  assert.equal(session.isTurnRunning(), true);
+
+  const steered = await h.queue.enqueue(id, { clientId: 'steer-1', text: 'correct course now' }, {
+    delivery: 'steer',
+    autoReviewUserText: 'correct course now',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(steered, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'steered',
+    queuedMessageId: 'steer-1',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.ok(session.sent.some(entry => entry.includes('correct course now')));
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+
+  session.capabilities.sameTurnSteer = { supported: false };
+  const deadline = Date.now() + 60_000;
+  const fallback = await h.queue.enqueue(id, { clientId: 'steer-2', text: 'fallback when unsupported' }, {
+    delivery: 'steer',
+    expiresAtMs: deadline,
+    autoReviewUserText: 'fallback when unsupported',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(fallback, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'queued',
+    queuedMessageId: 'steer-2',
+    steerFallbackReason: 'STEER_UNSUPPORTED',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
+  assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
+});
+
+test('session writer clear survives a new queue reading the SQLite boundary', async t => {
+  const id = 'writer-clear-restart';
+  const at = Date.parse('2025-02-02T03:04:05.000Z');
+  const writer = { profile: 'test', assertCurrent() {} };
+  const options = {
+    sessionControlAdmission: { profile: 'test', current: () => writer },
+    loadQueueSnapshot: loadAgentInputQueueSnapshot,
+    loadClearBoundary: async id => (await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at,
+  };
+  const first = createHarness(options);
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  try {
+    await first.queue.sessionControls().clearSession(id, new Date(at).toISOString());
+  } finally { await first.queue.dispose(); }
+  const second = createHarness(options);
+  t.after(() => second.queue.dispose());
+  assert.equal(await options.loadClearBoundary(id), at);
+  await assert.rejects(second.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: null }), /INPUT_CLEARED/);
+  assert.equal((await second.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: at })).expectedClearBoundaryMs, at);
+});
+
+for (const clock of ['explicit', 'Host']) {
+  test(`session writer clear distinguishes ${clock} requests across queue restart`, async t => {
+    const id = 'writer-clear-clock-' + clock;
+    const now = Date.parse('2025-02-02T03:04:05.000Z');
+    t.mock.method(Date, 'now', () => now);
+    const writer = { profile: 'test', assertCurrent() {} };
+    const options = {
+      sessionControlAdmission: { profile: 'test', current: () => writer },
+      loadQueueSnapshot: loadAgentInputQueueSnapshot,
+      persistQueueSnapshot: saveAgentInputQueueSnapshot,
+      loadClearBoundary: async id => (await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at,
+    };
+    const first = createHarness(options);
+    await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+    const controls = first.queue.sessionControls();
+    const coordinator = first.queue.orcaCoordinator();
+    const stamp = ms => new Date(ms).toISOString();
+    const fromController = at => runDeviceLinkInvokeContext({
+      controllerDeviceId: 'phone', controllerPlatform: 'ios', channel: 'maker:input:clear-session',
+    }, () => controls.clearSession(id, at));
+    const finalBoundary = now + 1;
+    try {
+      if (clock === 'explicit') await fromController(stamp(now));
+      else await controls.clearSession(id);
+      assert.equal(await options.loadClearBoundary(id), now);
+      coordinator.setExecutionPaused(id, true);
+      await first.queue.enqueue(id, { clientId: 'after-first', text: 'new input' });
+      const generation = coordinator.getGeneration(id);
+      if (clock === 'explicit') {
+        for (const replay of [now, now - 1]) {
+          const result = await fromController(stamp(replay));
+          assert.deepEqual(result.pendingQueue.map(item => item.clientId), ['after-first']);
+          assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(item => item.clientId), ['after-first']);
+          assert.equal(coordinator.getGeneration(id), generation);
+          assert.equal(await options.loadClearBoundary(id), now);
+        }
+      }
+      if (clock === 'explicit') {
+        assert.deepEqual((await fromController(stamp(now))).pendingQueue.map(item => item.clientId), ['after-first']);
+        await assert.rejects(fromController(stamp(now + 1000)), /ahead of the Host clock/);
+        await controls.clearSession(id, stamp(finalBoundary));
+      } else {
+        await fromController();
+      }
+      assert.equal(await options.loadClearBoundary(id), finalBoundary);
+      assert.equal(coordinator.getClearBoundaryMs(id), finalBoundary);
+      assert.ok(coordinator.getGeneration(id) > generation);
+      assert.deepEqual(first.queue.projection(id).pendingQueue, []);
+      assert.deepEqual(await loadAgentInputQueueSnapshot(id), []);
+    } finally { await first.queue.dispose(); }
+    const restarted = createHarness(options);
+    t.after(() => restarted.queue.dispose());
+    await assert.rejects(restarted.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: now }), /INPUT_CLEARED/);
+    const accepted = await restarted.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: finalBoundary });
+    assert.equal(accepted.expectedClearBoundaryMs, finalBoundary);
+  });
+}
+
+test('session writer clear compares replay times on each controller clock', async t => {
+  const id = 'writer-clear-skew';
+  const start = Date.parse('2025-02-02T03:04:05.000Z');
+  let hostTime = start;
+  t.mock.method(Date, 'now', () => hostTime);
+  const writer = { profile: 'test', assertCurrent() {} };
+  const options = {
+    sessionControlAdmission: { profile: 'test', current: () => writer },
+    loadQueueSnapshot: loadAgentInputQueueSnapshot,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadClearBoundary: async id => (await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at,
+  };
+  const clear = (queue, controllerDeviceId, ms) => runDeviceLinkInvokeContext({
+    controllerDeviceId, controllerPlatform: 'ios', channel: 'maker:input:clear-session',
+  }, () => queue.sessionControls().clearSession(id, new Date(ms).toISOString()));
+  const pauseAndEnqueue = async (queue, clientId) => {
+    queue.orcaCoordinator().setExecutionPaused(id, true);
+    await queue.enqueue(id, { clientId, text: clientId });
+  };
+  const assertItems = async (queue, expected) => {
+    assert.deepEqual(queue.projection(id).pendingQueue.map(item => item.clientId), expected);
+    assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(item => item.clientId), expected);
+  };
+  const first = createHarness(options).queue;
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  try {
+    await clear(first, 'phone', start - 2000);
+    assert.equal(await options.loadClearBoundary(id), start);
+    await pauseAndEnqueue(first, 'between-clears');
+    await assertItems(first, ['between-clears']);
+    hostTime += 1000;
+    await clear(first, 'phone', hostTime - 2000);
+    await assertItems(first, []);
+    assert.equal(await options.loadClearBoundary(id), hostTime);
+  } finally { await first.dispose(); }
+  const cold = createHarness(options).queue;
+  t.after(() => cold.dispose());
+  await assert.rejects(cold.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: start }), /INPUT_CLEARED/);
+  await pauseAndEnqueue(cold, 'after-second');
+  for (const replay of [hostTime - 2000, start - 2000]) {
+    await clear(cold, 'phone', replay);
+    await assertItems(cold, ['after-second']);
+    assert.equal(await options.loadClearBoundary(id), hostTime);
+  }
+  await clear(cold, 'tablet', start - 5000);
+  await assertItems(cold, []);
+  assert.equal(await options.loadClearBoundary(id), hostTime + 1);
+  await pauseAndEnqueue(cold, 'after-tablet');
+  await clear(cold, 'phone', hostTime - 2000);
+  await assertItems(cold, ['after-tablet']);
+});
+
+test('session writer retirement at SQLite commit preserves the clear boundary and queued input', async t => {
+  const id = 'writer-clear-retire';
+  let active = true;
+  const lease = { profile: 'test', assertCurrent() { if (!active) throw Error('writer retired'); } };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    persistQueueSnapshot: saveAgentInputQueueSnapshot, loadQueueSnapshot: loadAgentInputQueueSnapshot });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'keep', text: 'keep' });
+  const withDb = unitDatabase.withMemberDatabase.bind(unitDatabase);
+  let clearAttempts = 0;
+  t.mock.method(unitDatabase, 'withMemberDatabase', operation => {
+    if (++clearAttempts === 2) active = false;
+    return withDb(operation);
+  });
+  await assert.rejects(h.queue.sessionControls().clearSession(id), /writer retired/);
+  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
+  assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(item => item.clientId), ['keep']);
+  assert.equal(h.queue.orcaCoordinator().getClearBoundaryMs(id), null);
+});
+
+test('leased clear waits for the running turn and goal before clearing its boundary', async t => {
+  const id = 'writer-clear-running';
+  const lease = { profile: 'test', assertCurrent() {} };
+  const abortStarted = Promise.withResolvers();
+  const finishAbort = Promise.withResolvers();
+  const finishGoalPause = Promise.withResolvers();
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    beforeGoalStop: stoppedId => { assert.equal(stoppedId, id); return finishGoalPause.promise; } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,sdk_session_id) VALUES (?,'desktop','active',1,1,'old-sdk')", [id]);
+  await enqueue(h, id, { clientId: 'running', text: 'old turn' });
+  const session = h.maker.getSession(id);
+  assert.equal(session.isTurnRunning(), true);
+  await h.queue.enqueue(id, { clientId: 'pending', text: 'must not dispatch' });
+  const abort = session.abort.bind(session);
+  t.mock.method(session, 'abort', async () => {
+    abortStarted.resolve();
+    await finishAbort.promise;
+    await abort();
+  });
+  const readContext = () => unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]);
+  const stamp = '2025-01-02T03:04:05.000Z';
+  const clearing = h.queue.clearSession(id, stamp);
+  try {
+    await Promise.race([abortStarted.promise, clearing.then(() => assert.fail('clear completed without aborting'))]);
+    assert.deepEqual(await readContext(), { cleared_at: null, sdk_session_id: 'old-sdk' });
+    finishAbort.resolve();
+    assert.deepEqual(await readContext(), { cleared_at: null, sdk_session_id: 'old-sdk' });
+  } finally {
+    finishAbort.resolve();
+    finishGoalPause.resolve();
+    await clearing;
+  }
+  assert.equal(session.aborted, 1);
+  assert.equal(session.isTurnRunning(), false);
+  assert.deepEqual(session.sent, ['old turn']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.deepEqual(await readContext(), { cleared_at: Date.parse(stamp), sdk_session_id: null });
+  const nextTurn = Promise.withResolvers();
+  t.after(h.maker.onSent(sentId => {
+    if (sentId === id) nextTurn.resolve(h.maker.getSession(id));
+  }));
+  await h.queue.enqueue(id, { clientId: 'new', text: 'new turn' });
+  const nextSession = await nextTurn.promise;
+  const abortCount = nextSession.aborted;
+  await h.queue.clearSession(id, stamp);
+  assert.equal(nextSession.aborted, abortCount);
+  assert.equal(nextSession.isTurnRunning(), true);
+});
+
+test('leased shared-task clear stops the turn without clearing the task context or queue', async t => {
+  const id = 'writer-clear-shared';
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,sdk_session_id) VALUES (?,'desktop','active',1,1,'shared-sdk')", [id]);
+  await enqueue(h, id, { clientId: 'running', text: 'old turn' });
+  const session = h.maker.getSession(id);
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'keep', text: 'keep' });
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:input:clear-session',
+    sharedTask: { author: { sessionId: id }, isCurrent: () => true, authorize: operation => operation === 'agent.stop' },
+  }, () => h.queue.clearSession(id));
+  assert.equal(session.aborted, 1);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['keep']);
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]),
+    { cleared_at: null, sdk_session_id: 'shared-sdk' });
+});
+
+test('leased shared-task clear replays neither stop a newer turn nor clear the task', async t => {
+  const id = 'writer-clear-shared-replay';
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,sdk_session_id) VALUES (?,'desktop','active',1,1,'shared-sdk')", [id]);
+  const sharedClear = stamp => runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'maker:input:clear-session',
+    sharedTask: { author: { sessionId: id }, isCurrent: () => true, authorize: operation => operation === 'agent.stop' },
+  }, () => h.queue.clearSession(id, stamp));
+  const turnStarted = () => {
+    const sent = Promise.withResolvers();
+    const off = h.maker.onSent(sentId => { if (sentId === id) sent.resolve(h.maker.getSession(id)); });
+    t.after(off);
+    return sent.promise;
+  };
+  const first = turnStarted();
+  await h.queue.enqueue(id, { clientId: 'first', text: 'first turn' });
+  const firstSession = await first;
+  const stamp = '2025-01-02T03:04:05.000Z';
+  const abort = firstSession.abort.bind(firstSession);
+  const stampKey = 'session-clear:controller:' + createHash('sha256').update(JSON.stringify([id, 1, 'peer'])).digest('hex');
+  let storedStampAtAbort;
+  t.mock.method(firstSession, 'abort', async () => {
+    storedStampAtAbort = (await unitDatabase.queryOne('SELECT value FROM migration_meta WHERE key = ?', [stampKey]))?.value;
+    await abort();
+  });
+  await Promise.all([sharedClear(stamp), sharedClear(stamp)]);
+  assert.equal(storedStampAtAbort, String(Date.parse(stamp)));
+  assert.equal(firstSession.aborted, 1);
+  assert.equal(firstSession.isTurnRunning(), false);
+  h.queue.orcaCoordinator().setExecutionPaused(id, false);
+  const next = turnStarted();
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second turn' });
+  const nextSession = await next;
+  const abortCount = nextSession.aborted;
+  for (const replay of [stamp, '2025-01-02T03:04:04.000Z']) {
+    await sharedClear(replay);
+    assert.equal(nextSession.aborted, abortCount);
+    assert.equal(nextSession.isTurnRunning(), true);
+  }
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]),
+    { cleared_at: null, sdk_session_id: 'shared-sdk' });
+  await sharedClear('2025-01-02T03:04:06.000Z');
+  assert.equal(nextSession.aborted, abortCount + 1);
+  assert.equal(nextSession.isTurnRunning(), false);
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?', [id]),
+    { cleared_at: null, sdk_session_id: 'shared-sdk' });
+});
+
+test('session writer clear advances the supplied boundary and invalidates old queue generations', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'writer-clear';
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const coordinator = h.queue.orcaCoordinator();
+  const generation = coordinator.getGeneration(id);
+  const stamp = '2025-01-02T03:04:05.000Z';
+  await h.queue.clearSession(id, stamp);
+  assert.equal(coordinator.getClearBoundaryMs(id), Date.parse(stamp));
+  assert.equal(coordinator.isGenerationCurrent(id, generation), false);
+  await assert.rejects(h.queue.setHold(id, null, { expectedClearBoundaryMs: null }), /INPUT_CLEARED/);
+  await h.queue.clearSession(id, '2024-01-02T03:04:05.000Z');
+  assert.equal(coordinator.getClearBoundaryMs(id), Date.parse(stamp));
+});
+
+test('a successor queue edit waits for an in-flight committed snapshot and uses its own writer', async t => {
+  const id = 'writer-snapshot-handoff';
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  const oldCommitted = Promise.withResolvers();
+  const finishOldWrite = Promise.withResolvers();
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      beforeCommit();
+      committed = structuredClone(rows);
+      if (rows[0]?.text === 'previous writer') {
+        oldCommitted.resolve();
+        await finishOldWrite.promise;
+      }
+    },
+  });
+  t.after(() => { finishOldWrite.resolve(); return h.queue.dispose(); });
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'row', text: 'original' });
+  coordinator.updateText(id, 'row', 'previous writer');
+  await oldCommitted.promise;
+  lease = makeLease();
+  const edit = h.queue.updateText(id, 'row', 'successor');
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.queue.projection(id).pendingQueue[0].text, 'previous writer');
+  } finally {
+    finishOldWrite.resolve();
+    await edit;
+  }
+  assert.equal(committed[0].text, 'successor');
+});
+
+test('session writer resume rebuilds from committed input after the previous lease lost its write', async t => {
+  const id = 'writer-recovery';
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  const written = [];
+  let revoke = false;
+  let revokeDuringRead = false;
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    loadQueueSnapshot: async () => {
+      if (revokeDuringRead) { revokeDuringRead = false; lease = makeLease(); }
+      return structuredClone(committed);
+    },
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      if (revoke) { revoke = false; lease = makeLease(); }
+      beforeCommit();
+      committed = structuredClone(rows);
+      written.push(rows.map(row => row.text));
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'saved', text: 'committed' });
+  revoke = true;
+  await assert.rejects(h.queue.updateText(id, 'saved', 'revoked'), /admission changed/);
+  assert.deepEqual(committed.map(row => row.text), ['committed']);
+  await assert.rejects(h.queue.updateText(id, 'saved', 'too early'), /admission changed/);
+  assert.equal(h.queue.projection(id).pendingQueue[0].text, 'revoked');
+  revokeDuringRead = true;
+  await assert.rejects(h.queue.resume(id, { resumeExecution: false }), /admission changed/);
+  assert.deepEqual(committed.map(row => row.text), ['committed']);
+  const recovered = await h.queue.resume(id, { resumeExecution: false });
+  assert.deepEqual(recovered.pendingQueue.map(row => row.text), ['committed']);
+  assert.equal(recovered.error, null);
+  await h.queue.updateText(id, 'saved', 'accepted');
+  assert.deepEqual(committed.map(row => row.text), ['accepted']);
+  assert.equal(written.flat().includes('revoked'), false);
+});
+
+test('successor updateContent, enqueue, durable remove, and queued steer wait for an in-flight previous writer snapshot', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  let holdText = null;
+  let oldCommitted = null;
+  let finishOldWrite = null;
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    readSession: async id => ({
+      id,
+      workingDir: '/tmp',
+      agentKind: 'claude-code',
+      model: 'stored-model',
+      providerId: 'xd',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+      status: 'active',
+      ...(id === 'writer-handoff-durable-remove'
+        ? { orcaRemoteLead: '{"leadDeviceId":"lead-device","leadSessionId":"lead-task","workerLabel":"w1"}' }
+        : {}),
+    }),
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      beforeCommit();
+      committed = structuredClone(rows);
+      if (holdText && rows.some(row => row.text === holdText)) {
+        holdText = null;
+        oldCommitted?.resolve();
+        await finishOldWrite?.promise;
+      }
+    },
+  });
+  t.after(() => { finishOldWrite?.resolve(); return h.queue.dispose(); });
+  const coordinator = h.queue.orcaCoordinator();
+
+  const holdNextWrite = async (id, triggerText) => {
+    oldCommitted = Promise.withResolvers();
+    finishOldWrite = Promise.withResolvers();
+    holdText = triggerText;
+    coordinator.updateText(id, 'row', triggerText);
+    await oldCommitted.promise;
+    lease = makeLease();
+  };
+
+  const idUpdate = 'writer-handoff-update-content';
+  coordinator.setExecutionPaused(idUpdate, true);
+  await h.queue.enqueue(idUpdate, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idUpdate, 'previous-update-content');
+  const updatePromise = h.queue.updateContent(idUpdate, 'row', { text: 'successor-content' });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.queue.projection(idUpdate).pendingQueue[0].text, 'previous-update-content');
+  } finally {
+    finishOldWrite.resolve();
+    await updatePromise;
+  }
+  assert.equal(h.queue.projection(idUpdate).error, null);
+  assert.deepEqual(committed.map(row => row.text), ['successor-content']);
+
+  const idEnqueue = 'writer-handoff-enqueue';
+  coordinator.setExecutionPaused(idEnqueue, true);
+  await h.queue.enqueue(idEnqueue, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idEnqueue, 'previous-enqueue');
+  const enqueuePromise = h.queue.enqueue(idEnqueue, { clientId: 'next', text: 'successor-enqueue' });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.queue.projection(idEnqueue).pendingQueue.map(row => row.clientId), ['row']);
+  } finally {
+    finishOldWrite.resolve();
+    await enqueuePromise;
+  }
+  assert.equal(h.queue.projection(idEnqueue).error, null);
+  assert.deepEqual(committed.map(row => row.clientId), ['row', 'next']);
+
+  const idRemove = 'writer-handoff-durable-remove';
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [idRemove]);
+  coordinator.setExecutionPaused(idRemove, true);
+  await h.queue.enqueue(idRemove, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idRemove, 'previous-remove');
+  const removePromise = h.queue.remove(idRemove, 'row', { durableDelivery: true });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.queue.projection(idRemove).pendingQueue.map(row => row.clientId), ['row']);
+  } finally {
+    finishOldWrite.resolve();
+    await removePromise;
+  }
+  assert.equal(h.queue.projection(idRemove).error, null);
+  assert.deepEqual(committed, []);
+
+  const idSteer = 'writer-handoff-queued-steer';
+  const turnStarted = Promise.withResolvers();
+  const offSent = h.maker.onSent(sentId => { if (sentId === idSteer) turnStarted.resolve(); });
+  t.after(offSent);
+  await h.queue.enqueue(idSteer, { clientId: 'running', text: 'live turn' });
+  await turnStarted.promise;
+  await h.queue.enqueue(idSteer, { clientId: 'row', text: 'original' });
+  await holdNextWrite(idSteer, 'previous-steer');
+  const steerPromise = h.queue.steer(idSteer, { clientId: 'row', text: 'previous-steer' }, undefined, { removeFromQueue: true });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.queue.projection(idSteer).pendingQueue.map(row => row.clientId), ['row']);
+  } finally {
+    finishOldWrite.resolve();
+    assert.equal(await steerPromise, true);
+  }
+  assert.equal(h.queue.projection(idSteer).error, null);
+  assert.deepEqual(committed, []);
+});
+
+test('successor updateContent, enqueue, durable remove, and queued steer reject before mutating memory or attachments when previous writer snapshot failed', async t => {
+  const id = 'writer-dirty-direct-commands';
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  let revoke = false;
+  let stagedAttachments = 0;
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    readSession: async sid => ({
+      id: sid,
+      workingDir: '/tmp',
+      agentKind: 'claude-code',
+      model: 'stored-model',
+      providerId: 'xd',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+      status: 'active',
+      orcaRemoteLead: '{"leadDeviceId":"lead-device","leadSessionId":"lead-task","workerLabel":"w1"}',
+    }),
+    loadQueueSnapshot: async () => structuredClone(committed),
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      if (revoke) { revoke = false; lease = makeLease(); }
+      beforeCommit();
+      committed = structuredClone(rows);
+    },
+    attachments: {
+      stage: async (_sid, item) => { stagedAttachments += 1; return item; },
+      collectRefs: () => new Set(),
+      discardRefs: async () => {},
+      prepareUserMessage: async (_sid, text) => text,
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'saved', text: 'committed' });
+  stagedAttachments = 0;
+  revoke = true;
+  await assert.rejects(h.queue.updateText(id, 'saved', 'revoked'), /admission changed/);
+  assert.deepEqual(committed.map(row => row.text), ['committed']);
+
+  await assert.rejects(
+    h.queue.updateContent(id, 'saved', { text: 'too early content' }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.text), ['revoked']);
+  assert.equal(stagedAttachments, 0);
+
+  await assert.rejects(
+    h.queue.enqueue(id, { clientId: 'too-early', text: 'too early enqueue' }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.clientId), ['saved']);
+  assert.equal(stagedAttachments, 0);
+
+  await assert.rejects(
+    h.queue.remove(id, 'saved', { durableDelivery: true }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.clientId), ['saved']);
+
+  await assert.rejects(
+    h.queue.steer(id, { clientId: 'saved', text: 'revoked' }, undefined, { removeFromQueue: true }),
+    /admission changed|Resume the queue/,
+  );
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.clientId), ['saved']);
+
+  const recovered = await h.queue.resume(id, { resumeExecution: false });
+  assert.equal(recovered.error, null);
+  assert.deepEqual(recovered.pendingQueue.map(row => row.text), ['committed']);
+
+  await h.queue.updateContent(id, 'saved', { text: 'accepted content' });
+  assert.deepEqual(committed.map(row => row.text), ['accepted content']);
+  await h.queue.enqueue(id, { clientId: 'accepted-new', text: 'accepted enqueue' });
+  assert.deepEqual(committed.map(row => row.text), ['accepted content', 'accepted enqueue']);
+});
+
+test('session writer controls refuse every input operation when the writer is unavailable', async t => {
+  const legacy = createHarness();
+  t.after(() => legacy.queue.dispose());
+  assert.throws(() => legacy.queue.sessionControls(), /admission/);
+  const id = 'no-input-writer';
+  let lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const controls = h.queue.sessionControls();
+  lease = null;
+  const initial = h.queue.projection(id);
+  for (const invoke of [
+    () => controls.setEditLock(id, 'row', true), () => controls.setInteractionLock(id, 'panel', true),
+    () => controls.setDocumentPanelLock(id, new AbortController().signal, true),
+    () => controls.updateText(id, 'row', 'stale'), () => controls.updateContent(id, 'row', { text: 'stale' }),
+    () => controls.clearSession(id), () => controls.cancelUsageLimitWait(id), () => controls.compactInput(id, {}),
+  ]) await assert.rejects(async () => invoke(), /admission/);
+  const after = h.queue.projection(id);
+  assert.deepEqual(after.queueInteractionLocks, initial.queueInteractionLocks);
+  assert.equal(h.queue.orcaCoordinator().getClearBoundaryMs(id), null);
+});
+
+test('session controls dispatch one ordinary Claude compact without input provenance', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'compact-no-provenance';
+  await h.queue.sessionControls().compactInput(id, { agentKind: 'claude-code', workingDir: unitProfile, model: 'stored-model' });
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], ['/compact']);
+});
+
+test('session controls clear the goal and boundary atomically and preserve a newer goal on replay', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const ownerStamp = { dataOwnerId: 'owner-clear-goal', ownerGeneration: 1 };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    readOwnerStamp: () => ownerStamp,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot, loadQueueSnapshot: loadAgentInputQueueSnapshot });
+  t.after(() => h.queue.dispose());
+  const id = 'clear-goal-with-queue';
+  const at = '2025-02-02T03:04:05.000Z';
+  const later = '2025-02-02T03:04:06.000Z';
+  const latest = '2025-02-02T03:04:07.000Z';
+  const goalClears = () => h.events.filter(event => event.type === 'plugin_push' && event.channel === 'maker:goal:status-changed');
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const addGoal = objective => unitDatabase.exec(
+    "INSERT INTO session_goals(session_id,objective,agent_kind,started_at,updated_at) VALUES (?,?,'claude-code',1,1)", [id, objective]);
+  const state = () => unitDatabase.queryOne(`SELECT cleared_at,
+    (SELECT objective FROM session_goals WHERE session_id = sessions.id) AS goal
+    FROM sessions WHERE id = ?`, [id]);
+  await addGoal('original');
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'before-clear', text: 'before clear' });
+  await unitDatabase.exec(`CREATE TEMP TRIGGER reject_goal_clear BEFORE DELETE ON session_goals
+    WHEN OLD.session_id = 'clear-goal-with-queue' BEGIN SELECT RAISE(ABORT, 'goal is busy'); END`);
+  const clear = (timestamp = at) => h.queue.sessionControls().clearSession(id, timestamp);
+  try {
+    await assert.rejects(clear(), /goal is busy/);
+    assert.deepEqual(await state(), { cleared_at: null, goal: 'original' });
+    assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(row => row.clientId), ['before-clear']);
+    assert.deepEqual(goalClears(), []);
+  } finally { await unitDatabase.exec('DROP TRIGGER reject_goal_clear'); }
+  await clear();
+  assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: null });
+  assert.deepEqual(goalClears(), [
+    { type: 'plugin_push', channel: 'maker:goal:status-changed', payload: { sessionId: id, goal: null }, ownerStamp },
+  ]);
+  const reopened = new Database(unitDatabase.withMemberDatabase(db => db.name), { readonly: true });
+  try {
+    assert.equal(reopened.prepare('SELECT cleared_at FROM sessions WHERE id = ?').pluck().get(id), Date.parse(at));
+    assert.equal(reopened.prepare('SELECT count(*) FROM session_goals WHERE session_id = ?').pluck().get(id), 0);
+  } finally { reopened.close(); }
+  assert.deepEqual(await loadAgentInputQueueSnapshot(id), []);
+  await addGoal('new goal');
+  await clear();
+  assert.deepEqual(await state(), { cleared_at: Date.parse(at), goal: 'new goal' });
+  assert.equal(goalClears().length, 1);
+  await clear(later);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(later), goal: null });
+  assert.equal(goalClears().length, 2);
+  await clear(latest);
+  assert.deepEqual(await state(), { cleared_at: Date.parse(latest), goal: null });
+  assert.equal(goalClears().length, 2);
+});
+
+for (const timing of ['scheduled', 'in-flight']) {
+  test(`session controls cancel a ${timing} startup dispatch and its saved waits without cancelling its neighbour`, async t => {
+    const id = 'cancel-startup-wait';
+    const other = 'keep-startup-wait';
+    const lease = { profile: 'test', assertCurrent() {} };
+    const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+    t.after(() => h.queue.dispose());
+    const settings = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+    const usage = createUsageLimitRecoveryStore(settings('cancel-usage.json'));
+    const network = createNetworkRecoveryStore(settings('cancel-network.json'));
+    const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+    const dispatchEntered = Promise.withResolvers();
+    const dispatchRelease = Promise.withResolvers();
+    const dispatcher = createStartupResumeDispatcher({
+      ...startupResumeQueuePorts(h.queue),
+      async resumeScheduled(sessionId) {
+        if (timing === 'in-flight' && sessionId === id) {
+          dispatchEntered.resolve();
+          await dispatchRelease.promise;
+        }
+        return null;
+      },
+      networkWaits: () => network, usageLimitWaits: () => usage,
+      scope: () => 'test', isBoundaryPending: () => false, readRow: async () => row, readQueue: async () => [],
+      isSharedTaskActive: () => false, goalOwnsProbe: async () => false, probeUrl: () => null, log() {},
+    });
+    const timers = new Map();
+    const resume = createStartupResumeCore({
+      dispatcher, scope: () => 'test', db: () => unitDatabase, isHeld: () => false, holdGeneration: () => 0,
+      isEnabled: () => true, isDeclared: () => true, canStart: () => true, listCandidates: async () => [],
+      listStartupCandidates: async group => group === 'ordinary'
+        ? [id, other].map((sessionId, index) => ({ sessionId, interruptedAt: 10 - index, activity: null })) : [],
+      readInterruption: async () => 10, publishPatch() {}, log() {},
+      setTimer(fn, ms) { timers.set(fn, ms); return fn; }, clearTimer(fn) { timers.delete(fn); },
+    });
+    t.after(() => resume.cancel());
+    resume.start();
+    assert.deepEqual(await resume.summary(), { mode: 'resumed', count: 2 });
+    if (timing === 'in-flight') {
+      const [fn] = [...timers].find(([, ms]) => ms === 0);
+      timers.delete(fn);
+      fn();
+      await dispatchEntered.promise;
+    }
+    const wait = { id: 'one', sessionId: id, kind: 'queue-head', item: startupContinueQueuedItem(row, 'retry'),
+      error: 'hold', route: 'local', savedAt: 20 };
+    await usage.save({ ...wait, resumeAt: 30, attempts: 0 });
+    await network.save({ ...wait, reason: 'network', firstFailedAt: 10, expiresAt: 40, onlineAttempts: 0 });
+    const coordinator = h.queue.orcaCoordinator();
+    if (timing === 'scheduled') {
+      const token = coordinator.restoreUsageLimitRecovery(id, wait, coordinator.getGeneration(id));
+      assert.equal(coordinator.armUsageLimitWait(id, token, Date.now() + 60_000), true);
+      assert.ok(h.queue.projection(id).usageLimitWait);
+    }
+    try {
+      const cancelled = h.queue.sessionControls().cancelUsageLimitWait(id);
+      assert.equal(h.queue.projection(id).usageLimitWait, null);
+      await cancelled;
+    }
+    finally { dispatchRelease.resolve(); }
+    assert.deepEqual([...timers.values()].filter(ms => ms === 0), [], 'original startup dispatch timer removed');
+    assert.deepEqual(usage.readAllStrict(), []);
+    assert.deepEqual(network.readAllStrict(), []);
+    for (const [fn, ms] of [...timers]) if (ms < 60_000) fn();
+    await resume.settled();
+    await waitFor(() => h.maker.getSession(other)?.sent.length === 1);
+    assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+  });
+}
+
+test('session controls cancel saved waits only for the captured writer and record', async t => {
+  const id = 'cancel-saved-wait';
+  const writer = { profile: 'test', assertCurrent() {} };
+  let current = writer;
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => current } });
+  t.after(() => h.queue.dispose());
+  const options = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+  const usage = createUsageLimitRecoveryStore(options('usage-replacement.json'));
+  const net = createNetworkRecoveryStore(options('network-replacement.json'));
+  const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+  let reading = () => Promise.resolve(row);
+  const dispatcher = createStartupResumeDispatcher({ ...startupResumeQueuePorts(h.queue),
+    usageLimitWaits: () => usage, networkWaits: () => net, readRow: () => reading() });
+  dispatcher.bindSessionCancellation(() => {});
+  const item = startupContinueQueuedItem(row, 'wait');
+  const base = { id: 'original', sessionId: id, kind: 'queue-head', item, error: 'offline', route: 'local', savedAt: 20 };
+  const networkWait = { ...base, reason: 'network', firstFailedAt: 10, expiresAt: 40, onlineAttempts: 0, startupInterruptedAt: 10 };
+  await usage.save({ ...base, resumeAt: 30, attempts: 0 });
+  await net.save(networkWait);
+  const coordinator = h.queue.orcaCoordinator();
+  const token = coordinator.restoreNetworkRecovery(id, networkWait, coordinator.getGeneration(id));
+  assert.equal(coordinator.armNetworkRecoveryWait(id, token, Date.now() + 60_000, 'network'), true);
+  assert.ok(h.queue.projection(id).networkRecoveryWait);
+  const controls = h.queue.sessionControls();
+  await withCrossProcessLock(options('usage-replacement.json.lock').filePath(), { label: 'hold-wait-write' }, async lock => {
+    assert.ok(lock.held);
+    const entered = Promise.withResolvers();
+    const take = usage.take.bind(usage);
+    const hook = t.mock.method(usage, 'take', (...args) => { const pending = take(...args); entered.resolve(); return pending; });
+    try {
+      const cancelled = controls.cancelUsageLimitWait(id);
+      await entered.promise;
+      assert.equal(h.queue.projection(id).networkRecoveryWait, null);
+      current = null;
+      await assert.rejects(cancelled, /admission changed/);
+    } finally { hook.mock.restore(); current = writer; }
+  });
+  assert.deepEqual(usage.readAllStrict().map(record => record.id), ['original']);
+  assert.equal(net.readAllStrict()[0].autoResumeStoppedAt, undefined);
+  const read = Promise.withResolvers();
+  reading = () => read.promise;
+  const late = controls.cancelUsageLimitWait(id);
+  await net.save({ ...networkWait, id: 'replacement' });
+  read.resolve(row);
+  await late;
+  assert.deepEqual(usage.readAllStrict(), []);
+  assert.equal(net.readAllStrict()[0].autoResumeStoppedAt, undefined);
+  await controls.cancelUsageLimitWait(id);
+  assert.equal(await dispatcher.isStopped(id), true);
+  assert.equal(net.readAllStrict()[0].id, 'replacement');
+});
+
+test('session controls dispatch one ordinary compact only under its original account', async t => {
+  const original = {};
+  let owner = original;
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ getOwner: () => owner, sessionControlAdmission: { profile: 'test', current: () => writer } });
+  t.after(async () => { owner = original; await h.queue.dispose(); });
+  const id = 'compact-queued-account';
+  const rejected = assert.rejects(h.queue.sessionControls().compactInput(id, startupRow), /owner changed/);
+  owner = {};
+  await rejected;
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
 });

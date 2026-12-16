@@ -13,10 +13,14 @@ import type { DeviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
 
 const MAX_BYTES = PLUGIN_SYNC_MAX_BYTES;
 const TIMEOUT_MS = 30_000;
+const TIMEOUT_BACKOFF_THRESHOLD = 2;
+const TIMEOUT_BACKOFF_BASE_MS = 30_000;
+const TIMEOUT_BACKOFF_MAX_MS = 10 * 60_000;
 const MAX_GLOBAL_IN_FLIGHT = 32;
 const MAX_PER_PLUGIN_DATA_IN_FLIGHT = 4;
 const MAX_PER_PLUGIN_HOST_IN_FLIGHT = 2;
 const peerTag = (peer: string) => peer.slice(0, 8);
+const timeoutKey = (instance: string, peer: string) => `${instance}\0${peer}`;
 type Identity = { namespace: string | null; id: string };
 type Packet = {
   version: 1;
@@ -29,9 +33,27 @@ export interface PluginSyncTransport {
   allowed(peer: string): boolean;
   send(peer: string, frame: unknown): void;
 }
+export interface AutomationHostSelectionChoice {
+  revision: number;
+  useThisDevice: boolean;
+  targetDeviceId?: string;
+  targetDeviceName?: string | null;
+  clearAnyDevice?: boolean;
+}
+export function supportsPluginAutomationHost(ghost: InstalledGhost | null): boolean {
+  return Boolean(
+    ghost && (
+      ghost.manifest.agent?.schedule === true ||
+      ghost.manifest.launch === 'resident' ||
+      ghost.manifest.node?.lifecycle === 'resident' ||
+      ghost.manifest.agent?.tasks === true ||
+      ghost.manifest.agent?.targets === true
+    ),
+  );
+}
 interface Deps {
   scope(): string;
-  automationHost?(ghost: InstalledGhost, key: string, choice: { revision: number; useThisDevice: boolean } | null, current: () => boolean): Promise<unknown>;
+  automationHost?(ghost: InstalledGhost, key: string, choice: AutomationHostSelectionChoice | null, current: () => boolean): Promise<unknown>;
   keys: Pick<
     DeviceSyncKeyStore,
     'prepare' | 'getIdentity' | 'getPeerPublicKey' | 'pinPeerPublicKey'
@@ -95,7 +117,33 @@ export class PluginDeviceSync {
   private readonly epochs = new Map<string, number>();
   private readonly peerEpochs = new Map<string, number>();
   private readonly mutations = new Map<string, number>();
+  private readonly peerTimeouts = new Map<string, { count: number; until: number }>();
   constructor(private readonly deps: Deps) {}
+  private clearTimeoutsForInstance(instance: string): void {
+    const prefix = `${instance}\0`;
+    for (const key of this.peerTimeouts.keys()) {
+      if (key.startsWith(prefix)) this.peerTimeouts.delete(key);
+    }
+  }
+  private clearTimeoutsForPeer(peer: string): void {
+    const suffix = `\0${peer}`;
+    for (const key of this.peerTimeouts.keys()) {
+      if (key.endsWith(suffix)) this.peerTimeouts.delete(key);
+    }
+  }
+  private recordTimeout(instance: string, peer: string): { count: number; backoffMs: number } {
+    const key = timeoutKey(instance, peer);
+    const count = (this.peerTimeouts.get(key)?.count ?? 0) + 1;
+    const backoffMs = count >= TIMEOUT_BACKOFF_THRESHOLD
+      ? Math.min(TIMEOUT_BACKOFF_MAX_MS, TIMEOUT_BACKOFF_BASE_MS * 2 ** (count - TIMEOUT_BACKOFF_THRESHOLD))
+      : 0;
+    this.peerTimeouts.set(key, { count, until: backoffMs > 0 ? Date.now() + backoffMs : 0 });
+    return { count, backoffMs };
+  }
+  private isBackedOff(instance: string, peer: string): boolean {
+    const state = this.peerTimeouts.get(timeoutKey(instance, peer));
+    return state !== undefined && state.until > Date.now();
+  }
   connect(transport: PluginSyncTransport): void {
     this.reset();
     this.transport = transport;
@@ -117,12 +165,14 @@ export class PluginDeviceSync {
     this.keyReplies.clear();
     this.keyMismatches.clear();
     this.peerEpochs.clear();
+    this.peerTimeouts.clear();
     this.receiving.clear();
     this.receivingCount = 0;
     this.scope = this.deps.scope();
   }
   invalidate(instance: string): void {
     this.epochs.set(instance, (this.epochs.get(instance) ?? 0) + 1);
+    this.clearTimeoutsForInstance(instance);
     for (const [id, p] of this.pending)
       if (p.instance === instance) {
         clearTimeout(p.timer);
@@ -152,6 +202,7 @@ export class PluginDeviceSync {
     this.peerEpochs.set(peer, (this.peerEpochs.get(peer) ?? 0) + 1);
     this.keyReplies.delete(peer);
     this.keyMismatches.delete(peer);
+    this.clearTimeoutsForPeer(peer);
     for (const [id, p] of this.pending) if (p.peer === peer) {
       clearTimeout(p.timer); this.pending.delete(id); p.finish(error('SYNC_RESULT_UNKNOWN'));
     }
@@ -194,7 +245,7 @@ export class PluginDeviceSync {
       [...this.hostRequests].filter(p => p.instance === instance).length >= MAX_PER_PLUGIN_HOST_IN_FLIGHT;
   }
   private handleHostRequest(ghost: InstalledGhost, instance: string, key: string,
-    choice: { revision: number; useThisDevice: boolean } | null, current: () => boolean): Promise<unknown> {
+    choice: AutomationHostSelectionChoice | null, current: () => boolean): Promise<unknown> {
     const active = [...this.hostRequests].find(r => r.instance === instance && r.current());
     if (active?.selecting) return Promise.resolve(error('SYNC_BUSY'));
     if (active && !choice) return active.promise;
@@ -229,13 +280,35 @@ export class PluginDeviceSync {
       };
     if (raw.op === 'automationHost' || raw.op === 'selectAutomationHost') {
       const ghost = this.deps.getGhost(instance);
-      if (!ghost || ghost.manifest.agent?.schedule !== true || !this.deps.automationHost) return error('UNSUPPORTED_CAPABILITY');
+      if (!supportsPluginAutomationHost(ghost) || !this.deps.automationHost) return error('UNSUPPORTED_CAPABILITY');
       const current = this.capture(instance);
       if (!current?.()) return error('SYNC_OFFLINE');
       const key = pluginAutomationHostKey(plugin.namespace, plugin.id);
-      if (raw.op === 'selectAutomationHost' && (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0 || typeof raw.useThisDevice !== 'boolean')) return error('INVALID_PARAMS');
-      const choice = raw.op === 'selectAutomationHost' ? { revision: raw.revision as number, useThisDevice: raw.useThisDevice as boolean } : null;
-      return this.handleHostRequest(ghost, instance, key, choice, current);
+      let choice: AutomationHostSelectionChoice | null = null;
+      if (raw.op === 'selectAutomationHost') {
+        if (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0 || typeof raw.useThisDevice !== 'boolean') {
+          return error('INVALID_PARAMS');
+        }
+        const targetDeviceId = raw.targetDeviceId;
+        if (targetDeviceId !== undefined && (raw.useThisDevice || typeof targetDeviceId !== 'string' ||
+          targetDeviceId.length < 1 || targetDeviceId.length > 128 || targetDeviceId.includes('\0') || /[\uD800-\uDFFF]/u.test(targetDeviceId))) {
+          return error('INVALID_PARAMS');
+        }
+        const clearAnyDevice = raw.clearAnyDevice;
+        if (clearAnyDevice !== undefined && (typeof clearAnyDevice !== 'boolean' || (clearAnyDevice && (raw.useThisDevice || targetDeviceId !== undefined)))) {
+          return error('INVALID_PARAMS');
+        }
+        const targetDeviceName = typeof targetDeviceId === 'string'
+          ? (this.transport?.peers().find(p => p.deviceId === targetDeviceId)?.deviceName ?? null)
+          : undefined;
+        choice = {
+          revision: raw.revision,
+          useThisDevice: raw.useThisDevice,
+          ...(typeof targetDeviceId === 'string' ? { targetDeviceId, targetDeviceName } : {}),
+          ...(clearAnyDevice ? { clearAnyDevice: true } : {}),
+        };
+      }
+      return this.handleHostRequest(ghost!, instance, key, choice, current);
     }
     if (raw.op === 'reply') {
       const p = typeof raw.requestId === 'string' ? this.incoming.get(raw.requestId) : null;
@@ -268,11 +341,13 @@ export class PluginDeviceSync {
     if (!current()) return error('SYNC_OFFLINE');
     if (this.keyMismatches.has(peer)) return error('SYNC_KEY_MISMATCH');
     if (this.atDataCapacity(instance)) return error('SYNC_BUSY');
+    if (this.isBackedOff(instance, peer)) return error('SYNC_RESULT_UNKNOWN');
     try {
       await this.deps.keys.prepare();
       if (!current() || !this.transport?.allowed(peer)) return error('SYNC_OFFLINE');
       if (this.keyMismatches.has(peer)) return error('SYNC_KEY_MISMATCH');
       if (this.atDataCapacity(instance)) return error('SYNC_BUSY');
+      if (this.isBackedOff(instance, peer)) return error('SYNC_RESULT_UNKNOWN');
       if (!this.deps.keys.getPeerPublicKey(peer)) {
         this.transport.send(peer, {
           version: 1,
@@ -285,11 +360,14 @@ export class PluginDeviceSync {
       return await new Promise((resolve) => {
         const timer = setTimeout(() => {
           this.pending.delete(id);
+          const { count, backoffMs } = this.recordTimeout(instance, peer);
           this.deps.log?.warn('plugin-sync request timed out', {
             instance,
             pluginId: plugin.id,
             peer: peerTag(peer),
             timeoutMs: TIMEOUT_MS,
+            consecutiveTimeouts: count,
+            ...(backoffMs > 0 ? { backoffMs } : {}),
           });
           resolve(error('SYNC_RESULT_UNKNOWN'));
         }, TIMEOUT_MS);
@@ -468,12 +546,14 @@ export class PluginDeviceSync {
           return;
         this.pending.delete(p.id);
         clearTimeout(pending.timer);
+        this.peerTimeouts.delete(timeoutKey(pending.instance, peer));
         pending.finish(p.kind === 'busy' ? error('SYNC_BUSY') : { ok: true, data: p.data });
       } else if (p.kind === 'request') {
         const target = targets.find(t => same(t.plugin, packet.plugin));
         if (!target) return;
         const { ghost, instance, valid: pluginCurrent } = target;
         if (!pluginCurrent()) return;
+        this.peerTimeouts.delete(timeoutKey(instance, peer));
         if (this.atDataCapacity(instance)) {
           this.deps.log?.warn('plugin-sync incoming request rejected: busy', {
             instance,

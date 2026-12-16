@@ -16,6 +16,7 @@ import {
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
   GHOST_NETWORK_MAX_SECRETS,
+  GHOST_SUBSCRIBE_TOPICS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
@@ -1016,6 +1017,24 @@ describe('Ghost manifest contract', () => {
     for (const bad of [
       { ...base, deviceAuthorizationUrl: 'https://evil.example.net/device' },
       { ...base, deviceAuthorizationUrl: 'https://accounts.example.com/device', tokenBroker: 'feishu', redirectPort: 53684 },
+    ]) {
+      expect(validateGhostManifest(manifestWith(bad)).ok, JSON.stringify(bad)).toBe(false);
+    }
+    const userScope = validateGhostManifest(
+      manifestWith({ ...base, scopeDelimiter: ',', scopeParam: 'user_scope' }),
+    );
+    expect(userScope.ok).toBe(true);
+    if (userScope.ok) {
+      expect(userScope.manifest.network?.secrets?.[0]?.oauth?.scopeParam).toBe('user_scope');
+    }
+    const defaultScope = validateGhostManifest(
+      manifestWith({ ...base, scopeParam: 'scope', extraAuthorizeParams: { user_scope: 'custom' } }),
+    );
+    expect(defaultScope.ok).toBe(true);
+    for (const bad of [
+      { ...base, scopeParam: 'bot_scope' },
+      { ...base, scopeParam: '' },
+      { ...base, scopeParam: 'user_scope', extraAuthorizeParams: { user_scope: 'search:read' } },
     ]) {
       expect(validateGhostManifest(manifestWith(bad)).ok, JSON.stringify(bad)).toBe(false);
     }
@@ -2490,6 +2509,14 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
+  it('recognizes the optional composer snapshot subscription on a v3 manifest', () => {
+    const subscribe = { topics: ['turn', 'composer-state'] };
+    const host = { capabilities: ['draft', 'context'] };
+    expect(GHOST_SUBSCRIBE_TOPICS).toContain('composer-state');
+    expect(validateGhostManifest({ ...base, subscribe, mcpApps: { ...base.mcpApps, host } }))
+      .toMatchObject({ ok: true, manifest: { subscribe, mcpApps: { host } } });
+  });
+
   it('validates a page asset directory without hiding other approval changes', () => {
     const page = base.mcpApps.ui.resources[0];
     const manifest = (assetRoot: string, connectDomains = page.csp.connectDomains) => ({
@@ -2518,6 +2545,28 @@ describe('interactive page declarations', () => {
     const updated = bundled(['worker']);
     expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, csp: {} }] } } }, updated)).toBe(true);
     expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, tools: {} } } }, updated)).toBe(true);
+  });
+  it('preserves stored pages and requires approval when reopening a local-only page to remote viewers', () => {
+    const ui = base.mcpApps.ui, page = ui.resources[0];
+    const manifest = (localOnly: unknown) => ({ ...base, mcpApps: { ui: {
+      ...ui, resources: [{ ...page, localOnly }],
+    } } });
+    for (const localOnly of [true, false]) {
+      expect(validateGhostManifest(manifest(localOnly))).toMatchObject({
+        ok: true, manifest: { mcpApps: { ui: { resources: [{ localOnly }] } } },
+      });
+    }
+    for (const invalid of ['true', null, 1]) {
+      expect(validateGhostManifest(manifest(invalid))).toMatchObject({
+        ok: false, reason: expect.stringContaining('mcpApps.ui.resources[0].localOnly'),
+      });
+      expect(getPluginToolUi(manifest(invalid))?.resources[0]).toEqual(page);
+    }
+    const local = manifest(true);
+    expect(pluginUiPermissionsExpand(base, local)).toBe(false);
+    expect(pluginUiPermissionsExpand(local, local)).toBe(false);
+    expect(pluginUiPermissionsExpand(local, base)).toBe(true);
+    expect(pluginUiPermissionsExpand(local, manifest(false))).toBe(true);
   });
   it.each([
     { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
@@ -2691,6 +2740,13 @@ describe('interactive page declarations', () => {
     const popup = { ...host, contributions: [{ ...entry, presentation: 'popover' as const }] };
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host: popup } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(popup)).not.toEqual(hostUiApprovalSubjects(host));
+    const trailing = { ...popup, contributions: [
+      { ...popup.contributions[0], position: 'statusbar.trailing' },
+      { id: 'status', title: 'Ready', position: 'statusbar.trailing', kind: 'status' as const },
+    ] };
+    const raw = { ...base, mcpApps: { ...base.mcpApps, host: trailing } };
+    expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host: trailing } } });
+    expect(hostUiApprovalSubjects(trailing)).toContainEqual(expect.objectContaining({ key: 'contribution:status' }));
     for (const position of ['message.menu', 'message.body', 'tool.body'])
       expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
         host: { ...popup, contributions: [{ ...popup.contributions[0], position }] },
@@ -2896,4 +2952,28 @@ describe('readme declarations', () => {
       }),
     ).toMatchObject({ ok: false, reason: expect.stringContaining('readme.en') });
   });
+});
+
+it('accepts a bounded global composer pet and preserves other views in legacy manifests', () => {
+  const view = { id: 'pet', title: 'Buddy', resourceUri: 'ui://pet' };
+  const pet = { view: 'pet', width: 48, height: 64 };
+  const manifest = (composerPet: unknown, scope = 'global') => ({
+    schemaVersion: 3, minCindyVersion: '0.1.180', id: 'test-pet', name: 'Buddy', version: '1.0.0', kind: 'chip', entry: 'main.js',
+    mcpApps: { host: { views: [{ ...view, scope }], composerPet }, ui: { resources: [{ uri: view.resourceUri, file: 'pet.html' }], tools: {} } },
+  });
+  expect(validateGhostManifest(manifest(pet)).ok).toBe(true);
+  const menu = [{ id: 'hide', title: 'Hide' }];
+  const hitArea = [{ x: 0, y: 0 }, { x: 48, y: 10 }, { x: 24, y: 48 }];
+  expect(validateGhostManifest(manifest({ ...pet, overhang: 16, hitArea, menu })).ok).toBe(true);
+  for (const patch of [{ overhang: 25 }, { height: 24, overhang: 13 }, { hitArea: [] }, { hitArea, overhang: 17 },
+    { hitArea: [...hitArea, { x: -1, y: 5 }] }, { menu: [...menu, ...menu] }, { menu: [{ id: 'hide', title: ' ' }] }]) {
+    expect(validateGhostManifest(manifest({ ...pet, ...patch })).ok).toBe(false);
+  }
+  expect(validateGhostManifest(manifest(pet, 'task')).ok).toBe(false);
+  for (const patch of [{ width: 97 }, { height: 0 }, { width: 32.5 }, { view: 'unknown' }, { script: 'no' }]) {
+    const invalid = manifest({ ...pet, ...patch });
+    expect(validateGhostManifest(invalid).ok).toBe(false);
+    expect(getPluginHostUi(invalid)?.composerPet).toBeUndefined();
+    expect(getPluginHostUi(invalid)?.views?.[0].id).toBe('pet');
+  }
 });

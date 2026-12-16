@@ -1,8 +1,10 @@
 import { addAbortListener } from 'node:events';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import type Database from 'better-sqlite3';
 import { brandUserDataDirName } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
@@ -10,7 +12,13 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { getCurrentDbClientSnapshot, getDbClient, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 
-import { analyzeSkillUsageTranscript, hashSkillContent, type SkillUsageAgentKind } from './usageAnalyzer';
+import {
+  analyzeSkillUsageTranscript,
+  createSkillUsageTranscriptAnalyzer,
+  hashSkillContent,
+  type SkillUsageAgentKind,
+  type SkillUsageAnalysisResult,
+} from './usageAnalyzer';
 import {
   deleteSkillUsageRecordsBefore,
   deleteSkillUsageRecordsBeforeWithClient,
@@ -253,6 +261,39 @@ async function readWhileRefreshing<T>(read: () => Promise<T>, signal?: AbortSign
   }
 }
 
+async function analyzeSkillUsageTranscriptFromFile(
+  source: TranscriptSource,
+  signal?: AbortSignal,
+): Promise<SkillUsageAnalysisResult> {
+  signal?.throwIfAborted();
+  const analyzer = createSkillUsageTranscriptAnalyzer({
+    agentKind: source.agentKind,
+    sessionId: source.sessionId,
+    sdkSessionId: source.sdkSessionId,
+    rawFilePath: source.rawFilePath,
+  });
+  const stream = createReadStream(source.rawFilePath, { encoding: 'utf-8' });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const abort = signal
+    ? addAbortListener(signal, () => {
+        lines.close();
+        stream.destroy();
+      })
+    : undefined;
+  try {
+    for await (const line of lines) {
+      signal?.throwIfAborted();
+      analyzer.pushLine(line);
+    }
+    signal?.throwIfAborted();
+    return analyzer.finish();
+  } finally {
+    abort?.[Symbol.dispose]();
+    lines.close();
+    stream.destroy();
+  }
+}
+
 async function runLocalSkillUsageAnalyticsRefresh(
   database: SkillUsageDatabase,
   options: SkillUsageRefreshOptions = {},
@@ -280,8 +321,7 @@ async function runLocalSkillUsageAnalyticsRefresh(
     options.statSource ?? statSource,
   ), signal);
   if (!canWrite()) return false;
-  const readTranscriptFile = options.readTranscriptFile ?? ((file: string, readSignal?: AbortSignal) =>
-    fs.readFile(file, { encoding: 'utf-8', signal: readSignal }));
+  const readTranscriptFile = options.readTranscriptFile;
   const sourceBatchSize = Math.max(1, options.maxSourcesPerRefresh ?? MAX_SOURCES_PER_REFRESH);
   const sources = mergeTranscriptSources(discovery.sources, cachedRecent.sources, platform);
   const cachedSourceStats = await readWhileRefreshing(() => readCachedSourceStats(database, sources.map(source => source.rawFilePath)), signal);
@@ -293,14 +333,15 @@ async function runLocalSkillUsageAnalyticsRefresh(
     for (const source of batch) {
       if (!canWrite()) return false;
       try {
-        const text = await readWhileRefreshing(() => readTranscriptFile(source.rawFilePath, signal), signal);
-        const analysis = analyzeSkillUsageTranscript({
-          agentKind: source.agentKind,
-          sessionId: source.sessionId,
-          sdkSessionId: source.sdkSessionId,
-          rawFilePath: source.rawFilePath,
-          lines: text.split(/\r?\n/),
-        });
+        const analysis = readTranscriptFile
+          ? analyzeSkillUsageTranscript({
+              agentKind: source.agentKind,
+              sessionId: source.sessionId,
+              sdkSessionId: source.sdkSessionId,
+              rawFilePath: source.rawFilePath,
+              lines: (await readWhileRefreshing(() => readTranscriptFile(source.rawFilePath, signal), signal)).split(/\r?\n/),
+            })
+          : await readWhileRefreshing(() => analyzeSkillUsageTranscriptFromFile(source, signal), signal);
         if (!versionInitialized) await initializeVersion();
         if (!canWrite()) return false;
         await persistSkillUsageAnalysisInDatabase(database, {

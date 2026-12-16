@@ -12,7 +12,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import type { Session } from '@/lib/ccAgent.types';
 import type * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
-import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
+import { archivesWithoutWorktreeNotice, resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { readBindingActionState } from '../lib/sessionBindingAction';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
@@ -123,9 +123,9 @@ export function usePartnerInboxTaskAction() {
               session.deviceLinkDeviceId,
             );
             if (!isCurrent()) return false;
-            const confirmed = preflight === 'clean'
+            const confirmed = archivesWithoutWorktreeNotice(preflight)
               ? true
-              : await confirmTaskArchive(preflight, []);
+              : await confirmTaskArchive(preflight, [], { session });
             if (!confirmed || !isCurrent()) return false;
             if (archiveBlockedByRunning(session.id, session.deviceLinkDeviceId)) return false;
             return confirmed;

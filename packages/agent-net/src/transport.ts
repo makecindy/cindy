@@ -22,7 +22,7 @@ import {
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
   SESSION_LANE_PRIORITY as SESSION_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress,
-  type DirectConnectBlocker, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
+  type DirectConnectBlocker, type NetworkChangedOptions, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
   type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
 } from './types.js';
 
@@ -381,7 +381,7 @@ export class CoreChannel implements PeerChannel {
   }
 
   private onControl(line: string): void {
-    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
+    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; reevaluateAuto?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try {
       message = JSON.parse(line);
     } catch {
@@ -476,6 +476,12 @@ export class CoreChannel implements PeerChannel {
 
   onLocalNetworkChanged(): void {
     this.router.onLocalNetworkChanged();
+  }
+
+  directStalled(): void {
+    if (this.events.closed) return;
+    this.router.onDirectStalled();
+    if (this.webrtcDeviceId) this.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
   }
 
   private openDataStream(guarded = false): SendStream {
@@ -744,6 +750,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     ? new AgentNetWebRtcOverlay({
         runtime: options.webrtcRuntime,
         role: options.webrtcRole ?? 'responder',
+        natProfile: () => computeDiagnostics(),
         onLog: options.onLog,
       })
     : null;
@@ -1162,9 +1169,9 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       });
       return channel;
     },
-    networkChanged() {
+    networkChanged(options?: NetworkChangedOptions) {
       if (closed) return;
-      webrtcOverlay?.networkChanged();
+      webrtcOverlay?.networkChanged({ resetBackoff: options?.resetWebRtcBackoff !== false });
       autoRebindsWithoutInbound = 0;
       autoRebindStreak = 0;
       directCollapseAt = null;

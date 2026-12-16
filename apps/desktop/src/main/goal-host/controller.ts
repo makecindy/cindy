@@ -34,6 +34,7 @@ import {
 } from './types';
 
 const DEFAULT_DEBOUNCE_MS = 150;
+const DEFAULT_WAITING_RECHECK_MS = 30 * 60 * 1000;
 const DISPATCH_REJECTION_BASE_DELAY_MS = 500;
 const DISPATCH_REJECTION_MAX_DELAY_MS = 4_000;
 const DISPATCH_REJECTION_MAX_ATTEMPTS = 4;
@@ -276,6 +277,17 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
       shouldFire: false,
     };
   }
+
+  if (outcome.verdict?.status === 'waiting') {
+    return {
+      status: 'active',
+      lastReason: `waiting: ${outcome.verdict.reason || 'waiting for external events'}`,
+      turnsUsed,
+      tokensUsed,
+      noProgressStreak,
+      shouldFire: false,
+    };
+  }
   if (prev.noProgressLimit != null && noProgressStreak >= prev.noProgressLimit) {
     return {
       status: 'paused',
@@ -376,8 +388,10 @@ export class GoalController {
     string,
     { firstFailedAt: number | null; step: number; onlineAttempts: number }
   >();
+  private readonly waitingSessions = new Map<string, { sinceMs: number }>();
   private readonly now: () => number;
   private readonly debounceMs: number;
+  private readonly waitingRecheckMs: number;
   private disposed = false;
   private disposing = false;
   private disposePromise: Promise<void> | null = null;
@@ -395,10 +409,25 @@ export class GoalController {
   constructor(private readonly deps: GoalControllerDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.debounceMs = deps.continuationDebounceMs ?? DEFAULT_DEBOUNCE_MS;
+    this.waitingRecheckMs = deps.waitingRecheckMs ?? DEFAULT_WAITING_RECHECK_MS;
     this.unsubscribeIntervention = deps.onIntervention?.((sessionId) => {
       const turn = this.turns.get(sessionId);
       if (turn) turn.precedingTurn = null;
+      this.wakeWaitingGoal(sessionId);
     });
+  }
+
+  private wakeWaitingGoal(sessionId: string): void {
+    if (!this.waitingSessions.has(sessionId)) return;
+    if (this.deferredManualResumes.has(sessionId)) return;
+    this.waitingSessions.delete(sessionId);
+    this.scheduleContinuation(sessionId);
+    void this.deps.storage
+      .get(sessionId)
+      .then((state) => {
+        if (state && !this.waitingSessions.has(sessionId)) this.emit(state);
+      })
+      .catch(() => {});
   }
 
   async setGoal(input: SetGoalInput): Promise<GoalState | null> {
@@ -775,9 +804,16 @@ export class GoalController {
         }
       }
       const beforeTerminal = operationBoundary.terminalRevision;
+      const markEditCommitted = () => {
+        noteCommitted();
+        if (rejectionFence && objectiveChanged) {
+          this.dispatchRejectionRetries.delete(sessionId);
+          this.scheduleContinuation(sessionId);
+        }
+      };
       let committed;
       try {
-        committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
+        committed = await this.commitEdit(operationBoundary, state, normalized, markEditCommitted, deadline);
       } catch (error) {
         const retryTargetIsCurrent = (): boolean =>
           rejectionFence &&
@@ -789,7 +825,13 @@ export class GoalController {
           this.dispatchRejectionRetries.has(sessionId) &&
           !this.timers.has(sessionId);
         if (retryTargetIsCurrent()) {
-          const current = await this.deps.storage.get(sessionId).catch(() => null);
+          let current: GoalState | null;
+          try {
+            current = await this.deps.storage.get(sessionId);
+          } catch {
+            if (retryTargetIsCurrent()) this.scheduleContinuation(sessionId, 1_500);
+            throw error;
+          }
           if (current?.status === 'active' && retryTargetIsCurrent()) {
             this.scheduleContinuation(sessionId);
           }
@@ -841,6 +883,9 @@ export class GoalController {
       if (committed.resume === 'objective') {
         await this.resumeGoal(sessionId);
         return reconcileLifecycleChange();
+      }
+      if (objectiveChanged && changed.status === 'active' && this.waitingSessions.has(sessionId)) {
+        this.wakeWaitingGoal(sessionId);
       }
       this.emit(next, state.status);
       if (
@@ -1067,9 +1112,14 @@ export class GoalController {
       if (this.turns.get(sessionId) !== existingBoundary) return;
       state = await this.deps.storage.get(sessionId);
       if (this.turns.get(sessionId) !== existingBoundary) return;
+      const wakingRetry =
+        state?.status === 'active' && this.waitingSessions.has(state.sessionId);
       if (
         !state ||
-        (state.status !== 'paused' && state.status !== 'blocked' && state.status !== 'usageLimited')
+        (state.status !== 'paused' &&
+          state.status !== 'blocked' &&
+          state.status !== 'usageLimited' &&
+          !wakingRetry)
       ) {
         this.cancelDeferredManualResume(sessionId);
         return;
@@ -1101,9 +1151,14 @@ export class GoalController {
       }
     }
     if (this.turns.get(sessionId) !== lookupBoundary) return;
+    const wakingTargeted =
+      state?.status === 'active' && this.waitingSessions.has(state.sessionId);
     if (
       !state ||
-      (state.status !== 'paused' && state.status !== 'blocked' && state.status !== 'usageLimited')
+      (state.status !== 'paused' &&
+        state.status !== 'blocked' &&
+        state.status !== 'usageLimited' &&
+        !wakingTargeted)
     ) {
       if (!opts?.auto) this.cancelDeferredManualResume(sessionId);
       if (ownsLookupBoundary && this.turns.get(sessionId) === lookupBoundary) {
@@ -1113,8 +1168,10 @@ export class GoalController {
     }
     if (!opts?.auto && this.isBusy(sessionId)) {
       this.deferManualResumeUntilIdle(sessionId, lookupBoundary, state);
+      if (wakingTargeted) this.waitingSessions.set(sessionId, { sinceMs: this.now() });
       return;
     }
+    if (wakingTargeted) this.waitingSessions.delete(state.sessionId);
     if (!opts?.auto) this.claimDeferredManualResume(sessionId, lookupBoundary);
     if (!opts?.auto) {
       this.consecutiveOverloadTurns.delete(sessionId);
@@ -1122,15 +1179,22 @@ export class GoalController {
       this.dispatchRejectionRetries.delete(sessionId);
     }
     const budgetAlreadyExhausted = exceedsGoalBudget(state);
+    const adoptedGeneration = lookupBoundary.generation;
     if (!budgetAlreadyExhausted) {
       let ensured: SessionLike | undefined;
       try {
         ensured = await this.deps.ensureSession(sessionId);
       } catch (error) {
+        const stillOwner =
+          this.turns.get(sessionId) === lookupBoundary && lookupBoundary.generation === adoptedGeneration;
+        if (wakingTargeted && stillOwner) {
+          this.waitingSessions.set(sessionId, { sinceMs: this.now() });
+        } else if (stillOwner) {
+          this.turns.delete(sessionId);
+        }
         if (!opts?.auto) {
           this.cancelDeferredManualResume(sessionId, { restoreUsageResume: true });
         }
-        if (this.turns.get(sessionId) === lookupBoundary) this.turns.delete(sessionId);
         throw new GoalSessionRestoreError(error);
       }
       if (this.turns.get(sessionId) !== lookupBoundary) return;
@@ -1151,6 +1215,7 @@ export class GoalController {
       }
       if (!opts?.auto && this.isBusy(sessionId)) {
         this.deferManualResumeUntilIdle(sessionId, lookupBoundary, state);
+        if (wakingTargeted) this.waitingSessions.set(sessionId, { sinceMs: this.now() });
         return;
       }
     }
@@ -1168,11 +1233,15 @@ export class GoalController {
         }),
       );
     } catch (error) {
+      const stillOwner =
+        this.turns.get(sessionId) === lookupBoundary && lookupBoundary.generation === adoptedGeneration;
+      if (wakingTargeted && stillOwner) {
+        this.waitingSessions.set(sessionId, { sinceMs: this.now() });
+      } else if (stillOwner && ownsLookupBoundary) {
+        this.turns.delete(sessionId);
+      }
       if (!opts?.auto) {
         this.cancelDeferredManualResume(sessionId, { restoreUsageResume: true });
-      }
-      if (ownsLookupBoundary && this.turns.get(sessionId) === lookupBoundary) {
-        this.turns.delete(sessionId);
       }
       throw error;
     }
@@ -1208,6 +1277,7 @@ export class GoalController {
       this.scheduleDeferredManualResume(sessionId);
       return;
     }
+    if (this.waitingSessions.has(sessionId)) return;
     if (!this.unsubscribers.has(sessionId)) return;
     if (this.firing.has(sessionId)) return;
     const turn = this.turns.get(sessionId);
@@ -1241,11 +1311,15 @@ export class GoalController {
     }
   }
 
+  waitingSince(sessionId: string): number | null {
+    return this.waitingSessions.get(sessionId)?.sinceMs ?? null;
+  }
+
   async getStatus(sessionId: string): Promise<GoalStatusPayload | null> {
     if (this.disposed || this.disposing) return null;
     const state = await this.deps.storage.get(sessionId);
     if (this.disposed) return null;
-    return state ? toPayload(state) : null;
+    return state ? toPayload(state, this.waitingSince(sessionId)) : null;
   }
 
   async resumeOnOpen(
@@ -1265,7 +1339,10 @@ export class GoalController {
       if (!persisted) throw new GoalSessionRestoreError();
       return;
     }
-    if (this.unsubscribers.has(sessionId) || this.turns.has(sessionId)) return;
+    if (this.unsubscribers.has(sessionId) || this.turns.has(sessionId)) {
+      if (this.waitingSessions.has(sessionId)) this.wakeWaitingGoal(sessionId);
+      return;
+    }
     const lifecycleBoundary = freshTurn();
     this.turns.set(sessionId, lifecycleBoundary);
     let state: GoalState | null;
@@ -1493,6 +1570,7 @@ export class GoalController {
     for (const sessionId of [...this.usageResumeTimers.keys()]) {
       this.cancelUsageResume(sessionId);
     }
+    this.waitingSessions.clear();
     for (const sessionId of [...this.deferredManualResumeTimers.keys()]) {
       this.cancelDeferredManualResume(sessionId);
     }
@@ -1524,6 +1602,7 @@ export class GoalController {
       clearTimeout(timer);
       this.timers.delete(sessionId);
     }
+    this.waitingSessions.delete(sessionId);
     const pendingDispatch = this.goalDispatchAbortControllers.get(sessionId);
     if (pendingDispatch) {
       this.goalDispatchAbortControllers.delete(sessionId);
@@ -1625,7 +1704,10 @@ export class GoalController {
 
   private emit(state: GoalState, previousStatus?: GoalState['status']): void {
     if (this.disposed || this.disposing) return;
-    this.deps.emitStatus({ sessionId: state.sessionId, goal: toPayload(state) });
+    this.deps.emitStatus({
+      sessionId: state.sessionId,
+      goal: toPayload(state, this.waitingSince(state.sessionId)),
+    });
     if (previousStatus === 'active' && state.status !== 'active') {
       this.deps.onGoalStopped?.(state.sessionId, state.updatedAt);
     }
@@ -2013,35 +2095,54 @@ export class GoalController {
         ? refined
         : null;
 
+    const waitingEntry =
+      !shouldFire && status === 'active' && outcome.verdict?.status === 'waiting';
+    if (waitingEntry) this.waitingSessions.set(sessionId, { sinceMs: this.now() });
     if (!isCurrentTurn()) return;
-    const updated = await this.trackPersistence(
-      turn,
-      this.deps.storage.update(sessionId, {
-        ...(status === 'active' ? {} : { status }),
-        lastReason,
-        turnsUsed: decision.turnsUsed,
-        tokensUsed: decision.tokensUsed,
-        noProgressStreak: switchedByModelGroup ? 0 : decision.noProgressStreak,
-        usageResetAt: status === 'usageLimited' ? usageResetAt : null,
-        networkFirstFailedAt:
-          status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
-            ? networkOutageTrack?.firstFailedAt ?? null
-            : null,
-        networkOnlineAttempts:
-          status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
-            ? networkOutageTrack?.onlineAttempts ?? 0
-            : 0,
-        ...(objectiveRewrite ? { objective: objectiveRewrite } : {}),
-        updatedAt: this.now(),
-      }),
-      async (persisted) => {
-        if (objectiveRewrite && persisted) {
-          await this.deps.persistUserMessage?.(sessionId, objectiveRewrite, {
-            goalObjective: { updated: true },
-          });
+    let updated: GoalState | null;
+    try {
+      updated = await this.trackPersistence(
+        turn,
+        this.deps.storage.update(sessionId, {
+          ...(status === 'active' ? {} : { status }),
+          lastReason,
+          turnsUsed: decision.turnsUsed,
+          tokensUsed: decision.tokensUsed,
+          noProgressStreak: switchedByModelGroup ? 0 : decision.noProgressStreak,
+          usageResetAt: status === 'usageLimited' ? usageResetAt : null,
+          networkFirstFailedAt:
+            status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
+              ? networkOutageTrack?.firstFailedAt ?? null
+              : null,
+          networkOnlineAttempts:
+            status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
+              ? networkOutageTrack?.onlineAttempts ?? 0
+              : 0,
+          ...(objectiveRewrite ? { objective: objectiveRewrite } : {}),
+          updatedAt: this.now(),
+        }),
+        async (persisted) => {
+          if (objectiveRewrite && persisted) {
+            await this.deps.persistUserMessage?.(sessionId, objectiveRewrite, {
+              goalObjective: { updated: true },
+            });
+          }
+        },
+      );
+    } catch (error) {
+      this.deps.logger.error('[goal] failed to persist goal turn state', {
+        sessionId,
+        waiting: waitingEntry,
+        error: String(error),
+      });
+      if (!this.deps.afterTurnPersistence && isCurrentTurn()) {
+        this.resetTurn(sessionId);
+        if (waitingEntry && this.waitingSessions.has(sessionId)) {
+          this.scheduleContinuation(sessionId, this.waitingRecheckMs);
         }
-      },
-    );
+      }
+      throw error;
+    }
     if (!isCurrentTurn()) return;
     if (updated) this.emit(updated, state.status);
 
@@ -2053,6 +2154,10 @@ export class GoalController {
         firing.continueAfterOrdinaryTurn = true;
       } else {
         this.scheduleContinuation(sessionId);
+      }
+    } else if (waitingEntry) {
+      if (this.waitingSessions.has(sessionId)) {
+        this.scheduleContinuation(sessionId, this.waitingRecheckMs);
       }
     } else {
       this.stopSession(sessionId);
@@ -2568,6 +2673,7 @@ export class GoalController {
       return;
     }
     if (this.firing.has(sessionId)) return;
+    if (this.waitingSessions.delete(sessionId)) this.emit(state);
     try {
       if (this.deps.ensureInputReady && !await this.deps.ensureInputReady(sessionId)) return;
     } catch (error) {
@@ -2886,7 +2992,7 @@ function newGoalState(
   };
 }
 
-export function toPayload(state: GoalState): GoalStatusPayload {
+export function toPayload(state: GoalState, waitingSince: number | null = null): GoalStatusPayload {
   return {
     sessionId: state.sessionId,
     status: state.status,
@@ -2899,6 +3005,7 @@ export function toPayload(state: GoalState): GoalStatusPayload {
     usageResetAt: state.usageResetAt,
     startedAt: state.startedAt,
     lastReason: state.lastReason,
+    waitingSince,
   };
 }
 

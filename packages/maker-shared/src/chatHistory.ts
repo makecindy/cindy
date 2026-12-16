@@ -1,5 +1,5 @@
 export interface ChatHistoryMessage {
-  id: string; seq: string; revision?: number; deleted?: boolean; threadRootId?: string | null; origin?: string;
+  id: string; seq: string; revision?: number; deleted?: boolean; threadRootId?: string | null; origin?: string; replyCount?: number;
 }
 export interface ChatHistoryRead {
   thread_key: string; read_seq: string; following?: boolean; muted?: boolean; marked_unread?: boolean;
@@ -38,22 +38,6 @@ export interface ChatHistoryChange {
 export interface ChatHistoryBatch { cursor: string; changes: ChatHistoryChange[]; hasMore?: boolean }
 type Api = <T>(route: string) => Promise<T>;
 const isCursor = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
-export function mainChatReadAdvanced(reads: readonly ChatHistoryRead[] | undefined, changes: readonly unknown[],
-  isLocalRead?: (sequence: bigint) => boolean): boolean {
-  if (!reads) return false;
-  const previous = reads.find(read => read.thread_key === 'main')?.read_seq ?? '0';
-  if (!isCursor(previous)) return false;
-  return changes.some(change => {
-    if (!change || typeof change !== 'object') return false;
-    const read = change as Record<string, unknown>;
-    const key = read.threadKey ?? read.thread_key;
-    const root = read.threadRootId ?? read.thread_root_id;
-    const sequence = read.readSeq ?? read.read_seq;
-    return (key === undefined || key === 'main') && root == null
-      && (key === 'main' || read.threadRootId === null || read.thread_root_id === null)
-      && isCursor(sequence) && BigInt(sequence) > BigInt(previous) && !isLocalRead?.(BigInt(sequence));
-  });
-}
 
 const MAIN_PAGE_VERSION = 1;
 
@@ -227,7 +211,7 @@ export function createChatHistory(input: {
       const reader = prior?.find(member => member.id === input.readerId);
       if (!reader || reader.state !== 'joined' || !prior) return false;
       const targets = new Set(membership.map(change => change.entityId));
-      if ([...targets].some(id => !id || id === state.snapshot.room.id || prior.some(member => member.id === id && member.state === 'joined'))) return false;
+      if ([...targets].some(id => !id || id === state.snapshot.room.id || id === input.readerId)) return false;
       let fresh: ChatHistorySnapshot;
       try {
         fresh = await input.api<ChatHistorySnapshot>(`/conversations/${state.snapshot.room.id}/snapshot`);
@@ -237,8 +221,7 @@ export function createChatHistory(input: {
         return false;
       }
       if (fresh.room.id !== state.snapshot.room.id || !isCursor(fresh.cursor) || BigInt(fresh.cursor) < BigInt(batch.cursor)
-        || JSON.stringify(fresh.members?.find(member => member.id === input.readerId)) !== JSON.stringify(reader)
-        || ![...targets].every(id => fresh.members?.some(member => member.id === id && member.state === 'joined'))) return false;
+        || JSON.stringify(fresh.members?.find(member => member.id === input.readerId)) !== JSON.stringify(reader)) return false;
       if (fresh.cursor === batch.cursor) joinedSnapshot = fresh;
     }
     if (!state.stalePages?.length && !state.staleLookups?.length) state.staleAggregates ??= [];
@@ -422,9 +405,55 @@ export function createChatHistory(input: {
       throw error;
     }
   }
+  function coveredLatestThreadPage(state: ChatHistoryState, threadRootId: string, limit: number): string[] | undefined {
+    for (const [key, ids] of Object.entries(state.pages)) {
+      if (state.stalePages?.includes(key)) continue;
+      const other = new URLSearchParams(key);
+      if (other.get('threadRootId') !== threadRootId || other.get('before') !== null || other.get('after') !== null || other.get('all') === 'true') continue;
+      const otherLimit = Number(other.get('limit') ?? 100);
+      if (ids.length < otherLimit || otherLimit >= limit) {
+        if (state.staleAggregates?.some(id => ids.includes(id))) continue;
+        return ids.slice(0, limit);
+      }
+    }
+    if (state.metadataDirty || state.staleAggregates === undefined) return undefined;
+    const root = state.messages[threadRootId];
+    if (!root || typeof root.replyCount !== 'number' || !isCursor(root.seq)) return undefined;
+    if (state.staleAggregates.includes(threadRootId) || state.staleLookups?.includes(threadRootId)) return undefined;
+    if (!state.snapshot.messages.some(message => message.id === threadRootId)) return undefined;
+    const replies = state.snapshot.messages
+      .map(message => state.messages[message.id] ?? message)
+      .filter(message => message.threadRootId === threadRootId)
+      .sort((a, b) => BigInt(a.seq) > BigInt(b.seq) ? -1 : BigInt(a.seq) < BigInt(b.seq) ? 1 : 0);
+    if (replies.length >= limit) return undefined;
+    const liveCount = replies.filter(message => !message.deleted).length;
+    if (liveCount < root.replyCount) return undefined;
+    if (state.staleAggregates.some(id => replies.some(reply => reply.id === id))) return undefined;
+    return replies.map(message => message.id);
+  }
+  function needsMessageFetch(state: ChatHistoryState, id: string): boolean {
+    if (!state.messages[id] || state.staleLookups?.includes(id)) return true;
+    return state.staleAggregates === undefined && Boolean(state.stalePages?.length) && !state.lookups?.includes(id);
+  }
+  function snapshotView<S extends ChatHistorySnapshot>(state: ChatHistoryState): S & { cacheGeneration: string } {
+    return {
+      ...state.snapshot,
+      cursor: state.cursor,
+      cacheGeneration: state.generation,
+      ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
+      ...(state.historicalTailCursor ? { historicalTailCursor: state.historicalTailCursor } : {}),
+      ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
+    } as S & { cacheGeneration: string };
+  }
   function coveredPage(state: ChatHistoryState, query: URLSearchParams): string[] | undefined {
     const before = query.get('before');
-    if (!before) return undefined;
+    if (!before) {
+      const threadRootId = query.get('threadRootId');
+      if (threadRootId && query.get('after') === null && query.get('all') !== 'true') {
+        return coveredLatestThreadPage(state, threadRootId, Number(query.get('limit') ?? 100));
+      }
+      return undefined;
+    }
     const limit = Number(query.get('limit') ?? 100);
     let position = BigInt(before);
     const found = new Map<string, ChatHistoryMessage>();
@@ -463,16 +492,26 @@ export function createChatHistory(input: {
     committedSnapshot: <S extends ChatHistorySnapshot>(room: string): (S & { cacheGeneration: string }) | undefined => {
       assertCurrent();
       const state = states.get(room);
-      return state
-        ? {
-            ...state.snapshot,
-            cursor: state.cursor,
-            cacheGeneration: state.generation,
-            ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
-            ...(state.historicalTailCursor ? { historicalTailCursor: state.historicalTailCursor } : {}),
-            ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
-          } as S & { cacheGeneration: string }
-        : undefined;
+      return state ? snapshotView<S>(state) : undefined;
+    },
+    cachedThread: <S extends ChatHistorySnapshot, M extends ChatHistoryMessage>(
+      room: string,
+      rootId: string,
+      query: URLSearchParams,
+    ): { snapshot: S & { cacheGeneration: string }; root: M; page: M[] } | undefined => {
+      assertCurrent();
+      const state = states.get(room);
+      if (!state) return undefined;
+      const root = state.messages[rootId];
+      if (!root) return undefined;
+      const key = query.toString();
+      const pageIds = state.pages[key] ?? coveredPage(state, query);
+      if (pageIds === undefined || pageIds.some(id => !state.messages[id])) return undefined;
+      return {
+        snapshot: snapshotView<S>(state),
+        root: root as M,
+        page: pageIds.map(id => state.messages[id] as M),
+      };
     },
     message: <M extends ChatHistoryMessage>(room: string, id: string): Promise<M> => serial(room, async () => {
       let state = await ensure(room);
@@ -516,14 +555,72 @@ export function createChatHistory(input: {
     }),
     snapshot: <S extends ChatHistorySnapshot>(room: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
       const state = await ensure(room);
+      return snapshotView<S>(state);
+    }),
+    thread: <S extends ChatHistorySnapshot, M extends ChatHistoryMessage>(
+      room: string,
+      rootId: string,
+      query: URLSearchParams,
+      projectionIds: readonly string[] = [],
+      onSnapshot?: (snapshot: S & { cacheGeneration: string }) => void,
+    ): Promise<{ snapshot: S & { cacheGeneration: string }; root: M; page: M[]; projection: { generation: string; messages: M[] } }> => serial(room, async () => {
+      let state = await ensure(room);
+      onSnapshot?.(snapshotView<S>(state));
+      const key = query.toString();
+      const aggregateTargets = new Set<string>([rootId, ...projectionIds]);
+      if (state.stalePages?.includes(key)) {
+        for (const id of state.pages[key] ?? []) aggregateTargets.add(id);
+      }
+      if (state.staleAggregates?.some(id => aggregateTargets.has(id))) {
+        state = await refreshAggregates(room, state, [...aggregateTargets]);
+      }
+      const needRoot = needsMessageFetch(state, rootId);
+      let pageIds = (state.stalePages?.includes(key) ? undefined : state.pages[key]) ?? coveredPage(state, query);
+      const needPage = pageIds === undefined;
+      let dirtyState = false;
+      if (needRoot || needPage) {
+        const [fetchedRoot, fetchedPage] = await Promise.all([
+          needRoot ? input.api<M>(`/conversations/${room}/messages/${encodeURIComponent(rootId)}`) : Promise.resolve(undefined),
+          needPage ? input.api<M[]>(`/conversations/${room}/messages?${key}`) : Promise.resolve(undefined),
+        ]);
+        if (needRoot) {
+          if (fetchedRoot?.id !== rootId || !isCursor(fetchedRoot.seq)) throw new Error('CHAT_RESPONSE_INVALID');
+          merge(state, fetchedRoot);
+          state.lookups = [...(state.lookups ?? []).filter(value => value !== rootId), rootId].slice(-100);
+          state.staleLookups = state.staleLookups?.filter(value => value !== rootId);
+          dirtyState = true;
+        }
+        if (needPage) {
+          if (!Array.isArray(fetchedPage)) throw new Error('CHAT_RESPONSE_INVALID');
+          for (const message of fetchedPage) merge(state, message);
+          pageIds = fetchedPage.map(m => m.id);
+          state.pages[key] = pageIds;
+          state.stalePages = state.stalePages?.filter(value => value !== key);
+          clearAggregates(state, pageIds);
+          dirtyState = true;
+        }
+      }
+      if (!state.lookups?.includes(rootId) && state.messages[rootId]) {
+        state.lookups = [...(state.lookups ?? []).filter(value => value !== rootId), rootId].slice(-100);
+      }
+      if (dirtyState) await save(room, state, needPage ? key : undefined);
+      if (!state.staleAggregates && projectionIds.length) {
+        const shown = new Set(projectionIds);
+        for (const staleKey of state.stalePages ?? []) {
+          if (state.pages[staleKey]?.some(id => shown.has(id))) {
+            await fetchPage<M>(room, state, staleKey);
+          }
+        }
+      }
       return {
-        ...state.snapshot,
-        cursor: state.cursor,
-        cacheGeneration: state.generation,
-        ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
-        ...(state.historicalTailCursor ? { historicalTailCursor: state.historicalTailCursor } : {}),
-        ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
-      } as S & { cacheGeneration: string };
+        snapshot: snapshotView<S>(state),
+        root: state.messages[rootId] as M,
+        page: pageIds!.map(id => state.messages[id] as M),
+        projection: {
+          generation: state.generation,
+          messages: projectionIds.flatMap(id => state.messages[id] ? [state.messages[id] as M] : []),
+        },
+      };
     }),
     hasCachedPage: (room: string, query: URLSearchParams): boolean => {
       assertCurrent();

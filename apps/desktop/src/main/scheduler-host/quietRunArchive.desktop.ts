@@ -9,14 +9,27 @@ import {
 import { isWorktreeDirty } from '../worktree/dirty.js';
 import { createQuietRunArchive } from './quietRunArchiveCore.js';
 
+let inflightScheduledRunProbe: ((sessionId: string, excludeRunId?: string) => boolean) | null = null;
+
+export function setInflightScheduledRunProbe(
+  probe: ((sessionId: string, excludeRunId?: string) => boolean) | null,
+): void {
+  inflightScheduledRunProbe = probe;
+}
+
+const hasInflightScheduledRun = (id: string, excludeRunId?: string): boolean =>
+  inflightScheduledRunProbe?.(id, excludeRunId) ?? false;
+
 const quietArchivePorts = {
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   isBusy: (id: string) => isSchedulerTargetSessionBusy(id),
   hasPendingInput: (id: string) => hasPendingSchedulerTargetInput(id),
-  async waitForSettlement(id: string, since: number) {
+  hasInflightScheduledRun: (id: string, excludeRunId?: string) => hasInflightScheduledRun(id, excludeRunId),
+  async waitForSettlement(id: string, since: number, excludeRunId?: string) {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (
         (getSessionLastUserActionAt(id) ?? 0) >= since ||
+        hasInflightScheduledRun(id, excludeRunId) ||
         (!isSchedulerTargetSessionBusy(id) && !hasPendingSchedulerTargetInput(id))
       ) return;
       await delay(50);
@@ -32,8 +45,6 @@ const quietArchivePorts = {
 };
 
 export const {
-  targetStatus: readScheduledTargetStatus,
-  targetArchivedAt: readScheduledTargetArchivedAt,
   archiveIfUntouched: archiveQuietScheduledTarget,
   deleteUnusedIfUntouched: deleteUnusedScheduledTask,
 } = createQuietRunArchive(quietArchivePorts);

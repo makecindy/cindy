@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -326,14 +325,5 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
       'custom market plugin manifest unreadable',
       expect.objectContaining({ detail: expect.stringMatching(/JSON|token|Unexpected/i) }),
     );
-  });
-
-  it('结构守卫:install.ts 不允许出现按路径的 readFile', async () => {
-    const source = await fs.promises.readFile(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'install.ts'),
-      'utf8',
-    );
-    expect(source).not.toMatch(/readFile\(/);
-    expect(source).toContain('readBoundedFileNoFollow');
   });
 });

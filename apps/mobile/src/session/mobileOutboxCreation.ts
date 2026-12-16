@@ -1,18 +1,28 @@
-import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
+import {
+  isPreconditionFailedRemoteError,
+  type CreateSessionAndEnqueueRequest,
+} from '@cindy/maker-shared/device-link-contract';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import type { InputProjection, QueuedRemoteMessage, RemoteSession } from './types';
 import {
   formatRemoteError,
   isAutoRecoveringRemoteError,
   OutboxCreationError,
 } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
+import { fetchDeviceProvidersFresh, getCachedDeviceProviders, getDeviceFetchEpoch, markDeviceFetchEpoch } from '@/device-link/deviceProvidersCache';
+import { boundByokPickerEngines, findPluginEngine, isBoundByokRoute, isBoundByokSelectionAvailable } from './pluginEngines';
+import { isScopedPeer } from '@cindy/device-link';
 import { agentAuthGateHint, confirmNewSessionAgentAuth } from './agentAuthGate';
 import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from './agentCapabilitiesCache';
 import type { DurableOutboxRecord } from './durableOutbox';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  bindHostModelGroupSession,
   buildHostModelGroupRouteNote,
+  hostModelGroupUnavailableText,
   resolveHostModelGroup,
   type HostModelGroupResult,
 } from './hostModelGroups';
@@ -63,6 +73,7 @@ export interface MobileOutboxCreationDeps {
   confirmAgentAuth?: typeof confirmNewSessionAgentAuth;
   getCachedCapabilities?: typeof getCachedAgentCapabilities;
   resolveModelGroup?: typeof resolveHostModelGroup;
+  bindModelGroupSession?: typeof bindHostModelGroupSession;
   applyModelGroupResult?: typeof applyHostModelGroupResult;
   enableOrca?: typeof enableOrcaTeam;
   rememberOrcaFailure?: typeof rememberOrcaStartFailure;
@@ -78,11 +89,28 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
   const confirmAgentAuth = deps.confirmAgentAuth ?? confirmNewSessionAgentAuth;
   const getCachedCapabilities = deps.getCachedCapabilities ?? getCachedAgentCapabilities;
   const resolveModelGroup = deps.resolveModelGroup ?? resolveHostModelGroup;
+  const bindModelGroupSession = deps.bindModelGroupSession ?? bindHostModelGroupSession;
   const applyModelGroupResult = deps.applyModelGroupResult ?? applyHostModelGroupResult;
   const enableOrca = deps.enableOrca ?? enableOrcaTeam;
   const rememberOrcaFailure = deps.rememberOrcaFailure ?? rememberOrcaStartFailure;
   const createSessionId = deps.createSessionId ?? createOutboxClientId;
   const now = deps.now ?? Date.now;
+
+  const confirmBoundByokCreation = async (record: DurableOutboxRecord, host: MobileMakerTransport) => {
+    const selection = record.creation?.draft.pluginEngine;
+    if (!selection) return true;
+    const unavailable = () => new OutboxCreationError('model', i18n.t('session.common.boundByokReselect'));
+    const { deviceId } = record;
+    if (isScopedPeer(deviceId) || selection.agentDeviceId || record.creation?.draft.agentDeviceId) throw unavailable();
+    const epoch = deps.connectionEpochFor(deviceId);
+    const cached = getDeviceFetchEpoch(deviceId) === epoch ? getCachedDeviceProviders(deviceId) : undefined;
+    const catalog = cached ?? await fetchDeviceProvidersFresh(deviceId, () => host.listProviders());
+    if (deps.connectionEpochFor(deviceId) !== epoch || !deps.canRun(record) || deps.hidden(record)) return false;
+    if (!cached) markDeviceFetchEpoch(deviceId, epoch);
+    const engine = findPluginEngine(boundByokPickerEngines(deviceId, catalog.mobileBoundByok), selection.providerId);
+    if (!isBoundByokSelectionAvailable(engine, selection.model, selection.effort)) throw unavailable();
+    return true;
+  };
 
   const forgetWorktreeLedger = async (
     record: DurableOutboxRecord,
@@ -162,6 +190,13 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
+        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+        throw new OutboxCreationError(
+          'model',
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id),
+        );
+      }
       if (resolvedResult) {
         effectiveDraft = applyHostModelGroupRoute(effectiveDraft, resolvedResult);
       }
@@ -174,10 +209,30 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
       if (resolvedResult?.outcome === 'routed') {
+        const resolvedAgentDeviceId = effectiveDraft.pluginEngine
+          ? (effectiveDraft.pluginEngine.agentDeviceId ?? effectiveDraft.agentDeviceId ?? null)
+          : (effectiveDraft.agentDeviceId ?? null);
         sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          agentKind: effectiveDraft.pluginEngine
+            ? 'acp'
+            : effectiveDraft.agentKind === 'claude-code' ? 'cc' : effectiveDraft.agentKind,
           model: effectiveDraft.pluginEngine?.model ?? effectiveDraft.model,
           providerId: effectiveDraft.pluginEngine?.providerId ?? effectiveDraft.providerId ?? undefined,
           ...(effectiveDraft.effort ? { effort: effectiveDraft.effort } : {}),
+          ...(resolvedAgentDeviceId ? { agentDeviceId: resolvedAgentDeviceId } : {}),
+          modelGroupBinding: {
+            selection: { type: 'route', id: modelRoute.routeId },
+            routeName: resolvedResult.groupName,
+            ...(modelRoute.isSourceRoute ? { isSourceRoute: true as const } : {}),
+            autoSwitch: false,
+            ...(modelRoute.taskEffort
+              ? { taskEffort: true as const, taskEffortLevel: modelRoute.taskEffort }
+              : {}),
+          },
+        });
+      } else {
+        sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+          modelGroupBinding: null,
         });
       }
     }
@@ -239,6 +294,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
         const eligibility = resolveWorktreeEligibility(detected, wt.workingDir);
         if (eligibility.status === 'ineligible') {
+          if (wt.onDemand || wt.baseRepo) {
+            throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeDetectFailed'));
+          }
           const previousWorktree = wt;
           if (previousWorktree.createStarted) {
             await discardStartedWorktree(host, currentRecord, previousWorktree);
@@ -311,6 +369,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             }
           }
           const createRequest = buildWorktreeCreateRequest({
+            ...onDemandWorktreeRequest(wt.onDemand === true && detected.supportsOnDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
             sessionId: currentRecord.item.sessionId,
             eligibility: { status: 'eligible', baseRepo, sourceBranch },
             sourceBranch,
@@ -370,11 +429,35 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
 
+    const latestModelRoute = currentRecord.creation?.modelRoute;
+    if (latestModelRoute?.resolvedResult?.outcome === 'routed' && !latestModelRoute.applied) {
+      const prebound = await bindModelGroupSession(
+        host,
+        currentRecord.item.sessionId,
+        latestModelRoute.routeId,
+        latestModelRoute.resolvedResult,
+        {
+          ...(latestModelRoute.taskEffort
+            ? { taskEffort: true, taskEffortLevel: latestModelRoute.taskEffort }
+            : {}),
+          throwOnError: isAutoRecoveringRemoteError,
+        },
+      );
+      if (prebound && !latestModelRoute.prebound) {
+        await persistCreation({
+          modelRoute: { ...latestModelRoute, prebound: true },
+        });
+      }
+      if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+    }
+
     const deferRuntimeStart = shouldDeferDialogueRuntimeStart(effectiveDraft);
     const epochBeforeCreate = deps.connectionEpochFor(currentRecord.deviceId);
     const projectDir = currentRecord.creation?.worktree?.fallbackToBaseDir
       ? undefined
       : currentRecord.creation?.originalWorkingDir ?? currentRecord.creation?.worktree?.workingDir;
+    if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
+      && !await confirmBoundByokCreation(currentRecord, host)) return false;
     if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
     const result = normalizeCreateSessionResult(await host.createSession({
@@ -447,6 +530,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           ...(modelRoute.taskEffort
             ? { taskEffort: true, taskEffortLevel: modelRoute.taskEffort }
             : {}),
+          ...(modelRoute.prebound ? { skipBind: true } : {}),
           throwOnError: isAutoRecoveringRemoteError,
         },
       );
@@ -550,7 +634,182 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     if (wt) await forgetWorktreeLedger(record, wt);
   };
 
+  const unsupportedAtomicCreateEpochs = new Map<string, number>();
+
+  const isAtomicCreateChannelUnsupportedError = (error: unknown): boolean => {
+    const text = formatRemoteError(error);
+    return (
+      text.includes('CHANNEL_NOT_ALLOWED') ||
+      text.includes('UNKNOWN_CHANNEL') ||
+      text.includes('no local IPC handler')
+    );
+  };
+
+  const isAtomicCreateCapabilityUnsupportedError = (error: unknown): boolean =>
+    formatRemoteError(error).includes('UNSUPPORTED_CAPABILITY');
+
+  const createSessionAndEnqueue = async (
+    record: DurableOutboxRecord,
+    firstMessage: QueuedRemoteMessage,
+    updateRecord: UpdateOutboxRecord,
+    sendAtMs?: number,
+  ): Promise<
+    | { kind: 'unsupported' }
+    | { kind: 'paused' }
+    | { kind: 'deleted' }
+    | { kind: 'archived'; session?: RemoteSession }
+    | {
+        kind: 'accepted';
+        projection?: InputProjection;
+        modelRouteApplied?: boolean;
+        orcaApplied?: boolean;
+      }
+  > => {
+    if (deps.hidden(record) || !record.creation) return { kind: 'paused' };
+    const epoch = deps.connectionEpochFor(record.deviceId);
+    if (unsupportedAtomicCreateEpochs.get(record.deviceId) === epoch) {
+      return { kind: 'unsupported' };
+    }
+    if (typeof deps.maker(record).createSessionAndEnqueue !== 'function') {
+      return { kind: 'unsupported' };
+    }
+    const effectiveDraft = record.creation.draft;
+    const wt = record.creation.worktree;
+    const modelRoute = record.creation.modelRoute;
+    const projectDir = wt?.fallbackToBaseDir
+      ? undefined
+      : record.creation.originalWorkingDir ?? wt?.workingDir;
+    const baseOpts = buildRemoteCreateSessionOptions(effectiveDraft, projectDir);
+    const hasImages = record.item.slotMeta.some((slot) => slot.kind === 'image')
+      || record.uploads.some((u) => u.kind === 'image');
+
+    const request: CreateSessionAndEnqueueRequest = {
+      ...baseOpts,
+      id: record.item.sessionId,
+      deferRuntimeStart: true,
+      ...(record.creation.planModeArm ? { planMode: true } : {}),
+      ...(modelRoute && !modelRoute.resolved
+        ? {
+            modelRoute: {
+              routeId: modelRoute.routeId,
+              isSourceRoute: modelRoute.isSourceRoute,
+              ...(modelRoute.taskEffort ? { taskEffort: modelRoute.taskEffort } : {}),
+              hasImages,
+              keptModelName: modelRoute.keptModelName,
+            },
+          }
+        : {}),
+      ...(wt && !wt.fallbackToBaseDir && !wt.createdPath && !wt.createStarted
+        ? {
+            worktree: {
+              workingDir: wt.workingDir,
+              ...onDemandWorktreeRequest(wt.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
+              ...(wt.baseRepo ? { baseRepo: wt.baseRepo } : {}),
+              ...(wt.sourceBranch ? { sourceBranch: wt.sourceBranch } : {}),
+              recoveryKey: wt.recoveryKey,
+            },
+          }
+        : {}),
+      ...(record.creation.orcaEnable && !record.creation.collabApplied
+        ? { orcaEnable: record.creation.orcaEnable as unknown as Record<string, unknown> }
+        : {}),
+      firstMessage: {
+        ...firstMessage,
+        durableDelivery: true,
+        createOpts: {
+          ...firstMessage.createOpts,
+          planMode: record.creation.planModeArm,
+        },
+      } as unknown as Record<string, unknown>,
+      ...((sendAtMs ?? record.sendAtMs) !== undefined
+        ? { enqueueOpts: { sendAtMs: sendAtMs ?? record.sendAtMs } }
+        : {}),
+    };
+
+    if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
+      && !await confirmBoundByokCreation(record, deps.maker(record))) return { kind: 'paused' };
+    let currentRecord = record;
+    if (!currentRecord.creation?.hostCreateStarted) {
+      currentRecord = await updateRecord({
+        creation: { ...currentRecord.creation!, hostCreateStarted: true },
+      });
+    }
+    if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) {
+      return { kind: 'paused' };
+    }
+    const host = deps.maker(currentRecord);
+    if (typeof host.createSessionAndEnqueue !== 'function') {
+      return { kind: 'unsupported' };
+    }
+
+    let response;
+    try {
+      response = await host.createSessionAndEnqueue(request);
+    } catch (error) {
+      if (isAtomicCreateChannelUnsupportedError(error)) {
+        unsupportedAtomicCreateEpochs.set(record.deviceId, epoch);
+        return { kind: 'unsupported' };
+      }
+      if (isAtomicCreateCapabilityUnsupportedError(error)) {
+        return { kind: 'unsupported' };
+      }
+      const message = formatRemoteError(error);
+      if (message.includes('[AUTH_REQUIRED]') && !effectiveDraft.pluginEngine) {
+        throw new OutboxCreationError('auth', agentAuthGateHint(effectiveDraft.agentKind), error);
+      }
+      if (message.includes('[WORKTREE_UNAVAILABLE]')) {
+        throw new OutboxCreationError('worktree', message.replace(/^.*\[WORKTREE_UNAVAILABLE\]\s*/, ''), error);
+      }
+      throw error;
+    }
+
+    if (response.status === 'deleted') {
+      return { kind: 'deleted' };
+    }
+    if (response.status === 'archived') {
+      const archivedSession = response.session as RemoteSession | undefined;
+      if (archivedSession?.id === currentRecord.item.sessionId) {
+        sessionStore.applySessionPatch(currentRecord.deviceId, archivedSession.id, { status: 'archived' });
+      }
+      return { kind: 'archived', session: archivedSession };
+    }
+
+    if (wt?.worktreeAccountId && wt.recoveryKey) {
+      await forgetWorktreeLedger(currentRecord, wt);
+    }
+    if (response.orcaError) {
+      rememberOrcaFailure(currentRecord.item.sessionId, response.orcaError);
+    }
+    const createdSession = response.session as RemoteSession | undefined;
+    if (createdSession?.id === currentRecord.item.sessionId) {
+      sessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
+        ...createdSession,
+        ...(createdSession.source === undefined ? { source: null } : {}),
+        pendingLocalCreation: false,
+        creationPreviewOnly: false,
+      });
+    } else {
+      const row = sessionStore.getSessions()
+        .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
+      sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
+        pendingLocalCreation: false,
+        creationPreviewOnly: false,
+        ...(row && row.source === undefined ? { source: null } : {}),
+        ...(response.workDir ? { workingDir: response.workDir } : {}),
+        ...(response.worktreeFallbackToBaseDir ? { projectDir: undefined } : {}),
+      });
+    }
+
+    return {
+      kind: 'accepted',
+      projection: response.projection as InputProjection | undefined,
+      modelRouteApplied: response.modelRouteApplied === true,
+      orcaApplied: response.orcaApplied === true || Boolean(response.orcaError),
+    };
+  };
+
   return {
+    createSessionAndEnqueue,
     createMissingSession,
     afterHostSessionReady,
     cancelUncreatedSession,

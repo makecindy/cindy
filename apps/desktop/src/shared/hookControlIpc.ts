@@ -10,7 +10,6 @@ export const HOOK_CONTROL_INVOKE = {
   SET_PROVIDER_DEFAULT_WORKSPACE: 'maker:hook-control:set-provider-default-workspace',
   SET_X_COMPANION: 'maker:hook-control:set-x-companion',
   SET_PROVIDER_COMPANION: 'maker:hook-control:set-provider-companion',
-  BIND_START: 'maker:hook-control:bind-start',
   BIND_REVOKE: 'maker:hook-control:bind-revoke',
   SHARED_PREFS_GET: 'maker:hook-control:shared-prefs-get',
   SHARED_PREFS_SET: 'maker:hook-control:shared-prefs-set',

@@ -3,6 +3,7 @@ import {
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   readProviderAccountLimitCode,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 
@@ -15,6 +16,8 @@ export function readAcpUsageLimitAttribution(data: unknown): { providerId?: stri
     ...(typeof usageResetAt === 'number' && Number.isSafeInteger(usageResetAt) && usageResetAt > 0 ? { usageResetAt } : {}),
   };
 }
+
+export const PROVIDER_QUOTA_REASONS: ReadonlySet<string> = new Set(['provider_quota_limit', REQUEST_BUDGET_EXCEEDED_REASON]);
 
 export interface UsageLimitRecoveryHint {
   resetAtMs: number | null;
@@ -336,6 +339,10 @@ export function isBillingDepletionError(data: unknown): boolean {
   if ((status === undefined || status === 403 || status === 429) && GROK_BILLING_DEPLETION_PATTERN.test(text)) return true;
   if (status !== undefined && status !== 429) return false;
   return BILLING_DEPLETION_PATTERN.test(text);
+}
+
+export function isProviderSpendLimitError(data: unknown): boolean {
+  return asRecord(data)?.reason === REQUEST_BUDGET_EXCEEDED_REASON || isBillingDepletionError(data);
 }
 
 export function extractUsageLimitRecoveryHint(

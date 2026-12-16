@@ -6,8 +6,10 @@ import type {
 } from '../../shared/worktreeProvisioning';
 import type { TFunction } from 'i18next';
 import { useSyncExternalStore } from 'react';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 export type WorktreeCreationState =
+  | { status: 'handing-off-first-input' }
   | {
       status: 'creating';
       name: string;
@@ -72,6 +74,17 @@ export const worktreeCreationStore = {
 
   get(sessionId: string): WorktreeCreationState | undefined {
     return states.get(sessionId);
+  },
+
+  holdFirstInputHandoff(sessionId: string): () => void {
+    const state: WorktreeCreationState = { status: 'handing-off-first-input' };
+    const release = () => {
+      unsubscribe();
+      if (states.get(sessionId) === state) worktreeCreationStore.clear(sessionId);
+    };
+    const unsubscribe = subscribeDataOwnerGeneration(release);
+    worktreeCreationStore.set(sessionId, state);
+    return release;
   },
 
   set(sessionId: string, state: WorktreeCreationState): void {

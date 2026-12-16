@@ -146,11 +146,14 @@ export interface MobileStructuredDiagnosticsDeps {
   region: string;
   platform: string;
   appVersion: string;
+  nativeBuildVersion?: string | null;
   osVersion: string;
   fetch: DiagnosticFetch;
   randomBytes(size: number): Uint8Array;
   randomId(): string;
   now(): number;
+  getAppState(): string;
+  getRoute(): string | null;
   scheduleTimer(callback: () => void, delayMs: number): DiagnosticTimerCancel;
   readChannel(): MobileAutoDiagnosticsChannel | null;
   readUploadPermission(): Promise<DiagnosticUploadPermission>;
@@ -187,8 +190,23 @@ function mapFlushResult(
   }
 }
 
+export function formatMobileDiagnosticBuildVersion(
+  appVersion: string,
+  nativeBuildVersion?: string | null,
+): string {
+  const version = typeof appVersion === 'string' ? appVersion.trim() : '';
+  const build = typeof nativeBuildVersion === 'string' ? nativeBuildVersion.trim() : '';
+  if (!version) return build.slice(0, 80) || 'unknown';
+  if (!build || build === version) return version.slice(0, 80);
+  const combined = `${version} (${build})`;
+  if (combined.length <= 80) return combined;
+  const maxVersion = Math.max(0, 80 - build.length - 3);
+  return maxVersion > 0 ? `${version.slice(0, maxVersion)} (${build})` : build.slice(0, 80);
+}
+
 export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnosticsDeps) {
   const target = parseSlsUploadTarget(deps.rawTarget, deps.region);
+  const buildVersion = formatMobileDiagnosticBuildVersion(deps.appVersion, deps.nativeBuildVersion);
   const uploadCodes = new Map<string, string>();
   const listeners = new Set<() => void>();
   let reporter: StructuredDiagnosticsReporter | null = null;
@@ -196,6 +214,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   let unsubscribeReporter: (() => void) | null = null;
   let stopStallMonitor: (() => void) | null = null;
   let authScope: AutoDiagnosticsAuthScope;
+  let activeSinceAt = deps.getAppState() === 'active' ? deps.now() : null;
   let online = true;
   let ready = false;
   let disposed = false;
@@ -302,8 +321,8 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       sendBatch,
       getAuthScope: () => authScope,
       getOnline: () => online,
-      getBuildVersion: () => deps.appVersion,
-      getRoute: () => null,
+      getBuildVersion: () => buildVersion,
+      getRoute: deps.getRoute,
       getLocale: deps.getLocale,
       getPlatformMeta: platformMeta,
       canUpload: deps.readUploadPermission,
@@ -325,7 +344,10 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     if (enabled && !stopStallMonitor && !disposed) {
       try {
         stopStallMonitor = deps.startStallMonitor((stalledMs) => {
-          reporter?.record(buildJsStallDiagnostic(stalledMs));
+          reporter?.record(buildJsStallDiagnostic(stalledMs, {
+            route: deps.getRoute(),
+            foregroundElapsedMs: activeSinceAt === null ? undefined : Math.max(0, deps.now() - activeSinceAt),
+          }));
         });
       } catch {
         stopStallMonitor = null;
@@ -393,7 +415,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       const batch: StructuredDiagnosticBatch = {
         batchId,
         reason: 'manual',
-        buildVersion: deps.appVersion.trim().slice(0, 80) || 'unknown',
+        buildVersion,
         clientSessionId: String(deps.randomId()).slice(0, 64),
         accountScope: ANONYMOUS_DIAGNOSTIC_SCOPE,
         entryIds: [String(deps.randomId())],
@@ -502,6 +524,8 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     },
 
     handleAppStateChange(next: string): void {
+      if (next === 'active') activeSinceAt ??= deps.now();
+      else activeSinceAt = null;
       if (next !== 'background' && next !== 'inactive') return;
       if (!reporter || !effectiveEnabled() || reporter.getStatus().pendingCount === 0) return;
       void reporter.flush({ reason: 'drain' }).catch(() => undefined);

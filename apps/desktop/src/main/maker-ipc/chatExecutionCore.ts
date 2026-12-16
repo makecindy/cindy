@@ -8,7 +8,7 @@ import {
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
-  resolveBotGroupEffectiveThreadRootId,
+  isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic,
   type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
 } from '../../shared/botGroupChat.js';
@@ -39,7 +39,7 @@ import type { prepareChatReplyFiles } from './chatServerReplyFiles.js';
 import type { prepareChatReplyImages } from './chatServerReplyImages.js';
 import type { chatServerWorkspaces } from './chatServerWorkspaces.js';
 import { downloadTaskAttachments as readTaskAttachments, settleBounded, settledValues, TURN_DOWNLOAD_CONCURRENCY } from './chatTaskAttachments.js';
-import { createGroupAssistantTasks, formatGroupRequest } from './groupAssistantTask.js';
+import { createGroupAssistantTasks, formatGroupRequest, GroupAssistantTaskStartError } from './groupAssistantTask.js';
 import { GROUP_TEAMMATE_HANDOFF_GUIDANCE } from './groupCollaborationSkillContent.js';
 import { requestRepository, type GroupProjectFolders } from './groupProjectFolder.js';
 import { createGroupTaskCards, type GroupTaskCardsDeps } from './groupTaskCards.js';
@@ -203,6 +203,7 @@ export interface ChatExecutionRun {
   inTask?: boolean;
   mentionable?: BotGroupMentionMember[];
   assistant?: true;
+  assistantStartEffortUnsupported?: boolean;
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
@@ -246,10 +247,14 @@ function discussionTurnBrief(plan: ServerPlan, position: number, history: readon
     untrustedJsonBlock({ request: plan.request_text, earlierAnswers, ...(notes.length ? { addedByRequester: notes } : {}) }),
   ];
 }
+function isEarlierQuoteSource(original: Message, source: Message) {
+  return isBotGroupQuoteSource(original, source.threadRootId) && original.origin !== 'system' && BigInt(original.seq) < BigInt(source.seq);
+}
 function quoteContext(m: Message, history: readonly Message[]) {
   const quote = m.deleted ? null : readBotGroupQuote(m.content);
   if (!quote) return {};
-  const original = history.find(o => o.id === quote.messageId && o.threadRootId === null);
+  const original = history.find(o => o.id === quote.messageId && isEarlierQuoteSource(o, m));
+  if (!original && m.threadRootId) return { quote: { messageId: quote.messageId } };
   if (original?.deleted) return { quote: { messageId: quote.messageId, deleted: true } };
   const files = original ? quotedAttachments(original) : null;
   return { quote: { messageId: quote.messageId, from: original?.author.name ?? quote.authorName,
@@ -310,10 +315,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const importingMaskReports = new Set<string>();
 
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
-  const failureDiagnostics = new Map<string, BotGroupLocalFailureDiagnostic>();
-  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic): void {
-    failureDiagnostics.set(key, diagnostic);
+  const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; assistantStartEffortUnsupported: boolean }>();
+  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic, assistantStartEffortUnsupported = false): void {
+    failureDiagnostics.set(key, { diagnostic, assistantStartEffortUnsupported });
     if (failureDiagnostics.size > 1000) failureDiagnostics.delete(failureDiagnostics.keys().next().value!);
+  }
+
+  function presentLocalAssistantFailures(failures: BotGroupExecutionFailureView[]): BotGroupExecutionFailureView[] {
+    return failures.map(failure => {
+      const entry = failureDiagnostics.get(`${failure.executionId}:${failure.epoch}`);
+      if (!entry?.assistantStartEffortUnsupported || !failure.localDiagnostic) return failure;
+      return { ...failure, localDiagnostic: {
+        ...failure.localDiagnostic, summary: 'The selected reasoning effort is not supported by this model.',
+      } };
+    });
   }
 
   const taskCards = createGroupTaskCards({
@@ -560,7 +575,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const member = members.find(value => value.id === failure.botId);
       const failureKey = `${failure.executionId}:${failure.epoch}`;
       const cachedCode = failureCodes.get(failureKey);
-      const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
+      const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey)?.diagnostic : undefined;
       return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
         botName: member ? nameOf(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
         code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
@@ -618,18 +633,23 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const others = contextLines(s, thread.filter(m => m.threadRootId === rootId && m.id !== source.id && !m.deleted && m.origin === 'user'
       && m.author.kind === 'human' && m.authorId !== ports.selfId && (card.threadSeenSeq === undefined || BigInt(m.seq) > BigInt(card.threadSeenSeq))));
     const quote = readBotGroupQuote(source.content);
-    const original = quote ? availableQuotedOriginal(await readMessage(s.room.id, quote.messageId).catch(() => undefined), source) : undefined;
-    const explicitAttachments = [source, ...(original ? [original] : [])];
+    const quoted = quote ? await readMessage(s.room.id, quote.messageId).catch(() => undefined) : undefined;
+    const original = availableQuotedOriginal(quoted, source);
+    const legacyAttachment = !source.replyToId && !original && quoted?.threadRootId === null
+      ? availableQuotedOriginal(quoted, { ...source, threadRootId: null }) : undefined;
+    const attachmentSource = original ?? legacyAttachment;
+    const explicitAttachments = [source, ...(attachmentSource ? [attachmentSource] : [])];
     const backgroundAttachments = others.included.reverse().filter(message => message.id !== quote?.messageId);
     const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
       s.room.id, [...explicitAttachments, ...backgroundAttachments], explicitAttachments.length,
     );
     if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
-    const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !original), explicitLimitReached);
+    const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !attachmentSource), explicitLimitReached);
     if (notice) {
       void postCapabilityNotice(run, notice, rootId);
       others.lines.push(t(`bots.groupChat.notice.capability.${notice}`).replaceAll('{{name}}', () => bot?.displayName ?? BOT_GROUP_ASSISTANT_NAME));
     }
+    if (original) others.lines.unshift(quotedLine(original));
     const message = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: others.lines });
     const speaker = s.members.find(m => m.id === source.authorId);
     const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
@@ -655,9 +675,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     changed(s.room.id);
     return true;
   }
+  function quotedLine(original: Message) {
+    const excerpt = botGroupQuoteExcerpt(quotedText(original)) || botGroupQuoteAttachmentName(quotedAttachments(original)) || '';
+    return t('bots.groupChat.assistant.replyingTo').replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? original.author.name : excerpt);
+  }
   function availableQuotedOriginal(original: Message | undefined, source: Message): Message | undefined {
-    return original && !original.deleted && original.origin !== 'system' && original.threadRootId === null
-      && BigInt(original.seq) < BigInt(source.seq) ? original : undefined;
+    return original && !original.deleted && isEarlierQuoteSource(original, source) ? original : undefined;
   }
   async function readMessage(roomId: string, messageId: string, work = false): Promise<Message | undefined> {
     try {
@@ -691,7 +714,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const original = (await read(quote.messageId)).message
         ?? (await history)?.find(m => m.id === quote.messageId)
         ?? s.messages.find(m => m.id === quote.messageId);
-      if (!original) return strip(quote.excerpt);
+      if (!original) return message.threadRootId ? '' : strip(quote.excerpt);
       return availableQuotedOriginal(original, message) ? strip(botGroupQuoteExcerpt(quotedText(original))) : '';
     }
     return { read, titleSubject };
@@ -735,7 +758,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       visibleBackground: [...omitted, ...recentLines.filter((_, i) => recentMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
       background: [
-        ...(quote?.excerpt ? [t('bots.groupChat.assistant.replyingTo').replaceAll('{{name}}', () => quote.authorName).replaceAll('{{text}}', () => quote.excerpt)] : []),
+        ...(!source.threadRootId && quote?.excerpt ? [t('bots.groupChat.assistant.replyingTo').replaceAll('{{name}}', () => quote.authorName).replaceAll('{{text}}', () => quote.excerpt)] : []),
         ...omitted, ...recentLines],
     };
   }
@@ -813,6 +836,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const quote = readBotGroupQuote(source.content);
       const quotedMessage = quote ? availableQuotedOriginal((await quotes.read(quote.messageId)).message, source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
+      if (source.threadRootId && quotedMessage) background.unshift(quotedLine(quotedMessage));
       selectReplyQuote(run, s.members, source, quotedMessage, [], threadRootId ?? null);
       const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
       const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
@@ -846,7 +870,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const originalText = quotedMessage && quotedText(quotedMessage);
       const excerpt = quotedMessage
         ? (originalText ? botGroupQuoteExcerpt(markdownPreviewText(originalText) || originalText) : botGroupQuoteAttachmentName(quotedAttachments(quotedMessage)))
-        : quote?.excerpt || quote?.attachmentName;
+        : source.threadRootId ? undefined : quote?.excerpt || quote?.attachmentName;
       const note = quote && excerpt ? t('bots.groupChat.assistant.replyingTo')
         .replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? quote.authorName : excerpt) : undefined;
       const visible = formatGroupRequest({ words, note, heading, background: visibleBackground });
@@ -892,6 +916,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     } catch (error) {
       deps.log?.warn('Group Cindy request was not delivered', { executionId: execution.id, sessionId: run.sessionId || null,
         live: live(), ...chatErrorDiagnostic(error) });
+      if (error instanceof GroupAssistantTaskStartError) run.assistantStartEffortUnsupported = error.unsupportedEffort;
       await settleExecution(run, {
         sessionId: run.sessionId,
         activeInputClientId: run.clientId,
@@ -1139,7 +1164,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const quote = sourceQuote ?? (unseenRoot ? readBotGroupQuote(root.content) : null);
         const quoteRead = quote ? await quotes.read(quote.messageId) : undefined;
         const quoted = quoteRead?.message;
-        const quotedMessage = quoted && quoted.threadRootId === null
+        const quotingMessage = sourceQuote ? source : root;
+        const quotedMessage = quoted && quotingMessage && isEarlierQuoteSource(quoted, quotingMessage)
           && BigInt(quoted.seq) <= BigInt(execution.context_seq) ? quoted : undefined;
         const focusMessages = [source, quotedMessage, thread?.root, ...(thread?.replies ?? [])].flatMap(message => message ? [message] : []);
         const focus = new Set(focusMessages.map(message => message.id));
@@ -1250,7 +1276,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         return !ownReply && m.id !== source?.id && m.id !== quotedMessage?.id
           && (BigInt(m.seq) > BigInt(previous.after) || previous.seen.has(m.id) && previous.seen.get(m.id) !== messageVersion(m));
       }) : textHistory;
-      const readMessages = [...history, ...focusMessages, ...textHistory];
+      const readMessages = [...focusMessages, ...history, ...textHistory];
       let peerExecutionFailures: { coverage: 'sources' | 'recent-executions' | 'unavailable'; sourceMessageIds: string[]; failures: BotGroupExecutionFailureView[] } | undefined;
       if (!digest && !execution.mask_owner_id && (!run.plan || run.plan.kind === 'talk')) {
         const sourceMessageIds = visibleFailureSourceIds([...textHistory, ...focusMessages], threadRootId);
@@ -1377,7 +1403,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         guestPolicy === 'ro' ? 'Read-only project access: you may read and search files inside the bound project folders to answer accurately. Do not attempt to modify files or reveal private user data; explain this boundary when asked.'
           : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and private user files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for other group members, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
-          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work; when unsure what an existing task is running or what is queued, check `get_task_digest` / `list_session_queue` first, then use `delivery: "steer"` for corrections or urgent constraints and keep default `"queue"` for independent follow-ups). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
         ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
@@ -1799,7 +1825,19 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           && (mask === undefined || (mask === 'own' ? run.execution.mask_owner_id === ports.selfId : !!run.execution.mask_owner_id))) void checkLease(run);
       }
     },
-    failureSnapshot, readMessage, settleLaneTurn,
+    async abortRoomRuns(roomId: string) {
+      forgetEmptyAssistantClaims(roomId);
+      for (const hints of queuedHints.values()) {
+        for (const [key, hint] of hints) if (hint.roomId === roomId) hints.delete(key);
+      }
+      const targets = [...running.values()].filter(run => run.execution.conversation_id === roomId);
+      for (const run of targets) {
+        running.delete(run.execution.id);
+        run.releaseToolAuthority?.();
+      }
+      await Promise.all(targets.map(run => stopRunSession(run, true).catch(() => undefined)));
+    },
+    failureSnapshot, presentLocalAssistantFailures, readMessage, settleLaneTurn,
     ...plans,
     dispose() {
       for (const [timer, finish] of capabilityNoticeRetries) { clearTimeout(timer); finish(); }

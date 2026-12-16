@@ -8,6 +8,7 @@ import { AUTO_DIAGNOSTICS_PREFERENCE_KEY } from './autoDiagnosticsSettingsStore'
 import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic } from './structuredDiagnosticEvents';
 import {
   createMobileStructuredDiagnostics,
+  formatMobileDiagnosticBuildVersion,
   type DiagnosticFetch,
   type DiagnosticFetchResponse,
 } from './structuredDiagnostics';
@@ -80,6 +81,8 @@ function setup(options: {
   permission?: DiagnosticUploadPermission;
   queue?: string;
   channelUnknown?: boolean;
+  initialAppState?: string;
+  nativeBuildVersion?: string | null;
 } = {}) {
   const scheduler = manualScheduler();
   const queueStorage = memoryStorage(options.queue ? { [DIAGNOSTIC_QUEUE_STORAGE_KEY]: options.queue } : {});
@@ -103,11 +106,14 @@ function setup(options: {
     region: options.region ?? 'cn',
     platform: 'ios',
     appVersion: channel.appVersion ?? '',
+    nativeBuildVersion: options.nativeBuildVersion,
     osVersion: '18.2',
     fetch: fetchMock,
     randomBytes: (size) => Uint8Array.from({ length: size }, (_, index) => (index * 7 + idCounter) % 200),
     randomId: () => `id-${++idCounter}`,
     now: scheduler.now,
+    getRoute: () => '/sessions/[sessionId]',
+    getAppState: () => options.initialAppState ?? 'active',
     scheduleTimer: scheduler.schedule,
     readChannel: () => (channelState.known ? channel : null),
     readUploadPermission: async () => permission,
@@ -357,6 +363,44 @@ describe('sls transport', () => {
     expect(env.diagnostics.getState().lastUploadCode).toBe((result as { uploadCode: string }).uploadCode);
   });
 
+  it('includes the native build version in SLS buildVersion while preserving appVersion', async () => {
+    expect(formatMobileDiagnosticBuildVersion('0.999.0', '2026121401')).toBe('0.999.0 (2026121401)');
+    expect(formatMobileDiagnosticBuildVersion(' 0.999.0 ', ' 2026121401 ')).toBe('0.999.0 (2026121401)');
+    expect(formatMobileDiagnosticBuildVersion('0.999.0', null)).toBe('0.999.0');
+    expect(formatMobileDiagnosticBuildVersion('0.999.0', '')).toBe('0.999.0');
+    expect(formatMobileDiagnosticBuildVersion('0.999.0', '0.999.0')).toBe('0.999.0');
+    expect(formatMobileDiagnosticBuildVersion('', '2026121401')).toBe('2026121401');
+    expect(formatMobileDiagnosticBuildVersion('', '')).toBe('unknown');
+    const longCombined = formatMobileDiagnosticBuildVersion('v'.repeat(75), '2026121401');
+    expect(longCombined.length).toBeLessThanOrEqual(80);
+    expect(longCombined.endsWith(' (2026121401)')).toBe(true);
+    expect(formatMobileDiagnosticBuildVersion('0.999.0', '9'.repeat(90))).toHaveLength(80);
+
+    const queued = setup({
+      channel: { isTestFlight: true, appVersion: '0.999.0' },
+      nativeBuildVersion: '2026121401',
+    });
+    await queued.diagnostics.start();
+    queued.diagnostics.setAuthScope('acct-1');
+    queued.diagnostics.record(runtimeError());
+    expect((await queued.diagnostics.sendSnapshot()).kind).toBe('uploaded');
+    expect(queued.bodies()[0]!.__tags__).toMatchObject({
+      appVersion: '0.999.0',
+      buildVersion: '0.999.0 (2026121401)',
+    });
+
+    const manual = setup({
+      channel: { appVersion: '0.999.0' },
+      nativeBuildVersion: '2026121401',
+    });
+    await manual.diagnostics.start();
+    expect((await manual.diagnostics.uploadRecord()).kind).toBe('uploaded');
+    expect(manual.bodies()[0]!.__tags__).toMatchObject({
+      appVersion: '0.999.0',
+      buildVersion: '0.999.0 (2026121401)',
+    });
+  });
+
   it('drops a single event the server rejects as too large and backs off on Retry-After', async () => {
     const env = setup({ channel: { isBeta: true } });
     await env.diagnostics.start();
@@ -482,15 +526,37 @@ describe('manual upload', () => {
     expect(carrying.__tags__.uploadCode).toBe((result as { uploadCode: string }).uploadCode);
   });
 
+  it.each([
+    ['background', false, undefined],
+    ['active', true, 30],
+  ] as const)('measures stalls across foreground transitions from %s', async (initialAppState, resume, elapsed) => {
+    const env = setup({ channel: { isBeta: true }, initialAppState });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('account');
+    await env.scheduler.advance(100);
+    if (resume) {
+      env.diagnostics.handleAppStateChange('inactive');
+      await env.scheduler.advance(100);
+      env.diagnostics.handleAppStateChange('active');
+      await env.scheduler.advance(30);
+    }
+    env.startStallMonitor.mock.calls[0]![0](6500);
+    await env.diagnostics.sendSnapshot();
+    const stall = env.bodies()[0]!.__logs__.find(log => log.code === 'JS_STALL_SEVERE')!;
+    expect(JSON.parse(stall.msg).meta.foregroundElapsedMs).toBe(elapsed);
+  });
+
   it('records severe JS stalls through the stall monitor', async () => {
     const env = setup({ channel: { isBeta: true } });
     await env.diagnostics.start();
     env.diagnostics.setAuthScope('acct-1');
     const report = env.startStallMonitor.mock.calls[0]![0];
+    await env.scheduler.advance(50);
+    env.diagnostics.handleAppStateChange('active');
     report(7_500);
     expect(env.diagnostics.getState().pendingCount).toBe(1);
     await env.diagnostics.sendSnapshot();
     const stall = env.bodies()[0]!.__logs__.find((log) => log.code === 'JS_STALL_SEVERE')!;
-    expect(JSON.parse(stall.msg).meta).toEqual({ durationMs: 7500, appState: 'active' });
+    expect(JSON.parse(stall.msg)).toMatchObject({ route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50 } });
   });
 });

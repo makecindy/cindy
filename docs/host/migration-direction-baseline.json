@@ -6,38 +6,37 @@
       "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
       "check": "sqlite",
       "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
+    },
+    {
+      "file": "apps/desktop/src/main/linux-wayland-shortcuts/WaylandGlobalShortcutsService.ts",
+      "check": "profile",
+      "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
     }
   ],
   "adoptable": [
     {
-      "channel": "ghosts:task-archive-status",
+      "channel": "maker:hook-control:workspace-provider-source-get",
       "access": "read",
-      "entry": "apps/desktop/src/main/cindy-brain/index.ts",
-      "conditions": "只读当前账号的任务绑定与 PR 状态；读远端结果后、返回前重查绑定与 owner；不改绑定、不写观察记录，归档仍走原来的通道。"
+      "entry": "apps/desktop/src/main/hook-control/ipc.ts",
+      "conditions": "仅从当前账号 hook-workspace-provider-source.json 读取合法 entries，保持原字段和顺序。不得初始化管理器、收养频道、同步偏好、修盘或触发 set。返回前复核原账号及代次。"
     },
     {
-      "channel": "maker:orca:execution-devices",
+      "channel": "telegramBot:get-behavior",
       "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/register.ts",
-      "conditions": "只投影控制端可见的直连与在线设备及其能力；不建成员、不改权限和设备目录；按控制端身份复核，设备失联时如实返回。"
+      "entry": "apps/desktop/src/main/im/host.ts",
+      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
     },
     {
-      "channel": "maker:orca:remote-worker:models",
+      "channel": "telegramBot:get-persona",
       "access": "read",
-      "entry": "apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts",
-      "conditions": "只向持有模型配置的设备查询可用列表，回包前复核分享权限；不改模型配置、不启动引擎；对端缺少对应合同时拒绝请求。"
-    },
-    {
-      "channel": "plugin-contributions:status",
-      "access": "read",
-      "entry": "apps/desktop/src/main/plugin-contributions/registerIpc.ts",
-      "conditions": "只向持有该传输的原执行者查询并核对 owner；不重试、不取消、不清理待提交记录；原执行者不提供查询时返回不可用，不能用本进程的空状态代替。"
+      "entry": "apps/desktop/src/main/im/host.ts",
+      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
     }
   ],
   "pending": [
     {
       "channel": "plugin-contributions:prepare",
-      "conditions": "Host 必须从不会触发插件管理器恢复写入的安装快照读取插件信息；与仍在运行的旧桌面准备流程并存时不产生第二个写入方；preparedId、批准记录与制品要绑定到实际执行发布的一方，并补上未完成安装记录下零恢复写、新旧两端并存和 preparedId 交接的验收用例。"
+      "conditions": "从不触发恢复写的安装快照核对原目录、批准修订、命名空间及真实发布来源。旧端退役后仅原执行者可打包，提交前复核写租约、账号代次、原文档及安装修订。preparedId 和制品绑定原发布实例与原窗。验未完成安装零恢复写、来源不明拒绝、新旧端无双写、跨窗与过期拒绝、固定中制品不误删、提交后仅 hold 正常交付且不重传。"
     }
   ]
 }

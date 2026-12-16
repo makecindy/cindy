@@ -47,7 +47,7 @@ export function computerResultOutcome(
     return name === 'verify_state'
       ? {
           ok: false,
-          errorCode: 'POSTCONDITION_NOT_SATISFIED',
+          errorCode: 'POSTCONDITION_UNVERIFIABLE',
           outcome: { status: 'unknown', next_step: 'fresh_state' },
         }
       : { ok: true };
@@ -63,11 +63,12 @@ export function computerResultOutcome(
   }
   if (name === 'verify_state') {
     const satisfied = result.status === 'satisfied' && result.stable !== false;
+    const unsatisfied = result.status === 'unsatisfied';
     return {
       ok: satisfied,
-      ...(!satisfied ? { errorCode: 'POSTCONDITION_NOT_SATISFIED' } : {}),
+      ...(satisfied ? {} : { errorCode: unsatisfied ? 'POSTCONDITION_NOT_SATISFIED' : 'POSTCONDITION_UNVERIFIABLE' }),
       outcome: {
-        status: satisfied ? 'confirmed' : result.status === 'unsatisfied' ? 'failed' : 'unknown',
+        status: satisfied ? 'confirmed' : unsatisfied ? 'failed' : 'unknown',
         next_step: satisfied ? 'done' : 'fresh_state',
       },
     };
@@ -160,6 +161,12 @@ export function refusalAdvice(
   }
   if (name === 'set_value' && /Allow JavaScript from Apple Events/i.test(message)) {
     return `Safari lets set_value choose a web dropdown option only through its "Allow JavaScript from Apple Events" developer setting, which is off. Do not change browser settings yourself, and do not retry set_value. Pick the option in the background by typing its first characters into the closed dropdown, which selects the first option that starts with them: type_text({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},text:"<start of the option text>"}), then confirm with observe:{include_screenshot:true}. Clicking an option in the opened menu is refused (the menu is its own window) and arrow keys do not reach it. If typing does not pick it, ask the person to turn that setting on, or to allow foreground clicks.`;
+  }
+  if (name === 'hotkey' && code === 'window_not_key') {
+    return 'The shortcut was not sent because this window is not the key window of its app, and a background shortcut only reaches the key window. Do not repeat the same shortcut. If the app has a menu item for this command, run it with invoke_menu; in a file dialog, set the path or name field with set_value instead of opening Go to Folder.';
+  }
+  if (code === 'POSTCONDITION_UNVERIFIABLE') {
+    return 'The driver could not judge this condition, so this is not evidence that the action failed. Text predicates on web, Electron or other web-content windows stay unknown (unknown_reason: untrusted_source) until timeout_ms. Do not repeat the same check: read the window with get_window_state (narrow it with query) and judge from its elements or screenshot. Use a role-only selector if it can prove the condition without text.';
   }
   if (name === 'press_key' && /Unknown key name/i.test(message)) {
     return 'press_key sends one physical key by name: return, tab, escape, space, delete, left/right/up/down, pageup/pagedown, home/end, f1-f12, a letter, a digit or unshifted punctuation. A character typed with Shift has no key of its own: use hotkey with shift and the key that types it on this keyboard (keys:["shift","8"] types * on a US layout), type_text when a text field has focus, or click the app\'s on-screen control for it.';

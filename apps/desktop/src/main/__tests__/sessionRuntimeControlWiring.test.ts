@@ -15,9 +15,10 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/curr
 import * as schema from '../localDb/schema';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../maker-ipc/agent-input-coordinator';
+import { buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff';
 import {
   createContextOverflowRollover, isContextOverflowErrorData, isOversizedHistoryErrorData,
-  isUnsupportedRequestOptionErrorData,
+  isUnsupportedRequestOptionErrorData, type OverflowSourceMessage,
 } from '../maker-ipc/contextOverflowRollover';
 import {
   claimContextRecoveryTerminal, deferContextRecoveryTerminal, settleContextRecoveryTerminal,
@@ -749,7 +750,7 @@ describe('session runtime control wiring', () => {
     const body = handlerBody(
       bootstrapSource,
       'setAppSessionCommitBoundaryHook(() => {',
-      'protocol.registerSchemesAsPrivileged([',
+      "import started from 'electron-squirrel-startup'",
     );
     expect(body).toContain('sidebarTabWindowsController.destroyAllWindows();');
     expect(body.indexOf('clearAllSessionAttention();')).toBeGreaterThan(-1);
@@ -2011,9 +2012,12 @@ describe('scheduled session bootstrap wiring', () => {
     expect(wiringBlock()).toContain(WIRING_ANCHOR);
   });
 
-  it('forwards the owner assertion into the startup funnel', () => {
+  it('forwards the owner assertion and ordinary desktop personalization opt-in into the startup funnel', () => {
     expect(wiringBlock()).toContain(
-      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess)',
+      'createScheduledSessionBootstrap((options, assertAccess, inheritDesktopPrompt) =>',
+    );
+    expect(wiringBlock()).toContain(
+      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt)',
     );
   });
 
@@ -2085,6 +2089,7 @@ function recoveryFixture() {
     findLatestUserMessageForRebuild: vi.fn(), findLatestContextRebuildMeta: vi.fn(),
     rehydrateColdPiRuntimeForWindowVerification: vi.fn(), drainPersistQueue: vi.fn(),
     commitContextRebuild: vi.fn(async () => { order.push('commit'); return { updatedAt: 123 }; }),
+    clearUnusedNativeSessionInDb: vi.fn(async () => ({ updatedAt: 123 })),
     broadcastSessionPatched: vi.fn(() => { order.push('project'); }),
     createDbMessage: vi.fn(async () => { order.push('card'); throw new Error('card unavailable'); }),
     createId: () => 'id', agentHandoffPending: { set: vi.fn(), readGeneration: () => 1 },
@@ -2141,6 +2146,114 @@ describe('local-application visible task host', () => {
 });
 
 describe('Desktop recovery assembly ordering and fences', () => {
+  it.each([
+    'history', 'unused', 'dismissed', 'automatic', 'automatic-omitted', 'manual', 'manual-noop', 'manual-error', 'continue',
+  ])('keeps the failed input available for one manual retry across account selection (%s)', async mode => {
+    const h = recoveryFixture();
+    const id = 'account-retry';
+    const text = 'failed user input';
+    const automatic = mode.startsWith('automatic') || mode === 'continue';
+    const history: OverflowSourceMessage[] = [
+      { role: 'user', content: 'previous question', clientId: 'previous', createdAt: 1 },
+      { role: 'user', content: text, clientId: 'failed', createdAt: 2 },
+    ];
+    let running = false;
+    const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (_id, _message, _opts, options) => {
+      options.onVendorTurnReserved?.(1);
+      await options.persistUserMessage?.onPersisted?.();
+      running = true;
+      return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
+    });
+    const runtime = {
+      isTurnRunning: () => running,
+      getTurnGeneration: () => 1,
+      closeSessionForRebuild: vi.fn(async () => { running = false; }),
+    };
+    const coordinator = new AgentInputCoordinator({
+      ...runtime,
+      sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(),
+      hasPendingInteraction: () => false, hasAssistantProgressAfter: async () => mode === 'continue',
+      supersedeRetriedUserTurn: async (_id, { supersededUserClientId }) => {
+        if (mode === 'manual-error') throw new Error('rewind failed');
+        return mode === 'manual' ? [supersededUserClientId] : [];
+      },
+      isResumableTurnErrorCandidate: () => automatic && send.mock.calls.length === 1,
+      onResumableTurnError: () => automatic && send.mock.calls.length === 1
+        ? { error: 'turn failed', attempt: 1, maxAttempts: 2, sessionTotal: 1 } : null,
+      getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
+      createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+    });
+    const handoff = createAgentHandoffPendingRegistry(async () => null);
+    Object.assign(h.row, { sdkSessionId: 'old-account', contextTokens: mode === 'unused' ? 0 : 12, botRole: null });
+    Object.assign(h.bindings, {
+      agentInputCoordinatorHolder: coordinator, createContextOverflowRollover, agentHandoffPending: handoff,
+      withRehydrateCloseSuppressed: (_id: string, run: () => Promise<void>) => run(),
+      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : history,
+    });
+    const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
+    coordinator.enqueue(id, {
+      clientId: 'failed', text, persistedContent: text, model: 'm', effort: 'medium', permissionMode: 'default', workingDir: '/fixture',
+      chatMessage: { clientId: 'failed', role: 'user', content: text, isStreaming: false, createdAt: '2026-01-01T00:00:00Z' },
+      createOpts: { agentKind: 'codex', workingDir: '/fixture', model: 'm', effort: 'medium', permissionMode: 'default',
+        userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+    });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(coordinator.accountSelectionReplay(id, 'failed')).toBeUndefined();
+    running = false;
+    coordinator.onTurnEvent(id, 'error', 'turn failed');
+    let failedId = 'failed';
+    if (automatic || mode.startsWith('manual')) {
+      if (automatic) expect(await coordinator.autoRetryLastError(id, 1)).toBe('resumed');
+      else await coordinator.retryLastError(id);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      const attempt = send.mock.calls[1]![3].persistUserMessage!;
+      failedId = attempt.clientId;
+      expect(failedId).not.toBe('failed');
+      if (automatic) {
+        expect(attempt.automaticReplaySourceClientId).toBe(mode === 'continue' ? undefined : 'failed');
+        if (mode !== 'automatic-omitted') history.push({
+          ...history[1]!, clientId: failedId, createdAt: 3, agentMeta: { autoResume: true },
+        });
+      } else if (mode === 'manual') history[1]!.clientId = failedId;
+      else history.push({ ...history[1]!, clientId: failedId, createdAt: 3 });
+      running = false;
+      coordinator.onTurnEvent(id, 'error', 'retry failed');
+    }
+    expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
+    await rollover.prepareNativeSessionRecovery(id, 'retain-route', vi.fn(), undefined,
+      { accountSelection: true, replay: coordinator.accountSelectionReplay(id) });
+    expect(h.order).toContain('reset');
+    expect(coordinator.getProjection(id).recovery?.kind).toBe('active-turn');
+    if (mode === 'dismissed') coordinator.clearError(id);
+    const beforeRetry = send.mock.calls.length;
+    await coordinator.retryLastError(id);
+    if (mode !== 'dismissed') await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(beforeRetry + 1));
+    else expect(send).toHaveBeenCalledTimes(beforeRetry);
+    expect(runtime.closeSessionForRebuild).not.toHaveBeenCalled();
+    if (mode !== 'dismissed') {
+      const opts = send.mock.lastCall![3];
+      const target = coordinator.accountSelectionReplay(id, opts.persistUserMessage!.clientId);
+      if (mode === 'continue') expect(target).toBeUndefined();
+      else {
+        const deferred = buildUserReplayHandoff(history, { fromLabel: 'worker', toLabel: 'local' }, target);
+        expect(deferred?.userClientId).toBe(failedId);
+        expect(deferred?.text).toContain('previous question');
+        expect(deferred?.text).not.toContain(text);
+      }
+    }
+    if (mode !== 'unused') {
+      expect(await handoff.peek(id)).toContain(text);
+      expect(await handoff.peek(id, 'unrelated')).toContain(text);
+      if (automatic) expect(await handoff.peek(id, 'failed')).toContain(text);
+      if (mode === 'continue') expect(await handoff.peek(id, failedId)).toContain(text);
+      else {
+        if (mode !== 'dismissed') expect(send.mock.lastCall![3].retryUserClientId).toBe(failedId);
+        expect(await handoff.peek(id, failedId)).toContain('previous question');
+        expect(await handoff.peek(id, failedId)).not.toContain(text);
+      }
+    }
+  });
+
   it.each(['current', 'instance removed', 'generation advanced'] as const)(
     'hands off a claimed oversized terminal without attributing a stale turn (%s)',
     async (mode) => {
@@ -2161,6 +2274,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
         return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
       });
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => running, getTurnGeneration: () => generation,
         getTurnSessionIdentity: () => binding, hasPendingInteraction: () => false,

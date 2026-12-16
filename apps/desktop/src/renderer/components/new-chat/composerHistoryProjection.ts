@@ -6,8 +6,21 @@ export type ComposerHistoryMessage = {
   quotesEncoded?: boolean;
 };
 
+export type ComposerHistoryProjection = {
+  messages: readonly ComposerHistoryMessage[] | undefined;
+  entries: ComposerHistoryEntry[];
+};
+
+export function projectComposerHistory(
+  messages: readonly ComposerHistoryMessage[] | undefined,
+  previous: ComposerHistoryProjection,
+): ComposerHistoryProjection {
+  if (messages === previous.messages) return previous;
+  return { messages, entries: deriveStableComposerHistory(messages, previous.entries) };
+}
+
 export function deriveStableComposerHistory(
-  messages: ComposerHistoryMessage[] | undefined,
+  messages: readonly ComposerHistoryMessage[] | undefined,
   previous: ComposerHistoryEntry[],
 ): ComposerHistoryEntry[] {
   const next = (messages ?? [])

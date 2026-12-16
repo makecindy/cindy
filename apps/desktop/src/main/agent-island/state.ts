@@ -22,6 +22,10 @@ import {
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { DEFAULT_TOOL_ROW_WORDING, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  isSessionErrorAttentionExpired,
+  SESSION_ERROR_ATTENTION_TTL_MS,
+} from '@cindy/maker-shared/session-activity';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
@@ -75,11 +79,12 @@ export const AGENT_ISLAND_HOVER_EXPAND_DELAY_MS = 500;
 export const AGENT_ISLAND_MOUSE_LEAVE_COLLAPSE_DELAY_MS = 150;
 export const AGENT_ISLAND_HOVER_SHORT_COOLDOWN_MS = 300;
 export const AGENT_ISLAND_TOOL_DETAIL_LINGER_MS = 2_000;
+const AGENT_ISLAND_THINKING_PROGRESS_STEP_MS = 1_000;
 export const AGENT_ISLAND_MESSAGE_PREVIEW_MIN_DWELL_MS = 1_600;
 export const AGENT_ISLAND_FOCUS_VERIFY_TIMEOUT_MS = 1_500;
 const AGENT_ISLAND_FOCUS_NAVIGATION_TIMEOUT_MS = 60_000;
 export const AGENT_ISLAND_COMPLETED_RETENTION_MS = 24 * 60 * 60 * 1_000;
-export const AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS = 4 * 60 * 60 * 1_000;
+export const AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS = SESSION_ERROR_ATTENTION_TTL_MS;
 const AGENT_ISLAND_COMPACT_CURRENT_MIN_DWELL_MS = 1_200;
 const AGENT_ISLAND_MEASURED_HEIGHT_MAX = 2_000;
 const AGENT_ISLAND_ACTIVITY_MAX_LINES = 3;
@@ -177,6 +182,7 @@ interface AgentIslandSessionState {
   backgroundWorkSignal?: boolean;
   completedUntil: number | null;
   errorUntil: number | null;
+  errorOccurredAt: number | null;
   completionAllowedAfterTerminalError: boolean;
   completedAt: number | null;
   revealUntil: number | null;
@@ -202,6 +208,7 @@ interface AgentIslandSessionState {
   activityGeneration: number;
   sourceDeviceId: string | null;
   sourceCompletionToken?: string;
+  manualCompletionToken?: string;
   sidebarHidden?: boolean;
   companionChat?: { unread: boolean; token: string };
 }
@@ -212,8 +219,9 @@ export function agentIslandCompletionToken(session: AgentIslandSessionState): st
   if (session.groupChat) return undefined;
   if (session.phase !== 'completed') return undefined;
   if (session.companionChat) return session.companionChat.unread ? session.companionChat.token : undefined;
-  return session.sourceDeviceId ? session.sourceCompletionToken
-    : `${completionTokenEpoch}:${session.activityGeneration}`;
+  if (session.sourceDeviceId) return session.sourceCompletionToken;
+  if (session.manualCompletionToken) return session.manualCompletionToken;
+  return `${completionTokenEpoch}:${session.activityGeneration}`;
 }
 
 export interface AgentIslandUserPromptRollbackToken {
@@ -260,7 +268,9 @@ export interface AgentIslandState {
 }
 
 export interface AgentIslandRemoteUnreadTerminal {
+  completionToken?: string;
   completionNotification?: 'silent';
+  manual?: boolean;
   sessionId: string;
   phase: 'completed' | 'error';
   lastActivityAt: number;
@@ -275,6 +285,13 @@ function nextActivityGeneration(): number {
 
 function touchSessionActivity(session: AgentIslandSessionState, now: number): void {
   session.lastActivityAt = now;
+}
+
+function markSessionError(session: AgentIslandSessionState, now: number): void {
+  session.running = false;
+  session.phase = 'error';
+  session.manualCompletionToken = undefined;
+  session.errorOccurredAt = now;
 }
 
 function replaceAgentIslandCard(session: AgentIslandSessionState, now: number): void {
@@ -659,9 +676,19 @@ export function applyAgentIslandEvent(
     return true;
   }
   if (event.type === 'thinking') {
-    if (!session.running || session.workingPhase?.startsWith('reviewing-')) return false;
-    const recovered = session.reconnectStatus !== null && Boolean(assistantTextFromEvent(event)?.trim());
-    if (session.workingPhase === 'thinking' && !recovered) return false;
+    if (!session.running) return false;
+    const hasContent = Boolean(assistantTextFromEvent(event)?.trim());
+    if (session.workingPhase?.startsWith('reviewing-')) {
+      if (!hasContent || now < session.lastActivityAt + AGENT_ISLAND_THINKING_PROGRESS_STEP_MS) return false;
+      touchSessionActivity(session, now);
+      return true;
+    }
+    const recovered = session.reconnectStatus !== null && hasContent;
+    if (session.workingPhase === 'thinking' && !recovered) {
+      if (!hasContent || now < session.lastActivityAt + AGENT_ISLAND_THINKING_PROGRESS_STEP_MS) return false;
+      touchSessionActivity(session, now);
+      return true;
+    }
     if (recovered) session.reconnectStatus = null;
     session.workingPhase = 'thinking';
     touchSessionActivity(session, now);
@@ -833,8 +860,7 @@ export function applyAgentIslandEvent(
     }
     session.reconnectStatus = null;
     clearAssistantStream(session);
-    session.running = false;
-    session.phase = 'error';
+    markSessionError(session, now);
     session.completedAt = null;
     session.interactionKind = undefined;
     session.pendingInteractionIds.clear();
@@ -981,7 +1007,23 @@ function dismissPendingInteraction(
   state.sessions.delete(session.sessionId);
 }
 
-export type AgentIslandSessionReadAckResult = 'cleared' | 'noop' | 'not-found' | 'error-immune';
+export type AgentIslandSessionReadAckResult = 'cleared' | 'noop' | 'not-found' | 'error-immune' | 'stale-token';
+
+export function getAgentIslandCompletionToken(
+  state: AgentIslandState,
+  sessionId: string,
+): string | undefined {
+  const session = state.sessions.get(sessionId);
+  if (session && session.sourceDeviceId === null && !session.groupChat) {
+    if (session.phase === 'completed' && session.unread) {
+      return agentIslandCompletionToken(session);
+    }
+    return undefined;
+  }
+  const unread = state.remoteUnreadTerminals.get(sessionId);
+  if (unread?.phase === 'completed') return unread.completionToken;
+  return undefined;
+}
 
 export function readAgentIslandUnreadTerminalStamp(
   state: AgentIslandState,
@@ -992,14 +1034,51 @@ export function readAgentIslandUnreadTerminalStamp(
   return `${session.phase}:${session.activityGeneration}`;
 }
 
+export function isAgentIslandManualUnread(
+  state: AgentIslandState,
+  sessionId: string,
+): boolean {
+  const session = state.sessions.get(sessionId);
+  if (session && session.sourceDeviceId === null && !session.groupChat) {
+    return session.phase === 'completed' && session.unread && Boolean(session.manualCompletionToken);
+  }
+  const unread = state.remoteUnreadTerminals.get(sessionId);
+  return unread?.phase === 'completed' && unread.manual === true;
+}
+
 export function acknowledgeAgentIslandSessionRead(
   state: AgentIslandState,
   sessionId: string,
   now: number,
-  options: { source?: 'passive' | 'explicit' } = {},
+  options: {
+    source?: 'passive' | 'explicit';
+    expectedCompletionToken?: string;
+    allowUnversionedManualUnread?: boolean;
+  } = {},
 ): AgentIslandSessionReadAckResult {
   const session = state.sessions.get(sessionId);
-  const unread = state.remoteUnreadTerminals.get(sessionId);
+  let unread = state.remoteUnreadTerminals.get(sessionId);
+  if (unread && isExpiredErrorUnreadTerminal(unread, now)) {
+    clearRemoteUnreadTerminal(state, sessionId);
+    unread = undefined;
+  }
+  if (session && isExpiredErrorSession(session, now) && session.unread) {
+    session.unread = false;
+  }
+  if (options.expectedCompletionToken) {
+    const currentToken = getAgentIslandCompletionToken(state, sessionId);
+    if (currentToken && currentToken !== options.expectedCompletionToken) {
+      return 'stale-token';
+    }
+    if (!currentToken && (unread?.phase === 'error' || (session?.phase === 'error' && session.unread))) {
+      return 'stale-token';
+    }
+  } else if (
+    options.allowUnversionedManualUnread !== true &&
+    isAgentIslandManualUnread(state, sessionId)
+  ) {
+    return 'stale-token';
+  }
   if (options.source === 'passive' && (
     unread?.phase === 'error' || (session?.phase === 'error' && session.unread)
   )) {
@@ -1018,6 +1097,7 @@ export function acknowledgeAgentIslandSessionRead(
   const hadErrorDwell = session.errorUntil !== null;
 
   session.unread = false;
+  session.manualCompletionToken = undefined;
   clearRemoteUnreadTerminal(state, sessionId);
   session.deferredReveal = false;
   session.deferredRevealReason = null;
@@ -1138,13 +1218,92 @@ export function markAgentIslandSessionAttention(
   return true;
 }
 
+export function markAgentIslandSessionManualUnread(
+  state: AgentIslandState,
+  sessionId: string,
+  now: number,
+  options: { completionToken?: string; hydrateOnly?: boolean } = {},
+): { marked: boolean; completionToken?: string } {
+  if (!sessionId) return { marked: false };
+  const session = state.sessions.get(sessionId);
+  if (session && session.sourceDeviceId === null) {
+    if (
+      session.groupChat ||
+      session.running ||
+      session.phase === 'needs-interaction' ||
+      session.pendingInteractionIds.size > 0
+    ) {
+      return { marked: false };
+    }
+    if (session.phase === 'error' && session.unread && !isExpiredErrorSession(session, now)) {
+      return { marked: false };
+    }
+    if (options.hydrateOnly && session.unread) {
+      return { marked: false };
+    }
+    const token = options.completionToken ?? `manual:${randomUUID()}`;
+    session.phase = 'completed';
+    session.unread = true;
+    session.manualCompletionToken = token;
+    session.completionNotification = 'silent';
+    session.lastActivityAt = now;
+    session.completedAt = now;
+    session.completedUntil = null;
+    session.errorUntil = null;
+    session.errorOccurredAt = null;
+    session.revealUntil = null;
+    session.deferredReveal = false;
+    session.deferredRevealReason = null;
+    session.activityGeneration = nextActivityGeneration();
+    syncRemoteUnreadTerminal(state, session);
+    return { marked: true, completionToken: token };
+  }
+  const existingUnread = state.remoteUnreadTerminals.get(sessionId);
+  if (existingUnread && existingUnread.phase === 'error' && !isExpiredErrorUnreadTerminal(existingUnread, now)) {
+    return { marked: false };
+  }
+  if (options.hydrateOnly && existingUnread) {
+    return { marked: false };
+  }
+  const token = options.completionToken ?? `manual:${randomUUID()}`;
+  state.remoteUnreadTerminals.set(sessionId, {
+    sessionId,
+    phase: 'completed',
+    lastActivityAt: now,
+    completionToken: token,
+    completionNotification: 'silent',
+    manual: true,
+  });
+  return { marked: true, completionToken: token };
+}
+
+export function hydrateAgentIslandManualUnread(
+  state: AgentIslandState,
+  entries: Iterable<[string, { markedAt: number; completionToken: string }]>,
+  now: number,
+): boolean {
+  let changed = false;
+  for (const [sessionId, entry] of entries) {
+    const result = markAgentIslandSessionManualUnread(state, sessionId, entry.markedAt || now, {
+      completionToken: entry.completionToken,
+      hydrateOnly: true,
+    });
+    if (result.marked) changed = true;
+  }
+  return changed;
+}
+
 export function hasAgentIslandSessionAttention(
   state: AgentIslandState,
   sessionId: string,
+  now?: number,
 ): boolean {
-  if (state.remoteUnreadTerminals.has(sessionId)) return true;
+  const unread = state.remoteUnreadTerminals.get(sessionId);
+  if (unread && !(now !== undefined && isExpiredErrorUnreadTerminal(unread, now))) return true;
   const session = state.sessions.get(sessionId);
-  return session ? session.unread || isAttentionSession(session) : false;
+  if (!session) return false;
+  if (now !== undefined && isExpiredErrorSession(session, now)) return false;
+  return session.unread || isAttentionSession(session);
 }
 
 function forgetAgentIslandSession(state: AgentIslandState, sessionId: string): void {
@@ -1360,8 +1519,7 @@ function applyDeviceSessionPhase(
     case 'error': {
       if (previous === 'error') return { changed: false, event: null };
       clearDeviceSessionInteraction(session);
-      session.running = false;
-      session.phase = 'error';
+      markSessionError(session, now);
       session.detail = input.detail;
       session.detailSource = input.detail ? 'status' : null;
       session.completedUntil = null;
@@ -1412,6 +1570,10 @@ export function closeAgentIslandSessionPreservingUnread(
   session.backgroundWorkSignal = false;
   session.currentToolUseId = null;
   session.toolDetailUntil = null;
+  const existingUnread = state.remoteUnreadTerminals.get(sessionId);
+  if (existingUnread && isExpiredErrorUnreadTerminal(existingUnread, now)) {
+    clearRemoteUnreadTerminal(state, sessionId);
+  }
   if (session.pendingInteractionIds.size > 0) {
     if (state.remoteUnreadTerminals.has(sessionId)) {
       forgetAgentIslandSession(state, sessionId);
@@ -1422,6 +1584,13 @@ export function closeAgentIslandSessionPreservingUnread(
   }
   if (isSessionVisible(session, now)) return;
   if (isUnreadTerminalLedger(session)) {
+    if (isExpiredErrorSession(session, now)) {
+      if (state.remoteUnreadTerminals.get(sessionId)?.phase === 'error') {
+        clearRemoteUnreadTerminal(state, sessionId);
+      }
+      removeAgentIslandSession(state, sessionId);
+      return;
+    }
     syncRemoteUnreadTerminal(state, session);
     forgetAgentIslandSession(state, sessionId);
     return;
@@ -1535,9 +1704,25 @@ export function pruneAgentIslandSessions(state: AgentIslandState, now: number): 
   for (const [sessionId, session] of state.sessions.entries()) {
     if (session.sourceDeviceId !== null) continue;
     if (!canDropIdleSession(session, now, preserveExpiredTransient)) continue;
-    if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
+    if (isUnreadTerminalLedger(session)) {
+      if (isExpiredErrorSession(session, now)) {
+        if (state.remoteUnreadTerminals.get(sessionId)?.phase === 'error') {
+          clearRemoteUnreadTerminal(state, sessionId);
+        }
+      } else {
+        syncRemoteUnreadTerminal(state, session);
+      }
+    }
     state.sessions.delete(sessionId);
     removeQueuedTransientReveal(state, sessionId);
+  }
+  for (const [sessionId, unread] of state.remoteUnreadTerminals.entries()) {
+    if (!isExpiredErrorUnreadTerminal(unread, now)) continue;
+    state.remoteUnreadTerminals.delete(sessionId);
+    const live = state.sessions.get(sessionId);
+    if (live && live.sourceDeviceId === null && isExpiredErrorSession(live, now) && live.unread) {
+      live.unread = false;
+    }
   }
 }
 
@@ -1720,13 +1905,21 @@ function projectCompanionChats(
 
 export function buildAllSessionActivitySnapshots(
   state: AgentIslandState,
+  now?: number,
 ): AgentIslandSessionSnapshot[] {
   const snapshots = Array.from(state.sessions.values())
     .filter((session) => session.sourceDeviceId === null && !session.groupChat)
-    .map((session) => toSnapshot(session));
+    .map((session) => {
+      const snapshot = toSnapshot(session);
+      if (now !== undefined && isExpiredErrorSession(session, now)) {
+        return { ...snapshot, attention: false };
+      }
+      return snapshot;
+    });
   const seen = new Set(snapshots.map((snapshot) => snapshot.sessionId));
   for (const unread of state.remoteUnreadTerminals.values()) {
     if (seen.has(unread.sessionId)) continue;
+    if (now !== undefined && isExpiredErrorUnreadTerminal(unread, now)) continue;
     snapshots.push(toRemoteUnreadSnapshot(unread));
     seen.add(unread.sessionId);
   }
@@ -1740,15 +1933,22 @@ export function buildAllSessionActivitySnapshots(
   });
 }
 
-export function readSessionActivityFlags(state: AgentIslandState, ids: Iterable<string>) {
+export function readSessionActivityFlags(
+  state: AgentIslandState,
+  ids: Iterable<string>,
+  now?: number,
+) {
   const flags = new Map<string, Pick<AgentIslandSessionSnapshot, 'phase' | 'attention'>>();
   for (const id of ids) {
     const session = state.sessions.get(id);
     if (session?.sourceDeviceId === null && !session.groupChat) {
-      flags.set(id, { phase: session.phase, attention: isAttentionSession(session) });
+      const expiredError = now !== undefined && isExpiredErrorSession(session, now);
+      flags.set(id, { phase: session.phase, attention: expiredError ? false : isAttentionSession(session) });
     } else {
       const unread = state.remoteUnreadTerminals.get(id);
-      if (unread) flags.set(id, { phase: unread.phase, attention: true });
+      if (unread && !(now !== undefined && isExpiredErrorUnreadTerminal(unread, now))) {
+        flags.set(id, { phase: unread.phase, attention: true });
+      }
     }
   }
   return flags;
@@ -1789,6 +1989,13 @@ export function getNextAgentIslandTimerAt(state: AgentIslandState, now: number):
       if (value && value > now && (next === null || value < next)) {
         next = value;
       }
+    }
+  }
+  for (const unread of state.remoteUnreadTerminals.values()) {
+    if (unread.phase !== 'error') continue;
+    const value = unread.lastActivityAt + SESSION_ERROR_ATTENTION_TTL_MS;
+    if (value > now && (next === null || value < next)) {
+      next = value;
     }
   }
   return next;
@@ -1920,10 +2127,12 @@ function markSessionRunning(
     session.startedAt = now;
   }
   session.completionNotification = undefined;
+  session.manualCompletionToken = undefined;
   session.running = true;
   session.completedUntil = null;
   session.completedAt = null;
   session.errorUntil = null;
+  session.errorOccurredAt = null;
   session.completionAllowedAfterTerminalError = false;
   session.revealUntil = null;
   if (session.pendingInteractionIds.size === 0) {
@@ -1946,6 +2155,9 @@ function completeAgentIslandSession(
   if (session.phase !== 'completed') replaceAgentIslandCard(session, now);
   if (session.phase !== 'completed') session.completedAt = now;
   session.phase = 'completed';
+  if (!options.suppressAttention || !options.preserveAttention) {
+    session.manualCompletionToken = undefined;
+  }
   session.completionNotification = options.suppressAttention ? 'silent' : undefined;
   session.interactionKind = undefined;
   session.interactionRevealDismissed = false;
@@ -1953,6 +2165,7 @@ function completeAgentIslandSession(
   session.detailSource = null;
   appendCompletionPlaceholderIfNeeded(session, state.strings);
   session.errorUntil = null;
+  session.errorOccurredAt = null;
   session.completionAllowedAfterTerminalError = false;
 
   if (options.suppressAttention) {
@@ -2727,6 +2940,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     running: false,
     completedUntil: null,
     errorUntil: null,
+    errorOccurredAt: null,
     completionAllowedAfterTerminalError: false,
     completedAt: null,
     revealUntil: null,
@@ -2847,6 +3061,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     activityLines: session.activityLines,
     startedAt: session.startedAt,
     lastActivityAt: session.lastActivityAt,
+    ...(session.phase === 'error' && session.errorOccurredAt !== null ? { errorOccurredAt: session.errorOccurredAt } : {}),
   };
 }
 
@@ -2943,6 +3158,15 @@ export function isAgentIslandSessionDisplaySuppressed(
   return isSessionDisplaySuppressed(state, session);
 }
 
+function isExpiredErrorSession(session: AgentIslandSessionState, now: number): boolean {
+  return session.phase === 'error' && session.errorOccurredAt !== null
+    && isSessionErrorAttentionExpired(session.errorOccurredAt, now);
+}
+
+function isExpiredErrorUnreadTerminal(unread: AgentIslandRemoteUnreadTerminal, now: number): boolean {
+  return unread.phase === 'error' && isSessionErrorAttentionExpired(unread.lastActivityAt, now);
+}
+
 function isUnreadTerminalLedger(
   session: AgentIslandSessionState,
 ): session is AgentIslandSessionState & { phase: 'completed' | 'error' } {
@@ -2952,11 +3176,14 @@ function isUnreadTerminalLedger(
 function syncRemoteUnreadTerminal(state: AgentIslandState, session: AgentIslandSessionState): void {
   if (session.sourceDeviceId !== null) return;
   if (isUnreadTerminalLedger(session)) {
+    const completionToken = session.phase === 'completed' ? agentIslandCompletionToken(session) : undefined;
     state.remoteUnreadTerminals.set(session.sessionId, {
+      ...(completionToken ? { completionToken } : {}),
       ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
+      ...(session.manualCompletionToken ? { manual: true } : {}),
       sessionId: session.sessionId,
       phase: session.phase,
-      lastActivityAt: session.lastActivityAt,
+      lastActivityAt: session.phase === 'error' ? (session.errorOccurredAt ?? session.lastActivityAt) : session.lastActivityAt,
     });
     return;
   }
@@ -2978,7 +3205,7 @@ function unreadIslandTtlAt(session: AgentIslandSessionState): number | null {
 function terminalRetentionAt(session: AgentIslandSessionState): number {
   const completedDeadline = completedRetentionDeadlineAt(session);
   if (completedDeadline !== null) return completedDeadline;
-  return session.lastActivityAt + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
+  return (session.errorOccurredAt ?? session.lastActivityAt) + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
 }
 
 function isRetentionScopedCompletedSession(session: AgentIslandSessionState): boolean {
@@ -2997,6 +3224,7 @@ function isCompletedSessionExpired(session: AgentIslandSessionState, now: number
 
 function toRemoteUnreadSnapshot(unread: AgentIslandRemoteUnreadTerminal): AgentIslandSessionSnapshot {
   return {
+    ...(unread.completionToken ? { completionToken: unread.completionToken } : {}),
     ...(unread.completionNotification ? { completionNotification: unread.completionNotification } : {}),
     sessionId: unread.sessionId,
     title: unread.sessionId.slice(0, 8),
@@ -3012,6 +3240,7 @@ function toRemoteUnreadSnapshot(unread: AgentIslandRemoteUnreadTerminal): AgentI
     activityLines: [],
     startedAt: unread.lastActivityAt,
     lastActivityAt: unread.lastActivityAt,
+    ...(unread.phase === 'error' ? { errorOccurredAt: unread.lastActivityAt } : {}),
   };
 }
 

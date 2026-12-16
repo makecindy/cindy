@@ -1,4 +1,5 @@
 import { isScopedPeer, type ProviderPickerModel } from '@cindy/device-link';
+import type { DataOwnerBroadcastScope } from './broadcastTapCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { sanitizeSourceName, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
@@ -7,10 +8,20 @@ import { isDesktopPlatform, isMobilePlatform } from './controllerPlatform';
 import * as subscriptions from './subscriptions.js';
 import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
 
+export interface MobileBoundByokSelection {
+  providerId?: unknown;
+  model?: unknown;
+  effort?: unknown;
+  agentDeviceId?: unknown;
+  remoteHostId?: unknown;
+}
+
 export interface DeviceLinkInvokeContext {
   controllerDeviceId: string;
   channel: string;
   providerPicker?: 'available' | ProviderPickerModel;
+  assertMobileBoundByokSelection?: () => void;
+  admitMobileBoundByokSelection?: (target: MobileBoundByokSelection) => 'low' | 'medium' | 'high' | 'xhigh' | 'max' | '' | undefined;
   sharedTask?: SharedTaskPeerCapture;
   sharedTaskSetting?: { admitted: boolean };
   controllerPlatform?: string;
@@ -22,6 +33,11 @@ export interface DeviceLinkInvokeContext {
   assertMessageDeleteAccess?: () => void;
   assertSessionDeleteAccess?: () => void;
   assertSessionModelSelectionAccess?: () => void;
+  prepareMemberReply?: (prepare: () => Promise<() => void>) => void;
+  memberNotification?: { scope: DataOwnerBroadcastScope; current(): boolean };
+  assertOrcaMemberAccess?: () => void;
+  assertOwnedWorkerAccess?: () => void;
+  assertOwnedWorkerProject?: (directory: string) => Promise<void>;
   assertWorkerPreferenceAccess?: () => void;
   assertGithubPluginWriteAccess?: () => void;
 }
@@ -33,6 +49,12 @@ export function runDeviceLinkInvokeContext<T>(
   fn: () => T,
 ): T {
   return storage.run(context, fn);
+}
+
+export function publishMemberChange(publish: (lead: string, scope?: DataOwnerBroadcastScope) => void, lead: string) {
+  const owner = getDeviceLinkInvokeContext()?.memberNotification;
+  if (!owner) publish(lead);
+  else if (owner.current()) publish(lead, owner.scope);
 }
 
 export function runOutsideDeviceLinkInvokeContext<T>(fn: () => T): T {

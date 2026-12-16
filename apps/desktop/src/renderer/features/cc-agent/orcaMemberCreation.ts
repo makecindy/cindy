@@ -46,6 +46,7 @@ export type OrcaMemberCreationResult =
       dispatched: boolean | undefined;
       dispatchOutcome?: CollabDispatchOutcome;
       softLimitExceeded?: boolean;
+      uiAssignmentSnapshotBeforeMs?: number;
     }
   | OrcaMemberCreationFailure;
 
@@ -128,15 +129,18 @@ function creationReceipt(
     ok?: boolean;
     workerId?: string;
     workerSessionId?: string;
+    label?: string;
     dispatched?: boolean;
     dispatchOutcome?: CollabDispatchOutcome;
     softLimitExceeded?: boolean;
+    uiAssignmentSnapshotBeforeMs?: number;
   } | undefined;
   if (receipt?.ok === false || typeof receipt?.workerId !== 'string' || !receipt.workerId
       || typeof receipt.workerSessionId !== 'string' || !receipt.workerSessionId) {
     return failedCreation(new Error('Missing Orca member creation receipt'), leadSessionId, 'local-write');
   }
-  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  const reportedLabel = typeof receipt.label === 'string' ? normalizeOrcaWorkerLabel(receipt.label) : undefined;
+  const normalizedLabel = reportedLabel?.ok ? reportedLabel : normalizeOrcaWorkerLabel(label);
   return {
     status: 'created',
     leadSessionId,
@@ -146,6 +150,9 @@ function creationReceipt(
     dispatched: typeof receipt.dispatched === 'boolean' ? receipt.dispatched : undefined,
     ...(receipt.dispatchOutcome ? { dispatchOutcome: receipt.dispatchOutcome } : {}),
     ...(typeof receipt.softLimitExceeded === 'boolean' ? { softLimitExceeded: receipt.softLimitExceeded } : {}),
+    ...(receipt.dispatched === false && typeof receipt.uiAssignmentSnapshotBeforeMs === 'number'
+      && Number.isFinite(receipt.uiAssignmentSnapshotBeforeMs)
+      ? { uiAssignmentSnapshotBeforeMs: receipt.uiAssignmentSnapshotBeforeMs } : {}),
   };
 }
 
@@ -167,6 +174,7 @@ function workerProjectAndModelFields(form: CreateWorkerForm) {
     ...(form.botId ? { botId: form.botId } : {}),
     model: form.model,
     ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
+    ...(form.modelGroup && form.routeTaskEffort !== undefined ? { routeTaskEffort: form.routeTaskEffort } : {}),
     fast: form.fast,
     providerId: form.providerId ?? undefined,
     workerPermissionMode: form.workerPermissionMode,
@@ -197,7 +205,10 @@ export function invokeCreateOrcaMember(
   });
 }
 
-export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Promise<OrcaMemberCreationResult> {
+export async function requestCreateOrcaMember(
+  input: OrcaAppendMemberInput,
+  mode: 'single' | 'team' = 'team',
+): Promise<OrcaMemberCreationResult> {
   const { leadSessionId, form, label } = input;
   const deviceId = input.deviceId ?? getSessionDeviceId(leadSessionId);
   let stage: CreationStage = 'preflight';
@@ -210,7 +221,7 @@ export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Pro
     }
     assertCreationMayProceed(input.shouldProceed);
     stage = deviceId ? 'remote-write' : 'local-write';
-    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
+    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, mode), leadSessionId, label);
   } catch (cause) {
     return failedCreation(cause, leadSessionId, stage);
   }
@@ -226,6 +237,8 @@ interface CompanionLaunch {
 
 interface OrcaEnableMemberInput extends OrcaMemberInput {
   companion?: CompanionLaunch;
+  deferredLeadInput?: string;
+  onRemoteDeferredAssignmentSupport?: (supported: boolean) => void;
 }
 
 function createCompanionLead(form: CreateWorkerForm, companion: CompanionLaunch) {
@@ -286,6 +299,7 @@ export function createOrcaEnableRequest() {
         label,
         effort: form.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
         delegateTask: form.initialTask || undefined,
+        ...(input.deferredLeadInput !== undefined && form.initialTask.trim() ? { deferDelegateTask: true as const } : {}),
       };
       if (companion) {
         assertCreationMayProceed(shouldProceed);
@@ -300,14 +314,19 @@ export function createOrcaEnableRequest() {
       }
 
       if (deviceId && !companion) {
-        const remote = { deviceId, leadSessionId: targetLeadId, options, logTag: 'session enable collab' };
+        const remote = {
+          deviceId, leadSessionId: targetLeadId, options,
+          pendingLeadInput: input.deferredLeadInput,
+          logTag: 'session enable collab',
+        };
         if (beforeSingleRequest) {
           stage = 'remote-write';
           await enableRemoteCollabForSession(remote);
           return { status: 'single-complete', leadSessionId: targetLeadId };
         }
-        const receipt = await requestRemoteCollabForSession(remote, () => {
+        const receipt = await requestRemoteCollabForSession(remote, (supportsDeferredAssignment) => {
           assertCreationMayProceed(shouldProceed);
+          input.onRemoteDeferredAssignmentSupport?.(supportsDeferredAssignment);
           stage = 'remote-write';
         });
         return creationReceipt(receipt, targetLeadId, label);

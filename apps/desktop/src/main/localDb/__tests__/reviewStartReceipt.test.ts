@@ -44,10 +44,16 @@ describe.skipIf(!vecLibrary)('review startup on a shared database', () => {
 
   function open(filePath: string) {
     const connection = createBetterSqliteDatabase(filePath);
-    connection.pragma('foreign_keys = ON');
-    connection.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch,
-      vecLibrary!));
-    return connection;
+    let ok = false;
+    try {
+      connection.pragma('foreign_keys = ON');
+      connection.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch,
+        vecLibrary!));
+      ok = true;
+      return connection;
+    } finally {
+      if (!ok) connection.close();
+    }
   }
   function start(connection: typeof db, dir: string, readOnly = false) {
     return runSchemaStartupPolicy({

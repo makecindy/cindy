@@ -5,10 +5,14 @@ import {
   sendFile,
   sendText,
   claimPatchableOpener,
+  advanceRoundAnchor,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
+  resolveGroupTopicReplyAnchor,
+  type ReplyPin,
 } from './outbound.js';
+import { decodeLaneUserId } from './codec.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
@@ -19,6 +23,7 @@ import {
 import { resolveFeishuMediaUrl } from './mediaCache.js';
 import { bindScope, getHost, getLog, getScope } from './moduleScope.js';
 import { messages as transportMessages } from './messages.js';
+import { createSingleFlightFlusher, type SingleFlightFlusher } from '../streamingFlush.js';
 import type {
   StreamingFinalizeOptions,
   StreamingPlanSnapshot,
@@ -55,25 +60,15 @@ function planSnapshotKey(plan: StreamingPlanSnapshot | null): string {
   return plan && plan.items.length > 0 ? JSON.stringify(plan) : '';
 }
 
-function readShareBaseUrl(getter?: () => string | null | undefined): string | null {
-  if (!getter) return null;
-  try {
-    return getter() ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function fitIntermediateCard(
   text: string,
   footerNote?: string,
-  shareBaseUrl: string | null = null,
   plan?: StreamingPlanSnapshot | null,
 ): unknown {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
   const activePlan = plan && plan.items.length > 0 ? plan : null;
   const cardOf = (markdown: string, snapshot?: StreamingPlanSnapshot | null): unknown =>
-    buildMarkdownCardV2(markdown, effectiveFooter, shareBaseUrl, snapshot);
+    buildMarkdownCardV2(markdown, effectiveFooter, snapshot);
   const full = cardOf(text, activePlan);
   if (fitsOneCard(full, text)) return full;
   const suffix = transportMessages.streaming.replyContinues;
@@ -103,7 +98,6 @@ function buildFinalCardsAttempt(
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
   effectiveFooter: string | undefined,
-  shareBaseUrl: string | null,
   expandedPlan: StreamingPlanSnapshot | undefined,
 ): { cards: unknown[]; overflowed: boolean } {
   const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
@@ -115,7 +109,6 @@ function buildFinalCardsAttempt(
       ...(first && !process && expandedPlan ? { plan: expandedPlan } : {}),
       ...(partNote ? { partNote } : {}),
       ...(cardFooter ? { footerNote: cardFooter } : {}),
-      shareBaseUrl,
     });
   const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
   if (fitsOneCard(whole, text)) return { cards: [whole], overflowed: false };
@@ -154,7 +147,7 @@ function buildFinalCardsAttempt(
   const total = parts.length;
   if (total === 0) {
     return {
-      cards: [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, effectiveFooter, shareBaseUrl)],
+      cards: [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, effectiveFooter)],
       overflowed: true,
     };
   }
@@ -172,7 +165,6 @@ function buildFinalCardsAttempt(
     return buildMarkdownCardV2(
       transportMessages.streaming.deliveryFailed,
       isLast ? effectiveFooter : undefined,
-      shareBaseUrl,
     );
   });
   return { cards, overflowed };
@@ -184,7 +176,6 @@ function buildFinalCards(
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
   footerNote?: string,
-  shareBaseUrl: string | null = null,
   expandedPlan?: StreamingPlanSnapshot,
 ): unknown[] {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
@@ -194,7 +185,6 @@ function buildFinalCards(
     extraImageKeys,
     process,
     effectiveFooter,
-    shareBaseUrl,
     expandedPlan,
   );
   if (!primary.overflowed) return primary.cards;
@@ -205,7 +195,6 @@ function buildFinalCards(
       extraImageKeys,
       { title: process.title, lines: process.lines },
       effectiveFooter,
-      shareBaseUrl,
       undefined,
     );
     if (!withoutPlan.overflowed) return withoutPlan.cards;
@@ -217,7 +206,6 @@ function buildFinalCards(
       extraImageKeys,
       undefined,
       effectiveFooter,
-      shareBaseUrl,
       undefined,
     );
     if (!withoutHeader.overflowed) return withoutHeader.cards;
@@ -240,8 +228,8 @@ export interface FeishuStreamingDeps {
   };
   log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
   footerNote?: string;
-  shareBaseUrl?: () => string | null | undefined;
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
+  resultOnly?: boolean;
 }
 
 export interface FeishuTurnCarrier {
@@ -260,12 +248,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private flushed: string;
   private plan: StreamingPlanSnapshot | null = null;
   private flushedPlanKey = '';
-  private pending: NodeJS.Timeout | null = null;
-  private inFlight: Promise<void> | null = null;
   private finalized = false;
   private extraImageAbsPaths: string[] = [];
   private process: StreamingProcessRecord | undefined;
   private finalPlan: StreamingPlanSnapshot | undefined;
+  private readonly flusher: SingleFlightFlusher;
 
   constructor(
     private readonly deps: FeishuStreamingDeps,
@@ -277,31 +264,30 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     this.buffer = '';
     this.flushed = initial;
     if (deps.bind) {
-      this.flushIntermediate = deps.bind(this.flushIntermediate.bind(this));
       this.doFinalize = deps.bind(this.doFinalize.bind(this));
     }
+    this.flusher = createSingleFlightFlusher({
+      throttleMs: PATCH_THROTTLE_MS,
+      unrefTimer: true,
+      bind: deps.bind,
+      isActive: () => !this.finalized && this.deps.isCurrent(),
+      hasChanges: () =>
+        this.buffer !== this.flushed || planSnapshotKey(this.plan) !== this.flushedPlanKey,
+      run: () => this.flushIntermediate(),
+    });
   }
 
   append(delta: string): void {
-    if (this.finalized) return;
+    if (this.finalized || this.deps.resultOnly) return;
     this.buffer += delta;
-    this.scheduleFlush();
+    this.flusher.markDirty();
   }
 
   replace(fullText: string, options?: StreamingReplaceOptions): void {
-    if (this.finalized) return;
+    if (this.finalized || this.deps.resultOnly) return;
     this.buffer = fullText;
     this.plan = options?.plan ?? null;
-    this.scheduleFlush();
-  }
-
-  private scheduleFlush(): void {
-    if (this.pending) return;
-    this.pending = setTimeout(() => {
-      this.pending = null;
-      void this.flushIntermediate();
-    }, PATCH_THROTTLE_MS);
-    this.pending.unref?.();
+    this.flusher.markDirty();
   }
 
   async finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void> {
@@ -311,28 +297,19 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   async finalizeDelivered(finalText: string, options?: StreamingFinalizeOptions): Promise<boolean> {
     if (this.finalized) return false;
     this.finalized = true;
-    this.process = options?.process;
-    this.finalPlan = options?.plan;
-    if (this.pending) {
-      clearTimeout(this.pending);
-      this.pending = null;
+    if (!this.deps.resultOnly) {
+      this.process = options?.process;
+      this.finalPlan = options?.plan;
     }
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
+    const draining = this.flusher.drain();
+    if (draining) await draining;
     this.buffer = finalText;
     return this.doFinalize();
   }
 
   close(): void {
     this.finalized = true;
-    if (this.pending) {
-      clearTimeout(this.pending);
-      this.pending = null;
-    }
+    this.flusher.cancel();
   }
 
   addExtraImageAbsPath(absPath: string): void {
@@ -343,21 +320,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   }
 
   private async flushIntermediate(): Promise<void> {
-    if (this.inFlight) {
-      try {
-        await this.inFlight;
-      } catch {
-      }
-    }
     const planSnapshot = this.plan;
     const planKey = planSnapshotKey(planSnapshot);
-    if (
-      this.finalized ||
-      !this.deps.isCurrent() ||
-      (this.buffer === this.flushed && planKey === this.flushedPlanKey)
-    ) {
-      return;
-    }
     const klass = classifyXdtOnly(this.buffer);
     let text: string;
     if (klass === 'image-only') text = transportMessages.streaming.preparingImage;
@@ -368,24 +332,18 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
       text = this.initialPlaceholder;
     }
     const snapshot = this.buffer;
-    this.inFlight = (async () => {
-      try {
-        const shareBaseUrl = readShareBaseUrl(this.deps.shareBaseUrl);
-        const card = fitIntermediateCard(text, this.deps.footerNote, shareBaseUrl, planSnapshot);
-        if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
-        else await this.deps.updateCard(this.messageIdValue, card);
-        this.flushed = snapshot;
-        this.flushedPlanKey = planKey;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.deps.log.warn(
-          `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
-        );
-      } finally {
-        this.inFlight = null;
-      }
-    })();
-    await this.inFlight;
+    try {
+      const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot);
+      if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
+      else await this.deps.updateCard(this.messageIdValue, card);
+      this.flushed = snapshot;
+      this.flushedPlanKey = planKey;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.deps.log.warn(
+        `[feishu/streamingText] intermediate patch failed (will retry): ${msg}`,
+      );
+    }
   }
 
   private async doFinalize(): Promise<boolean> {
@@ -487,7 +445,6 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const fileOnly = cardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
     let cards: unknown[];
     let answered = true;
-    const shareBaseUrl = readShareBaseUrl(deps.shareBaseUrl);
     if (fileOnly) {
       cards = buildFinalCards(
         transportMessages.streaming.fileSentDone(fileLinks.length),
@@ -495,7 +452,6 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         [],
         this.process,
         deps.footerNote,
-        shareBaseUrl,
         this.finalPlan,
       );
     } else if (hasAnyImage) {
@@ -505,7 +461,6 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         extraImageKeys,
         this.process,
         deps.footerNote,
-        shareBaseUrl,
         this.finalPlan,
       );
     } else if (cardTextTrimmed.length > 0 || hasStructuredPlan) {
@@ -515,11 +470,10 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         [],
         this.process,
         deps.footerNote,
-        shareBaseUrl,
         this.finalPlan,
       );
     } else {
-      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote, shareBaseUrl)];
+      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
       answered = false;
     }
     try {
@@ -565,19 +519,45 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
 
 function personalDeps(
   openId: string,
-  opts: { threadTs?: string } | undefined,
+  opts: { threadTs?: string; assertCurrent?: () => void } | undefined,
   claimedOpener: boolean,
+  resultOnly = false,
+  pin: ReplyPin | null = null,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
   const log = getLog();
-  const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
+  const isCurrent = (): boolean => {
+    if (getAccountEpoch() !== accountEpoch) return false;
+    try { opts?.assertCurrent?.(); return true; } catch { return false; }
+  };
   const stay = { ...opts, advanceRound: false };
+  const answerAt = resultOnly && pin ? { ...stay, replyTo: pin } : stay;
   return {
+    resultOnly,
     isCurrent,
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
+      if (resultOnly) {
+        let sentId: string;
+        try {
+          sentId = (await sendCardRaw(openId, card, answerAt)).messageId;
+        } catch (err) {
+          if (messageId === null || !isCurrent()) throw err;
+          const msg = err instanceof Error ? err.message : String(err);
+          log.warn(`[feishu/streamingText] result-only send failed, answering on the opener: ${msg}`);
+          await patchCardRaw(messageId, card);
+          return messageId;
+        }
+        if (messageId !== null && isCurrent()) {
+          await patchCardRaw(messageId, buildMarkdownCardV2(transportMessages.streaming.answerBelow)).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`[feishu/streamingText] result-only opener wrap-up failed: ${msg}`);
+          });
+        }
+        return sentId;
+      }
       if (messageId !== null) {
         try {
           await patchCardRaw(messageId, card);
@@ -591,14 +571,14 @@ function personalDeps(
       return (await sendCardRaw(openId, card, stay)).messageId;
     },
     async sendFinalPart(_index, card) {
-      await sendCardRaw(openId, card, stay);
+      await sendCardRaw(openId, card, answerAt);
     },
     async recallEmpty(messageId) {
       await recallMessage(messageId);
       if (claimedOpener && isCurrent()) rearmAnchorToTrigger(openId, messageId);
     },
     async sendNotice(text) {
-      await sendText(openId, text, opts);
+      await sendText(openId, text, resultOnly ? answerAt : opts);
     },
     media: {
       resolveImagePath: (url) =>
@@ -606,11 +586,10 @@ function personalDeps(
         resolveFeishuMediaUrl(url, getHost().paths.feishuMediaDir).absPath,
       uploadImage: (absPath) => uploadImage(absPath),
       async sendFile(absPath, name) {
-        await sendFile(openId, absPath, name, opts);
+        await sendFile(openId, absPath, name, resultOnly ? answerAt : opts);
       },
     },
     log,
-    shareBaseUrl: () => readShareBaseUrl(scope.shareBaseUrl),
     bind: (fn) => bindScope(scope, fn),
   };
 }
@@ -618,14 +597,31 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string },
+  opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+  delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
-  const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
-  if (claimed) {
-    return new FeishuStreamingTextHandle(personalDeps(openId, opts, true), claimed, initial);
+  const assertCurrent = opts?.verifyGroupTopic;
+  const lane = assertCurrent ? decodeLaneUserId(openId) : null;
+  let target: { threadTs?: string; assertCurrent?: () => void } | undefined = opts;
+  if (lane?.threadId) {
+    const accountEpoch = getAccountEpoch();
+    const anchor = await resolveGroupTopicReplyAnchor(openId, assertCurrent, opts?.readTopicBindingCreatedAt);
+    if (getAccountEpoch() !== accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+    if (!anchor) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+    target = { threadTs: `feishu-topic:${anchor}:${lane.threadId}:${lane.chatId}`, assertCurrent };
   }
-  const deps = personalDeps(openId, opts, false);
-  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);
+  const claimed = target?.threadTs ? null : claimPatchableOpener(openId);
+  const resultOnly = delivery?.resultOnly === true;
+  if (claimed) {
+    const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
+    return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
+  }
+  if (resultOnly) {
+    const pin = lane?.threadId ? null : advanceRoundAnchor(openId);
+    return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
+  }
+  const deps = personalDeps(openId, target, false);
+  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), target);
   return new FeishuStreamingTextHandle(deps, messageId, initial);
 }
 

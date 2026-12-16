@@ -10,24 +10,10 @@ import { describe, expect, it } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { runMigrationReplay } from '../migrationRunner';
-
-const canReplayMigrations = process.platform === 'win32' || process.platform === 'darwin';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 function desktopRoot(): string {
   return path.resolve(__dirname, '../../../..');
-}
-
-function loadSqliteVec(db: Database.Database): void {
-  const filename = process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib';
-  db.loadExtension(
-    path.join(
-      desktopRoot(),
-      'native',
-      'sqlite-vec',
-      `${process.platform}-${process.arch}`,
-      filename,
-    ),
-  );
 }
 
 function createMigratedDb(): { db: Database.Database; cleanup: () => void } {
@@ -89,7 +75,7 @@ function queryPlan(db: Database.Database, sql: string): string {
   return rows.map((row) => row.detail).join('\n');
 }
 
-const describeWithDb = canReplayMigrations ? describe : describe.skip;
+const describeWithDb = supportsBundledSqliteVec ? describe : describe.skip;
 
 describeWithDb('sessions:list messageCount', () => {
   it('projects page ownership in the native list and leaves existing plugin tasks unchanged', async () => {
@@ -178,6 +164,35 @@ describeWithDb('sessions:list messageCount', () => {
       expect(plan).toMatch(/COVERING INDEX idx_messages_session_created/);
 
       expect(queryPlan(db, listSql('m.id'))).not.toMatch(/COVERING INDEX/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('keeps archived preview lookups off idx_messages_rewind_at when its statistics look selective', async () => {
+    const { db, cleanup } = createMigratedDb();
+    try {
+      insertSession(db, 'slimmed', 100);
+      db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('slimmed');
+      db.exec(`
+        ANALYZE;
+        DELETE FROM sqlite_stat1;
+        INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES
+          ('messages', 'idx_messages_session_created', '200000 400 1'),
+          ('messages', 'uniq_messages_session_client', '200000 400 1'),
+          ('messages', 'idx_messages_created_at', '200000 1 1'),
+          ('messages', 'idx_messages_rewind_at', '200000 70');
+        ANALYZE sqlite_schema;
+      `);
+      const statements: Array<{ sql: string; params: unknown[] }> = [];
+      const logger = { logQuery: (sql: string, params: unknown[]) => { statements.push({ sql, params }); } };
+
+      const rows = await selectOrdinarySessionListRows(drizzle(db, { schema, logger }), { cap: 10, statusFilter: 'archived' });
+      const plan = statements.flatMap(({ sql, params }) =>
+        (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((row) => row.detail));
+
+      expect(rows.map((row) => row.session.id)).toEqual(['slimmed']);
+      expect(plan.filter((detail) => detail.includes('idx_messages_rewind_at'))).toEqual([]);
     } finally {
       cleanup();
     }

@@ -1,3 +1,4 @@
+import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ProviderView } from '@cindy/model-providers';
 import {
   ghostControlPointActive,
@@ -117,5 +118,31 @@ export function createGhostNewTaskRouter(ports: RoutePorts) {
     }
     ports.warn('plugin chose an unavailable model route', { pluginId, agentKind: base.agentKind, model: base.model });
     return kept('unavailable-route');
+  };
+}
+
+export function createScopedGhostNewTaskRoute(router: ReturnType<typeof createGhostNewTaskRouter>) {
+  return async (pluginId: unknown, data: unknown, scope: RequestScope) => {
+    scope.assertWritable();
+    if (typeof pluginId !== 'string' || !pluginId.trim()) throwIpcError('INVALID_PARAMS', 'pluginId must be a non-empty string');
+    const d = (data ?? {}) as Record<string, unknown>;
+    const route = d.route as Record<string, unknown> | undefined;
+    if (typeof d.modelId !== 'string' || !d.modelId || typeof d.text !== 'string' || !route || typeof route.model !== 'string' || typeof route.providerId !== 'string'
+      || (route.agentKind !== 'cc' && route.agentKind !== 'codex' && route.agentKind !== 'pi')) {
+      throwIpcError('INVALID_PARAMS', 'invalid new task data');
+    }
+    const result = await router(pluginId, {
+      modelId: d.modelId,
+      text: d.text.slice(0, 20_000),
+      attachmentCount: typeof d.attachmentCount === 'number' && d.attachmentCount >= 0 ? Math.floor(d.attachmentCount) : 0,
+      route: {
+        agentKind: route.agentKind,
+        model: route.model,
+        providerId: route.providerId,
+        ...(typeof route.effort === 'string' && route.effort ? { effort: route.effort } : {}),
+      },
+    }, scope);
+    scope.assertWritable();
+    return result;
   };
 }

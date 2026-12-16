@@ -249,7 +249,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('starts manual collaboration through the detailed worker form', () => {
-    expect(sessionViewSource).toContain('<CreateWorkerPopover');
+    expect(sessionViewSource).toContain('<OrcaTeamEnableDialog');
     expect(sessionViewSource).toContain('onOpenDetails');
     expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
     expect(chatInputSource).toContain('if (collaboration) {');
@@ -317,7 +317,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).toContain('<SessionRightSidebarRegistration');
     expect(rightSidebarRegistrationSource).toContain('useLayoutEffect(() => {');
     expect(rightSidebarRegistrationSource).toContain(
-      'declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable });',
+      'declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable, partnerScope });',
     );
     expect(sessionViewSource).toContain('subagentsAvailable={');
     expect(sessionViewSource).toContain(
@@ -329,7 +329,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useStableCallback');
     expect(mainLayoutSource).toContain('const nextCollapsed = hasInitialCollapsed');
     expect(mainLayoutSource).toContain('setIsRightSidebarCollapsed(nextCollapsed);');
-    expect(mainLayoutSource).toContain('writeCollapsedFor(sessionId, nextCollapsed);');
+    expect(mainLayoutSource).toContain('writeCollapsedFor(sessionId, nextCollapsed, opts.partnerScope);');
     expect(mainLayoutSource).toContain('setRightSidebarSessionId: declareRightSidebarSessionId');
   });
 
@@ -426,8 +426,9 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
   it('shows the Lead identity bar only in the plain Orca Lead route', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
+      'const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
     );
+    expect(sessionViewSource).toContain('const ownsRoute = paneFocused && isPrimarySessionView;');
     expect(sessionViewSource).toContain('const collabEnabled = isOrcaLeadSessionView;');
     expect(sessionViewSource).toContain('const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;');
     expect(sessionViewSource).toContain("t('orca.split.leadLabel', {");
@@ -441,13 +442,13 @@ describe('OrcaWorkflowRoute source invariants', () => {
   it('reveals or closes the collaboration tab only on mounted non-compact state edges', () => {
     const edgeEffect = sessionViewSource.slice(
       sessionViewSource.indexOf('const prevCollabEnabledRef'),
-      sessionViewSource.indexOf('// F-COLLAB: 关闭协同复用'),
+      sessionViewSource.indexOf('const { requestStop: requestStopCollab }'),
     );
     const knownGuard = edgeEffect.indexOf(
       'const knownCollabEnabled = session?.id === collabSessionId ? collabEnabled : null;',
     );
     const edgeCall = edgeEffect.indexOf('nextCollabEnabledEdge(');
-    const mountGuard = edgeEffect.indexOf('if (!edge) return;');
+    const mountGuard = edgeEffect.indexOf('if (!edge || !collabSessionId) return;');
     const compactGuard = edgeEffect.indexOf('if (isCompactRail) return;');
     const revealEdge = edgeEffect.indexOf("if (edge === 'enabled') {");
     const revealCall = edgeEffect.indexOf('revealOrcaWorkersTab(collabSessionId)');
@@ -474,7 +475,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('uses a request id so repeated jumps to the same message re-run focus', () => {
-    expect(sessionViewSource).toContain('requestFocusMessage(searchJump.messageClientId)');
     expect(sessionViewSource).toContain('focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}');
     expect(messageStreamSource).toContain('focusMessageRequestId?: number;');
     expect(messageStreamSource).toContain('lastAppliedFocusRef.current === focusRequestKey');

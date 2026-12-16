@@ -19,7 +19,7 @@ import { normalizeBotModelChain, parseRemoteBotModelChain, type BotModelRoute } 
 import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import type { BotLifecycleActionRequest } from '../../../shared/botLifecycle.js';
 import type { BotMemoryDeleteInput, BotMemoryUpdateInput } from '../../../shared/botMemory.js';
-import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillSummary } from '../../../shared/botSkill.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillListItem } from '../../../shared/botSkill.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import type { BotSettingsCall, BotSettingsOpHandler } from './botRemoteSettingsHost.js';
 
@@ -51,7 +51,7 @@ export interface BotSettingsOpsDeps {
   };
   canonicalSessionId(botId: string): Promise<string | null>;
   capabilities(callerSessionId: string, kind: Kind): Promise<BotCapabilityCatalogEntry[]>;
-  personalSkills(botId: string): Promise<BotSkillSummary[]>;
+  personalSkills(botId: string, options?: { forConfigSync?: boolean }): Promise<BotSkillListItem[]>;
   skills: {
     core(): BotCoreSkill;
     read(botId: string, slug: string): Promise<BotSkillDetail | null>;
@@ -224,8 +224,10 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       const action = text(call.args.action, 'action', 16);
       if (!ACTIONS.has(action)) fail('Unknown lifecycle action');
       const confirmName = call.args.confirmName === undefined ? undefined : text(call.args.confirmName, 'confirmName', 200);
+      const keepLocalProject = typeof call.args.keepLocalProject === 'boolean' ? call.args.keepLocalProject : undefined;
       const worktreeDisposition = call.args.worktreeDisposition === 'retain' || call.args.worktreeDisposition === 'recycle' ? call.args.worktreeDisposition : undefined;
-      return deps.lifecycle({ botId, action: action as BotLifecycleActionRequest['action'], confirmName, worktreeDisposition, keepTaskHistory: call.args.keepTaskHistory === true },
+      const keepTaskHistory = typeof call.args.keepTaskHistory === 'boolean' ? call.args.keepTaskHistory : undefined;
+      return deps.lifecycle({ botId, action: action as BotLifecycleActionRequest['action'], confirmName, keepLocalProject, worktreeDisposition, keepTaskHistory },
         async () => call.assertCurrent());
     },
     'models.default': async () => {
@@ -256,13 +258,15 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       return null;
     },
     'capabilities.catalog': async call => {
+      if (call.args.forConfigSync !== undefined && typeof call.args.forConfigSync !== 'boolean') fail('forConfigSync must be a boolean');
+      const forConfigSync = call.args.forConfigSync === true;
       const botId = botOf(call);
       const callerSessionId = await deps.canonicalSessionId(botId);
       call.assertCurrent();
       if (!callerSessionId) throwIpcError('PRECONDITION_FAILED', 'Missing canonical task');
-      const personal = await deps.personalSkills(botId);
+      const personal = forConfigSync ? await deps.personalSkills(botId, { forConfigSync: true }) : await deps.personalSkills(botId);
       const entries = await Promise.all(KINDS.map(async kind => [kind, await deps.capabilities(callerSessionId, kind)] as const));
-      return { personal, entries: Object.fromEntries(entries) };
+      return { personal, entries: Object.fromEntries(entries), ...(forConfigSync ? { personalComplete: !personal.some(skill => skill.unreadable) } : {}) };
     },
     'skills.core': async call => {
       botOf(call);

@@ -10,16 +10,86 @@ import {
 } from '../textFileExts.js';
 import type { SearchEvent, SearchMatch, SearchQuery } from './types.js';
 
-const TEXT_FILE_GLOB_ARGS: string[] = (() => {
-  const args: string[] = [];
-  for (const ext of SUPPORTED_TEXT_EXTS) {
-    args.push('--glob', `*${ext}`);
+const BRACE_UNSAFE_GLOB_CHARS = /[{},\\/*?[\]!]/u;
+const MAX_BRACE_GLOB_ARG_LENGTH = 4096;
+
+function appendBraceGlobs(
+  args: string[],
+  items: readonly string[],
+  prefix: string,
+  maxLength = MAX_BRACE_GLOB_ARG_LENGTH,
+): void {
+  if (items.length === 0) return;
+  if (items.length === 1) {
+    args.push('--iglob', `${prefix}${items[0]}`);
+    return;
   }
-  for (const name of KNOWN_TEXT_FILENAMES) {
+  const wrapperLength = prefix.length + 2;
+  let chunk: string[] = [];
+  let chunkLength = wrapperLength;
+  const flush = () => {
+    if (chunk.length === 0) return;
+    args.push('--iglob', chunk.length === 1 ? `${prefix}${chunk[0]}` : `${prefix}{${chunk.join(',')}}`);
+    chunk = [];
+    chunkLength = wrapperLength;
+  };
+  for (const item of items) {
+    const addedLength = item.length + (chunk.length > 0 ? 1 : 0);
+    if (chunk.length > 0 && chunkLength + addedLength > maxLength) {
+      flush();
+    }
+    chunk.push(item);
+    chunkLength += item.length + (chunk.length > 1 ? 1 : 0);
+  }
+  flush();
+}
+
+export function buildTextFileGlobArgs(
+  exts: Iterable<string>,
+  filenames: Iterable<string>,
+  maxArgLength = MAX_BRACE_GLOB_ARG_LENGTH,
+): string[] {
+  const args: string[] = [];
+  const seenExts = new Set<string>();
+  const braceExtSuffixes: string[] = [];
+  const fallbackExts: string[] = [];
+  for (const ext of exts) {
+    if (!ext || seenExts.has(ext)) continue;
+    seenExts.add(ext);
+    if (ext.startsWith('.') && ext.length > 1 && !BRACE_UNSAFE_GLOB_CHARS.test(ext.slice(1))) {
+      braceExtSuffixes.push(ext.slice(1));
+    } else {
+      fallbackExts.push(ext);
+    }
+  }
+  appendBraceGlobs(args, braceExtSuffixes, '*.', maxArgLength);
+  for (const ext of fallbackExts) {
+    args.push('--iglob', `*${ext}`);
+  }
+
+  const seenNames = new Set<string>();
+  const braceNames: string[] = [];
+  const fallbackNames: string[] = [];
+  for (const name of filenames) {
+    if (!name || seenNames.has(name)) continue;
+    seenNames.add(name);
+    if (!BRACE_UNSAFE_GLOB_CHARS.test(name)) {
+      braceNames.push(name);
+    } else {
+      fallbackNames.push(name);
+    }
+  }
+  appendBraceGlobs(args, braceNames, '', maxArgLength);
+  for (const name of fallbackNames) {
     args.push('--iglob', name);
   }
   return args;
-})();
+}
+
+export const TEXT_FILE_GLOB_ARGS: readonly string[] = buildTextFileGlobArgs(
+  SUPPORTED_TEXT_EXTS,
+  KNOWN_TEXT_FILENAMES,
+);
 
 interface RgJsonBegin {
   type: 'begin';

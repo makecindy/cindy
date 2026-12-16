@@ -1,3 +1,4 @@
+/* global process, URL, window, document, console, Event, RTCPeerConnection, setInterval, clearInterval, setTimeout, clearTimeout, getComputedStyle, innerWidth */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 
 const origin = new URL(process.argv[2]);
+assert(['http:', 'https:'].includes(origin.protocol));
 assert(['localhost', '127.0.0.1'].includes(origin.hostname));
 const controllerPlatform = process.argv[4] ?? 'win32';
 assert(['win32', 'darwin'].includes(controllerPlatform));
@@ -18,7 +20,17 @@ try {
   const context = await browser.newContext({
     viewport: { width: 1180, height: 780 },
     colorScheme: 'light',
+    serviceWorkers: 'block',
   });
+  await context.route(
+    (url) => url.origin !== origin.origin,
+    (route) => route.abort('blockedbyclient'),
+  );
+  const socketOrigin = origin.origin.replace(/^http/, 'ws');
+  await context.routeWebSocket(
+    (url) => url.origin !== socketOrigin,
+    (socket) => socket.close(),
+  );
   const host = await context.newPage(),
     viewer = await context.newPage();
   const hostUrl = new URL('/remote-desktop-smoke-host', origin.origin).href;
@@ -28,17 +40,20 @@ try {
       body: '<canvas width="1280" height="720"></canvas>',
     }),
   );
+  const errors = [];
+  host.on('pageerror', (error) => errors.push('host: ' + error.message));
+  viewer.on('pageerror', (error) => errors.push('viewer: ' + error.message));
   await host.goto(hostUrl);
   await host.evaluate(() => {
     window.inputs = [];
     window.inputRoutes = { bridge: [], datachannel: [] };
   });
-  const errors = [];
-  viewer.on('pageerror', (error) => {
-    errors.push(error.message);
-  });
   const requests = [];
+  const lease = 'test-lease';
+  const offers = [];
   let controlling = false;
+  let relayJpeg = null;
+  let offerGate;
   await viewer.exposeFunction('viewerRequest', async (request) => {
     requests.push(request.op);
     switch (request.op) {
@@ -63,7 +78,7 @@ try {
         };
       case 'start':
         return {
-          lease: 'test-lease',
+          lease,
           controlling: false,
           display: { id: 'one', width: 1280, height: 720 },
         };
@@ -79,10 +94,12 @@ try {
         }, request.events);
         return { ok: true };
       case 'frame':
-        return { jpeg: null };
+        return { jpeg: request.lease === lease ? relayJpeg : null };
       case 'stop':
         return { ok: true };
       case 'offer':
+        if (offerGate) await offerGate.promise;
+        offers.push({ lease: request.lease, settings: request.settings });
         return {
           sdp: await host.evaluate(async (sdp) => {
             window.peer?.close();
@@ -99,7 +116,7 @@ try {
             }, 60);
             const rtc = new RTCPeerConnection({ iceServers: [] });
             window.peer = rtc;
-            const stream = canvas.captureStream(15);
+            const stream = (window.stream ??= canvas.captureStream(15));
             stream.getTracks().forEach((track) => rtc.addTrack(track, stream));
             rtc.ondatachannel = ({ channel }) => {
               channel.onmessage = ({ data }) => {
@@ -131,9 +148,13 @@ try {
     window.viewerPeers = [];
     const NativePeerConnection = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends NativePeerConnection {
-      constructor(...args) {
-        super(...args);
+      constructor(config) {
+        super({ ...config, iceServers: [] });
+        this.initialIceServerCount = this.getConfiguration().iceServers.length;
         window.viewerPeers.push(this);
+      }
+      setConfiguration(config) {
+        super.setConfiguration({ ...config, iceServers: [] });
       }
       createDataChannel(...args) {
         const channel = super.createDataChannel(...args);
@@ -155,7 +176,10 @@ try {
       preferredSystemLocale: 'en',
       logToMain: noop,
       appearanceSettings: { getSync: () => null, onChanged: off },
-      localThemes: { listSync: () => ({ success: true, themes: [], diagnostics: [] }), onChanged: off },
+      localThemes: {
+        listSync: () => ({ success: true, themes: [], diagnostics: [] }),
+        onChanged: off,
+      },
       authHasPersistedSessionHintSync: () => true,
       appShortcuts: {
         getState: () => ({ overrides: {}, platform: controllerPlatform }),
@@ -180,12 +204,15 @@ try {
         rendererReady: async () => {},
         presentationReady: async () => {},
         request: (_generation, request) => window.viewerRequest(request),
-        ice: async () => [],
+        ice: async () => ({ kind: 'stun' }),
         inputFocus: async () => {},
         close: async (generation) => {
           window.confirmedCloses.push(generation);
         },
-        onCloseRequested: () => () => {},
+        onCloseRequested: (listener) => {
+          window.requestViewerClose = () => listener(scope.generation);
+          return noop;
+        },
         fullscreen: async () => {},
         clipboard: async (_generation, action) => {
           window.clipboardActions.push(action);
@@ -199,7 +226,29 @@ try {
     {},
     { timeout: 25000 },
   );
-  await viewer.waitForFunction(() => document.querySelector('.remote-viewer-network') !== null);
+  const labels = await viewer.evaluate(async () => {
+    const catalog = (await import('/i18n/index.ts')).default;
+    return {
+      close: catalog.t('titleBar.close'),
+      cancel: catalog.t('commonUi.confirmDialog.cancel'),
+      disconnect: catalog.t('remoteDesktop.disconnect'),
+      displayPanel: catalog.t('remoteDesktop.viewer.displayPanel'),
+      showInfo: catalog.t('remoteDesktop.viewer.showConnectionInfo'),
+      direct: catalog.t('remoteDesktop.directConnection'),
+      relay: catalog.t('remoteDesktop.screenshotRelay'),
+    };
+  });
+  const toolbar = viewer.locator('header');
+  const transport = toolbar.locator('.remote-viewer-toolbar-network');
+  const overlay = viewer.locator('.remote-viewer-network-overlay');
+  const openMediaPanel = async (name) => {
+    await toolbar.getByRole('button', { name, exact: true }).click();
+    const panel = viewer.getByRole('dialog', { name, exact: true });
+    await panel.waitFor();
+    return panel;
+  };
+  await transport.filter({ hasText: labels.direct }).waitFor({ timeout: 25000 });
+  assert.equal(await overlay.count(), 0, 'connection details start hidden on the picture');
   const readVideoStats = () =>
     viewer.evaluate(async () => {
       const peer = window.viewerPeers.at(-1);
@@ -218,7 +267,11 @@ try {
   assert(initialVideo.framesDecoded > 0 && initialVideo.bytesReceived > 0);
   const stage = await viewer.locator('#stage').boundingBox();
   assert(stage);
-  assert.equal(await viewer.locator('#stage').evaluate((element) => element.style.cursor), 'none');
+  assert.equal(
+    await viewer.locator('#stage').evaluate((element) => getComputedStyle(element).cursor),
+    'default',
+  );
+  assert(await viewer.locator('#cursor').isHidden(), 'the local pointer has no duplicate overlay');
   await viewer.mouse.move(stage.x + 400, stage.y + 300);
   await host.waitForFunction(() => window.inputs.some((event) => event.kind === 'move'));
   await viewer.mouse.down();
@@ -274,10 +327,13 @@ try {
     'mouse and keyboard input fall back to the preload bridge when the data channel closes',
   );
   const checkSelect = async (trigger, screenshot) => {
+    await trigger.hover({ trial: true });
     const control = await trigger.boundingBox();
     await trigger.click();
     const menu = viewer.getByRole('listbox');
     await menu.waitFor();
+    await viewer.keyboard.press('ArrowDown');
+    await viewer.screenshot({ animations: 'disabled', path: path.join(artifacts, screenshot) });
     const panel = await menu.boundingBox();
     const viewport = viewer.viewportSize();
     assert(control && panel && viewport);
@@ -294,13 +350,56 @@ try {
       await menu.evaluate((element) => element.scrollWidth <= element.clientWidth),
       'long options wrap inside the menu',
     );
-    await viewer.keyboard.press('ArrowDown');
-    await viewer.screenshot({ animations: 'disabled', path: path.join(artifacts, screenshot) });
     await viewer.keyboard.press('Escape');
     await menu.waitFor({ state: 'hidden' });
     await viewer.waitForFunction(() => document.activeElement?.getAttribute('role') === 'combobox');
   };
-  await checkSelect(viewer.getByRole('combobox'), 'display-select.png');
+  const media = await openMediaPanel(labels.displayPanel);
+  const showInfo = media.getByRole('switch', { name: labels.showInfo, exact: true });
+  assert.equal(await showInfo.getAttribute('aria-checked'), 'false');
+  await media.locator('.remote-viewer-network').filter({ hasText: labels.direct }).waitFor();
+  await checkSelect(media.getByRole('combobox'), 'display-select.png');
+  await showInfo.click();
+  assert.equal(await showInfo.getAttribute('aria-checked'), 'true');
+  await viewer.keyboard.press('Escape');
+  await media.waitFor({ state: 'hidden' });
+  await overlay.filter({ hasText: labels.direct }).waitFor();
+  await overlay.locator('.remote-viewer-latency').waitFor();
+  const liveQuality = overlay.locator('.remote-viewer-quality').filter({ hasText: 'FPS' });
+  const peerCount = () => viewer.evaluate(() => window.viewerPeers.length);
+  const checkVideoSettings = async (fps, previousPeers) => {
+    await viewer.waitForFunction(
+      (count) => {
+        const peer = window.viewerPeers.at(-1);
+        const video = document.querySelector('#video');
+        const track = video.srcObject?.getVideoTracks()[0];
+        return (
+          window.viewerPeers.length > count &&
+          peer.connectionState === 'connected' &&
+          video.videoWidth > 0 &&
+          track?.readyState === 'live' &&
+          peer.getReceivers().some((receiver) => receiver.track === track)
+        );
+      },
+      previousPeers,
+      { timeout: 25000 },
+    );
+    await liveQuality.waitFor({ timeout: 25000 });
+    const stats = await readVideoStats();
+    assert(stats.framesDecoded > 0 && stats.bytesReceived > 0, 'the active peer decodes video');
+    assert.deepEqual(
+      requests.filter((op) => op === 'start' || op === 'stop'),
+      ['start'],
+    );
+    assert(
+      offers.every((offer) => offer.lease === lease),
+      'all offers retain the desktop lease',
+    );
+    const offeredSettings = offers.at(-1)?.settings;
+    assert.equal(offeredSettings?.fps, fps, 'the host receives the requested frame rate');
+    assert.equal(offeredSettings?.quality, 'auto', 'the host receives automatic quality');
+  };
+  await checkVideoSettings(30, 0);
   assert(
     !(await host.evaluate(() => window.inputs)).some(
       (event) => event.kind === 'key' && ['ArrowDown', 'Escape'].includes(event.code),
@@ -322,16 +421,10 @@ try {
     await viewer.screenshot({ animations: 'disabled', path: path.join(artifacts, screenshot) });
   };
   const checkExitDialog = async (theme) => {
-    const labels = await viewer.evaluate(async () => {
-      const catalog = (await import('/i18n/index.ts')).default;
-      return {
-        exit: catalog.t('remoteDesktop.disconnect'),
-        cancel: catalog.t('commonUi.confirmDialog.cancel'),
-      };
-    });
-    await viewer.getByRole('button', { name: labels.exit, exact: true }).click();
+    if (controllerPlatform === 'darwin') await viewer.evaluate(() => window.requestViewerClose());
+    else await toolbar.getByRole('button', { name: labels.close, exact: true }).click();
     const dialog = viewer.getByRole('alertdialog');
-    await dialog.waitFor();
+    await dialog.getByRole('button', { name: labels.disconnect, exact: true }).waitFor();
     assert.deepEqual(await viewer.evaluate(() => window.confirmedCloses), []);
     await viewer.screenshot({
       animations: 'disabled',
@@ -382,38 +475,65 @@ try {
   });
   await viewer.screenshot({ animations: 'disabled', path: path.join(artifacts, 'dark.png') });
   await checkExitDialog('dark');
-  await host.evaluate(() => window.peer.close());
-  await viewer.evaluate(() => {
-    const peer = window.viewerPeers.at(-1);
-    peer.close();
-    peer.dispatchEvent(new Event('connectionstatechange'));
-  });
-  await viewer.waitForFunction(
-    () =>
-      document
-        .querySelector('.remote-viewer-network')
-        ?.textContent.includes('Server screenshot relay'),
-    {},
-    { timeout: 12000 },
-  );
-  assert.equal(
-    await viewer.locator('.remote-viewer-latency').count(),
-    0,
-    'screenshots do not inherit video RTT',
-  );
-  await viewer.screenshot({
-    animations: 'disabled',
-    path: path.join(artifacts, 'screenshot-relay.png'),
-  });
-  await viewer.waitForFunction(
-    () => document.querySelector('.remote-viewer-network')?.textContent.includes('Direct'),
-    {},
-    { timeout: 25000 },
-  );
+  offerGate = Promise.withResolvers();
+  try {
+    relayJpeg = await host.evaluate(() => {
+      clearInterval(window.paint);
+      window.peer.close();
+      const canvas = document.querySelector('canvas');
+      canvas.getContext('2d').fillText('Screenshot relay', 50, 160);
+      return canvas.toDataURL('image/jpeg').split(',')[1];
+    });
+    await viewer.evaluate(() => {
+      const peer = window.viewerPeers.at(-1);
+      peer.close();
+      peer.dispatchEvent(new Event('connectionstatechange'));
+    });
+    await overlay.filter({ hasText: labels.relay }).waitFor({ timeout: 12000 });
+    await viewer.waitForFunction(
+      (jpeg) => {
+        const image = document.querySelector('#image');
+        return (
+          image.complete &&
+          image.naturalWidth === 1280 &&
+          image.naturalHeight === 720 &&
+          image.currentSrc === 'data:image/jpeg;base64,' + jpeg
+        );
+      },
+      relayJpeg,
+      { timeout: 12000 },
+    );
+    assert(await viewer.locator('#image').isVisible(), 'the relay JPEG is visible');
+    assert(await viewer.locator('#video').isHidden(), 'video cannot cover the relay JPEG');
+    assert.equal(
+      await overlay.locator('.remote-viewer-latency, .remote-viewer-quality').count(),
+      0,
+      'screenshots do not inherit video RTT or quality measurements',
+    );
+    await viewer.screenshot({
+      animations: 'disabled',
+      path: path.join(artifacts, 'screenshot-relay.png'),
+    });
+  } finally {
+    offerGate.resolve();
+    offerGate = undefined;
+  }
+  await overlay.filter({ hasText: labels.direct }).waitFor({ timeout: 25000 });
+  relayJpeg = null;
   assert.equal(
     requests.filter((op) => op === 'start').length,
     1,
     'media recovery must retain its lease',
+  );
+  assert(await viewer.locator('#video').isVisible(), 'recovered WebRTC video is visible');
+  assert(
+    (await viewer.locator('#image').isHidden()) ||
+      (await viewer.evaluate(() => {
+        const video = document.querySelector('#video');
+        const image = document.querySelector('#image');
+        return Number(getComputedStyle(video).zIndex) > Number(getComputedStyle(image).zIndex);
+      })),
+    'the recovered video must be above the last relay screenshot',
   );
   const recoveredVideo = await readVideoStats();
   assert(recoveredVideo.peers > initialVideo.peers, 'media recovery creates a new peer');
@@ -426,9 +546,22 @@ try {
   );
   assert.deepEqual(errors, []);
   await viewer.evaluate(() => window.applyViewerLocale('zh-CN'));
-  await viewer.getByRole('button', { name: '操作', exact: true }).click();
-  const settings = viewer.getByRole('complementary', { name: '操作' });
-  await settings.locator('label').filter({ hasText: '帧率' }).waitFor();
+  const settings = await openMediaPanel('影音');
+  await settings.getByRole('radiogroup', { name: '帧率', exact: true }).waitFor();
+  assert.equal(
+    await settings
+      .getByRole('switch', { name: '在画面上显示连接信息', exact: true })
+      .getAttribute('aria-checked'),
+    'true',
+  );
+  assert(
+    (await transport.innerText()).includes('电脑直连'),
+    'the toolbar identifies the active transport',
+  );
+  assert(
+    (await overlay.innerText()).includes('电脑直连'),
+    'the picture follows the viewer language',
+  );
   assert(
     !/\?{2,}|\uFFFD/u.test(await settings.innerText()),
     'Chinese settings must remain readable',
@@ -437,7 +570,8 @@ try {
     animations: 'disabled',
     path: path.join(artifacts, 'settings-zh-dark.png'),
   });
-  await checkSegmented('帧率', '30 fps', 'fps-segmented-zh-dark.png');
+  const before60 = await peerCount();
+  await checkSegmented('帧率', '60 fps', 'fps-segmented-zh-dark.png');
   await viewer.evaluate(async () => {
     const { themeService } = await import('/themes/theme-service.ts');
     const { cindyLight } = await import('/themes/builtin/cindy-light.ts');
@@ -448,28 +582,29 @@ try {
     path: path.join(artifacts, 'settings-zh-light.png'),
   });
   await checkSegmented('画质', '自动', 'quality-segmented-zh-light.png');
-  const desktopButton = settings.getByRole('button', { name: '桌面', exact: true });
+  const closeSettings = async () => {
+    await settings.getByRole('button', { name: '关闭', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+  };
+  await closeSettings();
+  await checkVideoSettings(60, before60);
+  const desktopButton = toolbar.getByRole('button', { name: '桌面', exact: true });
   assert(await desktopButton.isEnabled(), 'desktop viewer opens with control');
-  await viewer.waitForFunction(() => {
-    const button = [...document.querySelectorAll('aside button')].find(
-      (item) => item.textContent === '桌面',
-    );
-    return button && !button.disabled;
-  });
   assert.equal(
     requests.filter((op) => op === 'start').length,
     1,
     'locale updates retain the desktop lease',
   );
-  const network = viewer.locator('header .remote-viewer-network');
-  assert(
-    (await network.innerText()).includes('电脑直连'),
-    'the toolbar identifies the active transport',
-  );
   await viewer.setViewportSize({ width: 720, height: 420 });
-  const bounds = await network.boundingBox();
+  await overlay.filter({ hasText: '电脑直连' }).waitFor({ timeout: 25000 });
+  assert(await transport.isHidden(), 'the compact toolbar leaves transport details to the picture');
+  const bounds = await overlay.boundingBox();
   assert(
-    bounds && bounds.x >= 0 && bounds.x + bounds.width <= 720,
+    bounds &&
+      bounds.x >= 0 &&
+      bounds.x + bounds.width <= 720 &&
+      bounds.y >= 0 &&
+      bounds.y + bounds.height <= 420,
     'transport remains visible at minimum window width',
   );
   await viewer.screenshot({
@@ -477,24 +612,32 @@ try {
     path: path.join(artifacts, 'transport-compact.png'),
   });
   await viewer.setViewportSize({ width: 480, height: 420 });
-  const toolbar = await viewer.locator('header').boundingBox();
+  await openMediaPanel('影音');
+  await settings.hover({ trial: true });
+  const toolbarBounds = await toolbar.boundingBox();
   const settingsBounds = await settings.boundingBox();
   assert(
-    await viewer.locator('header').evaluate((element) => element.scrollWidth <= innerWidth),
+    await toolbar.evaluate((element) => element.scrollWidth <= innerWidth),
     'wrapped toolbar does not overflow',
   );
   assert(
-    toolbar && settingsBounds && settingsBounds.y >= toolbar.y + toolbar.height,
-    'settings follow the wrapped toolbar',
+    toolbarBounds &&
+      settingsBounds &&
+      settingsBounds.y >= toolbarBounds.y + toolbarBounds.height &&
+      settingsBounds.y + settingsBounds.height <= 420 &&
+      settingsBounds.x >= 0 &&
+      settingsBounds.x + settingsBounds.width <= 480,
+    'the media panel fits below the wrapped toolbar',
   );
+  const before30 = await peerCount();
   await checkSegmented('帧率', '30 fps', 'fps-segmented-narrow.png');
+  await closeSettings();
+  await checkVideoSettings(30, before30);
   await viewer.setViewportSize({ width: 720, height: 420 });
   if (controllerPlatform === 'darwin') {
-    await viewer.getByRole('button', { name: '关闭', exact: true }).click();
     await viewer.locator('#stage').click({ position: { x: 100, y: 100 } });
     await viewer.evaluate(() => window.applyViewerFullscreen(true));
-    const overlay = viewer.locator('.remote-viewer-network-overlay');
-    await overlay.waitFor();
+    await overlay.filter({ hasText: '电脑直连' }).waitFor({ timeout: 25000 });
     await viewer.waitForFunction(
       () => document.querySelector('.remote-viewer-toolbar').getBoundingClientRect().bottom <= 9,
     );
@@ -510,16 +653,23 @@ try {
     await viewer.waitForFunction(
       () => document.querySelector('header').getBoundingClientRect().top >= -1,
     );
-    const displaySelect = viewer.getByRole('combobox');
+    await openMediaPanel('影音');
+    const displaySelect = settings.getByRole('combobox');
     await displaySelect.click();
     await viewer.getByRole('listbox').hover();
     assert(
-      (await viewer.locator('header').boundingBox()).y >= -1,
+      (await toolbar.boundingBox()).y >= -1,
       'portalled menu keeps the fullscreen toolbar visible',
     );
     await viewer.keyboard.press('Escape');
     await viewer.getByRole('listbox').waitFor({ state: 'hidden' });
   }
+  assert(
+    await viewer.evaluate(() =>
+      window.viewerPeers.every((peer) => peer.initialIceServerCount === 0),
+    ),
+    'all viewer peers start without external ICE servers',
+  );
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
@@ -531,6 +681,8 @@ try {
       remoteClipboardShortcuts: true,
       exitConfirmation: true,
       controllerPlatform,
+      connectionOverlay: true,
+      screenshotRelay: true,
       mediaRecovery: true,
       recoveryFault: 'closed-peer-event',
       initialVideo,

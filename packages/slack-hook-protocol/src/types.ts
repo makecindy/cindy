@@ -624,6 +624,7 @@ export interface ProviderBehaviorStatePayload
 
 export const HOOK_FEATURE_SLACK_TOOLS = 'slack-tools';
 export const HOOK_FEATURE_SLACK_COMMUNICATIONS = 'slack-communications';
+export const HOOK_FEATURE_SLACK_SEND_APPROVAL = 'slack-send-approval-v1';
 
 export const HOOK_FEATURE_MULTI_TEAM = 'multi-team';
 

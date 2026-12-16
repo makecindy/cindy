@@ -1,6 +1,9 @@
-import { useImperativeHandle, useRef, useState, type Dispatch, type Ref, type SetStateAction } from 'react';
+import { useImperativeHandle, useRef, type Dispatch, type Ref, type SetStateAction } from 'react';
+import { useTranslation } from 'react-i18next';
+import { VendorSegmentedSwitcher } from '@/components/new-chat/VendorSegmentedSwitcher';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
-import { WorkerFormFields, type WorkerFormFieldsProps } from './WorkerFormFields';
+import { ExecutionDeviceField, WorkerMemberField, WorkerModelField, WorkerPermissionField, WorkerTaskField, type SelectableCompanion, type WorkerFormFieldsProps } from './WorkerFormFields';
+import { WorkerProjectField } from './WorkerProjectField';
 import type { WorkerDraftValues, WorkerMemberDraft } from './workerFormDraft';
 
 export interface WorkerTeamEditorProps {
@@ -8,23 +11,30 @@ export interface WorkerTeamEditorProps {
   onChange: Dispatch<SetStateAction<WorkerDraftValues>>;
   voiceRef: Ref<WorkerTeamTaskVoice>;
   settlingVoice: boolean;
+  inactive?: boolean;
+  singleDevice?: boolean;
+  companionChoices?: readonly SelectableCompanion[];
 }
 
 export type WorkerTeamTaskVoice = Pick<ReturnType<typeof useFieldVoiceInput>, 'getState' | 'stop' | 'cancel'>;
 
 interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
+  identity: WorkerFormFieldsProps['member'];
   permission: WorkerFormFieldsProps['permission'];
   model: WorkerFormFieldsProps['model'];
-  moreSettings: Omit<NonNullable<WorkerFormFieldsProps['moreSettings']>, 'moreSettingsExpanded' | 'onExpandedChange'> | null;
+  moreSettings: Pick<NonNullable<WorkerFormFieldsProps['moreSettings']>, 'project' | 'execution'> | null;
   feedback?: WorkerFormFieldsProps['feedback'];
+  companionLaunchContext?: NonNullable<WorkerFormFieldsProps['task']>['companionLaunchContext'];
+  taskPlaceholder?: string;
+  suggestedTask?: string;
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback,
+  member, onChange, voiceRef, settlingVoice, identity, permission, model, moreSettings, feedback, companionLaunchContext, taskPlaceholder, suggestedTask,
 }: WorkerTeamMemberFieldsProps) {
+  const { t } = useTranslation();
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
-  const [expanded, setExpanded] = useState(true);
-  const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask }));
+  const onTaskChange = (initialTask: string) => onChange((current) => ({ ...current, initialTask, initialTaskEdited: true }));
   const taskVoice = useFieldVoiceInput({
     draftKey: member.id,
     inputRef: taskInputRef,
@@ -37,30 +47,55 @@ export function WorkerTeamMemberFields({
     stop: taskVoice.stop,
     cancel: taskVoice.cancel,
   }), [taskVoice.getState, taskVoice.stop, taskVoice.cancel]);
+  const normalizedSuggestion = suggestedTask?.trim();
+  const suggestionLabel = suggestedTask && t('orca.teamView.fillInitialTask', { task: suggestedTask });
 
   return (
-    <WorkerFormFields
-      value={member.values}
-      member={null}
-      role={null}
-      task={{
-        companionLaunchContext: null,
-        companionHasContext: false,
-        taskInputRef,
-        taskVoice,
-        isSubmitting: false,
-        submittingVoice: settlingVoice,
-        onCarrySourceContextChange: (carrySourceContext) => onChange((current) => ({ ...current, carrySourceContext })),
-        onTaskChange,
-      }}
-      permission={permission}
-      model={model}
-      moreSettings={moreSettings ? {
-        ...moreSettings,
-        moreSettingsExpanded: expanded,
-        onExpandedChange: setExpanded,
-      } : null}
-      feedback={feedback}
-    />
+    <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+      {identity && <WorkerMemberField {...identity} wrapCompanionNames />}
+      <div className="min-w-0">
+        <WorkerTaskField
+          panel
+          taskPlaceholder={taskPlaceholder}
+          companionLaunchContext={companionLaunchContext}
+          companionHasContext={Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0)}
+          carrySourceContext={member.values.carrySourceContext}
+          taskInputRef={taskInputRef}
+          taskVoice={taskVoice}
+          isSubmitting={false}
+          submittingVoice={settlingVoice}
+          onCarrySourceContextChange={(carrySourceContext) => onChange((current) => ({ ...current, carrySourceContext }))}
+          onTaskChange={onTaskChange}
+        />
+        {suggestedTask && normalizedSuggestion && !taskVoice.displayText.trim().includes(normalizedSuggestion) && (
+          <button
+            type="button"
+            className="mt-1.5 block max-w-full truncate rounded-sm text-left text-12 text-[var(--text-secondary)] outline-none enabled:hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
+            disabled={taskVoice.isBusy || settlingVoice}
+            title={suggestionLabel}
+            onClick={() => {
+              onChange((current) => {
+                const task = current.initialTask.trim();
+                if (task.includes(normalizedSuggestion)) return current;
+                return {
+                  ...current,
+                  initialTask: task ? [current.initialTask, suggestedTask].join('\n') : suggestedTask,
+                  initialTaskEdited: true,
+                };
+              });
+              taskInputRef.current?.focus();
+            }}
+          >
+            {suggestionLabel}
+          </button>
+        )}
+      </div>
+      {model.vendorSwitch && <VendorSegmentedSwitcher {...model.vendorSwitch} />}
+      <WorkerModelField {...model} panel />
+      {permission && <WorkerPermissionField {...permission} panel />}
+      {feedback}
+      {moreSettings?.project && <WorkerProjectField {...moreSettings.project} panel />}
+      {moreSettings?.execution && <ExecutionDeviceField {...moreSettings.execution} panel />}
+    </div>
   );
 }

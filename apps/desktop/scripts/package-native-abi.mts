@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -234,6 +234,31 @@ export async function runDesktopProbe(root: string, appName: string, directory: 
   return readJson<NativeAbiProbeReport>(output);
 }
 
+export function shouldWriteLifecycleReceipt(target: string, receipt: string | undefined): receipt is string {
+  return Boolean(receipt) && splitTarget(target).platform === 'win32';
+}
+
+export async function writeLifecycleReceipt(options: {
+  receipt: string;
+  hostOut: string;
+  hostRoot: string;
+  target: string;
+  commit: string;
+  region: string;
+  runId?: string;
+  tempBaseDir?: string;
+}) {
+  const { receipt, hostOut, hostRoot, target, commit, region, runId, tempBaseDir = os.tmpdir() } = options;
+  assert.equal(splitTarget(target).platform, 'win32', `Lifecycle receipt only applies to win32 targets: ${target}`);
+  const root = path.join(await mkdtemp(path.join(tempBaseDir, 'Cindy verified Host ')), 'release');
+  const index = await readJson<{ archives: { region: string; sha256: string }[] }>(path.join(hostOut, 'host-package-index.json'));
+  const archive = index.archives.find(row => row.region === region);
+  assert.ok(archive);
+  await rename(hostRoot, root);
+  await writeFile(receipt, JSON.stringify({ root, target, commit, region, sha256: archive.sha256, runId }), { flag: 'wx' });
+  return root;
+}
+
 export async function collectNativeAbi(hostOut: string, desktopOut: string, commit: string, target: string): Promise<NativeAbiReport> {
   const { platform } = splitTarget(target);
   const temporary = await mkdtemp(path.join(await realpath(os.tmpdir()), 'cindy native abi '));
@@ -261,12 +286,25 @@ export async function collectNativeAbi(hostOut: string, desktopOut: string, comm
       wrongAbi = { file, ...await runHostProbe<WrongAbiResult>(hostNode, entry, 'wrong-abi', copy, env) };
     }
     const hostRelease = await readJson<{ version: string }>(path.join(hostRoot, 'release.json'));
-    return await assembleNativeAbiReport({
+    const report = await assembleNativeAbiReport({
       commit, target, region: desktop.index.region,
       host: { root: hostRoot, version: hostRelease.version, probe: hostProbe, inventory },
       desktop: { root: desktop.root, version: desktop.index.version, executable, fuses: wire, probe: desktopProbe },
       wrongAbi,
     });
+    const receipt = process.env.LIFECYCLE_RECEIPT;
+    if (shouldWriteLifecycleReceipt(target, receipt)) {
+      await writeLifecycleReceipt({
+        receipt,
+        hostOut,
+        hostRoot,
+        target,
+        commit,
+        region: report.region,
+        runId: process.env.GITHUB_RUN_ID,
+      });
+    }
+    return report;
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

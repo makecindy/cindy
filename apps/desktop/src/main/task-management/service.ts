@@ -1,3 +1,4 @@
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { activeDataOwnerId } from '../ownerContext.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
@@ -34,6 +35,12 @@ const unavailable: ArchiveProtection = {
   drafts: new Set(),
   remoteUnknown: false,
 };
+export function isProjectProtectedFromHibernation(id: string): boolean {
+  if (!runtime || !platform?.canRun()) return true;
+  const state = platform.protection();
+  return !state.ready || state.remoteUnknown || state.viewed.has(id) || state.drafts.has(id) ||
+    runtime.waiting(id) || isTaskBusyForArchive(id);
+}
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }
@@ -109,10 +116,13 @@ export function requestTaskArchiveCheck(force = true): void {
 }
 
 export async function updateTaskArchiveSettings(patch: Partial<TaskArchiveSettings> | null) {
+  const check = currentDeviceOperation();
+  check?.();
   const scope = taskManagementScope();
   taskArchiveEngine.invalidate();
   const value =
-    patch === null ? await taskManagementStore.reset() : await taskManagementStore.update(patch);
+    patch === null ? await taskManagementStore.reset(check) : await taskManagementStore.update(patch, check);
+  check?.();
   if (scope !== taskManagementScope()) throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
   platform?.settingsChanged();
   requestTaskArchiveCheck();

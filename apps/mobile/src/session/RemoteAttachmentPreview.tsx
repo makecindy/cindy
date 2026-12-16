@@ -1,3 +1,5 @@
+import { NativePreviewModal } from "./NativePreviewModal";
+import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { ImageLightbox } from "./ImageLightbox";
 import { buildMediaPayload, type AudioAttachmentPhase } from "./messagePayload";
@@ -8,8 +10,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
-  Modal,
   Platform,
   Pressable,
   StatusBar,
@@ -36,6 +36,7 @@ import { NativeVideoPlayer } from "./NativeVideoPlayer";
 import { AudioAttachmentPlayer } from "./AudioAttachmentPlayer";
 import { RemoteMediaPlayerWebView } from "./mediaPlayerWebView";
 import type { MobileMediaPlayerStatus } from "./mediaPlayerWebViewHtml";
+import { isIosUnplayableWebm } from "./videoCompat";
 import { resolvedUrlKind } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { downloadRemoteMediaShareTemp } from "./remoteMediaDiskCacheExpo";
@@ -51,6 +52,7 @@ export function RemoteAttachmentPreview(props: {
   name: string;
   mediaKind?: 'audio' | 'video';
   resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<ResolvedPreviewFile>;
+  resolveForShare?(signal: AbortSignal): Promise<ResolvedPreviewFile>;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
   onClose(): void;
 }) {
@@ -139,7 +141,7 @@ export function RemoteAttachmentPreview(props: {
       />
     );
   return (
-    <Modal
+    <NativePreviewModal
       visible
       animationType="slide"
       presentationStyle="fullScreen"
@@ -149,7 +151,7 @@ export function RemoteAttachmentPreview(props: {
       <SafeAreaProvider>
         <RemoteAttachmentBody {...props} resolve={resolve} />
       </SafeAreaProvider>
-    </Modal>
+    </NativePreviewModal>
   );
 }
 
@@ -157,12 +159,14 @@ function RemoteAttachmentBody({
   name,
   mediaKind,
   resolve,
+  resolveForShare,
   onAudioPhaseChange,
   onClose,
 }: {
   name: string;
   mediaKind?: 'audio' | 'video';
   resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<ResolvedPreviewFile>;
+  resolveForShare?(signal: AbortSignal): Promise<ResolvedPreviewFile>;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
   onClose(): void;
 }) {
@@ -173,10 +177,13 @@ function RemoteAttachmentBody({
   const shareAbort = useRef<AbortController | null>(null);
   const resolver = useRef(resolve);
   resolver.current = resolve;
+  const shareResolver = useRef(resolveForShare);
+  shareResolver.current = resolveForShare;
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [nativeFailed, setNativeFailed] = useState(false);
+  const [webFailed, setWebFailed] = useState(false);
   const lastAudioPhase = useRef<AudioAttachmentPhase>('idle');
   const reportAudioPhase = useCallback((phase: AudioAttachmentPhase) => {
     if (lastAudioPhase.current === phase) return;
@@ -190,8 +197,12 @@ function RemoteAttachmentBody({
       reportAudioPhase('ready');
     }
   }, [reportAudioPhase]);
+  const handleVideoWebStatus = useCallback(({ state }: MobileMediaPlayerStatus) => {
+    if (state === 'error') setWebFailed(true);
+  }, []);
   const [retry, setRetry] = useState(0);
   const refreshOnRetry = useRef(false);
+  const videoRetriedRef = useRef(false);
   const [sharing, setSharing] = useState(false);
   const alive = useRef(true);
   const shareWork = useRef<Promise<void> | null>(null);
@@ -211,6 +222,8 @@ function RemoteAttachmentBody({
     setLocal(null);
     setFailed(false);
     setNativeFailed(false);
+    setWebFailed(false);
+    videoRetriedRef.current = false;
     reportAudioPhase('loading');
     if (mediaKind === 'audio') mobileDebugLog('debug', 'files', 'audio attachment fetch start', { retry: retry > 0 });
     void resolver
@@ -262,21 +275,30 @@ function RemoteAttachmentBody({
     shareAbort.current = request;
     const work = (async () => {
       let uri = local;
+      let releaseShareSource: (() => void) | undefined;
       try {
+        let shareTarget = file;
+        const alreadyOriginalWebm = Boolean(file.mimeType && /^video\/webm(?:\s*;|$)/i.test(file.mimeType.trim()));
+        if (shareResolver.current && !alreadyOriginalWebm) {
+          shareTarget = await shareResolver.current(request.signal);
+          releaseShareSource = shareTarget.protectLocalFile?.();
+          uri = null;
+        }
         if (!uri)
           uri = await downloadRemoteMediaShareTemp(
-            file.url,
-            file.mimeType ?? "application/octet-stream",
+            shareTarget.url,
+            shareTarget.mimeType ?? "application/octet-stream",
             name,
             request.signal,
           );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         if (alive.current)
-          await Sharing.shareAsync(uri, { mimeType: file.mimeType });
+          await Sharing.shareAsync(uri, { mimeType: shareTarget.mimeType });
       } catch {
-        if (alive.current) Alert.alert(t("groupChat.server.attachmentFailed"));
+        if (alive.current) presentNativeInformationalAlert(t("groupChat.server.attachmentFailed"));
       } finally {
         if (uri && uri !== local) remove(uri);
+        releaseShareSource?.();
         if (alive.current) setSharing(false);
         shareWork.current = null;
       }
@@ -345,6 +367,34 @@ function RemoteAttachmentBody({
               <ActivityIndicator color={colors.textSecondary} />
             </View>
           )
+        ) : kind === "video" && webFailed ? (
+          <View style={styles.center}>
+            <Text style={[textStyles.body, { color: colors.textSecondary, textAlign: "center" }]}>
+              {isIosUnplayableWebm(name, file.mimeType, Platform?.OS ?? "")
+                ? t("files.preview.unsupportedVideoFormat")
+                : t("files.preview.playbackFailed")}
+            </Text>
+            {isIosUnplayableWebm(name, file.mimeType, Platform?.OS ?? "") ? null : (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (videoRetriedRef.current) {
+                    reload(true);
+                    return;
+                  }
+                  videoRetriedRef.current = true;
+                  setNativeFailed(false);
+                  setWebFailed(false);
+                }}
+                style={styles.retry}
+                testID="message.attachmentPreviewRetry"
+              >
+                <Text style={[textStyles.body, { color: colors.textPrimary }]}>
+                  {t("message.attachmentPreview.retry")}
+                </Text>
+              </Pressable>
+            )}
+          </View>
         ) : kind === "video" && !nativeFailed ? (
           <NativeVideoPlayer
             url={file.url}
@@ -356,7 +406,8 @@ function RemoteAttachmentBody({
           <RemoteMediaPlayerWebView
             kind={kind}
             url={file.url}
-            mimeType={file.mimeType}
+            mimeType={file.mimeType && /^(?:audio|video)\//i.test(file.mimeType) ? file.mimeType : undefined}
+            onStatusChange={handleVideoWebStatus}
             title={name}
             style={styles.root}
           />

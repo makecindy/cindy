@@ -3,10 +3,18 @@ use windows::{
     Win32::{System::Com::*, UI::Accessibility::*},
 };
 
-pub fn read(portable: bool) -> windows::core::Result<String> {
+pub enum SelectionError {
+    Unavailable,
+    Protected,
+    TooLong,
+}
+
+pub fn read(_portable: bool) -> Result<String, SelectionError> {
     unsafe {
-        require_normal_desktop()?;
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        require_normal_desktop().map_err(|_| SelectionError::Unavailable)?;
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(|_| SelectionError::Unavailable)?;
         struct Com;
         impl Drop for Com {
             fn drop(&mut self) {
@@ -17,35 +25,64 @@ pub fn read(portable: bool) -> windows::core::Result<String> {
         }
         let _com = Com;
         let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-        let element = automation.GetFocusedElement()?;
-        if element.CurrentIsPassword()?.as_bool() {
-            return Err(windows::core::Error::from_win32());
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                .map_err(|_| SelectionError::Unavailable)?;
+        let Ok(element) = automation.GetFocusedElement() else {
+            require_normal_desktop().map_err(|_| SelectionError::Unavailable)?;
+            return Ok(String::new());
+        };
+        if element
+            .CurrentIsPassword()
+            .map_err(|_| SelectionError::Unavailable)?
+            .as_bool()
+        {
+            return Err(SelectionError::Protected);
         }
         let text = match element.GetCurrentPattern(UIA_TextPatternId) {
             Ok(pattern) => {
-                let pattern: IUIAutomationTextPattern = pattern.cast()?;
-                let selection = pattern.GetSelection()?;
-                let count = selection.Length()?;
-                if count < 0 || count > 1 {
-                    return Err(windows::core::Error::from_win32());
+                let pattern: IUIAutomationTextPattern = pattern
+                    .cast()
+                    .map_err(|_| SelectionError::Unavailable)?;
+                match pattern.GetSelection() {
+                    Ok(selection) => {
+                        let count = selection.Length().unwrap_or(0);
+                        if count == 1 {
+                            selection
+                                .GetElement(0)
+                                .and_then(|item| item.GetText(16385))
+                                .map(|value| value.to_string())
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        }
+                    }
+                    Err(_) => String::new(),
                 }
-                if count == 0 { String::new() }
-                else { selection.GetElement(0)?.GetText(16385)?.to_string() }
             }
-            Err(error) if portable && error.code().0 as u32 == UIA_E_NOTSUPPORTED => String::new(),
-            Err(error) => return Err(error),
+            Err(_) => String::new(),
         };
-        if text.encode_utf16().count() > 16384
-            || !automation
-                .CompareElements(&element, &automation.GetFocusedElement()?)?
-                .as_bool()
-        {
-            return Err(windows::core::Error::from_win32());
+        if text.encode_utf16().count() > 16384 {
+            return Err(SelectionError::TooLong);
         }
-        require_normal_desktop()?;
-        if element.CurrentIsPassword()?.as_bool() {
-            return Err(windows::core::Error::from_win32());
+        require_normal_desktop().map_err(|_| SelectionError::Unavailable)?;
+        if !text.is_empty() {
+            let focused = automation
+                .GetFocusedElement()
+                .map_err(|_| SelectionError::Unavailable)?;
+            if !automation
+                .CompareElements(&element, &focused)
+                .map_err(|_| SelectionError::Unavailable)?
+                .as_bool()
+            {
+                return Err(SelectionError::Unavailable);
+            }
+            if element
+                .CurrentIsPassword()
+                .map_err(|_| SelectionError::Unavailable)?
+                .as_bool()
+            {
+                return Err(SelectionError::Protected);
+            }
         }
         Ok(text)
     }
