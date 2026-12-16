@@ -21,8 +21,10 @@ sources:
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
-verified: 2026-12-12
-verifiedRevision: 9248f60a951ec211e09830e934e34220f3e37b23
+  - "apps/mobile/plugins/watch-voice/**"
+  - "apps/mobile/src/watch-voice/**"
+verified: 2026-12-16
+verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -47,3 +49,13 @@ If the task has linked pull requests (PRs), tap the rings above the message fiel
 Snow appears by default each December, based on the local date on your device. It falls across new sessions, direct chats, and group chats. Snow rests on the message field and the separate + button. With iOS Reduce Motion enabled, only the drifts appear. Both effects stop outside December.
 
 Turn off **Snow in chats** in **Settings** → **Appearance** to keep snow off on this device, even after a restart or next December. Turning the switch back on enables snow only during December.
+
+## Start a task on Apple Watch
+
+If your iPhone build includes the watch app, sign in on iPhone and connect a computer first. Open Cindy on the paired watch and tap **New Task**. Dictate a request or choose a phrase. Check the text and destination computer before tapping **Send**. You can also add the task shortcut in Shortcuts and assign it to the Action button on supported models.
+
+- Tap a task under **Needs You**, **Running**, or **Done** for a short conclusion. Tap **Open on iPhone** for the full reply. If the task doesn’t open automatically, use the Cindy Handoff banner in the iPhone app switcher.
+- Dictate a reply or tap **Continue** or **Try another approach**. **Stop** requests that the computer stop the current task. Check the confirmation before assuming the action succeeded.
+- Review the request in the notification. You can pick an ordinary single choice or tap **Allow Once** for a low-risk read. For email, payments, deletion, or any request marked for iPhone review, open the task on iPhone to check the full details first.
+- Use **Computers** to check connections or switch devices. **Wake** appears only when a wake route is available. Offline results may be cached. Check your network and open Cindy on the paired iPhone to sync again.
+- Connect headphones to hear the result from the task detail view. In **Morning Briefing**, tap **Add Health Data** and choose what to share. Task counts still work without health access. Sleep, resting heart rate, and steps stay on your watch.
