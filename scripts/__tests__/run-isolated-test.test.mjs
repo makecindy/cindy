@@ -10,6 +10,7 @@ import {
   buildIsolatedEnv,
   cloneDirectoryCow,
   findInheritedGitEnvKeys,
+  resolveSpawnInvocation,
   slimSandboxDirectory,
 } from "../run-isolated-test.mjs";
 
@@ -203,4 +204,100 @@ test("cloneDirectoryCow refuses non-macOS or existing destination and clones cle
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("buildIsolatedEnv rejects extra environment values that override isolation settings", () => {
+  const sandbox = makeTempDir("cindy-iso-reserved-");
+  try {
+    for (const key of ["TSX_DISABLE_CACHE", "HOME", "TMPDIR", "NODE_COMPILE_CACHE", "XDG_CACHE_HOME"]) {
+      assert.throws(
+        () =>
+          buildIsolatedEnv({
+            sandboxRoot: sandbox,
+            baseEnv: { PATH: "/usr/bin" },
+            extraEnv: { [key]: "0" },
+          }),
+        (err) => err?.code === "ISOLATION_FORBIDDEN_ENV",
+        key,
+      );
+    }
+    assert.throws(
+      () =>
+        buildIsolatedEnv({
+          sandboxRoot: sandbox,
+          baseEnv: { Path: "C:\\Windows" },
+          extraEnv: { Tmp: "D:\\elsewhere" },
+          platform: "win32",
+        }),
+      (err) => err?.code === "ISOLATION_FORBIDDEN_ENV",
+    );
+    const ok = buildIsolatedEnv({
+      sandboxRoot: sandbox,
+      baseEnv: { PATH: "/usr/bin" },
+      extraEnv: { MY_FLAG: "1" },
+    });
+    assert.equal(ok.env.MY_FLAG, "1");
+    assert.equal(ok.env.TSX_DISABLE_CACHE, "1");
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("CLI exits 78 when --env tries to override TSX_DISABLE_CACHE", () => {
+  const run = spawnSync(
+    process.execPath,
+    [RUNNER_PATH, "--env", "TSX_DISABLE_CACHE=0", "--", process.execPath, "-e", "process.exit(0)"],
+    {
+      env: Object.fromEntries(
+        Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")),
+      ),
+      encoding: "utf8",
+    },
+  );
+  assert.equal(run.status, EXIT_ISOLATION_STOP);
+  assert.match(run.stderr, /TSX_DISABLE_CACHE/);
+});
+
+test("resolveSpawnInvocation passes commands through on POSIX and wraps Windows shims in cmd.exe", () => {
+  assert.deepEqual(
+    resolveSpawnInvocation(["pnpm", "test"], { platform: "linux" }),
+    { command: "pnpm", args: ["test"], env: {}, options: {} },
+  );
+
+  const viaCorepack = resolveSpawnInvocation(["pnpm", "test"], {
+    platform: "win32",
+    npmExecPath: undefined,
+    env: { COMSPEC: "C:\\Windows\\System32\\cmd.exe" },
+  });
+  assert.equal(viaCorepack.command, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(viaCorepack.options.windowsVerbatimArguments, true);
+  assert.equal(viaCorepack.env.CINDY_PNPM_CMD_ARG_0, "pnpm");
+  assert.equal(viaCorepack.env.CINDY_PNPM_CMD_ARG_1, "test");
+
+  const viaJsEntry = resolveSpawnInvocation(["pnpm", "test"], {
+    platform: "win32",
+    npmExecPath: "C:\\pnpm\\pnpm.cjs",
+  });
+  assert.equal(viaJsEntry.command, process.execPath);
+  assert.deepEqual(viaJsEntry.args, ["C:\\pnpm\\pnpm.cjs", "test"]);
+
+  const shim = "C:\\tools\\yarn.cmd";
+  const wrapped = resolveSpawnInvocation(["yarn", "test"], {
+    platform: "win32",
+    cwd: "C:\\repo",
+    env: { PATH: "C:\\tools", COMSPEC: "cmd.exe" },
+    exists: (candidate) => candidate.toLowerCase() === shim.toLowerCase(),
+  });
+  assert.equal(wrapped.command, "cmd.exe");
+  assert.equal(wrapped.options.windowsVerbatimArguments, true);
+  assert.equal(wrapped.env.CINDY_PNPM_CMD_ARG_0, shim);
+
+  const exe = resolveSpawnInvocation(["node", "-v"], {
+    platform: "win32",
+    cwd: "C:\\repo",
+    env: { PATH: "C:\\nodejs" },
+    exists: (candidate) => candidate.toLowerCase() === "c:\\nodejs\\node.exe",
+  });
+  assert.equal(exe.command.toLowerCase(), "c:\\nodejs\\node.exe");
+  assert.deepEqual(exe.args, ["-v"]);
 });

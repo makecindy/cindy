@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { resolvePnpmInvocation, resolveWindowsPnpmThroughCmd } from "./shared/pnpm-invocation.mjs";
 
 export const EXIT_ISOLATION_STOP = 78;
 export const HEAVY_DIR_NAMES = new Set(["node_modules", "offline-deps"]);
@@ -16,6 +17,19 @@ export const STRIPPED_ENV_KEYS = new Set([
   "SSH_AUTH_SOCK",
   "XDT_OFFICIAL_SHARED_PROFILE",
 ]);
+const RESERVED_ISOLATION_ENV_KEYS = new Set([
+  "HOME",
+  "USERPROFILE",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "NODE_COMPILE_CACHE",
+  "TSX_DISABLE_CACHE",
+]);
+const WINDOWS_SHIM_EXTENSIONS = new Set([".cmd", ".bat"]);
 const WINDOWS_CORE_ENV_KEYS = new Set(["SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR"]);
 
 function isGitEnvKey(key, platform = process.platform) {
@@ -26,6 +40,12 @@ function isStrippedEnvKey(key, platform = process.platform) {
   return platform === "win32"
     ? STRIPPED_ENV_KEYS.has(key.toUpperCase())
     : STRIPPED_ENV_KEYS.has(key);
+}
+
+function isReservedIsolationEnvKey(key, platform = process.platform) {
+  return platform === "win32"
+    ? RESERVED_ISOLATION_ENV_KEYS.has(key.toUpperCase())
+    : RESERVED_ISOLATION_ENV_KEYS.has(key);
 }
 
 export function findInheritedGitEnvKeys(env = process.env, { platform = process.platform } = {}) {
@@ -97,6 +117,11 @@ export function buildIsolatedEnv({
     }
     if (isStrippedEnvKey(key, platform)) {
       const err = new Error(`forbidden environment override: ${key}`);
+      err.code = "ISOLATION_FORBIDDEN_ENV";
+      throw err;
+    }
+    if (isReservedIsolationEnvKey(key, platform)) {
+      const err = new Error(`reserved isolation variable cannot be overridden: ${key}`);
       err.code = "ISOLATION_FORBIDDEN_ENV";
       throw err;
     }
@@ -218,6 +243,67 @@ export function cloneDirectoryCow(sourceDir, destDir, { platform = process.platf
   return dst;
 }
 
+function findWindowsExecutable(bin, env, cwd, exists) {
+  const extension = path.win32.extname(bin).toLowerCase();
+  const pathExt = (env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((ext) => ext.toLowerCase())
+    .filter(Boolean);
+  const hasSeparator = /[\\/]/.test(bin);
+  const directories = hasSeparator
+    ? [""]
+    : [cwd, ...(env.PATH || env.Path || "").split(";").filter(Boolean)];
+  const suffixes = extension ? [""] : pathExt;
+  for (const dir of directories) {
+    for (const suffix of suffixes) {
+      const candidate = path.win32.resolve(dir || cwd, `${bin}${suffix}`);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export function resolveSpawnInvocation(
+  command,
+  {
+    platform = process.platform,
+    env = process.env,
+    npmExecPath = process.env.npm_execpath,
+    cwd = process.cwd(),
+    exists = fs.existsSync,
+  } = {},
+) {
+  const [bin, ...args] = command;
+  if (platform !== "win32") return { command: bin, args, env: {}, options: {} };
+
+  const stem = path.win32.basename(bin).replace(/\.(cmd|bat|exe|com|js|cjs|mjs)$/i, "").toLowerCase();
+  if (stem === "pnpm" && !/[\\/]/.test(bin)) {
+    const invocation = resolvePnpmInvocation(args, {
+      platform,
+      npmExecPath,
+      comSpec: env.COMSPEC || env.ComSpec,
+    });
+    return {
+      command: invocation.command,
+      args: invocation.args,
+      env: invocation.env ?? {},
+      options: invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {},
+    };
+  }
+
+  const resolved = findWindowsExecutable(bin, env, cwd, exists) ?? bin;
+  if (WINDOWS_SHIM_EXTENSIONS.has(path.win32.extname(resolved).toLowerCase())) {
+    const invocation = resolveWindowsPnpmThroughCmd(resolved, args, env.COMSPEC || env.ComSpec);
+    return {
+      command: invocation.command,
+      args: invocation.args,
+      env: invocation.env,
+      options: { windowsVerbatimArguments: true },
+    };
+  }
+  return { command: resolved, args, env: {}, options: {} };
+}
+
 export function parseCliArgs(argv) {
   const options = {
     sandbox: null,
@@ -310,7 +396,7 @@ Options:
   --strict-git-env        Reject inherited GIT_* variables with exit 78 (default)
   --scrub-git-env         Drop inherited GIT_* variables instead of failing
   --extra-path <dir>      Prepend directory to PATH (repeatable)
-  --env KEY=VALUE         Pass extra environment variable (repeatable; GIT_* forbidden)
+  --env KEY=VALUE         Pass extra environment variable (repeatable; GIT_* and isolation keys such as HOME/TMPDIR/XDG_*/NODE_COMPILE_CACHE/TSX_DISABLE_CACHE are rejected)
   --receipt <file>        Write JSON execution and cleanup summary
 `;
 
@@ -355,12 +441,21 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
   }
 
   const startedAt = Date.now();
-  const [bin, ...cmdArgs] = options.command;
-  const child = spawnSync(bin, cmdArgs, {
-    cwd: options.cwd ? path.resolve(options.cwd) : process.cwd(),
+  const childCwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
+  const invocation = resolveSpawnInvocation(options.command, {
     env: built.env,
-    stdio: "inherit",
+    npmExecPath: baseEnv.npm_execpath,
+    cwd: childCwd,
   });
+  const child = spawnSync(invocation.command, invocation.args, {
+    cwd: childCwd,
+    env: { ...built.env, ...invocation.env },
+    stdio: "inherit",
+    ...invocation.options,
+  });
+  if (child.error) {
+    process.stderr.write(`ISOLATION STOP failed to start command: ${child.error.message}\n`);
+  }
   const exitCode = child.status ?? 1;
   const durationMs = Date.now() - startedAt;
 
