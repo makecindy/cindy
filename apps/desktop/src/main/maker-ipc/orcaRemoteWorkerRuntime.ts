@@ -122,7 +122,7 @@ interface ReportHistoryScan {
 interface WorkerState {
   blockedNotice?: { clientId: string; retryAt: number };
   ref: RemoteWorkerRef;
-  inTurn: boolean;
+  turnState: 'idle' | 'running' | 'unconfirmed';
   awaiting: AwaitingReport | null;
   workingDir: string | null;
   modelIdentity?: OrcaRemoteWorkerModelIdentity;
@@ -282,16 +282,6 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     return code !== null && UNREACHABLE_CODES.has(code);
   }
 
-  function leadsOnDevice(deviceId: string): string[] {
-    return [
-      ...new Set(
-        [...workers.values()]
-          .filter((state) => state.ref.deviceId === deviceId)
-          .map((state) => state.ref.leadSessionId),
-      ),
-    ];
-  }
-
   function setReachable(deviceId: string, reachable: boolean): void {
     const changed = reachable
       ? unreachableDevices.delete(deviceId)
@@ -299,7 +289,13 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     if (!reachable) unreachableDevices.add(deviceId);
     if (changed) {
       deps.log.info('orca remote worker device reachability changed', { deviceId, reachable });
-      for (const lead of leadsOnDevice(deviceId)) deps.onWorkerStateChanged(lead);
+      const leads = new Set<string>();
+      for (const state of workers.values()) {
+        if (state.ref.deviceId !== deviceId) continue;
+        if (!reachable && state.turnState === 'running') state.turnState = 'unconfirmed';
+        leads.add(state.ref.leadSessionId);
+      }
+      for (const lead of leads) deps.onWorkerStateChanged(lead);
     }
   }
 
@@ -466,7 +462,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     if (!current(state) || state.awaiting !== awaiting) return;
     const { ref } = state;
     const pendingIds = awaiting.clientIds;
-    state.inTurn = false;
+    state.turnState = 'idle';
     const settled = await awaiting.terminalHandler!(turn, {
       proxySessionId: ref.proxySessionId, inputClientIds: [...inputClientIds],
       ...(messageId ? { messageId } : {}),
@@ -628,9 +624,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       if (!current(state)) continue;
       const running = active.get(state.ref.remoteSessionId) === true;
       const identity = identities.get(state.ref.remoteSessionId);
-      const changed = running !== state.inTurn || JSON.stringify(identity) !== JSON.stringify(state.modelIdentity);
+      const turnState = !running ? 'idle' : unreachableDevices.has(deviceId) ? 'unconfirmed' : 'running';
+      const changed = turnState !== state.turnState || JSON.stringify(identity) !== JSON.stringify(state.modelIdentity);
       state.modelIdentity = identity;
-      state.inTurn = running;
+      state.turnState = turnState;
       try {
         await checkAwaiting(state, running);
       } catch (err) {
@@ -825,7 +822,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       } else {
         workers.set(ref.proxySessionId, {
           ref,
-          inTurn: false,
+          turnState: 'idle',
           workingDir,
           persistence: Promise.resolve(),
           reporting: null,
@@ -858,8 +855,11 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       return workers.get(proxySessionId)?.ref ?? null;
     },
 
-    isTurnRunning(proxySessionId: string): boolean {
-      return workers.get(proxySessionId)?.inTurn ?? false;
+    isTurnRunning(proxySessionId: string, evidence: 'last-known' | 'confirmed' = 'last-known'): boolean {
+      const state = workers.get(proxySessionId);
+      if (!state) return false;
+      if (evidence === 'confirmed') return current(state) && state.turnState === 'running';
+      return state.turnState !== 'idle';
     },
 
     hasPendingReport(proxySessionId: string): boolean {

@@ -431,6 +431,7 @@ export interface OrcaTeamServiceDeps {
   hasSendToSessionLock(sessionId: string): boolean;
   withSessionSendLock<T>(sessionId: string, operation: () => Promise<T>): Promise<T>;
   isRemoteWorkerSession?(sessionId: string): Promise<boolean>;
+  isRemoteTurnRunning?(sessionId: string): boolean;
   archiveWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>): Promise<void>;
   getManualInterrupt(sessionId: string): OrcaManualInterruptSnapshot | null;
   clearManualInterrupt(sessionId: string): void;
@@ -1577,7 +1578,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           message: `worker ${params.workerId} is ${worker.status}, expected ${params.expectedStatus}`,
         };
       }
-      if (worker.status === 'idle') {
+      if (worker.status === 'idle' && !deps.isRemoteTurnRunning?.(worker.sessionId)) {
         return {
           ok: false,
           errorCode: 'ALREADY_IDLE',

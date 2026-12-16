@@ -61,7 +61,7 @@ describe('orca workflow IPC helpers', () => {
 
     expect(first).toBe(second);
     expect(mocks.listWorkersByLeads).toHaveBeenCalledOnce();
-    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1']);
+    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1'], 'display');
 
     pending.resolve({ 'lead-1': [{ id: 'worker-1' }] });
     await expect(first).resolves.toEqual([{ id: 'worker-1' }]);
@@ -78,8 +78,8 @@ describe('orca workflow IPC helpers', () => {
     ]);
 
     expect(mocks.listWorkersByLeads).toHaveBeenCalledTimes(2);
-    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1']);
-    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-2']);
+    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1'], 'display');
+    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-2'], 'display');
   });
 
   it('keeps a new multi-lead request to one store batch', async () => {
@@ -93,7 +93,7 @@ describe('orca workflow IPC helpers', () => {
       'lead-2': [{ id: 'worker-2' }],
     });
     expect(mocks.listWorkersByLeads).toHaveBeenCalledOnce();
-    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1', 'lead-2']);
+    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1', 'lead-2'], 'display');
   });
 
   it('reuses overlapping leads across batch and single requests', async () => {
@@ -108,8 +108,8 @@ describe('orca workflow IPC helpers', () => {
     const single = listWorkersByLeadSingleFlight('lead-1');
 
     expect(mocks.listWorkersByLeads).toHaveBeenCalledTimes(2);
-    expect(mocks.listWorkersByLeads).toHaveBeenNthCalledWith(1, ['lead-1', 'lead-2']);
-    expect(mocks.listWorkersByLeads).toHaveBeenNthCalledWith(2, ['lead-3']);
+    expect(mocks.listWorkersByLeads).toHaveBeenNthCalledWith(1, ['lead-1', 'lead-2'], 'display');
+    expect(mocks.listWorkersByLeads).toHaveBeenNthCalledWith(2, ['lead-3'], 'display');
 
     firstBatch.resolve({
       'lead-1': [{ id: 'worker-1' }],
@@ -136,14 +136,14 @@ describe('orca workflow IPC helpers', () => {
 
     const beforeWrite = listWorkersByLeadSingleFlight('lead-1');
     expect(mocks.listWorkersByLeads).toHaveBeenCalledOnce();
-    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1']);
+    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1'], 'display');
 
     broadcastOrcaWorkerChanged('lead-1');
     const afterBroadcast = listWorkersByLeadSingleFlight('lead-1');
 
     expect(afterBroadcast).not.toBe(beforeWrite);
     expect(mocks.listWorkersByLeads).toHaveBeenCalledTimes(2);
-    expect(mocks.listWorkersByLeads).toHaveBeenNthCalledWith(2, ['lead-1']);
+    expect(mocks.listWorkersByLeads).toHaveBeenNthCalledWith(2, ['lead-1'], 'display');
     await expect(afterBroadcast).resolves.toEqual([{ id: 'worker-new' }]);
 
     stale.resolve({ 'lead-1': [{ id: 'worker-old' }] });
@@ -160,7 +160,7 @@ describe('orca workflow IPC helpers', () => {
       'lead-1': [{ id: 'worker-1' }],
       'lead-2': [],
     });
-    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1', 'lead-2']);
+    expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1', 'lead-2'], 'display');
   });
 
   it('rejects non-array and oversized local batch IPC input', async () => {
