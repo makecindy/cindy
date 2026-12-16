@@ -5,7 +5,7 @@ import { hookModelProviderName } from '../modelProviderName';
 import { buildQueryResponse, type QueryResponderDeps } from '../queryResponder';
 
 const DEPS: QueryResponderDeps = {
-  listWorkspaces: () => ['xdmaker', 'blog'],
+  listWorkspaces: () => ({ workspaces: ['xdmaker', 'blog'] }),
   listSessions: () => [{ id: 's1', title: 'Fix login', workspace: 'xdmaker', lastActiveAt: 10 }],
   listAgentModels: () => [
     {

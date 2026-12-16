@@ -5,7 +5,7 @@ import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { ModalContentArea } from '@/platform/ModalContentArea';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { fsWatchTopic } from '@cindy/device-link';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,6 +49,7 @@ import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chr
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -132,6 +133,7 @@ export default function RemoteFileBrowserScreen() {
 }
 
 function RemoteFileBrowserContent() {
+  const screenFocused = useIsFocused();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
@@ -742,6 +744,7 @@ function RemoteFileBrowserContent() {
 
   const renderGridItem = useCallback(({ item }: { item: FileBrowserGridItem }) => (
     <GridCell
+      screenFocused={screenFocused}
       item={item}
       maker={maker}
       onContext={setContextItem}
@@ -749,7 +752,7 @@ function RemoteFileBrowserContent() {
       width={cellWidth}
       workdir={workdir}
     />
-  ), [cellWidth, maker, openItem, workdir]);
+  ), [cellWidth, maker, openItem, workdir, screenFocused]);
 
   const syncing = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting');
   const { width: windowWidth } = useWindowDimensions();
@@ -869,6 +872,11 @@ function RemoteFileBrowserContent() {
           variant="inline"
         />
       ) : null}
+      <AgentNetRefusalBanner
+        density="compact"
+        suppressed={showConnectionBanner || showCachedHistoryNotice}
+        variant="inline"
+      />
 
       {searchOpen && searchMode === 'content' ? (
         <FlatList
@@ -1036,6 +1044,7 @@ function RemoteFileBrowserContent() {
 
 const GridCell = memo(function GridCell({
   item,
+  screenFocused,
   maker,
   onContext,
   onOpen,
@@ -1043,6 +1052,7 @@ const GridCell = memo(function GridCell({
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   onContext(item: FileBrowserGridItem): void;
   onOpen(item: FileBrowserGridItem): void;
@@ -1060,7 +1070,7 @@ const GridCell = memo(function GridCell({
       testID={`files.cell.${sanitizeTestId(item.name)}`}
     >
       <View style={styles.thumbZone}>
-        <FileThumb item={item} maker={maker} workdir={workdir} />
+        <FileThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />
       </View>
       <Text numberOfLines={2} style={styles.cellName}>{item.name}</Text>
       <Text numberOfLines={1} style={styles.cellMeta}>{item.metaLabel}</Text>
@@ -1070,16 +1080,18 @@ const GridCell = memo(function GridCell({
 
 function FileThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, item.thumb === 'image');
+  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, screenFocused && item.thumb === 'image');
 
   if (item.thumb === 'folder') {
     return <Folder color={colors.borderStrong} fill={colors.surfaceChip} size={iconSize.glyph} strokeWidth={iconStroke.thin} absoluteStrokeWidth />;
@@ -1088,7 +1100,7 @@ function FileThumb({
     return <Image resizeMode="cover" source={{ uri: thumbUri }} style={styles.imageThumb} />;
   }
   if (item.thumb === 'doc') {
-    return <RealDocThumb item={item} maker={maker} workdir={workdir} />;
+    return <RealDocThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />;
   }
   if (item.thumb === 'image') {
     return <FileTypeTile name={item.name} />;
@@ -1098,15 +1110,17 @@ function FileThumb({
 
 function RealDocThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, true);
+  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, screenFocused);
   if (!snippet) {
     return <FileTypeTile name={item.name} />;
   }

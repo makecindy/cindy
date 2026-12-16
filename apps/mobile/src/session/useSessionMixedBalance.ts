@@ -31,14 +31,14 @@ export function useSessionMixedBalance(
   const { pools, settled } = useBalancePools(deviceId, scope?.targets ?? [], visible && !!scope);
   const readable = (target: string | null, providerId: string) =>
     !(target && isProviderShareAgentDeviceId(target)) && (pools.get(balancePoolKey(target, providerId))?.accounts.length ?? 0) > 0;
-  const probes = visible && scope && settled ? routeQuotaProbes(scope.payload, readable) : [];
+  const probes = visible && scope && settled ? routeQuotaProbes(scope.payload, readable, scope.expandedRouteId) : [];
   const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>) => {
     if (!scope) return { value: null, nextResetAtMs: null };
-    const cachedProviders = getCachedDeviceProviders(deviceId)?.providers;
+    const cachedProviders = getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })?.providers;
     const nameOf = (target: string | null, providerId: string) => {
       const engine = isPluginEngineProviderId(providerId)
         ? getCachedPluginEngines(target ?? deviceId).find((item) => item.providerId === providerId)?.name : undefined;
-      const provider = engine ?? (target ? getCachedDeviceProviders(target)?.providers : cachedProviders)?.find((item) => item.id === providerId)?.name ?? providerId;
+      const provider = engine ?? (target ? getCachedDeviceProviders(target, { allowRetainedDisplay: true })?.providers : cachedProviders)?.find((item) => item.id === providerId)?.name ?? providerId;
       return target ? labels.remoteProvider(provider) : provider;
     };
     const standaloneModelName = !scope.title && session.model && session.providerId

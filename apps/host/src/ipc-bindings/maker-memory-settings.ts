@@ -3,7 +3,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { MemorySettings } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { commitHostMemorySettings, memoryValues, requireHostMemorySettings, type MemorySettingsRuntime } from '../agent/memory-settings.js';
+import { commitHostMemorySettings, memoryValues, requireHostMemorySettings, type HostMemorySettingsValues, type MemorySettingsRuntime } from '../agent/memory-settings.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 
@@ -17,7 +17,7 @@ export interface MakerMemorySettingsDeps {
 
 const VALUES = {
   maker: 'required', claudeCode: 'required', codex: 'required', pi: 'required',
-} as const satisfies ResultFields<MemorySettings>;
+} as const satisfies ResultFields<HostMemorySettingsValues>;
 const STATE = { isCustomized: 'required', customizedKeys: 'required', defaults: 'required' } as const;
 const SETTINGS_STATE = { result: { ...VALUES, ...STATE }, 'result.defaults': VALUES };
 export const MAKER_MEMORY_SETTINGS_RESULT_FIELDS = {

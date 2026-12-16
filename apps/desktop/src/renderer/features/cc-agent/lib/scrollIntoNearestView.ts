@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
+import { noteSidebarProgrammaticScroll } from './sidebarScrollAnchor';
+
 export function scrollIntoNearestView(el: Element | null | undefined): void {
   if (!el) return;
+  noteSidebarProgrammaticScroll();
   el.scrollIntoView({
     block: 'nearest',
     behavior: scrollBehavior(),
@@ -23,7 +26,8 @@ export function scrollProjectGroupIntoView(
 ): void {
   if (!container || !group) return;
   const view = container.getBoundingClientRect();
-  const top = view.top + SIDEBAR_TOP_FADE_PX;
+  const scrollPadding = Number.parseFloat(container.style.scrollPaddingTop) || 0;
+  const top = view.top + scrollPadding + SIDEBAR_TOP_FADE_PX;
   const groupRect = group.getBoundingClientRect();
   const headerRect = (group.querySelector('[data-project-header]') ?? group).getBoundingClientRect();
   let delta = 0;
@@ -34,6 +38,7 @@ export function scrollProjectGroupIntoView(
     delta = headerRect.top - top;
   }
   if (delta === 0) return;
+  noteSidebarProgrammaticScroll();
   container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior() });
 }
 

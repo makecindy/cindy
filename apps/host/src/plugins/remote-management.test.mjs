@@ -88,6 +88,7 @@ test('Host serves plugin management to certified controllers and binds package c
   for (const table of [sessions, pluginTaskRequests]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   setCurrentDbClient(db, ownerId);
   cleanup.after(() => { clearCurrentDbClient(db); sqlite.close(); });
@@ -133,7 +134,7 @@ test('Host serves plugin management to certified controllers and binds package c
     profileDir: profile, ownerId, manager,
     assets: { bridgeSource: '', nodeWorker: null, libraryWorker: null, executablePath, close: async () => {} },
     credentials: { read: () => null, write: () => {}, remove: () => {} },
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: () => {},

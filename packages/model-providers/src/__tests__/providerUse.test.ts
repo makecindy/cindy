@@ -4,13 +4,16 @@ import {
   PROVIDER_LIST_INDEX_KEY,
   PROVIDER_TOMBSTONE_TTL_MS,
   PROVIDER_USE_HEADER_KEY,
+  applyProviderDefinitionChange,
   applyProviderSyncIntent,
   assembleProviderUseTable,
   checkProviderUseChange,
   effectiveProviderUse,
+  isProviderDefinitionFingerprint,
   isProviderDeviceId,
   isProviderEntryKey,
   liveProviderEntryKeys,
+  parseProviderDefinition,
   parseProviderDeviceStatus,
   parseProviderListIndex,
   parseProviderSyncIntent,
@@ -25,6 +28,7 @@ import {
   providerUseColumnKey,
   providerUseDependents,
   stampProviderSyncChange,
+  type ProviderDefinitionChange,
   type ProviderSyncIntent,
   type ProviderUseChoice,
   type ProviderUseFacts,
@@ -771,3 +775,114 @@ describe('provider use properties', () => {
     },
   );
 });
+
+describe('provider definitions', () => {
+  const ONE = '1'.repeat(64);
+  const TWO = '2'.repeat(64);
+  const THREE = 'abcdef0123456789'.repeat(4);
+  const change = (fingerprint: string, at: number, base?: number): ProviderDefinitionChange =>
+    ({ fingerprint, by: STUDIO, at, ...(base ? { base } : {}) });
+  const written = (raw: unknown, input: ProviderDefinitionChange): Record<string, unknown> => {
+    const result = applyProviderDefinitionChange(raw, input);
+    if (result.status !== 'changed') throw new Error(`expected a change, got ${result.status}`);
+    return result.value;
+  };
+
+  it('takes for a fingerprint only what a fingerprint looks like', () => {
+    for (const good of [ONE, THREE]) expect(isProviderDefinitionFingerprint(good)).toBe(true);
+    for (const bad of [ONE.slice(1), `${ONE}1`, THREE.toUpperCase(), `${ONE.slice(1)}g`, ` ${ONE.slice(1)}`, 'https://relay.example/v1', '', 5, null, [ONE]]) {
+      expect(isProviderDefinitionFingerprint(bad)).toBe(false);
+    }
+  });
+
+  it('reads a definition that was never written as absent and one from a newer version as unreadable', () => {
+    for (const raw of [
+      null, 'text', { v: 1 }, { v: 1, fingerprint: ONE }, { v: 1, fingerprint: ONE, updatedAt: 0 },
+      { v: 1, fingerprint: 'https://relay.example/v1', updatedAt: 5 }, { v: 1, config: { id: 'relay' }, auth: 'apiKey', updatedAt: 5 },
+    ]) {
+      expect(parseProviderDefinition(raw)).toEqual({ status: 'ok', value: null });
+    }
+    expect(parseProviderDefinition({ v: 2, fingerprint: ONE, updatedAt: 5 })).toEqual({ status: 'unsupported' });
+    expect(parseProviderDefinition({ v: 1, fingerprint: ONE, config: { id: 'relay' }, updatedAt: 5, updatedBy: 'a b' }))
+      .toEqual({ status: 'ok', value: { v: 1, fingerprint: ONE, updatedAt: 5 } });
+  });
+
+  it('writes the first definition and reads it back, with nothing in it but the fingerprint, when and by which computer', () => {
+    const value = written(null, change(ONE, 100));
+    expect(value).toEqual({ v: 1, fingerprint: ONE, updatedAt: 100, updatedBy: STUDIO });
+    expect(parseProviderDefinition(value)).toEqual({ status: 'ok', value: { v: 1, fingerprint: ONE, updatedAt: 100, updatedBy: STUDIO } });
+  });
+
+  it('does not write a definition that already says the same thing', () => {
+    const value = written(null, change(ONE, 100));
+    expect(applyProviderDefinitionChange(value, change(ONE, 900))).toEqual({ status: 'unchanged' });
+    expect(applyProviderDefinitionChange(value, change(ONE, 100))).toEqual({ status: 'unchanged' });
+    expect(applyProviderDefinitionChange(value, { ...change(ONE, 50), by: LAPTOP })).toEqual({ status: 'unchanged' });
+  });
+
+  it('lets the later edit win, and an edit made after seeing the current one regardless of clocks', () => {
+    const first = written(null, change(ONE, 100));
+    expect(applyProviderDefinitionChange(first, change(TWO, 90))).toEqual({ status: 'superseded' });
+    expect(applyProviderDefinitionChange(first, change(TWO, 100))).toEqual({ status: 'superseded' });
+    expect(written(first, change(TWO, 150))).toMatchObject({ fingerprint: TWO, updatedAt: 150 });
+    const seen = written(first, change(TWO, 90, 100));
+    expect(seen).toMatchObject({ fingerprint: TWO, updatedAt: 101 });
+    expect(applyProviderDefinitionChange(seen, change(TWO, 90, 100))).toEqual({ status: 'unchanged' });
+    expect(applyProviderDefinitionChange(seen, change(ONE, 90, 100))).toEqual({ status: 'superseded' });
+  });
+
+  it('does not let a first publication replace a definition that is already there, however late it comes', () => {
+    const first = written(null, change(ONE, 100));
+    expect(applyProviderDefinitionChange(first, { ...change(TWO, 500), ifAbsent: true })).toEqual({ status: 'superseded' });
+    expect(applyProviderDefinitionChange(first, { ...change(TWO, 500, 100), ifAbsent: true })).toEqual({ status: 'superseded' });
+    expect(written(null, { ...change(TWO, 500), ifAbsent: true }).updatedAt).toBe(500);
+    expect(applyProviderDefinitionChange(first, { ...change(ONE, 500), ifAbsent: true })).toEqual({ status: 'unchanged' });
+    expect(written({ v: 1, fingerprint: 'unreadable', updatedAt: 900 }, { ...change(TWO, 500), ifAbsent: true }).updatedAt).toBe(500);
+    expect(written({ v: 1, fingerprint: ONE }, { ...change(TWO, 500), ifAbsent: true }).updatedAt).toBe(500);
+  });
+
+  it('replaces only its own fields and leaves what a newer version added', () => {
+    const stored = { ...written(null, change(ONE, 100)), futureField: { keep: 'me' } };
+    const value = written(stored, { ...change(TWO, 200), by: LAPTOP });
+    expect(value).toEqual({ v: 1, fingerprint: TWO, updatedAt: 200, updatedBy: LAPTOP, futureField: { keep: 'me' } });
+    expect(applyProviderDefinitionChange({ ...stored, v: 2 }, change(TWO, 300))).toEqual({ status: 'unsupported' });
+  });
+
+  it('rejects a change that is not well formed and replaces a stored record that is not', () => {
+    for (const bad of [
+      { fingerprint: 'https://relay.example/v1', by: STUDIO, at: 100 },
+      { fingerprint: ONE.slice(1), by: STUDIO, at: 100 },
+      { by: STUDIO, at: 100 },
+      { fingerprint: ONE, by: 'a b', at: 100 },
+      { fingerprint: ONE, by: STUDIO, at: 0 },
+    ]) expect(applyProviderDefinitionChange(null, bad as ProviderDefinitionChange)).toEqual({ status: 'invalid' });
+    expect(written({ v: 1, fingerprint: 'unreadable', updatedAt: 900 }, change(ONE, 100)).updatedAt).toBe(100);
+    expect(written('text', change(ONE, 100))).toEqual({ v: 1, fingerprint: ONE, updatedAt: 100, updatedBy: STUDIO });
+  });
+
+  it('gives the same result however often the same edits are replayed', () => {
+    const edit = fc.record({
+      fingerprint: fc.constantFrom(ONE, TWO, THREE),
+      at: fc.integer({ min: 1, max: 50 }),
+      seen: fc.boolean(),
+    });
+    fc.assert(fc.property(fc.array(edit, { maxLength: 8 }), (edits) => {
+      let raw: unknown = null;
+      for (const item of edits) {
+        const base = item.seen && isRecordWithTime(raw) ? raw.updatedAt : undefined;
+        const input = change(item.fingerprint, item.at, base);
+        const result = applyProviderDefinitionChange(raw, input);
+        if (result.status === 'changed') {
+          raw = result.value;
+          expect(applyProviderDefinitionChange(raw, input).status).toBe('unchanged');
+        } else {
+          expect(['unchanged', 'superseded']).toContain(result.status);
+        }
+      }
+    }));
+  });
+});
+
+function isRecordWithTime(value: unknown): value is { updatedAt: number } {
+  return typeof value === 'object' && value !== null && typeof (value as { updatedAt?: unknown }).updatedAt === 'number';
+}

@@ -25,9 +25,11 @@ export interface OwnerLocationReadsDeps {
     profileDir: string;
     homeDir: string;
     appDataDir: string;
-    getAccountUser(): { id: string; name: string; avatar: string | null } | null;
+    getAccountUser(ctx: HostIpcHandlerContext): ProfileAccount | null | Promise<ProfileAccount | null>;
   };
 }
+
+type ProfileAccount = { id: string; name: string; avatar: string | null };
 
 const ROOT_FIELDS = { path: 'required', source: 'required', exists: 'required' } as const satisfies ResultFields<ProjectsRootState>;
 const WORKSPACE_FIELDS = { directory: 'required', isCustomized: 'required' } as const satisfies ResultFields<DialogueWorkspaceSettingsState>;
@@ -223,8 +225,8 @@ export function createOwnerLocationReaders({ ownerLocations: deps }: OwnerLocati
       return { suggestedName: suggestProjectFolderName(task.title), root, movesFiles };
     }),
     'dialogue-workspace:get': workspaceHandler('dialogue'),
-    'profile:get-state': (_args, ctx) => {
-      const user = deps.getAccountUser();
+    'profile:get-state': async (_args, ctx) => {
+      const user = await deps.getAccountUser(ctx);
       if (!user || user.id !== ctx.owner.dataOwnerId) throwIpcError('PERMISSION_DENIED', 'Profile requires a Cindy account');
       return { name: user.name, avatarUrl: user.avatar };
     },

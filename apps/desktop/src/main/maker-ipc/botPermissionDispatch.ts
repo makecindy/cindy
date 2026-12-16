@@ -1,4 +1,6 @@
 import type { Session } from '@cindy/maker-core';
+import { dingTalkTemporaryAutoGeneration } from '../im/shared/temporaryTurnPermission.js';
+import { effectiveBotLanePermissionMode } from '../../shared/botGroupChat.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -170,7 +172,7 @@ export async function prepareBotPermissionDispatch(session: Session): Promise<()
     if (owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before dispatch');
     if (state.pending) rejectChangingPermission(receipt, 'Bot permissions are changing before dispatch');
     const revision = state.revision;
-    const [row] = await owner.client.query<{ mode: string }>(`SELECT CASE
+    const [row] = await owner.client.query<{ mode: string; role: string; routeKey: string | null }>(`SELECT l.role, l.route_key AS routeKey, CASE
       WHEN c.permission_mode IN ('ask', 'auto', 'bypassPermissions') THEN c.permission_mode
       WHEN l.role = 'canonical' THEN s.permission_mode
       ELSE CASE json_extract(v.capabilities_json, '$.permissions')
@@ -187,7 +189,14 @@ export async function prepareBotPermissionDispatch(session: Session): Promise<()
       if (owner !== getCurrentDbClientSnapshot() || !row) {
         throwIpcError('PRECONDITION_FAILED', 'Bot permissions changed before dispatch');
       }
-      if (state.pending || state.revision !== revision || session.stablePermissionModeState?.mode !== row.mode) {
+      const expectedMode = effectiveBotLanePermissionMode(row.mode, row.role, row.routeKey);
+      const live = session.stablePermissionModeState;
+      const temporaryAutoGeneration = row.role === 'channel' && row.routeKey?.startsWith('im:dingtalk:')
+        ? dingTalkTemporaryAutoGeneration(session) : undefined;
+      const permissionMatches = temporaryAutoGeneration !== undefined && expectedMode === 'bypassPermissions'
+        ? live?.mode === 'auto' && live.generation === temporaryAutoGeneration
+        : live?.mode === expectedMode;
+      if (state.pending || state.revision !== revision || !permissionMatches) {
         rejectChangingPermission(receipt, 'Bot permissions changed before dispatch');
       }
     };

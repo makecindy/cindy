@@ -2,10 +2,10 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ root: '', owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
+const state = vi.hoisted(() => ({ root: '', boundaryPending: false, owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, state.owner.dataOwnerId, ...parts),
-  getActiveAppSession: () => state.owner, isAppSessionBoundaryPending: () => false,
+  getActiveAppSession: () => state.owner, isAppSessionBoundaryPending: () => state.boundaryPending,
   onAppSessionInvalidated: () => () => {},
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.example' }));
@@ -21,6 +21,7 @@ import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
 import { accessChatDisplayCache } from '../chatDisplayCache.js';
 
 beforeEach(() => {
+  state.boundaryPending = false;
   state.root = mkdtempSync(path.join(tmpdir(), 'cindy-chat-persistence-'));
   state.owner = { dataOwnerId: 'a', generation: 1 };
   state.pin.mockReset().mockResolvedValue(undefined); state.add.mockReset().mockResolvedValue('ref'); state.remove.mockReset().mockResolvedValue(1);
@@ -54,9 +55,62 @@ it('restores display snapshots, removes them durably and rejects late writes fro
   expect(accessChatDisplayCache({ action: 'read', key: 'companion:bot', owner })).toEqual(value);
   accessChatDisplayCache({ action: 'remove', key: 'companion:bot', owner });
   expect(accessChatDisplayCache({ action: 'read', key: 'companion:bot', owner })).toBeNull();
+  accessChatDisplayCache({ action: 'write', key: 'groups', owner, value });
   state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(() => accessChatDisplayCache({ action: 'read', key: 'groups', owner })).toThrow('OWNER_CHANGED');
   expect(() => accessChatDisplayCache({ action: 'write', key: 'groups', owner, value })).toThrow('OWNER_CHANGED');
   expect(accessChatDisplayCache({ action: 'read', key: 'groups', owner: state.owner })).toBeNull();
+  state.owner = { dataOwnerId: owner.dataOwnerId, generation: 3 };
+  expect(() => accessChatDisplayCache({ action: 'remove', key: 'groups', owner })).toThrow('OWNER_CHANGED');
+  expect(accessChatDisplayCache({ action: 'read', key: 'groups', owner: state.owner })).toEqual(value);
+});
+
+it('rejects another display cache owner even at the same generation', () => {
+  const owner = { ...state.owner, dataOwnerId: 'b' };
+  expect(() => accessChatDisplayCache({ action: 'read', key: 'groups', owner })).toThrow('OWNER_CHANGED');
+});
+
+it('uses the delegated owner generation for client display snapshots while retaining local owner boundaries', () => {
+  let hostOwner = { dataOwnerId: 'a', ownerGeneration: 7 };
+  const readRequestOwner = () => hostOwner;
+  const request = { key: 'groups', owner: { dataOwnerId: 'a', generation: 7 } };
+  accessChatDisplayCache({ ...request, action: 'write', value: 'saved' }, readRequestOwner);
+  expect(accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toBe('saved');
+  expect(accessChatDisplayCache({ ...request, owner: state.owner, action: 'read' })).toBe('saved');
+  state.boundaryPending = true;
+  expect(() => accessChatDisplayCache({ ...request, action: 'remove' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  state.boundaryPending = false;
+  hostOwner = { dataOwnerId: 'b', ownerGeneration: 7 };
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  hostOwner = { dataOwnerId: 'a', ownerGeneration: 7 };
+  hostOwner = { ...hostOwner, ownerGeneration: 8 };
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  const currentRequest = { ...request, owner: { dataOwnerId: 'a', generation: 8 } };
+  expect(accessChatDisplayCache({ ...currentRequest, action: 'read' }, readRequestOwner)).toBe('saved');
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(() => accessChatDisplayCache({ ...currentRequest, action: 'write', value: 'replacement' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  state.owner = { dataOwnerId: 'a', generation: 3 };
+  accessChatDisplayCache({ ...currentRequest, action: 'remove' }, readRequestOwner);
+  expect(accessChatDisplayCache({ ...currentRequest, action: 'read' }, readRequestOwner)).toBeNull();
+});
+
+it('holds display cache reads, writes and removal during an account boundary', () => {
+  const request = { key: 'groups', owner: state.owner };
+  accessChatDisplayCache({ ...request, action: 'write', value: 'original' });
+  state.boundaryPending = true;
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' })).toThrow('OWNER_CHANGED');
+  expect(() => accessChatDisplayCache({ ...request, action: 'write', value: 'replacement' })).toThrow('OWNER_CHANGED');
+  expect(() => accessChatDisplayCache({ ...request, action: 'remove' })).toThrow('OWNER_CHANGED');
+  state.boundaryPending = false;
+  expect(accessChatDisplayCache({ ...request, action: 'read' })).toBe('original');
+});
+
+it('limits each serialized display snapshot to 8 MiB and preserves the last accepted value', () => {
+  const request = { key: 'groups', owner: state.owner };
+  const value = 'x'.repeat(8 * 1024 * 1024 - 2);
+  accessChatDisplayCache({ ...request, action: 'write', value });
+  expect(() => accessChatDisplayCache({ ...request, action: 'write', value: value + 'x' })).toThrow('CACHE_TOO_LARGE');
+  expect(accessChatDisplayCache({ ...request, action: 'read' })).toBe(value);
 });
 
 it('replays the frozen intent after restart, compacts its receipt and fences another owner', () => {

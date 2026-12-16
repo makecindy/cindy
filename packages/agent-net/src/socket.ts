@@ -1,7 +1,7 @@
-import { sealNotification, type AgentNetClient } from '@cindy/agent-net-relay/client';
+import { sealNotification, AgentNetClient, AgentNetUplink } from '@cindy/agent-net-relay/client';
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
-import type { PortableSocketOptions } from './socketPorts.js';
+import type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
@@ -10,7 +10,7 @@ import os from 'node:os';
 import type { KeyObject } from 'node:crypto';
 import { NativeTransport } from './nativeTransport.js';
 import { NodeNativeEngine, loadNodeNativeBinding, type NodeNativeBinding } from './nodeNativeEngine.js';
-import { resolveUdpHost, splitHostPort } from './stun.js';
+import { resolveUdpHost, resolveUdpHosts, splitHostPort } from './stun.js';
 import { createPortMapSession } from './portMap.js';
 
 export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'client' | 'bindings'> {
@@ -30,9 +30,56 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   webrtcRuntime?: TransportOptions['webrtcRuntime'];
   webrtcRole?: TransportOptions['webrtcRole'];
 }
+const relayOnlyBindings = new WeakSet<PortableSocketOptions['bindings']>();
+
 export class AgentNetSocket extends PortableSocket {
+  readonly executorClosed?: Promise<void>;
+  private confirmClosed?: () => void;
+  private rejectClose?: (reason: unknown) => void;
+  private readonly relayCloses = new Set<Promise<void>>();
+
+  protected constructor(options: PortableSocketOptions) {
+    super(options);
+    if (relayOnlyBindings.has(options.bindings)) {
+      this.executorClosed = new Promise<void>((resolve, reject) => {
+        this.confirmClosed = resolve;
+        this.rejectClose = reject;
+      });
+      void this.executorClosed.catch(() => {});
+    }
+  }
+
+  protected override connectUplink(client: SocketClient): Promise<SocketUplink> {
+    if (!this.executorClosed) return client.connect();
+    if (!(client instanceof AgentNetClient) || client.connect !== AgentNetClient.prototype.connect) {
+      this.rejectClose!(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
+      return client.connect();
+    }
+    let connected!: (opening: Promise<AgentNetUplink>) => void;
+    const attempt = new Promise<AgentNetUplink>(resolve => { connected = resolve; });
+    const receipt = attempt.then(uplink => {
+      if (!(uplink instanceof AgentNetUplink) || !uplink.executorClosed) throw new Error('AGENT_NET_CLOSE_UNVERIFIED');
+      return uplink.executorClosed;
+    });
+    this.relayCloses.add(receipt);
+    void receipt.then(() => this.relayCloses.delete(receipt), error => {
+      this.relayCloses.delete(receipt);
+      this.rejectClose!(error);
+    });
+    const opening = client.connect();
+    connected(opening);
+    return opening;
+  }
+
+  protected override observeShutdown(transport: Promise<void>, dials: Iterable<Promise<void>>): void {
+    if (this.executorClosed) {
+      void Promise.all([transport, Promise.allSettled(dials), ...this.relayCloses]).then(this.confirmClosed, this.rejectClose);
+    }
+  }
+
   static async open(options: AgentNetSocketOptions): Promise<AgentNetSocket> {
-    return this.openWithBindings({ ...options, bindings: {
+    options = { ...options };
+    const bindings: PortableSocketOptions['bindings'] = {
       verifyCertificate,
       verifyDelegation,
       async notify(recipient, input, signal, activeClient) {
@@ -76,7 +123,11 @@ export class AgentNetSocket extends PortableSocket {
           close() { lan.close(); bonjour.close(); },
         };
       },
-    } }) as Promise<AgentNetSocket>;
+    };
+    if (options.scoped === true && options.udp === false && options.lanDiscovery === false && !options.native && !options.webrtcRuntime) {
+      relayOnlyBindings.add(bindings);
+    }
+    return this.openWithBindings({ ...options, bindings }) as Promise<AgentNetSocket>;
   }
 }
 
@@ -102,6 +153,17 @@ async function resolveUdpServer(server: string): Promise<string> {
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
   } finally { clearTimeout(timer); }
 }
+async function resolveUdpServerCandidates(server: string): Promise<string[]> {
+  const [host, port] = splitHostPort(server);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) return [server];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), UDP_SERVER_RESOLVE_TIMEOUT_MS); });
+  try {
+    const addresses = await Promise.race([resolveUdpHosts(host), late]);
+    if (!addresses || addresses.length === 0) return [server];
+    return addresses.map((address) => (address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`));
+  } finally { clearTimeout(timer); }
+}
 const UDP_SERVER_RESOLVE_TIMEOUT_MS = 3_000;
 const rawPrivateKey = (key: KeyObject): string => {
   const raw = key.export({ format: 'jwk' }).d;
@@ -120,7 +182,7 @@ async function createNativeTransport(options: AgentNetSocketOptions, native: Non
   } catch (error) { await engine.destroy(); throw error; }
   const enablePortMap = options.udp !== false && !options.publicCandidatesOnly && options.portMapping !== false;
   return NativeTransport.create(engine, { ...request, stunServers: options.stunServers, relayUdpServer: options.relayUdpServer,
-    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, onLog: options.onLog,
+    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, resolveUdpServerCandidates, onLog: options.onLog,
     webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
     ...(enablePortMap ? { createPortMap: createPortMapSession } : {}) },
     interfaceAddresses, true);

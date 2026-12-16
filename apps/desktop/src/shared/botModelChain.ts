@@ -127,12 +127,14 @@ export function selectBotFallbackRoute(
   readMergedAccount: (providerId: string) => string | undefined,
   eligibleForSchedule?: (candidate: BotModelRoute) => boolean,
   unavailableDeviceId?: string,
+  readOnlyLocal?: boolean,
 ) {
   const currentIndex = botModelRouteIndex(chain, current);
   if (eligibleForSchedule && currentIndex < 0) return { route: null, routeLocked: undefined };
   const usable = (candidate: BotModelRoute) => {
     if (unavailableDeviceId && candidate.agentDeviceId === unavailableDeviceId) return false;
     if (eligibleForSchedule && !eligibleForSchedule(candidate)) return false;
+    if (readOnlyLocal && (candidate.harness === 'acp' || !!candidate.agentDeviceId)) return false;
     if (remoteHostId) return candidate.harness !== 'acp' && candidate.harness === current.harness;
     return candidate.harness === 'acp' || !!candidate.agentDeviceId || !candidate.providerId
       || !readMergedAccount(candidate.providerId);

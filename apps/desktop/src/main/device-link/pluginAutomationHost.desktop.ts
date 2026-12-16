@@ -15,6 +15,11 @@ export interface AutomationHostChoice {
   deviceId?: string | null;
 }
 
+interface AutomationHostSelectOptions {
+  targetDeviceId?: string;
+  clearAnyDevice?: boolean;
+}
+
 export function pluginAutomationAccount(key: string, current: () => boolean = () => true) {
   const owner = activeOwnerScopeKey();
   function assertCurrent() {
@@ -35,12 +40,33 @@ export function pluginAutomationAccount(key: string, current: () => boolean = ()
       unsubscribe();
     }
   }
+  function select(revision: number, useThisDevice: boolean, options?: AutomationHostSelectOptions) {
+    return request<AutomationHostChoice>(endpoint, {
+      method: 'PUT',
+      body: {
+        key,
+        revision,
+        useThisDevice,
+        ...(options?.targetDeviceId !== undefined ? { targetDeviceId: options.targetDeviceId } : {}),
+        ...(options?.clearAnyDevice ? { clearAnyDevice: true } : {}),
+      },
+    });
+  }
   return {
     deviceId: getDeviceId(),
     read: (signal?: AbortSignal) => request<AutomationHostChoice>(endpoint + '?key=' + encodeURIComponent(key), { signal }),
-    select: (revision: number, useThisDevice: boolean) => request<AutomationHostChoice>(endpoint, {
-      method: 'PUT', body: { key, revision, useThisDevice },
-    }),
+    select: (revision: number, useThisDevice: boolean) => select(revision, useThisDevice),
+    prepareCrossDeviceSelection(role: AutomationHostChoice, { targetDeviceId, clearAnyDevice }: AutomationHostSelectOptions) {
+      if (role.deviceId !== null && typeof role.deviceId !== 'string') return null;
+      return async () => {
+        const result = await select(role.revision, false, { targetDeviceId, clearAnyDevice });
+        const matches = targetDeviceId !== undefined
+          ? result.selected === true && result.deviceId === targetDeviceId
+          : result.selected === false && result.deviceId === null;
+        if (!matches) throw new Error('The automation host selection could not be verified');
+        return result;
+      };
+    },
     run: (action: 'acquire' | 'renew' | 'release', runId: string, signal?: AbortSignal) =>
       request<{ granted?: boolean; validForMs?: number }>(endpoint + '/run', {
         signal, method: 'POST', body: { action, key, runId },

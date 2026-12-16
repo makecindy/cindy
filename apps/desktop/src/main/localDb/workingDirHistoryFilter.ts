@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current.js';
 import { dialogueWorkspaceRoots } from './dialogueWorkspace.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
@@ -33,6 +34,7 @@ function isUnderManagedDialogueRoot(normalizedDir: string): boolean {
 
 export async function resolveStoredWorkingDirCandidates(
   raw: string | null | undefined,
+  readClient: () => DbClient = getDbClient,
 ): Promise<string[]> {
   const original = typeof raw === 'string' ? raw : '';
   const target = normalizeWorkingDirForStorage(original);
@@ -40,7 +42,7 @@ export async function resolveStoredWorkingDirCandidates(
 
   if (isUnderManagedDialogueRoot(target)) {
     const probes = [...new Set([original, target])];
-    const rows = await getDbClient().query<{ workingDir: string | null }>(
+    const rows = await readClient().query<{ workingDir: string | null }>(
       `SELECT DISTINCT working_dir AS workingDir FROM sessions
         WHERE working_dir IN (${probes.map(() => '?').join(',')})`,
       probes,
@@ -51,7 +53,7 @@ export async function resolveStoredWorkingDirCandidates(
   }
 
   const exclusions = managedDialogueRootLikePatterns();
-  const rows = await getDbClient().query<{ workingDir: string | null }>(
+  const rows = await readClient().query<{ workingDir: string | null }>(
     `SELECT DISTINCT working_dir AS workingDir FROM sessions
       WHERE working_dir IS NOT NULL
         ${exclusions.map(() => "AND working_dir NOT LIKE ? ESCAPE '!'").join('\n        ')}`,

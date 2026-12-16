@@ -1,7 +1,7 @@
 # Mobile Companion Realtime Voice Call Protocol Compatibility
 
-**Date:** 2026-11-30 (Updated 2026-12-05: universal task sessions, global voice settings, companion overrides, remote speech/TTS mode, BYOK `gemini-live`, voice call opening prompt cue/greeting, and append-only v3 transparent 2-tier recommended realtime defaults + Custom mode)
-**Scope:** Mobile voice calls (companions and ordinary local tasks; realtime and speech/TTS modes) over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
+**Date:** 2026-11-30 (Updated 2026-12-09: Desktop → Desktop same-account remote voice calls over the existing wire protocol; prior 2026-12-05 update: universal task sessions, global voice settings, companion overrides, remote speech/TTS mode, BYOK `gemini-live`, voice call opening prompt cue/greeting, and append-only v3 transparent 2-tier recommended realtime defaults + Custom mode)
+**Scope:** Remote voice calls from Mobile or another same-account Desktop (companions and ordinary local tasks; realtime and speech/TTS modes) over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
 
 ## Wire Surface
 
@@ -33,12 +33,12 @@
      - `isInteractiveInvoke` returns `true` for live voice ops (`start`/`play-opening-greeting`/`audio`/`finish-utterance`/`set-muted`/`interrupt`/`set-question`/`ping`/`end`), automatically mapping them to Agent-Net's highest-priority `'control'` lane (`agentNetSessionLane`).
      - `bypassInvokeScheduling` returns `true` for `ping`, `interrupt`, and `end` so keepalives, barge-ins, and hangups never queue behind background reads.
      - `AgentNetSessionLinks` excludes ephemeral `audio` and `ping` frames from stale replay on session interruption (`continuable = false`), preventing stale PCM audio from being replayed after a network handover.
-   - Timeout overrides: `start` = 30 s, `audio` / `ping` = 8 s; channel is marked circuit-breaker neutral (`BREAKER_NEUTRAL_INVOKE_CHANNELS`) on both Desktop and Mobile.
+   - Timeout overrides: `start` = 30 s, `audio` / `ping` = 8 s, `read-segment` = 45 s on both Desktop and Mobile (`resolveRemoteInvokeTimeoutMs`); `end` cleanup never reopens a closed link on either platform; channel is marked circuit-breaker neutral (`BREAKER_NEUTRAL_INVOKE_CHANNELS`) on both Desktop and Mobile.
 
 2. **Push event channel:** `device-link:voice:call:event` (`DL_VOICE_CALL_EVENT_CHANNEL`)
    - Payload shape (`RemoteVoiceCallPushPayload`): `{ callId, event }`, carrying `call-record`, `draft`, `utterance`, `realtime-input-start`, `realtime-utterance`, `realtime-thinking`, `realtime-interrupt`, `realtime-audio-chunk` (coalesced 24 kHz mono PCM16, ~100 ms chunks), `realtime-reconnecting`, `realtime-reconnected`, `speaker-filtered`, `error`, and `ended`.
    - `encodePushTransfer` skips synchronous raw-DEFLATE compression for `realtime-audio-chunk` frames so streaming PCM stays low-latency and low-CPU on both Device-Link and Agent-Net.
-   - Mobile `routeFrame` restricts `DL_VOICE_CALL_EVENT_CHANNEL` to same-account peers (`!isScopedPeer`) and dispatches before diagnostic push recording so raw audio and transcripts never enter push logs.
+   - Both Mobile `routeFrame` and Desktop `handleInboundControlFrame` restrict `DL_VOICE_CALL_EVENT_CHANNEL` to same-account non-revoked peers (`!isScopedPeer`) and intercept it before generic push broadcast or diagnostic push recording so raw audio and transcripts never enter push logs or broadcast to unrelated renderers.
 
 Remote speech/TTS keeps playback running through acoustic onset and empty recognition. A finalized non-empty conversational utterance stops the prior reply and starts a new turn. Question-card answers still follow the question-card route.
 
@@ -60,10 +60,26 @@ In speech/TTS mode, the phone and bridge use the same whole-utterance matcher fo
 | Older Mobile (pre-opening-prompt) | New Desktop | Any | Older Mobile ignores append-only `openingGreeting`/`playInteractionSound` response fields and never invokes `play-opening-greeting`; existing calls behave unchanged. |
 | Older Mobile (pre-voice-call) | New Desktop | Any | Older Mobile never invokes `DL_VOICE_CALL_CHANNEL`; zero impact on existing sessions or dictation. |
 | Any | New Desktop | **Unupgraded Self-Hosted Relay** | Relay forwards opaque `invoke` / `push` envelopes blindly without channel inspection; verified via `@cindy/device-link-relay` `interop`. |
+| New Desktop (`DesktopRemoteVoiceClient`) | New Desktop (`RemoteVoiceCallBridge`) | Official Relay, Self-Hosted Relay, Direct Link, Agent-Net, or `remote-daemon` | Full Desktop → Desktop remote voice call (ordinary tasks and companions, `realtime` and `speech` modes) reusing the existing wire protocol with local speaker filter, dictation suspend/resume, and shared voice lease; Cloud Host (`VOICE_CALL_UNAVAILABLE`) and older Desktop hosts (`CHANNEL_NOT_ALLOWED` / `invalid_request`) classify cleanly as `unsupportedHost`. |
+
+Desktop hosts optionally advertise 'submitRetainedText: true' in the call start response. A desktop caller may then send 'submit-turn' with its active call ID, an input ID and bounded text to recover a retained transcript. The host checks call ownership and routes the text within its current voice mode. Older hosts keep the retained draft visible with an upgrade prompt and receive no new operation. Older callers ignore the capability.
 
 ## Cold-Update Boundary & Rollout Order
 
 - Native full-duplex AEC capture and 24 kHz streaming playback live in `apps/mobile/modules/xdt-mobile-realtime-audio` (iOS & Android) and therefore require a native app store / build update (cold update). JS OTA bundles check `isMobileVoiceCallAudioSupported()` at runtime and degrade cleanly on older native binaries.
 - CarPlay-enabled iOS builds (`CINDY_MOBILE_CARPLAY=1`) reuse the exact same `device-link:voice:call` / `device-link:voice:call:event` wire protocol and `local-db:bots:get` canonical-session lookup with zero additional wire channels or Desktop/Host changes. `XdtMobileRealtimeAudioModule.swift` adds an optional `allowBackground` start flag plus dynamic `setAllowBackground(allow)` honored only when `voiceProcessing` is enabled (so ordinary dictation and non-CarPlay phone calls remain foreground-only while active CarPlay calls—and phone calls while CarPlay is connected—continue across iPhone screen lock), scopes `VoiceProcessingIO` / `.voiceChat` fallbacks to CarPlay / `.carAudio` routes, and pauses/resumes across brief `.began` → `.ended(.shouldResume)` `AVAudioSession` interruptions with monotonic chunk indexing.
-- Apple Watch companion voice (`apps/mobile/src/watch-voice/`, iOS-only `CindyWatchVoice` WatchConnectivity module, and opt-in `CINDY_MOBILE_WATCH=1` watchOS target) likewise reuses the exact same `device-link:voice:call` / `device-link:voice:call:event` wire protocol and `local-db:bots:get` lookup with zero new Device-Link channels, Desktop changes, or self-hosted relay upgrades. Watch↔iPhone audio runs over local WatchConnectivity using versioned `"CW"` binary frames (4:1 self-contained IMA-ADPCM, 16 kHz) bridged into `MobileVoiceCallHost`; older iOS binaries lacking `CindyWatchVoice` degrade to a no-op via `requireOptionalNativeModule`, Android runtime fingerprint is unchanged, and older Desktop hosts reject cleanly with `CHANNEL_NOT_ALLOWED` (`unsupported_host`).
+- Apple Watch builds use the existing voice channels and task APIs. The iOS module exchanges version 2 control messages and version 1 audio frames over WatchConnectivity. Standalone access uses the paired phone’s short-lived access token, never its refresh token. Direct WebSockets are restricted on physical watches. See [watchOS networking and rollout](../../research/apple-watch-v2-complete-experience.md) for the HTTPS and signing dependencies.
 - Rollout order: Desktop Host and Mobile can ship independently in either order; full functionality activates once both sides (and a full-duplex Mobile native build) are installed. No self-hosted relay upgrade is required.
+
+### Apple Watch task detail refresh
+
+- A visible companion task detail adds an optional `focusId` to `open_session`. The iPhone echoes it at the top level of `session_detail`; `close_session` releases only that focus. The Watch checks device, task, and focus before displaying a tagged response. Disconnection releases the phone's focus, and a visible Watch view reopens it on reconnect.
+- The phone reuses the existing task completion signal and the existing eight-message read for the focused task. An accepted dictation or a completed turn marks only that task dirty. One read is active and at most one refresh is pending; closing or hiding the view prevents new reads, and responses for an old focus are discarded. Refresh does not reread permissions, start polling, or add a Device-Link request type.
+- Older watches without `focusId` still get a one-shot detail read. Older phones ignore `close_session` and return untagged details; the Watch accepts those only for the visible device and task. No protocol version bump, Host change, or relay upgrade is needed.
+
+### Apple Watch tasks, questions, and phone confirmation
+
+- The watch control protocol stays at version 2 and grows append-only. New watch commands: `stop_session`, `answer_question`, `wake_host`, `open_on_phone`. New phone events: `hosts_update`, `question_update`, `question_result`, `wake_result`, `open_on_phone_result`. New optional fields: snapshot `accountId` / `hosts` / `questions`, session `conclusion` / `pendingQuestionCount`, approval `requiresPhone`. An older watch ignores them; a watch that receives an approval without `requiresPhone` treats it as phone-only.
+- The phone decides which approvals the watch may allow. It answers `failed` to any non-deny decision for a request marked `requiresPhone`, so an older watch that still offers the button cannot approve it. A reject operation still requires a matching, current request.
+- No Device-Link channel is added. Standalone mode now sends the complete `maker:input:enqueue` message, reads the host's default model before `maker:create-session`, reads `maker:list-active` for running state, and uses the existing `device-link:subscribe` topic `sessions` to refresh. It closes the relay connection when the watch app goes to the background, unless a call is live.
+- HealthKit data is read on the watch for the morning briefing. It is not part of any message to the phone, host, or relay.

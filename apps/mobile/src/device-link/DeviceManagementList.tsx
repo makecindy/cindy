@@ -1,6 +1,7 @@
 import { deviceDisplayName } from './deviceName';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import type { DeviceView } from '@cindy/device-link';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowUpCircle,
@@ -22,6 +23,7 @@ import {
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
 import { SettingsGroup } from '@/session/SettingsGroupRows';
+import { useTaskRowSwipeWidth } from '@/session/useTaskRowSwipeWidth';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
   fontWeight,
@@ -34,6 +36,11 @@ import {
 } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
 import { DeviceConnectionCard, deviceConnectionCardInfo } from './DeviceConnectionCard';
+
+type SwipeTranslation = Parameters<
+  NonNullable<React.ComponentProps<typeof ClassicSwipeable>['renderLeftActions']>
+>[1];
+type ReadableSwipeTranslation = SwipeTranslation & { __getValue?(): unknown };
 
 export function DeviceManagementList(props: DeviceManagementListProps) {
   const openRow = useRef<ClassicSwipeableMethods | null>(null);
@@ -50,10 +57,13 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
     setRefreshing(true);
     void onRefresh().finally(() => setRefreshing(false));
   }, [onRefresh]);
-  const onWillOpen = (ref: ClassicSwipeableMethods | null) => {
+  const onWillOpen = useCallback((ref: ClassicSwipeableMethods | null) => {
     if (openRow.current !== ref) openRow.current?.close();
     openRow.current = ref;
-  };
+  }, []);
+  const onClose = useCallback((ref: ClassicSwipeableMethods | null) => {
+    if (openRow.current === ref) openRow.current = null;
+  }, []);
 
   return (
     <ScrollView
@@ -83,6 +93,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
               key={row.device.deviceId}
               {...props}
               name={deviceDisplayName(row.device.deviceId, row.device.name, devices)}
+              onClose={onClose}
               onWillOpen={onWillOpen}
               row={row}
             />
@@ -102,6 +113,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
               key={row.device.deviceId}
               {...props}
               name={deviceDisplayName(row.device.deviceId, row.device.name, devices)}
+              onClose={onClose}
               onWillOpen={onWillOpen}
               row={row}
             />
@@ -171,12 +183,15 @@ function SwipeActionButton({
   );
 }
 
-function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProps & {
+function DeviceRow({ row, name, onClose, onWillOpen, ...props }: DeviceManagementListProps & {
   row: DeviceManagementListProps['rows'][number];
   name: string;
+  onClose(ref: ClassicSwipeableMethods | null): void;
   onWillOpen(ref: ClassicSwipeableMethods | null): void;
 }) {
   const ref = useRef<ClassicSwipeableMethods | null>(null);
+  const translationRef = useRef<ReadableSwipeTranslation | null>(null);
+  const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
@@ -189,95 +204,128 @@ function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProp
   const showWolAction = Boolean(wolTarget?.canWake) || wolPhase !== 'idle';
   const showWolUpgradeHint = !showWolAction && Boolean(wolTarget?.proxyUpdateRequired);
 
+  useEffect(() => {
+    const instance = ref.current;
+    return () => onClose(instance);
+  }, [onClose]);
+
+  const triggerAction = (action: (target: DeviceView) => void) => {
+    ref.current?.close();
+    onClose(ref.current);
+    action(row.device);
+  };
+
+  const trailing = updating ? (
+    <View style={styles.statusTrailing} testID={`deviceManagement.updatingBadge.${device.deviceId}`}>
+      <ActivityIndicator color={colors.textSecondary} size="small" />
+      <Text numberOfLines={1} style={styles.updatingText}>
+        {t('devices.management.peerUpdate.updatingShort')}
+      </Text>
+    </View>
+  ) : updateTarget ? (
+    <Pressable
+      accessibilityLabel={t('devices.management.peerUpdate.listBadgeA11y', { name, version: updateTarget.targetVersion })}
+      accessibilityRole="button"
+      disabled={busy}
+      onPress={() => onRequestPeerUpdate ? onRequestPeerUpdate(updateTarget) : onOpen(device)}
+      style={({ pressed }) => [styles.trailingAction, pressed && mobileInteractionStyles.pressed]}
+      testID={`deviceManagement.updateBadge.${device.deviceId}`}
+    >
+      <View style={styles.actionPill}>
+        <ArrowUpCircle color={colors.textPrimary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        <Text numberOfLines={1} style={styles.versionPillText}>{updateTarget.targetVersion}</Text>
+      </View>
+    </Pressable>
+  ) : showWolAction ? (
+    wolPhase !== 'idle' ? (
+      <View style={styles.statusTrailing} testID={`deviceManagement.wolWake.${device.deviceId}`}>
+        <ActivityIndicator color={colors.textSecondary} size="small" />
+        <Text numberOfLines={1} style={styles.updatingText}>
+          {wolPhase === 'waking'
+            ? t('devices.management.wol.wakingShort')
+            : t('devices.management.wol.waitingShort')}
+        </Text>
+      </View>
+    ) : (
+      <Pressable
+        accessibilityLabel={t('devices.management.wol.wakeA11y', { name })}
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={() => {
+          if (wolTarget) {
+            onRequestWolWake?.(device, wolTarget.proxyDeviceIds);
+          }
+        }}
+        style={({ pressed }) => [styles.trailingAction, pressed && mobileInteractionStyles.pressed]}
+        testID={`deviceManagement.wolWake.${device.deviceId}`}
+      >
+        <View style={styles.actionPill}>
+          <Power color={colors.textPrimary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          <Text numberOfLines={1} style={styles.actionPillText}>
+            {t('devices.management.wol.wakeButton')}
+          </Text>
+        </View>
+      </Pressable>
+    )
+  ) : null;
+
   return (
     <ClassicSwipeable
       ref={ref}
-      renderLeftActions={() => (
-        <SwipeActionButton
-          busy={busy}
-          deviceId={row.device.deviceId}
-          onPress={() => {
-            ref.current?.close();
-            onRename(row.device);
-          }}
-          remove={false}
-        />
-      )}
-      renderRightActions={() => (
-        <SwipeActionButton
-          busy={busy}
-          deviceId={row.device.deviceId}
-          onPress={() => {
-            ref.current?.close();
-            onDelete(row.device);
-          }}
-          remove
-        />
-      )}
-      overshootLeft={false}
-      overshootRight={false}
-      onSwipeableWillOpen={() => onWillOpen(ref.current)}
+      containerStyle={styles.swipeContainer}
+      renderLeftActions={(_progress, translation) => {
+        translationRef.current = translation as ReadableSwipeTranslation;
+        return (
+          <SwipeActionButton
+            busy={busy}
+            deviceId={row.device.deviceId}
+            onPress={() => triggerAction(onRename)}
+            remove={false}
+          />
+        );
+      }}
+      renderRightActions={(_progress, translation) => {
+        translationRef.current = translation as ReadableSwipeTranslation;
+        return (
+          <SwipeActionButton
+            busy={busy}
+            deviceId={row.device.deviceId}
+            onPress={() => triggerAction(onDelete)}
+            remove
+          />
+        );
+      }}
+      overshootLeft={!busy}
+      overshootRight={!busy}
+      onSwipeableClose={() => onClose(ref.current)}
+      onSwipeableWillOpen={(direction) => {
+        onWillOpen(ref.current);
+        if (busy) return;
+        const releaseTranslation = translationRef.current?.__getValue?.();
+        if (typeof releaseTranslation !== 'number' || !Number.isFinite(releaseTranslation)) return;
+        if (direction === 'left' && releaseTranslation >= fullSwipeThreshold) {
+          triggerAction(onRename);
+          return;
+        }
+        if (direction === 'right' && -releaseTranslation >= fullSwipeThreshold) {
+          triggerAction(onDelete);
+        }
+      }}
     >
-      <View style={styles.row}>
-        <Pressable
-          accessibilityLabel={info.label}
-          accessibilityRole="button"
-          onPress={() => onOpen(device)}
-          style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
-          testID={`deviceManagement.open.${device.deviceId}`}
-        >
-          <DeviceConnectionCard info={info} />
-        </Pressable>
-        {updateTarget ? (
+      <View onLayout={onRowLayout} style={styles.row}>
+        <View style={styles.rowMain}>
           <Pressable
-            accessibilityLabel={t('devices.management.peerUpdate.listBadgeA11y', { name, version: updateTarget.targetVersion })}
+            accessibilityLabel={info.label}
             accessibilityRole="button"
-            disabled={busy}
-            onPress={() => onRequestPeerUpdate ? onRequestPeerUpdate(updateTarget) : onOpen(device)}
-            style={({ pressed }) => [styles.updateAction, pressed && mobileInteractionStyles.pressed]}
-            testID={`deviceManagement.updateBadge.${device.deviceId}`}
+            onPress={() => onOpen(device)}
+            style={({ pressed }) => [styles.openButton, pressed && mobileInteractionStyles.pressed]}
+            testID={`deviceManagement.open.${device.deviceId}`}
           >
-            <View style={styles.updatePill}>
-              <ArrowUpCircle color={colors.statusReady} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-              <Text numberOfLines={1} style={styles.updatePillText}>{updateTarget.targetVersion}</Text>
-            </View>
+            <DeviceConnectionCard info={info} showChevron={!trailing} />
           </Pressable>
-        ) : updating ? (
-          <View style={styles.updateAction} testID={`deviceManagement.updatingBadge.${device.deviceId}`}>
-            <View style={styles.updatePill}>
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-              <Text numberOfLines={1} style={styles.updatingPillText}>{t('devices.management.peerUpdate.updatingShort')}</Text>
-            </View>
-          </View>
-        ) : showWolAction ? (
-          <Pressable
-            accessibilityLabel={t('devices.management.wol.wakeA11y', { name })}
-            accessibilityRole="button"
-            disabled={busy || wolPhase !== 'idle'}
-            onPress={() => {
-              if (wolTarget && wolPhase === 'idle') {
-                onRequestWolWake?.(device, wolTarget.proxyDeviceIds);
-              }
-            }}
-            style={({ pressed }) => [styles.updateAction, pressed && mobileInteractionStyles.pressed]}
-            testID={`deviceManagement.wolWake.${device.deviceId}`}
-          >
-            <View style={styles.updatePill}>
-              {wolPhase === 'idle' ? (
-                <Power color={colors.statusReady} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-              ) : (
-                <ActivityIndicator color={colors.textSecondary} size="small" />
-              )}
-              <Text numberOfLines={1} style={wolPhase === 'idle' ? styles.updatePillText : styles.updatingPillText}>
-                {wolPhase === 'waking'
-                  ? t('devices.management.wol.wakingShort')
-                  : wolPhase === 'waiting'
-                    ? t('devices.management.wol.waitingShort')
-                    : t('devices.management.wol.wakeButton')}
-              </Text>
-            </View>
-          </Pressable>
-        ) : showWolUpgradeHint ? (
+          {trailing}
+        </View>
+        {showWolUpgradeHint ? (
           <View style={styles.wolHintRow} testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}>
             <Text style={styles.wolHintText}>{t('devices.management.wol.proxyUpdateRequired')}</Text>
           </View>
@@ -301,31 +349,62 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.caption,
   },
+  swipeContainer: { backgroundColor: colors.surfaceChip },
   row: { backgroundColor: colors.surfaceElevated },
-  updateAction: { alignSelf: 'flex-end', justifyContent: 'center', minHeight: 44, marginHorizontal: spacing.lg },
-  updatePill: {
+  rowMain: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.sm,
+    minHeight: 56,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  openButton: {
+    flex: 1,
+    minWidth: 0,
+  },
+  trailingAction: {
+    alignItems: 'center',
+    flexShrink: 0,
+    justifyContent: 'center',
+    minHeight: 44,
+    minWidth: 44,
+  },
+  statusTrailing: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexShrink: 0,
+    gap: spacing.xs,
+    minHeight: 44,
+  },
+  actionPill: {
     alignItems: 'center',
     backgroundColor: colors.surfaceChip,
-    borderColor: colors.border,
     borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     flexShrink: 0,
     gap: spacing.xs,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
   },
-  updatePillText: {
+  actionPillText: {
     color: colors.textPrimary,
-    fontSize: typeScale.micro,
+    fontSize: typeScale.caption,
     fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.micro,
+    lineHeight: lineHeight.caption,
   },
-  updatingPillText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.micro,
+  versionPillText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontVariant: ['tabular-nums'],
     fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.micro,
+    lineHeight: lineHeight.caption,
+  },
+  updatingText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.regular,
+    lineHeight: lineHeight.caption,
   },
   wolHintRow: {
     paddingBottom: spacing.sm,

@@ -120,6 +120,17 @@ export function effectiveRunLocation(
   return RUN_LOCATION_LOCAL;
 }
 
+function isUnconfiguredBuiltinSlot(provider: ProviderView, isCurrentLocal: boolean): boolean {
+  if (provider.connected || provider.source !== 'builtin' || isCurrentLocal) return false;
+  if (provider.removed === false || provider.subscriptionPool) return false;
+  if (provider.subscriptionReadUnavailable || provider.subscriptionReadUnreachable) return false;
+  if (provider.subscriptionAccountKeys?.length) return false;
+  if (provider.subscriptionAccount?.identity?.trim() || provider.subscriptionAccount?.reconnectRequired) return false;
+  if (provider.openAiAccount?.identity?.trim() || provider.openAiAccount?.accountKey?.trim() || provider.openAiAccount?.reconnectRequired) return false;
+  if (provider.modelDiscoveryFailure || provider.customName) return false;
+  return true;
+}
+
 export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds {
   const { base, baseExempt = () => false, others = [], current = null, honorRunLocation = false } = input;
   const hiddenBase = new Set<string>();
@@ -160,11 +171,12 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
   const matched = new Set<string>();
   for (const provider of base) {
     if (baseExempt(provider.id) || provider.suspended || provider.removed || provider.subscriptionPoolAlias || hiddenBase.has(provider.id)) continue;
+    const pinned = honorRunLocation ? (provider as { runLocation?: string }).runLocation : undefined;
+    if (honorRunLocation && !pinned && isUnconfiguredBuiltinSlot(provider, isCurrent({ deviceId: null, providerId: provider.id }))) continue;
     const candidates = others.flatMap(computer => computer.providers
       .filter(entry => offered(computer, entry) && sameRunLocationProvider(provider, entry))
       .map(entry => ({ deviceId: computer.deviceId, provider: entry })));
     if (!candidates.length) continue;
-    const pinned = honorRunLocation ? (provider as { runLocation?: string }).runLocation : undefined;
     const pinnedListed = pinned === RUN_LOCATION_LOCAL || candidates.some(candidate => candidate.deviceId === pinned);
     const location = pinnedListed ? pinned!
       : candidates.find(candidate => isCurrent({ deviceId: candidate.deviceId, providerId: candidate.provider.id }))?.deviceId

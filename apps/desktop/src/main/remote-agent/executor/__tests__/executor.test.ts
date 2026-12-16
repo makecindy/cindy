@@ -3,15 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as logger from '../../../logger.js';
+import { execServerActions } from '../../controller/execServerRelay';
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
 import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions } from '../executor';
 import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
-import { findWindowsGitBash, runOnce, truncateOutput } from '../shell';
+import { findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
 import type { GuardedFetch } from '../webFetch';
 import { ExecutorWorkspace } from '../workspace';
 
@@ -36,6 +39,8 @@ function makeExecutor(
     onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
     allowVideoRead?: boolean;
     videoMaxBytes?: number;
+    readTaskMedia?: RemoteExecutorOptions['readTaskMedia'];
+    compactToolCatalog?: boolean;
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
@@ -52,6 +57,8 @@ function makeExecutor(
     ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
     ...(extra.allowVideoRead !== undefined ? { allowVideoRead: extra.allowVideoRead } : {}),
     ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
+    ...(extra.readTaskMedia ? { readTaskMedia: extra.readTaskMedia } : {}),
+    ...(extra.compactToolCatalog !== undefined ? { compactToolCatalog: extra.compactToolCatalog } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -223,6 +230,162 @@ describe('permission ceiling', () => {
     const full = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'));
     expect(full.authorize({ kind: 'fetch', url: 'http://localhost/' })).toEqual({ ok: true, elevated: true });
   });
+
+  it('requires explicit one-shot confirmation for catastrophic recursive deletes even in full mode', async () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
+    const protectedTarget = process.platform === 'win32' ? 'C:/Users' : '/Users';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    const catastrophicAction = { kind: 'exec' as const, command: `rm -rf "${protectedTarget}" && ls -lh`, cwd: project };
+    const safeAction = { kind: 'exec' as const, command: 'rm -rf dist', cwd: project };
+
+    expect(gate.authorize(safeAction)).toEqual({ ok: true, elevated: true });
+    const denied = gate.authorize(catastrophicAction);
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain(protectedTarget);
+
+    const headless = new RemoteExecutor({ workspace, gate, rgPath: 'unused' });
+    try {
+      const blocked = await headless.callTool('Bash', { command: catastrophicAction.command });
+      expect(blocked.isError).toBe(true);
+      expect(text(blocked)).toContain(protectedTarget);
+    } finally {
+      await headless.close();
+    }
+
+    const ask = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const interactiveGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    const interactive = new RemoteExecutor({ workspace, gate: interactiveGate, rgPath: 'unused', confirm: ask });
+    try {
+      expect(await interactive.confirm(catastrophicAction)).toBe(false);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenLastCalledWith(
+        catastrophicAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: protectedTarget, reason: 'users-root' }),
+      );
+      expect(interactiveGate.authorize(catastrophicAction).ok).toBe(false);
+
+      expect(await interactive.confirm(catastrophicAction)).toBe(true);
+      expect(interactiveGate.authorize(catastrophicAction)).toEqual({ ok: true, elevated: true });
+      expect(interactiveGate.authorize(catastrophicAction).ok).toBe(false);
+
+      interactiveGate.recordApproval(catastrophicAction);
+      expect(interactiveGate.authorize(catastrophicAction).ok).toBe(false);
+    } finally {
+      await interactive.close();
+    }
+
+    const comboAction = { kind: 'exec' as const, command: `cat .env && rm -rf "${protectedTarget}"`, cwd: project };
+    const comboAsk = vi.fn()
+      .mockResolvedValueOnce('session')
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const comboGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      confirmCredentials: true,
+      homeDir: fakeHome,
+    });
+    const combo = new RemoteExecutor({ workspace, gate: comboGate, rgPath: 'unused', confirm: comboAsk });
+    try {
+      expect(await combo.confirm(comboAction)).toBe(false);
+      expect(comboAsk).toHaveBeenCalledTimes(2);
+      expect(comboAsk).toHaveBeenNthCalledWith(1, comboAction, expect.any(AbortSignal), true);
+      expect(comboAsk).toHaveBeenNthCalledWith(
+        2,
+        comboAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: protectedTarget, reason: 'users-root' }),
+      );
+      expect(comboGate.authorize(comboAction).ok).toBe(false);
+
+      expect(await combo.confirm(comboAction)).toBe(true);
+      expect(comboAsk).toHaveBeenCalledTimes(3);
+      expect(comboAsk).toHaveBeenNthCalledWith(
+        3,
+        comboAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: protectedTarget, reason: 'users-root' }),
+      );
+      expect(comboGate.authorize(comboAction)).toEqual({ ok: true, elevated: true });
+      expect(comboGate.authorize(comboAction).ok).toBe(false);
+    } finally {
+      await combo.close();
+    }
+  });
+
+  it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
+    const fsRoot = path.parse(project).root;
+    const expectedUsers = process.platform === 'win32' ? `${fsRoot.replace(/\\/g, '')}/Users` : '/Users';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const cmdGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      homeDir: fakeHome,
+      shell: 'cmd',
+    });
+
+    expect(cmdGate.authorize({ kind: 'exec', command: 'cd && rd /s /q Users', cwd: fsRoot }).ok).toBe(false);
+    expect(cmdGate.authorize({ kind: 'exec', command: 'cd && rd /s /q Desktop', cwd: outside })).toEqual({ ok: true, elevated: true });
+
+    const cmdArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '/d', '/s', '/c', 'cd && rd /s /q Users'],
+      cwd: fsRoot,
+    }, project);
+    const defaultGate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+    expect(defaultGate.authorize(cmdArgvActions[0]).ok).toBe(false);
+
+    const safeCmdArgvActions = execServerActions('process/start', {
+      argv: ['cmd.exe', '/c', 'cd && rd /s /q Desktop'],
+      cwd: outside,
+    }, project);
+    expect(defaultGate.authorize(safeCmdArgvActions[0])).toEqual({ ok: true, elevated: true });
+
+    const psArgvActions = execServerActions('process/start', {
+      argv: ['powershell.exe', '-NoProfile', '-Command', `Remove-Item -Recurse -Force "${expectedUsers}"`],
+      cwd: project,
+    }, project);
+    expect(defaultGate.authorize(psArgvActions[0]).ok).toBe(false);
+
+    const spacedTarget = process.platform === 'win32'
+      ? path.win32.join(fakeHome, 'iCloud Drive')
+      : path.posix.join(fakeHome, 'Library', 'Application Support');
+    const spacedArgvActions = execServerActions('process/start', {
+      argv: ['rm', '-rf', spacedTarget],
+      cwd: project,
+    }, project);
+    expect(defaultGate.authorize(spacedArgvActions[0]).ok).toBe(false);
+
+    if (process.platform === 'win32') {
+      vi.stubEnv('CLAUDE_CODE_GIT_BASH_PATH', '');
+      vi.stubEnv('PATH', '');
+      vi.stubEnv('Path', '');
+      vi.stubEnv('ProgramFiles', '');
+      vi.stubEnv('ProgramFiles(x86)', '');
+      vi.stubEnv('LOCALAPPDATA', '');
+      const fallbackWorkspace = new ExecutorWorkspace({ workingDir: fsRoot });
+      const fallbackGate = new ExecutorGate(fallbackWorkspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome });
+      const fallbackExecutor = new RemoteExecutor({ workspace: fallbackWorkspace, gate: fallbackGate, rgPath: 'unused' });
+      try {
+        const blocked = await fallbackExecutor.callTool('Bash', { command: 'cd && rd /s /q Users' });
+        expect(blocked.isError).toBe(true);
+        expect(text(blocked)).toContain(expectedUsers);
+
+        expect(fallbackGate.authorize({ kind: 'exec', command: 'cd && rd /s /q Desktop', cwd: outside }))
+          .toEqual({ ok: true, elevated: true });
+
+        const bashArgvActions = execServerActions('process/start', {
+          argv: ['/bin/bash', '-c', 'cd && rm -rf Desktop'],
+          cwd: outside,
+        }, project);
+        expect(fallbackGate.authorize(bashArgvActions[0]).ok).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+        await fallbackExecutor.close();
+      }
+    }
+  });
 });
 
 describe('Claude Code style file tools', () => {
@@ -259,6 +422,83 @@ describe('Claude Code style file tools', () => {
     fs.writeFileSync(path.join(project, 'dot.png'), png);
     const result = await executor.callTool('Read', { file_path: path.join(project, 'dot.png') });
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+  });
+
+  it('rejects unreadable PNG pixels even when the image header and dimensions are intact', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, '无法解码.png');
+    const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } }).png().toBuffer();
+    const damaged = Buffer.from(png);
+    const idat = damaged.indexOf('IDAT');
+    expect(idat).toBeGreaterThan(0);
+    damaged[idat + 4] = 0;
+    await expect(sharp(damaged).metadata()).resolves.toMatchObject({ width: 4, height: 4 });
+    fs.writeFileSync(file, damaged);
+
+    const failed = await executor.callTool('Read', { file_path: file });
+    expect(failed.isError).toBe(true);
+    expect(failed.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
+    expect(text(failed)).toContain('无法解码.png');
+    const write = await executor.callTool('Write', { file_path: file, content: 'overwrite' });
+    expect(text(write)).toContain('has not been read yet');
+    expect(fs.readFileSync(file)).toEqual(damaged);
+
+    fs.writeFileSync(file, png);
+    const restored = await executor.callTool('Read', { file_path: file });
+    expect(restored.content).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+  });
+
+  it('validates image headers and rejects empty, corrupted, and Git LFS pointer media files', async () => {
+    const { executor } = makeExecutor('normal', { allowVideoRead: true, videoMaxBytes: 1024 });
+    const lfsPointer = [
+      'version https://git-lfs.github.com/spec/v1',
+      `oid sha256:${'a'.repeat(64)}`,
+      'size 2679210',
+      '',
+    ].join('\n');
+
+    const emptyPng = path.join(project, 'empty.png');
+    const lfsPng = path.join(project, 'lfs.png');
+    const badPng = path.join(project, 'corrupted.png');
+    const jpegAsPng = path.join(project, 'misnamed.png');
+    const lfsMp4 = path.join(project, 'lfs.mp4');
+
+    fs.writeFileSync(emptyPng, Buffer.alloc(0));
+    fs.writeFileSync(lfsPng, lfsPointer, 'utf8');
+    fs.writeFileSync(badPng, '<html>404 Not Found</html>', 'utf8');
+    const jpeg = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).jpeg().toBuffer();
+    fs.writeFileSync(jpegAsPng, jpeg);
+    fs.writeFileSync(lfsMp4, lfsPointer, 'utf8');
+
+    const emptyResult = await executor.callTool('Read', { file_path: emptyPng });
+    expect(emptyResult.isError).toBe(true);
+    expect(emptyResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(emptyResult)).toContain('Image file is empty');
+
+    const lfsImageResult = await executor.callTool('Read', { file_path: lfsPng });
+    expect(lfsImageResult.isError).toBe(true);
+    expect(lfsImageResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsImageResult)).toContain('Git LFS pointer');
+    expect(text(lfsImageResult)).toContain('git lfs pull');
+
+    const badResult = await executor.callTool('Read', { file_path: badPng });
+    expect(badResult.isError).toBe(true);
+    expect(badResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(badResult)).toContain('not a valid PNG, JPEG, GIF, or WebP image');
+
+    const misnamedResult = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(misnamedResult.isError).not.toBe(true);
+    expect(misnamedResult.content[0]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    fs.writeFileSync(jpegAsPng, jpeg.subarray(0, 12));
+    const truncated = await executor.callTool('Read', { file_path: jpegAsPng });
+    expect(truncated.isError).toBe(true);
+    expect(truncated.content).toEqual([{ type: 'text', text: expect.stringContaining('could not be decoded') }]);
+
+    const lfsVideoResult = await executor.callTool('Read', { file_path: lfsMp4 });
+    expect(lfsVideoResult.isError).toBe(true);
+    expect(lfsVideoResult.content[0]).toMatchObject({ type: 'text' });
+    expect(text(lfsVideoResult)).toContain('Git LFS pointer');
+    expect(text(lfsVideoResult)).toContain('git lfs pull');
   });
 
   it('returns short videos as MCP resource blobs only when allowVideoRead is enabled, with size/empty guards and virtualized URI', async () => {
@@ -377,6 +617,97 @@ describe('Claude Code style file tools', () => {
     expect(text(await executor.callTool('Write', { file_path: created, content: 'hi' }))).toContain('File created successfully');
     expect(fs.readFileSync(created, 'utf8')).toBe('hi');
     expect(captured).toEqual([file, created]);
+  });
+
+  it('writes media of the task by media_url through the same checks as content', async () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from([0, 255, 13, 10, 26])]);
+    const own = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const foreign = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const asked: string[] = [];
+    const { executor } = makeExecutor('normal', {
+      readTaskMedia: async (url) => {
+        asked.push(url);
+        if (url === own) return { bytes: png, mimeType: 'image/png' };
+        throw new Error(`${url} is not media of this task.`);
+      },
+    });
+    const created = path.join(project, 'assets', 'cat.png');
+    expect(text(await executor.callTool('Write', { file_path: created, media_url: own }))).toContain('File created successfully');
+    expect(fs.readFileSync(created).equals(png)).toBe(true);
+
+    const existing = path.join(project, 'old.png');
+    fs.writeFileSync(existing, 'old');
+    const unread = await executor.callTool('Write', { file_path: existing, media_url: own });
+    expect(unread.isError).toBe(true);
+    expect(text(unread)).toContain('has not been read yet');
+    expect(fs.readFileSync(existing, 'utf8')).toBe('old');
+
+    const notOurs = await executor.callTool('Write', { file_path: path.join(project, 'x.png'), media_url: foreign });
+    expect(notOurs.isError).toBe(true);
+    expect(text(notOurs)).toContain('is not media of this task');
+    expect(fs.existsSync(path.join(project, 'x.png'))).toBe(false);
+
+    for (const mediaUrl of ['/etc/passwd', 'https://example.com/a.png', 'cindy-media://client-wallpaper/x.webp', 42]) {
+      const refused = await executor.callTool('Write', { file_path: path.join(project, 'y.png'), media_url: mediaUrl });
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain('media_url must be');
+    }
+    const both = await executor.callTool('Write', { file_path: path.join(project, 'z.png'), media_url: own, content: 'x' });
+    expect(both.isError).toBe(true);
+    expect(text(both)).toContain('either content or media_url');
+
+    const outsideFile = path.join(outside, 'cat.png');
+    expect((await executor.callTool('Write', { file_path: outsideFile, media_url: own })).isError).toBe(true);
+    expect(fs.existsSync(outsideFile)).toBe(false);
+
+    expect(asked).toEqual([own, own, foreign, own]);
+    expect(captured).toEqual([created]);
+  });
+
+  it('asks for a media write only once the media is there, and writes nothing once the call is stopped', async () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from([1, 2, 3])]);
+    const own = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const steps: string[] = [];
+    let stopDuring: 'read' | 'confirm' | null = null;
+    const controller = { current: new AbortController() };
+    const { executor } = makeExecutor('normal', {
+      readTaskMedia: async () => {
+        steps.push('read');
+        if (stopDuring === 'read') controller.current.abort();
+        return { bytes: png, mimeType: 'image/png' };
+      },
+      confirm: async () => {
+        steps.push('confirm');
+        if (stopDuring === 'confirm') controller.current.abort();
+        return true;
+      },
+    });
+    const file = path.join(project, '.env');
+    try {
+      for (const moment of ['read', 'confirm'] as const) {
+        stopDuring = moment;
+        controller.current = new AbortController();
+        const stopped = await executor.callTool('Write', { file_path: file, media_url: own }, controller.current.signal);
+        expect(stopped.isError).toBe(true);
+        expect(fs.existsSync(file)).toBe(false);
+      }
+      expect(steps).toEqual(['read', 'read', 'confirm']);
+      stopDuring = null;
+      steps.length = 0;
+      expect((await executor.callTool('Write', { file_path: file, media_url: own })).isError).not.toBe(true);
+      expect(steps).toEqual(['read', 'confirm']);
+      expect(fs.readFileSync(file).equals(png)).toBe(true);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('keeps Write content-only when the task cannot read its media', async () => {
+    const { executor } = makeExecutor();
+    const result = await executor.callTool('Write', { file_path: path.join(project, 'cat.png'), media_url: `cindy-media://blobs/${'a'.repeat(64)}.png` });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('content must be a string');
+    expect(fs.existsSync(path.join(project, 'cat.png'))).toBe(false);
   });
 
   it('edits exact unique text, honours replace_all, keeps CRLF and creates files from an empty old_string', async () => {
@@ -578,6 +909,83 @@ describe.runIf(posix)('Claude Code style Bash', () => {
 });
 
 describe('raw operations for Pi', () => {
+  it.each([
+    ['EACCES', 'EACCES'],
+    ['ENOSPC', 'ENOSPC'],
+    ['EMFILE', 'EMFILE'],
+    ['private/path\nuntrusted', 'UNKNOWN'],
+  ])('logs only the safe output-open diagnostic %s and removes the command script', async (code, expected) => {
+    const tempDir = path.join(root, 'tmp');
+    const session = new ShellSession({ workingDir: project, tempDir, isAllowedCwd: cwd => cwd === project });
+    const warn = vi.fn();
+    const original = logger.createLogger;
+    const diagnostic = vi.spyOn(logger, 'createLogger').mockImplementation(scope => ({
+      ...original(scope), warn,
+    }));
+    const open = fs.openSync;
+    const probe = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (typeof file === 'string' && path.dirname(file) === tempDir && file.endsWith('.output')) {
+        throw Object.assign(new Error(`private output ${file}`), { code, path: file });
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      const result = await session.startBackground('echo private-command', project);
+      expect(result).toEqual({ text: 'Failed to open background command output.', isError: true });
+      expect(warn.mock.calls).toEqual([[
+        'Background command start failed', { stage: 'open-output', code: expected },
+      ]]);
+      expect(fs.readdirSync(tempDir)).toEqual([]);
+    } finally {
+      probe.mockRestore();
+      diagnostic.mockRestore();
+      await session.close();
+    }
+  });
+
+  it.runIf(process.platform === 'win32' && !!findWindowsGitBash())('keeps existing output and removes the script when a background job name collides', async () => {
+    const tempDir = path.join(root, 'tmp');
+    const session = new ShellSession({ workingDir: project, tempDir, isAllowedCwd: cwd => cwd === project });
+    const open = fs.openSync;
+    let existing = '';
+    const probe = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (!existing && typeof file === 'string' && path.dirname(file) === tempDir && file.endsWith('.output')) {
+        existing = file;
+        fs.writeFileSync(file, 'prior job');
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      const result = await session.startBackground('echo new-job', project);
+      expect(result.isError).toBe(true);
+      expect(fs.readFileSync(existing, 'utf8')).toBe('prior job');
+      expect(fs.readdirSync(tempDir)).toEqual([path.basename(existing)]);
+    } finally {
+      probe.mockRestore();
+      await session.close();
+    }
+  });
+
+  it.runIf(process.platform === 'win32' && !!findWindowsGitBash())('captures both output streams from background Git Bash on Windows', async () => {
+    const { executor } = makeExecutor();
+    try {
+      const started = await executor.callTool('Bash', { command: 'echo from-stdout; echo from-stderr >&2', run_in_background: true });
+      const id = /ID: (bash_[0-9a-f]+)/.exec(text(started))?.[1];
+      expect(id).toBeTruthy();
+      let output = '';
+      await vi.waitFor(async () => {
+        const result = text(await executor.callTool('BashOutput', { bash_id: id }));
+        output += result;
+        expect(result).toContain('<status>completed</status>');
+      }, { timeout: 10_000 });
+      expect(output).toContain('<exit_code>0</exit_code>');
+      expect(output).toContain('from-stdout');
+      expect(output).toContain('from-stderr');
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.runIf(process.platform === 'win32')('runs cmd wrappers when current-directory executable search is disabled', async () => {
     const exists = fs.existsSync.bind(fs);
     const probe = vi.spyOn(fs, 'existsSync').mockImplementation((file) =>
@@ -692,6 +1100,29 @@ describe('raw operations for Pi', () => {
 });
 
 describe('cindy_exec MCP endpoint', () => {
+  it('offers media_url on Write only when the task can read its media', () => {
+    const readTaskMedia: RemoteExecutorOptions['readTaskMedia'] = async (url) => {
+      throw new Error(`${url} is not media of this task.`);
+    };
+    const write = (executor: RemoteExecutor) => executor.toolDefinitions().find((tool) => tool.name === 'Write')!;
+    const plain = write(makeExecutor().executor);
+    expect(plain.inputSchema.properties.media_url).toBeUndefined();
+    expect(plain.inputSchema.required).toEqual(['file_path', 'content']);
+    expect(plain.description).not.toContain('media_url');
+
+    const full = write(makeExecutor('normal', { readTaskMedia }).executor);
+    expect(full.inputSchema.properties.media_url).toMatchObject({ type: 'string' });
+    expect(full.inputSchema.required).toEqual(['file_path']);
+    expect(full.description).toContain('media_url');
+
+    const compact = write(makeExecutor('normal', { readTaskMedia, compactToolCatalog: true }).executor);
+    expect(compact.inputSchema.properties.media_url).toEqual({ type: 'string' });
+    expect(compact.inputSchema.required).toEqual(['file_path']);
+    expect(compact.description).toBe('Write complete file contents, or a task image by media_url instead of content. Read first if it exists.');
+    expect(write(makeExecutor('normal', { compactToolCatalog: true }).executor).description)
+      .toBe('Write complete file contents. Read first if it exists.');
+  });
+
   it('initializes, lists the Claude Code style tools and calls them', async () => {
     const { executor } = makeExecutor();
     const post = async (body: unknown) => {

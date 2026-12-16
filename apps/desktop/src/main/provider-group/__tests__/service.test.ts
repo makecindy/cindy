@@ -1,9 +1,15 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
+import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
+import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker';
+import type { AgentEvent } from '@cindy/maker-core';
+import { relayRunFailureOf } from '../../remote-agent/host/groupRelay';
+import { decideProviderGroupFailure, mixedPoolRecoveryDisposition } from '../failurePolicy';
 import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
 import { createAutomaticContinueEligibility, type CompanionFailoverSnapshot } from '../../maker-ipc/automaticContinueEligibility';
 
-import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup';
+import { normalizeLocalProviderGroupConfig, type ProviderGroupConfig, type ProviderGroupMember } from '../../../shared/providerGroup';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import type { ProviderGroupBinding, ProviderGroupRef } from '../bindings.desktop';
 import type { ProviderGroupDirectory, ResolvedMemberState, ResolvedProviderGroupMember } from '../directory';
@@ -13,6 +19,7 @@ import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '.
 import { providerGroupCodexUsageSnapshot, type ProviderGroupCodexUsageSnapshot } from '../usage';
 import {
   createProviderGroupService,
+  ProviderGroupMemberBlockedError,
   PROVIDER_GROUP_PRE_SEND_FAILED_TTL_MS,
   PROVIDER_GROUP_REBALANCE_ACCEPT_TTL_MS,
   PROVIDER_GROUP_REBALANCE_BACKOFF_MS,
@@ -43,6 +50,8 @@ function member(kind: ProviderGroupMember['kind'], agentDeviceId: string | null,
 }
 
 const LEASE = { recovery: 'lease' };
+import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
+
 const SWITCH_FAILURES = [
   { cause: 'usage-limit', signals: { sdkError: 'rate_limit' } },
   { cause: 'overload', signals: { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' } },
@@ -62,6 +71,7 @@ function harness(options: {
   codexUsage?: Record<string, ProviderGroupCodexUsageSnapshot>;
   cachedUnavailable?: { members: string[]; stale: boolean };
   stale?: string[];
+  readBoundQuotaBelowReserve?: ProviderGroupServiceDeps['readBoundQuotaBelowReserve'];
 } = {}) {
   let now = 1_000_000;
   const config: ProviderGroupConfig = {
@@ -117,6 +127,7 @@ function harness(options: {
   };
   const deps = {
     router,
+    readBoundQuotaBelowReserve: options.readBoundQuotaBelowReserve,
     directory,
     readGroup: (id: string) => (id === 'anthropic' ? config : null),
     readBinding: (id: string) => bindings.get(id) ?? null,
@@ -188,6 +199,46 @@ describe('companion group failover eligibility', () => {
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
     return { ...h, companion, state, eligibility, eligibilityDeps: deps };
   }
+
+  it('keeps a Claude sign-in refusal on the original session even with another connected member', async () => {
+    const h = companionHarness();
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = {
+      rt: newRuntimeState(), tracker: new UsageTracker(),
+      turn: {
+        text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false, hasEmittedText: false, uiEmittedText: '',
+        pendingApiError: null, interruptRequested: false, generation: 0, interruptGeneration: 0, lastAssistantMsgHadSubstance: true,
+      },
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, getModel: () => MODEL, getEffort: () => 'high',
+      getPermissionMode: () => 'auto', onSessionId: vi.fn(), getSdkSessionId: () => undefined, getLogTitle: () => undefined,
+    };
+    translateSdkMessage({
+      type: 'assistant', error: 'invalid_request', apiError: 'stored_login_refused',
+      apiErrorParams: { refusal: 'session_owner_profile', account: 'private-account', organization: 'private-org' },
+      message: { content: [{ type: 'text', text: 'private-account' }] },
+    }, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true }, queue, ctx);
+    queue.end();
+    const relayed = [];
+    for await (const event of queue) {
+      const failure = relayRunFailureOf(event);
+      if (failure) relayed.push(failure);
+    }
+    expect(relayed).toEqual([{
+      reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', message: expect.stringContaining('new session'),
+    }]);
+    expect(JSON.stringify(relayed)).not.toContain('private-');
+    const failure = relayed[0]!;
+    expect(decideProviderGroupFailure(failure, 'run')).toEqual({ action: 'stay', why: 'session-login-mismatch' });
+    expect(mixedPoolRecoveryDisposition(failure, false)).toBeNull();
+    expect(h.service.mayHandleTurnError('s1', failure)).toBe(false);
+    await h.service.onTurnError('s1', failure, 1);
+    await h.service.onTurnError('s1', failure, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+  });
 
   it.each(['canonical', 'thread'])('relocates a failed %s input once without scheduling quota recovery', async role => {
     const h = companionHarness(role);
@@ -628,6 +679,26 @@ describe('nextAfterStartFailure', () => {
     const context = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
     expect(await h.service.nextAfterStartFailure(context!, new Error('working directory is missing'))).toBeNull();
   });
+
+  it('retries on the same computer with a sibling account before cooling the member on start quota failure', async () => {
+    const readAccountSwitch = vi.fn(async () => 'local#anthropic:default');
+    const h = harness({ members: [LOCAL] });
+    const now = Date.parse('2026-11-12T13:00:00Z');
+    h.advance(now - h.deps.now());
+    h.deps.readResetAt.mockImplementation(signals => readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false }));
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch });
+    const context = await service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
+    const error = new Error(
+      `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${now + 3_600_000}`,
+    );
+    const next = await service.nextAfterStartFailure(context!, error);
+    expect(next?.member.key).toBe(LOCAL.key);
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+    expect(readAccountSwitch).toHaveBeenCalledOnce();
+    const again = await service.nextAfterStartFailure(next!, error);
+    expect(again).toBeNull();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBe(now + 3_600_000);
+  });
 });
 
 describe('onTurnError (automatic switch)', () => {
@@ -672,6 +743,27 @@ describe('onTurnError (automatic switch)', () => {
     await flush();
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
     expect(h.deps.fallback).toHaveBeenCalledWith('s1', { sdkError: 'rate_limit' }, 2);
+  });
+
+  it('passes the earliest other member reset to fallback when all provider-group computers are usage-limited', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    const now = Date.parse('2026-11-12T13:00:00Z');
+    h.advance(now - h.deps.now());
+    const miniReset = now + 37 * 60_000;
+    const localReset = now + 3 * 86_400_000;
+    h.deps.readResetAt.mockImplementation(signals => readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false }));
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: now });
+    h.deps.switchAgentLocation.mockRejectedValueOnce(
+      new Error(`[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${miniReset}`),
+    );
+    h.service.onTurnError('s1', { sdkError: 'rate_limit', usageResetAt: localReset }, 7);
+    await flush();
+    expect(h.deps.fallback).toHaveBeenCalledWith(
+      's1',
+      { sdkError: 'rate_limit', usageResetAt: localReset },
+      7,
+      { groupResetAtMs: miniReset },
+    );
   });
 
   it('does not switch for failures any computer would hit, or when auto switch is off', async () => {
@@ -1227,6 +1319,40 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     return h;
   }
 
+  it('does not send to an assigned group member at the bound smart route reserve', async () => {
+    const readReserve = vi.spyOn(modelGroupBindings, 'readModelGroupReservePolicyForDispatch').mockResolvedValue({ percent: 10, autoSwitch: false });
+    const h = harness({
+      members: [LOCAL, MINI],
+      row: { sdkSessionId: 'native', providerId: MINI.providerId, agentDeviceId: MINI.agentDeviceId },
+      usage: { [MINI.key]: { updatedAt: 1_000_000, fiveHour: { utilization: 90, resetsAt: 4000 }, sevenDay: null, scoped: [] } },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    try {
+      await expect(h.service.beforeSend('s1')).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      expect(readReserve).toHaveBeenCalledWith('s1', 'anthropic', MODEL, undefined);
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    } finally {
+      readReserve.mockRestore();
+    }
+  });
+
+  it('blocks a low bound account when the pool shows spare quota and selecting a peer fails', async () => {
+    const readReserve = vi.spyOn(modelGroupBindings, 'readModelGroupReservePolicyForDispatch')
+      .mockResolvedValue({ percent: 10, autoSwitch: true });
+    const boundQuota = vi.fn(async () => true);
+    const h = harness({ members: [LOCAL, MINI], row: { sdkSessionId: 'native' }, readBoundQuotaBelowReserve: boundQuota });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    const pick = vi.spyOn(h.router, 'pick').mockRejectedValueOnce(new Error('[NOT_CONNECTED]'));
+    try {
+      await expect(h.service.beforeSend('s1')).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      expect(boundQuota).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: 'native' }), 10);
+      expect(pick).toHaveBeenCalled();
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    } finally {
+      readReserve.mockRestore();
+    }
+  });
+
   it('tries the next computer instead of sending to the one that is cooling down', async () => {
     const h = coolingLocal([LOCAL, MINI, STUDIO]);
     h.deps.switchAgentLocation.mockRejectedValueOnce(new Error(UNREACHABLE_TARGET));
@@ -1564,6 +1690,33 @@ describe('switching accounts between messages to balance quota', () => {
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1_000_000 });
     return { ...h, usage };
   }
+
+  it('waits for the prompt cache to expire before suggesting a quota move', async () => {
+    const h = paced();
+    h.row.lastTurnEndedAt = h.deps.now() - 70_000;
+    expect(await h.service.rebalanceSuggestion('s1')).toBeNull();
+    h.row.lastTurnEndedAt = h.deps.now() - 5 * 60_000;
+    expect(await h.service.rebalanceSuggestion('s1')).toMatchObject({ kind: 'auto', memberKey: MINI.key });
+  });
+
+  it('discards an accepted quota move when a turn has just warmed the cache', async () => {
+    const h = paced();
+    expect(await h.service.rebalanceDecision('s1', MINI.key, false, 'message-a')).toBe(true);
+    h.row.lastTurnEndedAt = h.deps.now();
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+  });
+
+  it('still fails over from an exhausted account with a warm prompt cache', async () => {
+    const h = paced();
+    h.row.lastTurnEndedAt = h.deps.now() - 70_000;
+    h.usage.local.fiveHour = { utilization: 100, resetsAt: 3_000 };
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.row.agentDeviceId).toBe('mini');
+    expect(h.bindings.get('s1')?.memberKey).toBe(MINI.key);
+  });
 
   it('does not suggest moving for quota unless the group picks by expiring quota', async () => {
     const h = harness({ members: [LOCAL, MINI], usage: paceUsage(1_000_000), strategy: 'order' });
@@ -1976,6 +2129,30 @@ describe('onTurnError for a shared user (the sharer’s group picks the computer
     },
   );
 
+  it.each(['none', 'stale', 'current'] as const)(
+    'prepares a quota reopen without probing the direct Host (%s offer)', async mode => {
+      const h = guestHarness();
+      const requestSwitch = vi.fn(async () => 'token-direct-aaaaaaaaaaaa');
+      const service = createProviderGroupService({ ...h.deps, guestSwitch: h.guestSwitch,
+        directGuestSession: () => ({
+          ownerRoute: SHARE_ROUTE, requestSwitch,
+          captureRecovery: () => ({ ownerRoute: SHARE_ROUTE, requestSwitch, isCurrent: () => true }),
+        }),
+      });
+      if (mode !== 'none') h.guestSwitch.offer('s1', 'token-aaaaaaaaaaaaaaaa');
+      if (mode === 'stale') h.tick(PROVIDER_GROUP_SWITCH_OFFER_TTL_MS + 1);
+
+      const recovery = await service.prepareGuestStartSwitch('s1', { offerOnly: true });
+      try {
+        expect(recovery?.isCurrent() ?? false).toBe(mode === 'current');
+        expect(h.guestSwitch.takeForOpen('s1')).toBe(mode === 'current' ? 'token-aaaaaaaaaaaaaaaa' : undefined);
+        expect(requestSwitch).not.toHaveBeenCalled();
+      } finally {
+        recovery?.dispose();
+      }
+    },
+  );
+
   it('ignores a stale token, a token the user already took over from, and failures any computer would hit', async () => {
     const stale = guestHarness();
     stale.guestSwitch.offer('s1', 'token-aaaaaaaaaaaaaaaa');
@@ -2369,10 +2546,25 @@ describe('supplier process restart', () => {
   });
 });
 
-describe('local multi-account pool overload failover', () => {
-  it.each(['mixed', 'pure-subscription'] as const)(
-    'immediately switches sibling account on overload in a %s local pool',
-    async poolKind => {
+describe('local multi-account pool failover', () => {
+  it.each([true, false])('checks unbound local Codex usage limits for an orphaned account (replacement: %s)', async available => {
+    const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6', sdkSessionId: 'old' } });
+    const readAccountSwitch = vi.fn(async () => available ? 'local#openai:default' : null);
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch });
+    const signals = { codexErrorInfo: 'usageLimitExceeded' };
+    await service.onTurnError('s1', signals, 7);
+    expect(readAccountSwitch).toHaveBeenCalledExactlyOnceWith('s1', true);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(available ? 1 : 0);
+    expect(h.deps.fallback).toHaveBeenCalledTimes(available ? 0 : 1);
+  });
+
+  it.each([
+    ['mixed', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
+    ['pure-subscription', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
+    ['mixed', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }],
+  ] as const)(
+    'immediately switches to a sibling account in a %s local pool on %j',
+    async (poolKind, signals) => {
       const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
       const readAccountSwitch = vi.fn(async () => 'local#openai:sub-1');
       const commitExternalAutomaticRecovery = vi.fn();
@@ -2385,7 +2577,6 @@ describe('local multi-account pool overload failover', () => {
         isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
         commitExternalAutomaticRecovery,
       });
-      const signals = { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
       expect(service.mayHandleTurnError('s1', signals)).toBe(true);
       await service.onTurnError('s1', signals, 7, { notHandled, fallback });
       expect(readAccountSwitch).toHaveBeenCalledWith('s1');
@@ -2441,6 +2632,107 @@ describe('local multi-account pool overload failover', () => {
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBeNull();
+  });
+
+  it.each([
+    ['usage-limit', { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" }],
+    ['auth', { sdkError: 'authentication_failed', message: 'OAuth token expired' }],
+  ] as const)(
+    'immediately switches to a sibling account in a pure-subscription local pool on mid-turn %s',
+    async (_cause, signals) => {
+      const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+      const readAccountSwitch = vi.fn(async () => 'local#anthropic:default');
+      const commitExternalAutomaticRecovery = vi.fn();
+      const notHandled = vi.fn(() => true);
+      const accountsExhausted = vi.fn(() => true);
+      const fallback = vi.fn();
+      const service = createProviderGroupService({
+        ...h.deps,
+        readGroup: () => null,
+        readAccountSwitch,
+        isLocalAccountPoolTurn: () => false,
+        isLocalSubscriptionMultiAccountTurn: () => true,
+        commitExternalAutomaticRecovery,
+      });
+      expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+      await service.onTurnError('s1', signals, 7, { notHandled, accountsExhausted, fallback });
+      expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+      expect(h.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({ attempt: 1 }));
+      expect(h.deps.continueSession.mock.calls[0]).toHaveLength(3);
+      expect(notHandled).not.toHaveBeenCalled();
+      expect(accountsExhausted).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(commitExternalAutomaticRecovery).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('hands a pure-subscription local pool usage-limit back to quota wait when no sibling account is available', async () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const readAccountSwitch = vi.fn(async () => null);
+    const notHandled = vi.fn(() => true);
+    const beforeFallback = vi.fn();
+    const fallback = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch,
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => true,
+    });
+    const signals = { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" };
+    expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+    await service.onTurnError('s1', signals, 7, { notHandled, beforeFallback, fallback });
+    expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(notHandled).not.toHaveBeenCalled();
+    expect(beforeFallback).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledWith(7, { accountSwitchChecked: true });
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  it('releases recovery budget and transfers to Smart Routing on pure-subscription usage-limit when no sibling can take over', async () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const order: string[] = [];
+    const readAccountSwitch = vi.fn(async () => null);
+    const releaseExternalAutomaticRecovery = vi.fn(() => { order.push('release'); });
+    const commitExternalAutomaticRecovery = vi.fn();
+    const accountsExhausted = vi.fn(() => { order.push('transfer'); return true; });
+    const beforeFallback = vi.fn();
+    const fallback = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch,
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => true,
+      releaseExternalAutomaticRecovery,
+      commitExternalAutomaticRecovery,
+    });
+    const signals = { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" };
+    await service.onTurnError('s1', signals, 7, { accountsExhausted, beforeFallback, fallback });
+    expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+    expect(accountsExhausted).toHaveBeenCalledWith(7);
+    expect(order).toEqual(['release', 'transfer']);
+    expect(commitExternalAutomaticRecovery).not.toHaveBeenCalled();
+    expect(beforeFallback).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('does not claim mid-turn usage-limit recovery for a single-account local subscription turn', () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch: vi.fn(async () => 'local#anthropic:default'),
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => false,
+    });
+    expect(service.mayHandleTurnError('s1', {
+      sdkError: 'rate_limit',
+      message: "You've hit your 5-hour limit · resets 1:30pm",
+    })).toBe(false);
   });
 });
 
@@ -2558,5 +2850,199 @@ describe('unbound remote & plugin-engine provider restart silent wait', () => {
     await pendingTurn;
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     restarting = false;
+  });
+});
+
+describe('plugin group automatic recovery stays on the assigned computer', () => {
+  const providerId = 'acp-plugin:example:ag';
+  const remoteEngine = 'acp-plugin:_root__example:ag';
+  const remoteKey = 'device:mini:' + remoteEngine;
+  it('waits for the assigned ACP member to finish restarting before sending', async () => {
+    const h = harness();
+    const config = normalizeLocalProviderGroupConfig({
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }],
+    }, providerId)!;
+    const row = {
+      agentKind: 'acp' as const, model: 'test', providerId: remoteEngine,
+      agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native',
+    };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    let wake: (() => void) | undefined;
+    let finishSleep: (() => void) | undefined;
+    const progress = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => config,
+      readPluginSessionRow: async () => row,
+      readRemoteSessionRow: async () => row,
+      isPeerRestarting: deviceId => deviceId === 'mini',
+      onPeerRecovered: (deviceId, callback) => {
+        expect(deviceId).toBe('mini');
+        wake = callback;
+        return () => { wake = undefined; };
+      },
+      sleep: () => new Promise<void>(resolve => { finishSleep = resolve; }),
+    });
+
+    const completed = vi.fn();
+    const pending = service.beforeSend('task', { progress }).then(completed);
+    try {
+      await vi.waitFor(() => expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true }));
+      expect(completed).not.toHaveBeenCalled();
+      expect(wake).toBeTypeOf('function');
+      wake!();
+      await pending;
+      expect(h.probe.mock.calls).toEqual([
+        ['mini', remoteEngine, { agentKind: 'acp' }],
+        ['mini', remoteEngine, { agentKind: 'acp' }],
+      ]);
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+      expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+    } finally {
+      finishSleep?.();
+    }
+  });
+
+  it.each([false, true])('rechecks an ACP member paused during restart wait (autoSwitch=%s)', async autoSwitch => {
+    const h = harness();
+    let config = normalizeLocalProviderGroupConfig({
+      autoSwitch,
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }],
+    }, providerId)!;
+    const row = {
+      agentKind: 'acp' as const, model: 'test', providerId: remoteEngine,
+      agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native',
+    };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pick = vi.spyOn(h.deps.router, 'pick').mockResolvedValue({
+      kind: 'member', member: config.members[0]!, label: 'Local', resolved: [],
+    });
+    let wake: (() => void) | undefined;
+    let finishSleep: (() => void) | undefined;
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => config,
+      readPluginSessionRow: async () => row,
+      isPeerRestarting: deviceId => deviceId === 'mini',
+      onPeerRecovered: (_id, callback) => {
+        wake = callback;
+        return () => { wake = undefined; };
+      },
+      sleep: () => new Promise<void>(resolve => { finishSleep = resolve; }),
+    });
+
+    const pending = service.beforeSend('task').catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(wake).toBeTypeOf('function'));
+      config = {
+        ...config,
+        members: config.members.map(member => member.key === remoteKey ? { ...member, paused: true } : member),
+      };
+      wake!();
+      const result = await pending;
+      expect(h.probe).toHaveBeenCalledTimes(2);
+      if (autoSwitch) {
+        expect(result).toBeUndefined();
+        expect(h.deps.switchAgentLocation).toHaveBeenCalledExactlyOnceWith('task', {
+          agentKind: 'acp', model: 'test', providerId, agentDeviceId: null,
+        }, expect.objectContaining({ beforeSend: true }));
+        expect(h.bindings.get('task')?.memberKey).toBe('local');
+      } else {
+        expect(result).toBeInstanceOf(ProviderGroupMemberBlockedError);
+        expect(result).toMatchObject({ reason: 'paused' });
+        expect(pick).not.toHaveBeenCalled();
+        expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+        expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+      }
+    } finally {
+      finishSleep?.();
+    }
+  });
+
+  it.each(['back', 'gone'])('does not move an existing native ACP task after a restart (%s)', async outcome => {
+    const h = harness();
+    const cfg = normalizeLocalProviderGroupConfig({ members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }] }, providerId)!;
+    const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    const service = createProviderGroupService({
+      ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    await service.beforeSend('task');
+    const signals = { reason: 'acp-auth-required' };
+    expect(service.mayHandleTurnError('task', signals)).toBe(false);
+    await service.onTurnError('task', signals, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(await service.rebalanceSuggestion('task')).toBeNull();
+    h.probe.mockResolvedValue(outcome === 'back' ? 'ok' : 'unavailable');
+    await service.onTurnError('task', { reason: 'remote_agent_restarted' }, 2);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(outcome === 'back' ? 1 : 0);
+  });
+
+  it.each(['paused', 'removed'])('moves a plugin provider group task away from a %s member before send', async reason => {
+    const h = harness();
+    const cfg = normalizeLocalProviderGroupConfig({
+      autoSwitch: true,
+      members: [
+        { kind: 'local' },
+        ...(reason === 'paused' ? [{ kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true }] : []),
+      ],
+    }, providerId)!;
+    const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    const pick = vi.spyOn(h.deps.router, 'pick').mockResolvedValueOnce({
+      kind: 'member',
+      member: cfg.members[0]!,
+      label: 'Local',
+      resolved: [],
+    });
+    const service = createProviderGroupService({
+      ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    await service.beforeSend('task');
+    expect(pick).toHaveBeenCalledWith(expect.objectContaining({
+      providerId, agentKind: 'acp', model: 'test', localTask: true, fresh: true,
+    }));
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledWith('task', {
+      agentKind: 'acp', model: 'test', providerId, agentDeviceId: null,
+    }, expect.objectContaining({ beforeSend: true }));
+    expect(h.bindings.get('task')?.memberKey).toBe('local');
+  });
+
+  it.each(['paused', 'removed'])('blocks a %s plugin group member when autoSwitch is off or no replacement exists', async reason => {
+    const h = harness();
+    const cfg = normalizeLocalProviderGroupConfig({
+      autoSwitch: false,
+      members: [
+        { kind: 'local' },
+        ...(reason === 'paused' ? [{ kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true }] : []),
+      ],
+    }, providerId)!;
+    const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    const service = createProviderGroupService({
+      ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    const blocked = await service.beforeSend('task').catch((error: unknown) => error);
+    expect(blocked).toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(blocked).toMatchObject({ reason });
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+
+    const autoCfg = { ...cfg, autoSwitch: true };
+    vi.spyOn(h.deps.router, 'pick').mockResolvedValueOnce({ kind: 'unavailable', resolved: [] });
+    const autoService = createProviderGroupService({
+      ...h.deps, readGroup: () => autoCfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    const noReplacement = await autoService.beforeSend('task').catch((error: unknown) => error);
+    expect(noReplacement).toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(noReplacement).toMatchObject({ reason });
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 });

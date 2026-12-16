@@ -56,7 +56,7 @@ export function useAutomaticHistoryLoadBudget(
     async (loadMore: (automatic?: boolean) => Promise<boolean>): Promise<boolean> => {
       automaticLoadInFlightCountRef.current += 1;
       try {
-        const advanced = await loadMore(true);
+        const advanced = await loadMore(true).catch(() => false);
         if (advanced) {
           completionSeenRef.current = true;
           windowInvalidatedDuringAutomaticLoadRef.current = false;

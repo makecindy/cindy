@@ -1,6 +1,6 @@
+import { createLocalGroupRoomCommands, failure, readId, readBotIds, parseMentions, txFailure } from './localGroupRoomCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import { BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
-import { groupTaskName } from './groupTaskNaming.desktop.js';
 import type { GroupTaskTopic } from './groupTaskNaming.js';
 import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
 import path from 'node:path';
@@ -32,20 +32,14 @@ import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail, readBotGroupR
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_CLIENT_ID,
-  BOT_GROUP_MAX_MEMBERS,
   BOT_GROUP_MESSAGE_MAX_CHARS,
-  BOT_GROUP_MIN_MEMBERS,
-  BOT_GROUP_NAME_MAX_CHARS,
   BOT_GROUP_PAGE_SIZE,
-  botGroupLaneRouteKey,
-  botGroupPlanRouteKeyPrefix,
   isBotGroupNoReplyText,
   isBotGroupPlanOpen,
   type BotGroupAttachment,
   type BotGroupAttachmentCategory,
   type BotGroupChange,
   type BotGroupChangedPayload,
-  type BotGroupCreateResult,
   type BotGroupDetail,
   type BotGroupErrorCode,
   type BotGroupFailure,
@@ -78,11 +72,9 @@ const MAX_TURN_ATTACHMENTS = 40;
 const MAX_DELTA_MESSAGE_CHARS = 4_000;
 const MAX_BOT_REPLY_CHARS = 16_000;
 const PREVIEW_CHARS = 80;
-const MAX_ID_CHARS = 128;
 const STEP_TURN_TIMEOUT_MS = 2 * 60 * 60_000;
 const MEMBER_TURN_TIMEOUT_MS = STEP_TURN_TIMEOUT_MS;
 const MAX_PLAN_RECENT_MESSAGES = 12;
-const MAX_PROJECT_DIR_CHARS = 4_096;
 
 type DispatchResult =
   | { ok: true; targetSessionId: string; wakeKind: string }
@@ -134,6 +126,7 @@ export interface BotGroupChatServiceDeps {
     continueConversation?: boolean;
     modelRoute?: import('../../shared/groupBotSettings.js').GroupBotModelRouteOverride | null;
   }) => Promise<LaneResult>;
+  taskName: (room: string, participant: string, subject?: string) => { title: string; topic?: GroupTaskTopic };
   refineTopicTitle?: (sessionId: string, initialTitle: string | undefined, topic: GroupTaskTopic) => void;
   readLaneContext?: (sessionId: string) => { key: string; contextTokens: number } | null;
   dispatch: (params: {
@@ -156,10 +149,13 @@ export interface BotGroupChatServiceDeps {
   prepareAttachments?: (input: {
     groupId: string;
     attachments: readonly unknown[];
+    assertCurrent?: () => void;
     controllerDeviceId?: string;
   }) => Promise<BotGroupPreparedAttachments | BotGroupFailure>;
   abortLane: (sessionId: string, inputClientId?: string) => Promise<void>;
   closeLanes?: (sessionIds: string[]) => Promise<void>;
+  archiveGroupLanes?: (groupId: string, isCurrent: () => boolean) => Promise<void>;
+  listActiveCloudGroupLaneRoomIds?: () => Promise<string[]>;
   syncLanePermission?: (laneSessionId: string, botId: string) => Promise<void>;
   hasPendingInteraction?: (sessionId: string) => boolean;
   readReplyText?: (sessionId: string, messageClientId: string) => Promise<string | null>;
@@ -182,6 +178,7 @@ export interface BotGroupChatServiceDeps {
   onChatMessageNotification?: (payload: import('./chatMessageNotifications.js').ChatMessageNotification, current: () => boolean) => void;
   onChatGroupAttention?: (groupId: string, input: import('../agent-island/groupChat.js').AgentIslandGroupChatInput | null, current: () => boolean) => void;
   onAccountPreferenceChanged?: (key: string) => void;
+  onAccountChangesResumed?: (missed: boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -189,6 +186,7 @@ export interface BotGroupChatServiceDeps {
   memberTurnTimeoutMs?: number;
   stepTurnTimeoutMs?: number;
   log?: { warn: (message: string, meta?: Record<string, unknown>) => void; info?: (message: string, meta?: Record<string, unknown>) => void };
+  watchConnectivity?: (onChange: () => void) => () => void;
 }
 
 export interface BotGroupPreparedAttachments {
@@ -204,6 +202,7 @@ export interface BotGroupStepSettledEvent {
   memberBotIds: string[];
   planId: string;
   position: number;
+  botId?: string;
   botName: string;
   task: string;
   outcome: 'done' | 'failed';
@@ -250,6 +249,7 @@ interface LaneWaiter {
   groupId: string;
   clientId: string;
   accepted: boolean;
+  readyToAbort: Promise<boolean>;
   settle: (outcome: TurnOutcome) => void;
   refreshPendingInteraction?: () => void;
 }
@@ -288,31 +288,6 @@ interface GroupRuntime {
   step: ActiveStep | null;
   carriedNotes: { planId: string; position: number; notes: StepNote[] } | null;
   tail: Promise<unknown>;
-}
-
-function failure(errorCode: BotGroupErrorCode, message: string): BotGroupFailure {
-  return { ok: false, errorCode, message };
-}
-
-function readId(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_CHARS ? value : null;
-}
-
-function readName(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const name = value.replace(/\s+/g, ' ').trim();
-  return name && Array.from(name).length <= BOT_GROUP_NAME_MAX_CHARS ? name : null;
-}
-
-function readBotIds(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  const ids: string[] = [];
-  for (const item of value) {
-    const id = readId(item);
-    if (!id) return null;
-    if (!ids.includes(id)) ids.push(id);
-  }
-  return ids;
 }
 
 function memberStatus(status: string | null | undefined): BotGroupMemberStatus {
@@ -380,18 +355,6 @@ export function effectiveOrganizer<T extends { botId: string; status: string }>(
 ): T | null {
   const usable = members.filter((member) => member.status === 'active');
   return usable.find((member) => member.botId === chosen) ?? usable[0] ?? null;
-}
-
-function parseMentions(json: string): BotGroupMention {
-  try {
-    const raw = JSON.parse(json) as { all?: unknown; botIds?: unknown };
-    return {
-      all: raw.all === true,
-      botIds: Array.isArray(raw.botIds) ? raw.botIds.filter((id): id is string => typeof id === 'string') : [],
-    };
-  } catch {
-    return { all: false, botIds: [] };
-  }
 }
 
 function preview(text: string): string {
@@ -517,7 +480,7 @@ export const readPersistedReplyText = (sessionId: string, messageClientId: strin
 export const readPersistedInputSenderTask = (sessionId: string, messageClientId: string) =>
   readGroupInputSenderTask(getDbClient(), sessionId, messageClientId);
 
-export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
+export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   const now = deps.now ?? Date.now;
   const createId = deps.createId ?? randomUUID;
   const turnTimeoutMs = deps.memberTurnTimeoutMs ?? MEMBER_TURN_TIMEOUT_MS;
@@ -525,6 +488,12 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   const runtimes = new Map<string, GroupRuntime>();
   const waiters = new Map<string, LaneWaiter>();
   const interruptedLanes = new Set<string>();
+  const pending = new Set<Promise<unknown>>();
+  const track = (task: Promise<unknown>) => {
+    pending.add(task);
+    const forget = () => pending.delete(task);
+    void task.then(forget, forget);
+  };
   let disposed = false;
 
   const toGroupRow = (row: typeof botGroups.$inferSelect): GroupRow => ({
@@ -546,6 +515,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     const runtime = runtimeFor(groupId);
     const next = runtime.tail.then(run, run);
     runtime.tail = next.catch(() => undefined);
+    track(runtime.tail);
     return next;
   };
 
@@ -919,7 +889,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     scope: DataOwnerBroadcastScope | undefined,
     subject?: string,
   ): Promise<TurnOutcome> => {
-    const lane = await deps.ensureLane({ botId: member.botId, groupId: group.id, ...groupTaskName(group.name, member.name, subject) });
+    const lane = await deps.ensureLane({ botId: member.botId, groupId: group.id, ...deps.taskName(group.name, member.name, subject) });
     if (round.cancelled || !scopeIsCurrent(scope)) return { kind: 'cancelled' };
     if (!lane.ok) return unavailableLaneOutcome(lane.errorCode, lane.message);
     try {
@@ -1020,9 +990,11 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     isCancelled: () => boolean;
     afterDispatch?: () => Promise<void>;
   }): Promise<TurnOutcome> => {
+    if (disposed) return { kind: 'cancelled' };
     let settle!: (outcome: TurnOutcome) => void;
     const settled = new Promise<TurnOutcome>((resolve) => { settle = resolve; });
-    const waiter: LaneWaiter = { groupId: turn.groupId, clientId: turn.clientId, accepted: false, settle };
+    const readyToAbort = Promise.withResolvers<boolean>();
+    const waiter: LaneWaiter = { groupId: turn.groupId, clientId: turn.clientId, accepted: false, readyToAbort: readyToAbort.promise, settle };
     cancelWaiter(turn.sessionId);
     waiters.set(turn.sessionId, waiter);
     let dispatched: DispatchResult;
@@ -1033,11 +1005,15 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${turn.prompt}`,
         clientId: turn.clientId,
         ...(turn.attachments && turn.attachments.length > 0 ? { attachments: turn.attachments } : {}),
-        onAccepted: () => { waiter.accepted = true; },
+        onAccepted: () => {
+          waiter.accepted = true;
+          readyToAbort.resolve(true);
+        },
       });
     } catch (error) {
       dispatched = { ok: false, errorCode: 'DISPATCH_FAILED', message: error instanceof Error ? error.message : String(error) };
     }
+    readyToAbort.resolve(dispatched.ok);
     if (!dispatched.ok) {
       if (waiters.get(turn.sessionId) === waiter) waiters.delete(turn.sessionId);
       deps.log?.warn('Bot group turn was not accepted', { groupId: turn.groupId, errorCode: dispatched.errorCode });
@@ -1143,8 +1119,8 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     scope?: DataOwnerBroadcastScope;
     subject?: string;
   }) => {
-    if (input.responders.length === 0) return;
-    void runRound({ ...input, scope: input.scope });
+    if (disposed || input.responders.length === 0) return;
+    track(runRound({ ...input, scope: input.scope }));
   };
 
 
@@ -1225,17 +1201,19 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     fallback: (() => void) | null;
     scope?: DataOwnerBroadcastScope;
   }) => {
+    if (disposed) return;
     const runtime = runtimeFor(input.group.id);
     const planning: PlanningState = { cancelled: false, organizerBotId: input.organizer.botId, abort: new AbortController() };
     runtime.planning = planning;
     emit(input.group.id, 'round', input.scope);
-    void runPlanning(planning, input);
+    track(runPlanning(planning, input));
   };
 
   const runPlanning = async (
     planning: PlanningState,
     input: Parameters<typeof startPlanning>[0],
   ): Promise<void> => {
+    if (disposed || planning.cancelled) return;
     const groupId = input.group.id;
     let decision: PlanDecision | null = null;
     try {
@@ -1243,13 +1221,15 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       const currentSteps = input.revisePlan
         ? (await readSteps(input.revisePlan.id)).map((step) => ({ botId: step.botId, task: step.task }))
         : undefined;
-      if (deps.decidePlan && !planning.cancelled) {
+      if (deps.decidePlan && !planning.cancelled && !disposed) {
+        const recent = await recentChat(groupId, input.requestSequence);
+        if (disposed || planning.cancelled) return;
         decision = await deps.decidePlan({
           mode: input.mode,
           groupName: input.group.name,
           organizerName: input.organizer.name,
           members: usable.map((member) => ({ botId: member.botId, name: member.name, description: member.description })),
-          recent: await recentChat(groupId, input.requestSequence),
+          recent,
           request: input.requestText,
           ...(input.requestAttachments.length > 0
             ? { requestAttachments: input.requestAttachments.map((attachment) => attachment.name) }
@@ -1356,7 +1336,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       .where(and(eq(botGroupPlanSteps.planId, plan.id), eq(botGroupPlanSteps.position, step.position)));
     emit(plan.groupId, 'plan', scope);
     emit(plan.groupId, 'round', scope);
-    void runStep(active, notes, scope);
+    if (!disposed) track(runStep(active, notes, scope));
   };
 
   const runStep = async (active: ActiveStep, initialNotes: StepNotes | null, scope?: DataOwnerBroadcastScope) => {
@@ -1419,6 +1399,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
           memberBotIds: members.map((member) => member.botId),
           planId,
           position,
+          botId: step.botId,
           botName: authorName,
           task: step.task,
           outcome: outcome.kind,
@@ -1463,7 +1444,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       const lane = await deps.ensureLane({
         botId: step.botId,
         groupId,
-        ...groupTaskName(group.name, member.name, step.task),
+        ...deps.taskName(group.name, member.name, step.task),
         plan: { planId, workDir, sessionId: ownerSessionId },
       });
       if (!live()) return;
@@ -1745,169 +1726,13 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     };
   };
 
-  const unavailableBots = async (botIds: string[]): Promise<BotGroupFailure | null> => {
-    if (botIds.length === 0) return null;
-    const rows = await getDbClient()
-      .drizzle.select({ id: botProfiles.id, status: botProfiles.status })
-      .from(botProfiles)
-      .where(inArray(botProfiles.id, botIds));
-    const usable = new Set(rows.filter((row) => row.status === 'active' || row.status === 'paused').map((row) => row.id));
-    return botIds.every((id) => usable.has(id)) ? null : failure('MEMBER_UNAVAILABLE', '有伙伴已不可用，请刷新后重试');
-  };
-
-  const memberCountFailure = (count: number): BotGroupFailure | null =>
-    count < BOT_GROUP_MIN_MEMBERS || count > BOT_GROUP_MAX_MEMBERS
-      ? failure('MEMBER_LIMIT', `群聊需要 ${BOT_GROUP_MIN_MEMBERS}–${BOT_GROUP_MAX_MEMBERS} 位伙伴`)
-      : null;
-
-  const txFailure = (error: unknown): BotGroupFailure => {
-    const code = (error as { code?: unknown } | null)?.code;
-    if (code === 'NOT_FOUND') return failure('NOT_FOUND', '群聊不存在');
-    if (code === 'MEMBER_UNAVAILABLE') return failure('MEMBER_UNAVAILABLE', '有伙伴已不可用，请刷新后重试');
-    return failure('INTERNAL', '群聊操作失败，请重试');
-  };
-
-  const createGroup = async (input: unknown): Promise<BotGroupCreateResult> => {
-    const raw = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-    const name = readName(raw.name);
-    const botIds = readBotIds(raw.botIds);
-    if (!name) return failure('INVALID_PARAMS', '请填写群名称');
-    if (!botIds) return failure('INVALID_PARAMS', '伙伴列表无效');
-    const invalid = memberCountFailure(botIds.length) ?? await unavailableBots(botIds);
-    if (invalid) return invalid;
-    const scope = captureScope();
-    const groupId = createId();
-    try {
-      await getDbClient().tx('botGroups.create', { groupId, name, botIds, now: now() });
-    } catch (error) {
-      return txFailure(error);
-    }
-    emit(groupId, 'created', scope);
-    return { ok: true, groupId };
-  };
-
-  const updateGroup = async (input: unknown): Promise<BotGroupMutationResult> => {
-    const raw = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-    const groupId = readId(raw.groupId);
-    if (!groupId) return failure('INVALID_PARAMS', 'groupId 无效');
-    const patch: {
-      name?: string;
-      replyMode?: BotGroupReplyMode;
-      speakingMode?: BotGroupSpeakingMode;
-      organizerBotId?: string | null;
-      projectDir?: string | null;
-      updatedAt: number;
-    } = { updatedAt: now() };
-    if (raw.name !== undefined) {
-      const name = readName(raw.name);
-      if (!name) return failure('INVALID_PARAMS', '请填写群名称');
-      patch.name = name;
-    }
-    if (raw.replyMode !== undefined) {
-      if (raw.replyMode !== 'all' && raw.replyMode !== 'mentioned') return failure('INVALID_PARAMS', '回复方式无效');
-      patch.replyMode = raw.replyMode;
-    }
-    if (raw.speakingMode !== undefined) {
-      if (raw.speakingMode !== 'auto' && raw.speakingMode !== 'sequential') return failure('INVALID_PARAMS', '发言方式无效');
-      patch.speakingMode = raw.speakingMode;
-    }
-    if (raw.organizerBotId !== undefined) {
-      if (raw.organizerBotId === null) {
-        patch.organizerBotId = null;
-      } else {
-        const botId = readId(raw.organizerBotId);
-        const members = botId ? await readMembers(groupId) : [];
-        if (!botId || !members.some((member) => member.botId === botId)) return failure('INVALID_PARAMS', '负责人必须是群成员');
-        patch.organizerBotId = botId;
-      }
-    }
-    if (raw.projectDir !== undefined) {
-      if (raw.projectDir === null) {
-        patch.projectDir = null;
-      } else {
-        if (typeof raw.projectDir !== 'string' || !raw.projectDir || raw.projectDir.length > MAX_PROJECT_DIR_CHARS) {
-          return failure('INVALID_PARAMS', '项目文件夹无效');
-        }
-        const checked = await deps.validateProjectDir?.(raw.projectDir).catch(() => undefined);
-        if (!checked?.ok) return failure(checked?.errorCode ?? 'INVALID_PARAMS', checked?.message || '项目文件夹不可用');
-        patch.projectDir = checked.dir;
-      }
-    }
-    const scope = captureScope();
-    const updated = await getDbClient()
-      .drizzle.update(botGroups)
-      .set(patch)
-      .where(eq(botGroups.id, groupId))
-      .returning({ id: botGroups.id });
-    if (updated.length === 0) return failure('NOT_FOUND', '群聊不存在');
-    emit(groupId, 'updated', scope);
-    return { ok: true };
-  };
-
-  const setMembers = async (input: unknown): Promise<BotGroupMutationResult> => {
-    const raw = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-    const groupId = readId(raw.groupId);
-    const botIds = readBotIds(raw.botIds);
-    if (!groupId || !botIds) return failure('INVALID_PARAMS', '成员列表无效');
-    return serialize(groupId, async () => {
-      const members = await readMembers(groupId);
-      const added = botIds.filter((id) => !members.some((member) => member.botId === id));
-      const countFailure = memberCountFailure(botIds.length);
-      if (countFailure) return countFailure;
-      const unavailable = await unavailableBots(added);
-      if (unavailable) return unavailable;
-      const scope = captureScope();
-      const removed = members.filter((member) => !botIds.includes(member.botId)).map((member) => member.botId);
-      const runtime = runtimes.get(groupId);
-      const speakers = runtime?.round?.speakers;
-      if (speakers && removed.some((botId) => speakers.has(botId))) await cancelRound(groupId, scope);
-      if (runtime?.planning && removed.includes(runtime.planning.organizerBotId)) cancelPlanning(groupId);
-      if (runtime?.step && removed.includes(runtime.step.botId)) await stopPlan(groupId, scope);
-      let archived: string[];
-      try {
-        archived = (await getDbClient().tx('botGroups.setMembers', {
-          groupId,
-          botIds,
-          routeKey: botGroupLaneRouteKey(groupId),
-          planRouteKeyPrefix: botGroupPlanRouteKeyPrefix(groupId),
-          now: now(),
-        })).archivedSessionIds;
-      } catch (error) {
-        return txFailure(error);
-      }
-      if (archived.length > 0) await deps.closeLanes?.(archived).catch(() => undefined);
-      emit(groupId, 'updated', scope);
-      return { ok: true } as const;
-    });
-  };
-
-  const deleteGroup = async (groupIdInput: unknown): Promise<BotGroupMutationResult> => {
-    const groupId = readId(groupIdInput);
-    if (!groupId) return failure('INVALID_PARAMS', 'groupId 无效');
-    return serialize(groupId, async () => {
-      const scope = captureScope();
-      await cancelRound(groupId, scope);
-      cancelPlanning(groupId);
-      await haltStep(groupId);
-      let archived: string[];
-      try {
-        archived = (await getDbClient().tx('botGroups.delete', {
-          groupId,
-          routeKey: botGroupLaneRouteKey(groupId),
-          planRouteKeyPrefix: botGroupPlanRouteKeyPrefix(groupId),
-          now: now(),
-        })).archivedSessionIds;
-      } catch (error) {
-        return txFailure(error);
-      }
-      runtimes.delete(groupId);
-      if (archived.length > 0) await deps.closeLanes?.(archived).catch(() => undefined);
-      await deps.workDir?.trashGroupFolder(groupId).catch((error) =>
-        deps.log?.warn('Bot group folder could not be moved to trash', { groupId, error: String(error) }));
-      emit(groupId, 'deleted', scope);
-      return { ok: true } as const;
-    });
-  };
+  const { createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound } = createLocalGroupRoomCommands({
+    db: getDbClient, now, createId, captureScope, emit, serialize, readGroup, readMembers, latestMessages,
+    runtime: groupId => runtimes.get(groupId), forgetRuntime: groupId => { runtimes.delete(groupId); },
+    cancelRound, cancelPlanning, haltStep, stopPlan, startRound,
+    get validateProjectDir() { return deps.validateProjectDir; }, get closeLanes() { return deps.closeLanes; },
+    trashGroupFolder: id => deps.workDir?.trashGroupFolder(id) ?? Promise.resolve(), log: deps.log,
+  });
 
   const respondersFor = (
     group: GroupRow,
@@ -2061,42 +1886,6 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     return sent;
   };
 
-  const continueRound = async (groupIdInput: unknown): Promise<BotGroupMutationResult> => {
-    const groupId = readId(groupIdInput);
-    if (!groupId) return failure('INVALID_PARAMS', 'groupId 无效');
-    return serialize(groupId, async () => {
-      if (runtimes.get(groupId)?.round) return { ok: true } as const;
-      const group = await readGroup(groupId);
-      if (!group) return failure('NOT_FOUND', '群聊不存在');
-      const { latest } = await latestMessages(groupId);
-      if (latest?.kind !== 'round-end') return failure('INVALID_PARAMS', '现在没有可以继续的讨论');
-      const members = await readMembers(groupId);
-      const active = new Set(members.filter((member) => member.status === 'active').map((member) => member.botId));
-      const responders = parseMentions(latest.mentionsJson).botIds.filter((id) => active.has(id));
-      if (responders.length === 0) return failure('MEMBER_UNAVAILABLE', '上一轮的伙伴都已不可用');
-      startRound({
-        groupId,
-        responders,
-        mentions: { all: false, botIds: [] },
-        parallelFirstCircle: false,
-        scope: captureScope(),
-      });
-      return { ok: true } as const;
-    });
-  };
-
-  const stopRound = async (groupIdInput: unknown, _scope?: unknown): Promise<BotGroupMutationResult> => {
-    const groupId = readId(groupIdInput);
-    if (!groupId) return failure('INVALID_PARAMS', 'groupId 无效');
-    return serialize(groupId, async () => {
-      const scope = captureScope();
-      await cancelRound(groupId, scope);
-      if (cancelPlanning(groupId)) emit(groupId, 'round', scope);
-      if (runtimes.get(groupId)?.step) await stopPlan(groupId, scope);
-      return { ok: true } as const;
-    });
-  };
-
   const dispose = () => {
     disposed = true;
     for (const [groupId, runtime] of runtimes) {
@@ -2117,7 +1906,24 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     for (const sessionId of [...waiters.keys()]) cancelWaiter(sessionId);
   };
 
-  return {
+  const abortTurn = async (sessionId: string, waiter: LaneWaiter) => {
+    try {
+      if (!await waiter.readyToAbort) return;
+      await deps.abortLane(sessionId, waiter.clientId);
+    } catch (error) {
+      deps.log?.warn('Bot group lane abort failed', { groupId: waiter.groupId, error: String(error) });
+    }
+  };
+
+  const drain = async () => {
+    const active = [...waiters];
+    dispose();
+    for (const [sessionId, waiter] of active) track(abortTurn(sessionId, waiter));
+    while (pending.size > 0) await Promise.allSettled(pending);
+  };
+
+  const localRooms = Object.freeze({ serialize, createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound, cancelRound, drain });
+  return { localRooms, service: {
     listGroups,
     getGroup,
     createGroup,
@@ -2135,10 +1941,13 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     settleLaneTurn,
     refreshPendingInteraction,
     dispose,
-  };
+  } };
 }
 
+export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => createBotGroupChatRuntime(deps).service;
+
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
+  captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

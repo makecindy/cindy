@@ -3,9 +3,12 @@ import type { AgentDeps } from '@cindy/maker-core';
 type UnreadPorts = { [K in keyof AgentDeps]?: undefined };
 
 export const PORTS_ONLY_CODEX_READS = {
+  codexReconnectSleepGate: undefined,
   closeCodexMcpSessionInstance: undefined,
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
+  getCodexBudgetRequestId: undefined,
+  hasCodexUpstreamServerError: undefined,
   getRejectedCodexDownshiftModel: undefined,
   subscribeCodexUpstreamCapacity: undefined,
   createCodexAuthTokenReader: undefined,
@@ -26,7 +29,9 @@ export const PORTS_ONLY_CODEX_READS = {
   prepareCodexSkills: undefined,
   recordCodexThreadLocation: undefined,
   registerCodexChildThreadForParent: undefined,
+  registerCodexReviewerRouteContext: undefined,
   registerCodexMcpThreadContext: undefined,
+  resolveDisabledBuiltinPluginIds: undefined,
   registerCodexSystemPromptForThread: undefined,
   registerCodexTextOnlyPolicy: undefined,
   registerLocalCodexAppServerProcess: undefined,
@@ -35,6 +40,7 @@ export const PORTS_ONLY_CODEX_READS = {
   prepareCodexNativeRequestCatalog: undefined,
   supportsCodexNativeRequestTier: undefined,
   resolveCodexLocalAuthPolicy: undefined,
+  resolveCodexModelSupportsAudioInput: undefined,
   resolveCodexSubagentRoutingSignature: undefined,
   resolveCodexThreadContextWindow: undefined,
   resolveCodexThreadStorage: undefined,

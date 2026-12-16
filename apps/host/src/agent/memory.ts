@@ -22,11 +22,11 @@ export function createHostMemoryManager({ userDataDir, ownerId, review, profileH
   }));
   if (profileHold) {
     const getStore = manager.getStore.bind(manager);
-    manager.getStore = async (...args) => {
+    manager.getStore = ((...args: Parameters<typeof manager.getStore>) => {
       const held = profileHold();
-      if (held) throw holdError(held);
-      return getStore(...args);
-    };
+      if (held) return Promise.reject(holdError(held));
+      return (getStore as (...a: Parameters<typeof manager.getStore>) => Promise<unknown>)(...args);
+    }) as typeof manager.getStore;
   }
   return manager;
 }

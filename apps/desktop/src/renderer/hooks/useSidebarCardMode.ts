@@ -54,7 +54,7 @@ function notifyPinnedCardSummaries(mode: SidebarViewMode): void {
   try {
     const setEnabled = window.electronAPI?.localDb?.sessions?.setPinnedCardSummaries;
     if (typeof setEnabled !== 'function') return;
-    void setEnabled(mode === 'card');
+    void Promise.resolve(setEnabled(mode === 'card')).catch(() => undefined);
   } catch {
   }
 }
@@ -129,7 +129,7 @@ const useMainViewPreference = createSidebarModePreference(
   },
 );
 
-export function useSidebarMainViewMode() {
-  const { value: mode, store } = useMainViewPreference();
+export function useSidebarMainViewMode(forMode?: TaskListMode) {
+  const { value: mode, store } = useMainViewPreference(forMode);
   return { mode, setMode: store.set };
 }

@@ -14,8 +14,8 @@ import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import {
   defaultWallpaperAppearance,
+  isWallpaperActive,
   wallpaperVisibility,
-  wallpaperReadingFill,
   useAppWallpaper,
   useCompanionWallpaper,
   wallpaperRaisedFill,
@@ -109,6 +109,7 @@ export function WallpaperSettings({
 
   const gallery: GalleryTileId[] = isBuddyMode ? buddyGallery : appGallery;
   const backdropActive = previewChoice.selected !== 'none';
+  const wallpaperVisible = isWallpaperActive(previewChoice.selected, previewChoice.appearance);
 
   const renderFollowAppThumbnail = () => {
     const appSelected = appController.selected;
@@ -129,7 +130,7 @@ export function WallpaperSettings({
     <WallpaperBackdrop choice={previewChoice} />
     <SimpleStackHeader wallpaper={previewChoice} scrollEdge title={title} onBack={() => goBackGuarded(router, isBuddyMode ? '/' : '/settings')} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.wallpaper.screen">
-      <SettingsCardFill.Provider value={!backdropActive ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, previewChoice.appearance)}>
+      <SettingsCardFill.Provider value={!wallpaperVisible ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, previewChoice.appearance)}>
         <SettingsGroup footer={buddyFooter}>
           {custom ? (
             <View style={styles.customRow}>
@@ -183,7 +184,7 @@ export function WallpaperSettings({
                   <Check size={iconSize.sm} color={colors.ctaText} />
                 </View>}
               </View>
-              <Text style={[row.rowLabel, styles.caption, backdropActive && { backgroundColor: wallpaperReadingFill(colors.surface, mode, previewChoice.appearance) }]}>{tileLabel}</Text>
+              <Text style={[row.rowLabel, styles.caption]}>{tileLabel}</Text>
             </Pressable>;
           })}
         </View>

@@ -52,6 +52,7 @@ async function persistNonMediaAttachment(
   }
 }
 
+const MAX_DENIED_ROUTE_MIMES = 512;
 const recoveryLocks = new Map<string, Promise<unknown>>();
 const deniedRouteMimes = new Map<string, Set<string>>();
 async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -184,7 +185,13 @@ function createRequestSizeController(
       if (error.kind === 'unsupported-image-format') {
         const denied = deniedRouteMimes.get(routeKey) ?? new Set<string>();
         denied.add('image/webp');
+        deniedRouteMimes.delete(routeKey);
         deniedRouteMimes.set(routeKey, denied);
+        while (deniedRouteMimes.size > MAX_DENIED_ROUTE_MIMES) {
+          const oldest = deniedRouteMimes.keys().next().value;
+          if (oldest === undefined) break;
+          deniedRouteMimes.delete(oldest);
+        }
       }
       route.deniedMimeTypes = [...(deniedRouteMimes.get(routeKey) ?? [])];
       const budget = requestSizeBudgetAfterRejection(undefined, error,
@@ -200,11 +207,10 @@ function createRequestSizeController(
       return result?.body ?? null;
     },
     control: async (body, format, policy) => {
-      if (!hasRequestMediaMarkers(body)) {
-        if (controller.enabled?.() !== false && policy.allowRemoval !== false
-          && body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)) {
-          throw new Error('REQUEST_TEXT_TOO_LARGE');
-        }
+      const overBudget = body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)
+        && policy.allowRemoval !== false && controller.enabled?.() !== false;
+      if (!hasRequestMediaMarkers(body, format === 'responses' && overBudget)) {
+        if (overBudget) throw new Error('REQUEST_TEXT_TOO_LARGE');
         return null;
       }
       let imageCount = 0;

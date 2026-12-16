@@ -10,6 +10,7 @@ import { projectWorkActivities, summarizeTeammateWork, teammateWorkSummaryText }
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { Text } from '@/components/AppText';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useAuth } from '@/auth/AuthContext';
 import { useTheme } from '@/theme';
 import { spacing, typeScale, lineHeight } from '@/theme/tokens';
@@ -187,7 +188,7 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
   const contentLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
   const closePayload = useCallback(() => setPayload(null), []);
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const loadToolInput = useCallback((ref: MobileToolInputProjection) => fetchMobileToolInputDetail(ref,
     (messageId, options) => invoke<RemoteMessage[]>(deviceId, 'local-db:messages:around', [sessionId, messageId, options])), [invoke, deviceId, sessionId]);
   const resolveMedia = useBotGroupRemoteMedia(deviceId);

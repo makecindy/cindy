@@ -1,5 +1,5 @@
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from './dataOwnerPush.js';
-import { projectKeyComparisonKey } from './projectKeys.js';
+import { projectKeyComparisonKey, type ProjectKeyComparisonScope } from './projectKeys.js';
 import { isValidPluginStoragePart } from './pluginIdentity.js';
 
 export const SIDEBAR_PINNED_ORDER_MAX_ENTRIES = 10_000;
@@ -35,7 +35,7 @@ export type SidebarPinnedOrderMutation =
 
 const PINNED_PROJECT_ENTRY_PREFIX = 'project:';
 
-export function sidebarPinnedEntryComparisonKey(entryId: string, localPlatform: string): string {
+export function sidebarPinnedEntryComparisonKey(entryId: string, localPlatform: ProjectKeyComparisonScope): string {
   if (!entryId.startsWith(PINNED_PROJECT_ENTRY_PREFIX)) return entryId;
   const projectKey = entryId.slice(PINNED_PROJECT_ENTRY_PREFIX.length);
   const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);

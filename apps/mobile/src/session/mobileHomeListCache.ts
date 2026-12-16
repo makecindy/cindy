@@ -8,6 +8,13 @@ import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import type { RemoteSession } from '@/session/types';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 
@@ -35,7 +42,9 @@ type StoredHomeListCache = {
 };
 
 function storageKeyForUser(userId: string): string {
-  return `${STORAGE_KEY_PREFIX}${userId}`;
+  const relay = getActiveSelfHostedRelay();
+  if (!relay) return `${STORAGE_KEY_PREFIX}${userId}`;
+  return `${STORAGE_KEY_PREFIX}${userId}.${coldStartRelayKey(relay)}`;
 }
 
 export async function getCachedHomeListSnapshot(userId: string): Promise<CachedHomeDeviceSnapshot[]> {
@@ -176,7 +185,12 @@ export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let writeEpoch = 0;
-let pendingPersist: { userId: string; collect: () => readonly RemoteSession[] } | null = null;
+let pendingPersist: {
+  userId: string;
+  collect: () => readonly RemoteSession[];
+  owner: ReturnType<typeof getMobileAuthOwner>;
+  route: number;
+} | null = null;
 
 export function flushHomeListSnapshotPersist(): Promise<void> {
   if (persistTimer) {
@@ -185,7 +199,9 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
   }
   const pending = pendingPersist;
   pendingPersist = null;
-  if (!pending) return pendingWrite;
+  if (!pending || !isMobileAuthOwnerCurrent(pending.owner) || pending.route !== getSelfHostedRelayRouteGeneration()) {
+    return pendingWrite;
+  }
   try {
     return cacheHomeListSnapshot(pending.userId, pending.collect()).catch(() => undefined);
   } catch {
@@ -198,7 +214,9 @@ export function scheduleHomeListSnapshotPersist(
   collect: () => readonly RemoteSession[],
   debounceMs: number = HOME_LIST_PERSIST_DEBOUNCE_MS,
 ): void {
-  pendingPersist = { userId, collect };
+  const owner = getMobileAuthOwner();
+  if (owner.switching || (owner.accountId && owner.accountId !== userId)) return;
+  pendingPersist = { userId, collect, owner, route: getSelfHostedRelayRouteGeneration() };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     void flushHomeListSnapshotPersist();
@@ -206,6 +224,23 @@ export function scheduleHomeListSnapshotPersist(
 }
 
 registerBackgroundCacheFlusher('home-list', flushHomeListSnapshotPersist);
+
+function resetHomeListMemoryOnRouteChange(): void {
+  writeEpoch += 1;
+  prefetchedHomeList = null;
+  displayOrderOwner = '';
+  displayOrder = null;
+  lastPersistedContentByUser.clear();
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  pendingPersist = null;
+}
+
+subscribeSelfHostedRelayRoute(() => {
+  resetHomeListMemoryOnRouteChange();
+});
 
 export async function clearCachedHomeListSnapshot(): Promise<void> {
   writeEpoch += 1;
@@ -332,6 +367,7 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))
       ? item[field] : null;
   }
+  if (item.imInboxBound === true) session.imInboxBound = true;
   if (typeof item.inboxHandledAt === 'string' && Number.isFinite(Date.parse(item.inboxHandledAt))) {
     session.inboxHandledAt = item.inboxHandledAt;
   } else if (item.inboxHandledAt === null) {

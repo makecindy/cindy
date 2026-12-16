@@ -1,7 +1,13 @@
 import { expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { listBotSkills, saveBotSkill } from '../../../maker-ipc/botSkillStore.js';
+import { botSkillSettingsList } from '../../../maker-ipc/botSkillSettingsCore.js';
 import type { RemoteActionInvokeRequest } from '@cindy/device-link';
 import { BOT_MEMORY_CHANGED } from '../../../../shared/botMemory.js';
 import { BOT_SETTINGS_ACTION_ID, type BotSettingsResult } from '../../../../shared/botRemoteSettings.js';
+import type { BotModelRoute } from '../../../../shared/botModelChain.js';
 import { createIpcError } from '../../../../shared/ipc-errors.js';
 import { RemoteResourceRegistryError } from '../../../device-link/remoteResourceRegistry.js';
 import { createBotRemoteSettingsHost } from '../botRemoteSettingsHost.js';
@@ -32,6 +38,7 @@ function setup(overrides: { allowed?: boolean; visible?: boolean; ownerCurrent?:
     retryInvitation: vi.fn(async () => undefined),
     lifecycle: vi.fn(async () => ({ botId: 'bot-1', action: 'restart', status: 'active', affected: {} })),
     defaultModelChain: vi.fn(async () => []),
+    fillModelGroups: vi.fn(async chain => chain),
     memory: { list: vi.fn(), read: vi.fn(), update: vi.fn(), delete: vi.fn() },
     canonicalSessionId: vi.fn(async () => 'main'),
     capabilities: vi.fn(async () => []),
@@ -76,6 +83,52 @@ function setup(overrides: { allowed?: boolean; visible?: boolean; ownerCurrent?:
   return { deps, call, host };
 }
 
+it('uses strict personal skill enumeration only for configuration copies and reports completeness', async () => {
+  const personalSkills = vi.fn(async (_botId: string, options?: { forConfigSync?: boolean }) => options?.forConfigSync
+    ? [{ slug: 'blocked', name: 'Blocked', description: '', updatedAt: '', unreadable: true as const }]
+    : []);
+  const { call } = setup({ deps: { personalSkills } });
+  expect(await call('capabilities.catalog')).toMatchObject({ ok: true, value: { personal: [] } });
+  expect(personalSkills).toHaveBeenLastCalledWith('bot-1');
+  expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({
+    ok: true, value: { personalComplete: false, personal: [{ slug: 'blocked', unreadable: true }] },
+  });
+  expect(personalSkills).toHaveBeenLastCalledWith('bot-1', { forConfigSync: true });
+  personalSkills.mockResolvedValueOnce([]);
+  expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({ ok: true, value: { personalComplete: true, personal: [] } });
+  expect(await call('capabilities.catalog', { forConfigSync: 'true' })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+});
+
+it('retains an unreadable manifest in a strict remote catalog and recovers after the read succeeds', async () => {
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-catalog-'));
+  try {
+    await saveBotSkill(userDataDir, 'bot-1', { name: 'kpi-check', description: 'Check totals', body: 'Compare totals.' });
+    const { call } = setup({ deps: { personalSkills: async (botId, options) => {
+      const unreadable = options?.forConfigSync ? new Set<string>() : undefined;
+      return botSkillSettingsList(await listBotSkills(userDataDir, botId, true, true, { projectMode: false }, unreadable), unreadable);
+    } } });
+    const readFile = fs.readFile.bind(fs);
+    const denied = vi.spyOn(fs, 'readFile').mockImplementation((...args: Parameters<typeof fs.readFile>) => {
+      if (String(args[0]).endsWith(path.join('kpi-check', 'SKILL.md'))) return Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      return readFile(...args);
+    });
+    try {
+      expect(await call('capabilities.catalog')).toMatchObject({ ok: true, value: { personal: [] } });
+      expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({
+        ok: true, value: { personalComplete: false, personal: [{ slug: 'kpi-check', unreadable: true }] },
+      });
+    } finally { denied.mockRestore(); }
+    expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({
+      ok: true, value: { personalComplete: true, personal: [{ slug: 'kpi-check' }] },
+    });
+  } finally { await fs.rm(userDataDir, { recursive: true, force: true }); }
+});
+
+it('fails a strict catalog read without publishing a complete empty list', async () => {
+  const { call } = setup({ deps: { personalSkills: vi.fn(async () => { throw Object.assign(new Error('Skill directory unreadable'), { errorCode: 'READ_FAILED' }); }) } });
+  await expect(call('capabilities.catalog', { forConfigSync: true })).rejects.toMatchObject({ code: 'INTERNAL' });
+});
+
 it('lists the implemented operations and refuses unknown ones', async () => {
   const { call } = setup();
   const caps = await call('caps', undefined, null);
@@ -115,6 +168,47 @@ it('does not run anything for a controller that lost authorization or for a hidd
   expect(hidden.deps.readProfile).not.toHaveBeenCalled();
 });
 
+it('returns reversed model-group save receipts to their original buddies', async () => {
+  const route = (modelGroup: string): BotModelRoute => ({ harness: 'codex', model: 'old', providerId: 'openai', effort: '', fastMode: false, modelGroup });
+  const firstRoute = route('group-first');
+  const secondRoute = route('group-second');
+  const firstPicked = { ...firstRoute, model: 'first-model' };
+  const secondPicked = { ...secondRoute, model: 'second-model' };
+  const firstEntered = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<BotModelRoute[]>();
+  const { call, deps } = setup({ deps: {
+    async fillModelGroups([route]) {
+      if (route?.modelGroup === firstRoute.modelGroup) {
+        firstEntered.resolve();
+        return first.promise;
+      }
+      return [secondPicked];
+    },
+    updateProfile: vi.fn(async (input) => input),
+  } });
+  const select = (id: string, route: BotModelRoute) => call('profile.update', { patch: { capabilities: { modelChainOverride: [route] } } }, id);
+  const pending = select('bot-first', firstRoute);
+  await firstEntered.promise;
+  expect(await select('bot-second', secondRoute)).toMatchObject({ ok: true, value: { profile: { id: 'bot-second', capabilities: { modelChainOverride: [secondPicked] } } } });
+  expect(deps.updateProfile).toHaveBeenCalledTimes(1);
+  first.resolve([firstPicked]);
+  expect(await pending).toMatchObject({ ok: true, value: { profile: { id: 'bot-first', capabilities: { modelChainOverride: [firstPicked] } } } });
+  expect(deps.updateProfile.mock.calls.map(([input]) => input.id)).toEqual(['bot-second', 'bot-first']);
+});
+
+it('does not persist a picked group if the account changes during resolution', async () => {
+  let current = true;
+  const { call, deps } = setup({ ownerCurrent: () => current, deps: {
+    async fillModelGroups(chain) {
+      current = false;
+      return [...chain];
+    },
+  } });
+  const route = { harness: 'codex', model: 'old', providerId: 'openai', modelGroup: 'host-group' };
+  await expect(call('profile.update', { patch: { capabilities: { modelChainOverride: [route] } } })).rejects.toBeInstanceOf(RemoteResourceRegistryError);
+  expect(deps.updateProfile).not.toHaveBeenCalled();
+});
+
 it('scopes repository status and retry to the authorized buddy', async () => {
   const projectRepository = vi.fn(async () => 'needs-identity');
   const { call } = setup({ deps: { projectRepository } });
@@ -137,6 +231,17 @@ it('never delivers a result produced after the account changed', async () => {
   let current = true;
   const { call } = setup({ ownerCurrent: () => current, deps: { readProfile: vi.fn(async () => { current = false; return rawProfile; }) } });
   await expect(call('profile.get')).rejects.toBeInstanceOf(RemoteResourceRegistryError);
+});
+
+it('reports ready invitation progress independently of the missing main task through profile.get', async () => {
+  const { call, deps } = setup({ deps: {
+    readProfile: async () => ({ ...rawProfile, invitation: { stage: 'ready' }, canonicalSessionId: undefined, sessions: [] }),
+  } });
+  const result = await call('profile.get');
+  expect(result).toMatchObject({ ok: true, value: { profile: { invitation: { stage: 'ready' }, sessions: [] } } });
+  if (result.ok) expect(result.value.profile.canonicalSessionId).toBeUndefined();
+  expect(deps.retryInvitation).not.toHaveBeenCalled();
+  expect(deps.updateProfile).not.toHaveBeenCalled();
 });
 
 it('projects the profile without the Home path, previews, runtime snapshots or hidden lanes', () => {
@@ -280,4 +385,56 @@ it('projects iMessage connections only to controllers that advertise the channel
   expect(await call('channels.im.list', { supportedChannels: ['telegram', 'imessage'] })).toMatchObject({
     ok: true, value: { connections: [{ id: 'legacy' }, { id: 'local-bridge' }] },
   });
+});
+
+it('serves per-group companion settings operations with strict validation and bot visibility checks', async () => {
+  const groupId = '11111111-1111-4111-8111-111111111111';
+  const entry = {
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: 'Keep answers concise.',
+      allowGuestMemory: true,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [],
+      guestPermission: 'read-only-project' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+  };
+  const view = { ...entry, effectiveProjectDir: '/repos/cindy', availableProjects: [{ path: '/repos/cindy', name: 'cindy' }] };
+  const groupSettings = {
+    list: vi.fn(async () => ({ 'bot-1': entry })),
+    get: vi.fn(async () => view),
+    set: vi.fn(async (_groupId: string, _botId: string, patch: Record<string, unknown>) => ({
+      ...view,
+      settings: { ...view.settings, ...patch },
+    })),
+    resumeGuests: vi.fn(async () => view),
+  };
+  const { call } = setup({ deps: { groupSettings } });
+
+  const caps = await call('caps', undefined, null);
+  expect(caps.ok && caps.value.ops).toEqual(expect.arrayContaining([
+    'groupSettings.list',
+    'groupSettings.get',
+    'groupSettings.set',
+    'groupSettings.resumeGuests',
+  ]));
+
+  expect(await call('groupSettings.list', { groupId: 'not-a-uuid' }, null)).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+  expect(await call('groupSettings.list', { groupId }, null)).toEqual({ ok: true, value: { 'bot-1': entry } });
+  expect(await call('groupSettings.get', { groupId })).toEqual({ ok: true, value: view });
+  expect(await call('groupSettings.set', { groupId, patch: { unknownField: true } })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+  expect(await call('groupSettings.set', { groupId, patch: { systemPrompt: 'Updated' } })).toMatchObject({
+    ok: true,
+    value: { settings: { systemPrompt: 'Updated' } },
+  });
+  expect(await call('groupSettings.resumeGuests', { groupId })).toEqual({ ok: true, value: view });
+
+  const hidden = setup({ visible: false, deps: { groupSettings } });
+  expect(await hidden.call('groupSettings.get', { groupId })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+  expect(await hidden.call('groupSettings.set', { groupId, patch: { allowGuestMemory: false } })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
 });

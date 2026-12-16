@@ -16,6 +16,7 @@ function stubElectron() {
     rewindPreview: vi.fn(),
     rewindCommit: vi.fn(),
     getContextUsage: vi.fn(),
+    getContextBreakdown: vi.fn(),
     setExtraDirs: vi.fn(),
     closeSession: vi.fn(),
     compactSession: vi.fn().mockResolvedValue({ tokensBefore: 100, estimatedTokensAfter: 20 }),
@@ -61,13 +62,24 @@ function stubElectron() {
 
 const sess = (id: string): Session => ({ id }) as unknown as Session;
 
-describe('makerApiFor 路由(完整对等会话级操作)', () => {
-  it('keeps a pending device hint out of ID-only transport and preserves a newer remote owner', async () => {
+describe('makerApiFor 远端会话来源', () => {
+  async function setupOrigin() {
     const { invoke, localSessions } = stubElectron();
     Object.assign(window, { addEventListener: vi.fn() });
     const { confirmSessionOrigin } = await import('@/features/device-link/confirmSessionOrigin');
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
     const { getSessionFor } = await import('@/lib/makerTransport');
+    return { invoke, localSessions, confirmSessionOrigin, remoteProjectsStore, getSessionFor };
+  }
+
+  let origin: Awaited<ReturnType<typeof setupOrigin>>;
+
+  beforeEach(async () => {
+    origin = await setupOrigin();
+  });
+
+  it('keeps a pending device hint out of ID-only transport and preserves a newer remote owner', async () => {
+    const { invoke, localSessions, confirmSessionOrigin, remoteProjectsStore, getSessionFor } = origin;
     const id = 'worker';
     const local = sess(id);
     localSessions.get.mockResolvedValue(local);
@@ -92,11 +104,7 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(localSessions.get).toHaveBeenCalledTimes(2);
   });
   it('opens an archived remote reference without marking its device archive list complete', async () => {
-    const { invoke } = stubElectron();
-    Object.assign(window, { addEventListener: vi.fn() });
-    const { confirmSessionOrigin } = await import('@/features/device-link/confirmSessionOrigin');
-    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
-    const { getSessionFor } = await import('@/lib/makerTransport');
+    const { invoke, confirmSessionOrigin, remoteProjectsStore, getSessionFor } = origin;
     const archived = { ...sess('archive'), status: 'archived' };
     invoke.mockResolvedValue(archived);
     await confirmSessionOrigin('archive', 'host', () => true);
@@ -106,11 +114,7 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(invoke).toHaveBeenLastCalledWith('host', 'local-db:sessions:get', ['archive']);
   });
   it.each(['cold', 'mirrored', 'pushed'])('keeps the verified %s owner across a conflicting snapshot', async mode => {
-    const { invoke } = stubElectron();
-    Object.assign(window, { addEventListener: vi.fn() });
-    const { confirmSessionOrigin } = await import('@/features/device-link/confirmSessionOrigin');
-    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
-    const { getSessionFor } = await import('@/lib/makerTransport');
+    const { invoke, confirmSessionOrigin, remoteProjectsStore, getSessionFor } = origin;
     const row = sess('same-id');
     if (mode === 'mirrored') remoteProjectsStore.setDeviceSessions('first', 'First', [row]);
     invoke.mockImplementation(async () => {
@@ -123,6 +127,9 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     await getSessionFor(row.id);
     expect(invoke).toHaveBeenLastCalledWith('first', 'local-db:sessions:get', [row.id]);
   });
+});
+
+describe('makerApiFor 路由(完整对等会话级操作)', () => {
   it('accepts deferred switch outcomes only from the owning remote device and session', async () => {
     stubElectron();
     let listener: ((push: { deviceId: string; channel: string; payload: unknown }, stamp?: unknown) => void) | undefined;
@@ -187,6 +194,8 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
 
     const api = makerApiFor('rs');
+    await expect(api.input.merge('rs', ['a', 'b'])).rejects.toThrow('QUEUE_MANUAL_MERGE_UNAVAILABLE');
+    expect(invoke).not.toHaveBeenCalled();
     api.fork('rs', 'msg');
     api.forkStripEncrypted('rs');
     api.rewindPreview('rs', 'c1');

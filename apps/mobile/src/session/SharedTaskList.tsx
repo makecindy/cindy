@@ -10,6 +10,7 @@ import { useWallpaper } from '@/theme/wallpaper';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeTaskDrawerHost, NativeHistorySlot } from './NativeResidentHistory';
 import { LocalHomeList, useSessionPaneLayout } from './ResidentHomeList';
+import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext';
 
 type Entry = {
@@ -36,7 +37,21 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
   const column = persistent && detail;
   const { colors } = useTheme();
   const { selected } = useWallpaper();
-  const publish = useCallback((next: Entry) => setEntry(next), []);
+  const publish = useCallback((next: Entry) => setEntry(previous => (
+    previous
+    && previous.owner === next.owner
+    && previous.width === next.width
+    && previous.height === next.height
+    && previous.active === next.active
+    && previous.children === next.children
+    && previous.onDock === next.onDock
+    && previous.navigation === next.navigation
+    && previous.route === next.route
+    && previous.actionNavigation === next.actionNavigation
+    && previous.handleHref === next.handleHref
+      ? previous
+      : next
+  )), []);
   const release = useCallback((owner: string) => setEntry(current =>
     current?.owner === owner && current.active ? { ...current, active: false } : current), []);
   const context = useMemo(() => ({ surfaceId, publish, release }), [surfaceId, publish, release]);
@@ -49,7 +64,11 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
         <NavigationContext.Provider value={entry.navigation}><NavigationRouteContext.Provider value={entry.route}>
           <NavigationActionContext.Provider value={entry.actionNavigation}>
             <SessionDrawerNavigationContext.Provider value={entry.handleHref}>
-              <LocalHomeList><HomePresentationFocus active={entry.active}>{entry.children}</HomePresentationFocus></LocalHomeList>
+              <LocalHomeList>
+                <RemoteSessionStoreSubscriptionGate enabled={entry.active}>
+                  <HomePresentationFocus active={entry.active}>{entry.children}</HomePresentationFocus>
+                </RemoteSessionStoreSubscriptionGate>
+              </LocalHomeList>
             </SessionDrawerNavigationContext.Provider>
           </NavigationActionContext.Provider>
         </NavigationRouteContext.Provider></NavigationContext.Provider>

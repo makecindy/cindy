@@ -3,7 +3,7 @@ import {
   remoteProjectsStore,
 } from '@/features/device-link/remoteProjectsStore';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
   accountCounterAtRequestStart,
@@ -22,6 +22,7 @@ import type { LocalPluginOauthRequest, LocalPluginSecretRequest, LocalPluginConn
 import {
   INPUT_HANDOFF_ACTION_ID,
   INPUT_HANDOFF_GHOST_ID,
+  isSharedTaskPeer,
   type InputHandoffPicture,
   type InputHandoffPresentation,
   type InputHandoffSubmission,
@@ -169,6 +170,7 @@ export interface RoutableMaker {
   rewindCommit: FullMaker['rewindCommit'];
   applyTurnChangeSet: FullMaker['applyTurnChangeSet'];
   getContextUsage: FullMaker['getContextUsage'];
+  getContextBreakdown: FullMaker['getContextBreakdown'];
   setExtraDirs: FullMaker['setExtraDirs'];
   setWritableDirs: FullMaker['setWritableDirs'];
   closeSession: FullMaker['closeSession'];
@@ -187,6 +189,7 @@ export interface RoutableMaker {
     | 'resume'
     | 'setInteractionLock'
     | 'setEditLock'
+    | 'merge'
     | 'setHold'
     | 'move'
     | 'remove'
@@ -238,7 +241,9 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
     (...args: unknown[]): Promise<unknown> =>
       invokeRemote(deviceId, channel, args);
   return {
-    predictNextPrompt: t('maker:predict-prompt') as FullMaker['predictNextPrompt'],
+    predictNextPrompt: (isSharedTaskPeer(deviceId)
+      ? async () => ({ prompt: null })
+      : t('maker:predict-prompt')) as FullMaker['predictNextPrompt'],
     listBotDelegations: t('maker:bot-delegations:list') as FullMaker['listBotDelegations'],
     getBotDirectMessageThread: t('maker:bot-direct-message-thread:get') as FullMaker['getBotDirectMessageThread'],
     applyTurnChangeSet: t('maker:turn-change-set:apply') as FullMaker['applyTurnChangeSet'],
@@ -272,6 +277,7 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
     rewindPreview: t('maker:rewind:preview') as FullMaker['rewindPreview'],
     rewindCommit: t('maker:rewind:commit') as FullMaker['rewindCommit'],
     getContextUsage: t('maker:get-context-usage') as FullMaker['getContextUsage'],
+    getContextBreakdown: (async () => null) as unknown as FullMaker['getContextBreakdown'],
     setExtraDirs: t('maker:set-extra-dirs') as FullMaker['setExtraDirs'],
     setWritableDirs: t('maker:set-writable-dirs') as FullMaker['setWritableDirs'],
     closeSession: t('maker:close-session') as FullMaker['closeSession'],
@@ -298,6 +304,7 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
         'maker:input:set-interaction-lock',
       ) as FullMaker['input']['setInteractionLock'],
       setEditLock: t('maker:input:set-edit-lock') as FullMaker['input']['setEditLock'],
+      merge: () => Promise.reject(new Error('QUEUE_MANUAL_MERGE_UNAVAILABLE')),
       setHold: t('maker:input:set-hold') as FullMaker['input']['setHold'],
       move: t('maker:input:move') as FullMaker['input']['move'],
       remove: t('maker:input:remove') as FullMaker['input']['remove'],
@@ -345,6 +352,7 @@ export function makerApiFor(sessionId: string): RoutableMaker {
 
 export function prewarmSessionFor(sessionId: string, createOpts: unknown): Promise<unknown> {
   const deviceId = getSessionDeviceId(sessionId);
+  if (isSharedTaskPeer(deviceId)) return Promise.resolve(undefined);
   if (deviceId) return invokeRemote(deviceId, 'maker:session:prewarm', [sessionId, createOpts]);
   return window.electronAPI.maker.prewarmSession?.(sessionId, createOpts) ?? Promise.resolve(undefined);
 }
@@ -835,7 +843,7 @@ export function orcaWorkflowsForDevice(deviceId: string): RoutableOrcaWorkflows 
 
 export function subscribeOrcaWorkerChanged(
   leadSessionId: string,
-  cb: () => void,
+  cb: (stillCurrent?: () => boolean) => void,
   isWorkerSession?: (sessionId: string) => boolean,
 ): () => void {
   const deviceId = getStickySessionDeviceId(leadSessionId);
@@ -845,13 +853,18 @@ export function subscribeOrcaWorkerChanged(
       && ['modelGroupBinding', 'providerId', 'model', 'agentKind', 'agentDeviceId', 'effort'].some(key => key in value.patch!);
   };
   if (!deviceId) {
-    const offWorkers = window.electronAPI.localDb.orcaWorkflows.onOrcaWorkerChanged?.((payload: unknown) => {
+    const workflows = window.electronAPI.localDb.orcaWorkflows;
+    const offWorkers = !workflows.onHostMembersChanged ? workflows.onOrcaWorkerChanged?.((payload: unknown) => {
       if ((payload as { leadSessionId?: string })?.leadSessionId === leadSessionId) cb();
+    }) : undefined;
+    const offHost = workflows.onHostMembersChanged?.((leads, owner) => {
+      const current = () => isDataOwnerPushStampCurrent(owner) && !getStickySessionDeviceId(leadSessionId);
+      if (current() && (leads === null || leads.includes(leadSessionId))) cb(current);
     });
     const offSessions = isWorkerSession && window.electronAPI.localDb.sessionsPush?.onPatched?.((payload, stamp) => {
       if (isDataOwnerPushCurrent(stamp) && matchesRuntimePatch(payload)) cb();
     });
-    return () => { offWorkers?.(); offSessions?.(); };
+    return () => { offWorkers?.(); offHost?.(); offSessions?.(); };
   }
   return window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
     if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;

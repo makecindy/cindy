@@ -4,11 +4,12 @@ import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { desktopDaemonTarget } from '../../remote-daemon/scripts/desktop-target.mjs';
 import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
 import { openPinPullRequest, updateVendors, verifyPinnedVendors } from '../../../scripts/vendor-update.mjs';
 import { installPinnedPlatform as installPinnedRipgrep } from '../../../tools/ripgrep/update.mjs';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
-import { desktopLogUploadBuildEnv } from '../../../scripts/shared/log-upload-build-env.mjs';
+import { desktopLogUploadBuildEnv, LOG_UPLOAD_TARGET_ENV } from '../../../scripts/shared/log-upload-build-env.mjs';
 import {
   DESKTOP_ROOT,
   RELEASE_DIR,
@@ -35,13 +36,17 @@ import {
 import {
   parsePackageArgs,
   resolvePackageVersion,
-  artifactRelDir,
+  resetArtifactDir,
+  fillArtifactDir,
+  assertCiArtifactEnvironment,
   artifactBaseName,
   buildBuildInfo,
+  packagedDesktopLayout,
   debianArch,
   pageManualBuildInfo,
   assertPageManualCommitted,
   buildWindowsAuthenticodeAuditCommand,
+  createWindowsHotfixZip,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
@@ -78,10 +83,7 @@ function collectBuildMeta() {
 
 function verifyPackagedSourceMetadata({ appName, platform, arch, expectedCommit }) {
   const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-${platform}-${arch}`);
-  const metadataPath =
-    platform === 'darwin'
-      ? path.join(packagedDir, `${appName}.app`, 'Contents', 'Resources', 'cindy-source.json')
-      : path.join(packagedDir, 'resources', 'cindy-source.json');
+  const metadataPath = path.join(packagedDir, ...packagedDesktopLayout(platform, appName).resources.split('/'), 'cindy-source.json');
   if (!fs.existsSync(metadataPath)) {
     throw new Error(`packaged Cindy source metadata missing at ${metadataPath}`);
   }
@@ -132,11 +134,13 @@ function cleanOutDir() {
 }
 
 function runForgeMake({
+  managedHost,
   platform,
   arch,
   region,
   version,
   versionless,
+  ciArtifact,
   noSign,
   webAuthnAppleTeamId,
   deferMacSigning,
@@ -145,19 +149,35 @@ function runForgeMake({
   execSync('node scripts/build-remote-bundles.mjs', { cwd: DESKTOP_ROOT, stdio: 'inherit' });
 
   console.log(`==> Running electron-forge make (${platform}-${arch}, region=${region})...`);
+  const daemonRoot = path.resolve(DESKTOP_ROOT, '../remote-daemon');
+  let release = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
+  if (!release) {
+    const daemonVersion = versionless ? '0.0.1' : version;
+    const bundleId = region === 'cn' ? 'com.xd.cindycn.remote-daemon' : 'com.xd.cindy.remote-daemon';
+    const target = desktopDaemonTarget(daemonRoot, platform, arch, bundleId);
+    execFileSync(process.execPath, ['scripts/package-release.mjs', '--version', daemonVersion,
+      '--bundle-id', bundleId, ...target.args], {
+      cwd: daemonRoot, stdio: 'inherit',
+    });
+    release = path.join(target.releaseBase, daemonVersion);
+  }
   const forgeEnv = {
     ...process.env,
     NODE_ENV: 'production',
+    CINDY_REMOTE_DAEMON_RELEASE_DIR: release,
     ...desktopClientBuildEnv({ allowEnvOverride: false, authRegion: region }),
-    ...desktopLogUploadBuildEnv({ authRegion: region, allowMissing: versionless }),
+    ...(ciArtifact ? { [LOG_UPLOAD_TARGET_ENV]: '' } :
+      desktopLogUploadBuildEnv({ authRegion: region, allowMissing: versionless })),
     CINDY_AUTH_REGION: region,
     APP_VERSION: version,
     CINDY_WEBAUTHN_APPLE_TEAM_ID: webAuthnAppleTeamId ?? '',
     CINDY_FORGE_DEFER_MAC_SIGNING: deferMacSigning ? '1' : '',
+    CINDY_FORGE_CI_ARTIFACT: ciArtifact ? '1' : '',
   };
   for (const key of Object.keys(forgeEnv)) {
-    if (key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete forgeEnv[key];
+    if (['nodefaultcurrentdirectoryinexepath', 'cindy_forge_handover'].includes(key.toLowerCase())) delete forgeEnv[key];
   }
+  if (managedHost) forgeEnv.CINDY_FORGE_HANDOVER = managedHost;
   if (noSign) delete forgeEnv.CINDY_WIN_SIGN_CMD;
   execFileSync(process.execPath, [
     path.join(__dirname, 'forge-cli.mjs'), 'make', '--platform', platform, '--arch', arch,
@@ -205,9 +225,13 @@ function findSetupExe(makeBaseDir) {
   return walk(makeBaseDir);
 }
 
-async function finishWindows({ artifactDir, baseName, appName, versionless, allowUnsigned, noSign }) {
+async function finishWindows({ artifactDir, baseName, appName, arch, versionless, allowUnsigned, noSign }) {
   const makeBaseDir = path.join(DESKTOP_ROOT, 'out', 'make');
-  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-x64`);
+  const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-win32-${arch}`);
+  if (!fs.existsSync(packagedDir)) {
+    console.error(`ERROR: ${packagedDir} not found`);
+    process.exit(1);
+  }
   const setupExe = findSetupExe(makeBaseDir);
   if (!setupExe) {
     console.error(`ERROR: No Setup.exe found under ${makeBaseDir}`);
@@ -263,16 +287,7 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   if (!versionless) {
     const hotfixZipPath = path.join(artifactDir, `${baseName}-hotfix.zip`);
     console.log('==> Creating hotfix ZIP from packaged app...');
-    if (fs.existsSync(hotfixZipPath)) fs.unlinkSync(hotfixZipPath);
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${psq(packagedDir)}\\*' -DestinationPath '${psq(hotfixZipPath)}'`,
-      ],
-      { stdio: 'inherit' },
-    );
+    createWindowsHotfixZip({ packagedDir, hotfixZipPath });
     files.push(fileEntry('hotfix', hotfixZipPath));
   }
 
@@ -359,7 +374,6 @@ async function finishLinux({ artifactDir, baseName, arch }) {
 }
 
 async function main() {
-  loadDotenv(undefined, { refreshReleaseConfig: false });
   let args;
   try {
     args = parsePackageArgs(process.argv.slice(2));
@@ -367,7 +381,12 @@ async function main() {
     console.error(`ERROR: ${err.message}`);
     process.exit(1);
   }
-  const { platform, archs, region, versionSpec, skipSmoke, allowUnsigned, noSign } = args;
+  const { platform, archs, region, versionSpec, skipSmoke, allowUnsigned, noSign, ciArtifact } = args;
+  if (ciArtifact) {
+    assertCiArtifactEnvironment(process.env, DESKTOP_ROOT);
+  } else {
+    loadDotenv(undefined, { refreshReleaseConfig: false });
+  }
   const buildStage = args.stage === 'build';
   process.env.CINDY_AUTH_REGION = region;
   if (platform === 'darwin' && !noSign && !buildStage) applyMacSigningConfigToEnv(region);
@@ -468,19 +487,19 @@ async function main() {
   for (const arch of archs) {
     const platformKey = `${platform}-${arch}`;
 
-    const artifactDir = path.join(
-      RELEASE_DIR,
-      ...artifactRelDir({ region, version, versionless, platformKey }).split('/'),
-    );
-    fs.rmSync(artifactDir, { recursive: true, force: true });
+    const artifactDir = resetArtifactDir(RELEASE_DIR, { region, version, versionless, platformKey, ciArtifact });
 
     cleanOutDir();
     runForgeMake({
+      managedHost: args.managedHost && JSON.stringify({
+        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha,
+      }),
       platform,
       arch,
       region,
       version,
       versionless,
+      ciArtifact,
       noSign,
       webAuthnAppleTeamId,
       deferMacSigning: skipSmoke && Boolean(macSigningIdentity),
@@ -493,10 +512,9 @@ async function main() {
       expectedCommit: meta.commitSha,
     });
 
-    const drizzleOut =
-      platform === 'darwin'
-        ? path.join(DESKTOP_ROOT, 'out', `${appName}-darwin-${arch}`, `${appName}.app`, 'Contents', 'Resources', 'drizzle')
-        : path.join(DESKTOP_ROOT, 'out', `${appName}-${platformKey}`, 'resources', 'drizzle');
+    const drizzleOut = path.join(
+      DESKTOP_ROOT, 'out', `${appName}-${platformKey}`, ...packagedDesktopLayout(platform, appName).resources.split('/'), 'drizzle',
+    );
     verifyPackagedDrizzle(drizzleOut);
     verifyPackagedSkillVersionRecords(path.join(path.dirname(drizzleOut), 'system-skills'));
 
@@ -512,11 +530,8 @@ async function main() {
       runSmokeTest(platform, arch, region);
     }
 
-    fs.mkdirSync(artifactDir, { recursive: true });
-
-    let files, signing, buildInfoPath;
-    try {
-      ({ files, signing } = await (buildStage ? finishDarwinBuildStage : finishers[platform])({
+    const { files, buildInfoPath } = await fillArtifactDir(artifactDir, async () => {
+      const { files, signing } = await (buildStage ? finishDarwinBuildStage : finishers[platform])({
         artifactDir,
         baseName,
         appName,
@@ -528,7 +543,7 @@ async function main() {
         macSigningIdentity,
         webAuthnProvisioningProfile,
         webAuthnAppleTeamId,
-      }));
+      });
 
       const buildInfo = buildBuildInfo({
         version,
@@ -545,12 +560,11 @@ async function main() {
         mcpAppsManual,
         vendors,
       });
-      buildInfoPath = path.join(artifactDir, 'build-info.json');
+      if (ciArtifact) buildInfo.purpose = 'ci-functional';
+      const buildInfoPath = path.join(artifactDir, 'build-info.json');
       fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
-    } catch (err) {
-      fs.rmSync(artifactDir, { recursive: true, force: true });
-      throw err;
-    }
+      return { files, buildInfoPath };
+    });
 
     results.push({ platformKey, artifactDir, files, buildInfoPath });
   }

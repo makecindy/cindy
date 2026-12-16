@@ -2,6 +2,7 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 
 export const USAGE_LIMIT_WAITS_FILENAME = 'usage-limit-waits.json';
 
@@ -9,6 +10,7 @@ export interface UsageLimitRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
+  childTaskFailureKind?: ChildTaskTerminalFailureKind | null;
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
 }
 
@@ -61,10 +63,12 @@ export function createUsageLimitRecoveryStore(options: {
             typeof v.route !== 'string' || !Number.isFinite(v.resumeAt) || v.resumeAt <= 0 ||
             !Number.isFinite(v.savedAt) || !Number.isInteger(v.attempts) || v.attempts < 0 ||
             !isRestorableQueuedMessage(v.item) || v.item.sharedTaskAuthor) continue;
-          const { batch: rawBatch, ...wait } = v;
+          const { batch: rawBatch, childTaskFailureKind: rawFailureKind, ...wait } = v;
           const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
+          const childTaskFailureKind = readSavedChildTaskFailureKind(rawFailureKind);
           Object.defineProperty(waits, sid, { enumerable: true, configurable: true, writable: true,
-            value: { ...wait, item: sanitizeQueuedMessageForPersistence(v.item), ...(batch ? { batch } : {}) } });
+            value: { ...wait, item: sanitizeQueuedMessageForPersistence(v.item), ...(batch ? { batch } : {}),
+              ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}) } });
         }
       }
       return { waits };
@@ -91,13 +95,15 @@ export function createUsageLimitRecoveryStore(options: {
       }));
       return saved;
     },
-    async take(sessionId: string, id: string): Promise<boolean> {
+    async take(sessionId: string, id: string, assertWritable?: () => void): Promise<boolean> {
       let taken = false;
       await track(file.updateAtomic(current => {
         const waits = { ...current.value.waits };
-        if (waits[sessionId]?.id === id) { delete waits[sessionId]; taken = true; }
+        if (waits[sessionId]?.id !== id) return null;
+        delete waits[sessionId];
+        taken = true;
         return { waits };
-      }));
+      }, { assertWritable }));
       return taken;
     },
   };

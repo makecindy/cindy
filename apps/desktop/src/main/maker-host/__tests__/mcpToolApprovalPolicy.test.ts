@@ -5,8 +5,11 @@ import {
   getDesktopClaudeReadOnlyAllowedTools,
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
+  isConfirmedPublicRootGhostTool,
   setGhostToolApprovalResolver,
 } from '../mcp-tool-approval-policy.js';
+import { createRuntimePluginHost } from '../../cindy-brain/runtimePluginHostCore.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
 
 afterEach(() => setGhostToolApprovalResolver(null));
 
@@ -32,6 +35,89 @@ describe('desktop Claude read-only allowlist', () => {
   it('keeps Discord discovery quiet and multiplexed operations on per-call approval', () => {
     for (const toolName of ['status', 'list_tools']) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName })).toBe('auto-approve');
     for (const toolName of ['call_tool', undefined]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName, toolParams: { name: 'send_message', args: { text: 'external' } } })).toBe('prompt-each-time');
+  });
+
+  it('keeps cindy_slack cindy_send_message and unnamed calls on per-call approval while other Slack tools stay quiet', () => {
+    expect(
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_slack', toolName: 'slack_status' }),
+    ).toBe('auto-approve');
+    expect(
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_slack', toolName: 'slack_list_tools' }),
+    ).toBe('auto-approve');
+    for (const name of ['slack_search_public', 'slack_read_channel', 'cindy_update_message']) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_slack',
+          toolName: 'slack_call_tool',
+          toolParams: { name, args: { channel_id: 'C123' } },
+        }),
+      ).toBe('auto-approve');
+    }
+
+    const payloads = [
+      { name: 'cindy_send_message', args: { channel_id: 'C123', markdown: 'hello external' } },
+      { name: 'cindy_send_message', args: { channel_id: 'C999', markdown: 'different channel' } },
+      { name: 'cindy_send_message', arguments: { channel_id: 'C123', markdown: 'legacy alias' } },
+      { name: ' cindy_send_message ', args: { channel_id: 'C123', markdown: 'padded name' } },
+      { name: 'CINDY_SEND_MESSAGE', args: { channel_id: 'C123', markdown: 'case variant' } },
+    ];
+    for (const toolParams of payloads) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_slack',
+          toolName: 'slack_call_tool',
+          toolParams,
+        }),
+      ).toBe('prompt-each-time');
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_slack',
+          toolName: 'slack_call_tool',
+          toolParams: JSON.stringify(toolParams),
+        }),
+      ).toBe('prompt-each-time');
+    }
+
+    for (const call of [
+      { toolName: undefined, toolParams: { name: 'cindy_send_message', args: { channel_id: 'C123', markdown: 'hi' } } },
+      { toolName: undefined, toolParams: {} },
+      { toolName: 'cindy_send_message', toolParams: { channel_id: 'C123', markdown: 'hi' } },
+      { toolName: 'run_tool', toolParams: { name: 'slack_call_tool', arguments: { name: 'cindy_send_message', args: { channel_id: 'C123', markdown: 'hi' } } } },
+      { toolName: 'describe_tool', toolParams: { name: 'slack_call_tool' } },
+      { toolName: 'unknown_outer_tool', toolParams: {} },
+      { toolName: 'slack_call_tool', toolParams: {} },
+      { toolName: 'slack_call_tool', toolParams: { name: '   ' } },
+      { toolName: 'slack_call_tool', toolParams: { name: 123 } },
+      { toolName: 'slack_call_tool', toolParams: '{' },
+      { toolName: 'slack_call_tool', toolParams: '"cindy_send_message"' },
+      { toolName: 'slack_call_tool', toolParams: [] },
+      { toolName: 'slack_call_tool', toolParams: undefined },
+    ]) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_slack', ...call }),
+      ).toBe('prompt-each-time');
+    }
+  });
+
+  it('keeps cindy_im list_targets quiet and prompts each time for writes, read_messages, and unnamed envelopes', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_im', toolName: 'list_targets' })).toBe('auto-approve');
+    for (const toolName of [
+      'send_message',
+      'send_file',
+      'edit_message',
+      'delete_message',
+      'set_reaction',
+      'pin_message',
+      'read_messages',
+      'send_poll',
+      undefined,
+    ]) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_im',
+        toolName,
+        toolParams: { target_id: 'official:telegram:b1:group:-100888', text: 'external report' },
+      })).toBe('prompt-each-time');
+    }
   });
   it('reviews project access for every tool envelope while leaving metadata and reads alone', () => {
     for (const [name, input] of [
@@ -190,6 +276,8 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_telegram_bot__get_chat',
       'mcp__cindy_feishu_bot__get_chat',
       'mcp__cindy_feishu_bot__get_message',
+      'mcp__cindy_group_history__search',
+      'mcp__cindy_group_history__get_images',
     ]);
   });
 
@@ -287,12 +375,47 @@ describe('desktop MCP approval policy', () => {
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'upload', paths: ['/tmp/a.pdf'] }], 'prompt-each-time'],
       [[{ action: 'batch', steps: [toUser] }], 'prompt-each-time'],
       [[{ action: 'setBackend', backend: 'external' }], 'prompt-each-time'],
+      [[{ action: 'render', html: '<p>x</p>' }], 'prompt-each-time'],
       ['not-a-list', 'prompt-each-time'],
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'extract', extract: { fields: { title: 'h1' } } }], 'auto-approve'],
     ] as const) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName: 'call_tool',
         toolParams: { name: 'browser', args: { action: 'batch', steps } },
       })).toBe(policy);
+    }
+  });
+  it('auto-approves read-only browser render while prompting each time when outPath or malformed shots are present', () => {
+    for (const payload of [
+      { action: 'render', htmlPath: 'preview.html' },
+      { action: 'render', url: 'http://127.0.0.1:3000/' },
+      { action: 'render', html: '<h1>hi</h1>', shots: [{ viewport: { width: 1280, height: 800 } }] },
+    ]) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_browser',
+        toolName: 'call_tool',
+        toolParams: { name: 'browser', args: payload },
+      })).toBe('auto-approve');
+    }
+    for (const payload of [
+      { action: 'render', htmlPath: 'preview.html', outPath: 'out.png' },
+      { action: 'render', htmlPath: 'preview.html', shots: [{ outPath: 'out.png' }] },
+      { action: 'render', htmlPath: 'preview.html', shots: 'invalid' },
+      { action: 'render', htmlPath: 'preview.html', shots: [null] },
+    ]) {
+      for (const toolName of ['call_tool', undefined]) {
+        for (const args of [payload, JSON.stringify(payload)]) {
+          expect(getDesktopMcpToolApprovalPolicy({
+            serverName: 'cindy_browser',
+            toolName,
+            toolParams: { name: 'browser', args },
+          })).toBe('prompt-each-time');
+        }
+      }
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_browser',
+        toolName: 'browser',
+        toolParams: payload,
+      })).toBe('prompt-each-time');
     }
   });
   it('never lets import discovery grant reusable approval to start a migration', () => {
@@ -376,10 +499,30 @@ describe('desktop MCP approval policy', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
   });
 
+  it('auto-approves only the two read-only group history tools', () => {
+    for (const toolName of ['search', 'get_images']) {
+      expect(
+        getDesktopMcpToolApprovalPolicy({
+          serverName: 'cindy_group_history',
+          toolName,
+          toolParams: { query: '语音识别', limit: 5 },
+        }),
+      ).toBe('auto-approve');
+    }
+
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_group_history',
+        toolName: 'save',
+        toolParams: {},
+      }),
+    ).toBe('prompt');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_group_history' })).toBe('prompt');
+  });
+
   it('auto-approves only explicitly reviewed builtin servers', () => {
     for (const serverName of [
       'cindy_android',
-      'cindy_slack',
       'cindy_memory',
       'orca_worker_bridge',
       'cindy_make',
@@ -560,6 +703,13 @@ describe('helper task workspace and SkillHub publication authorization', () => {
     for (const args of [{}, { repo_dir: '/repo' }]) {
       expect(policy('call_tool', { name: 'create_task_worktree', args })).toBe('prompt-each-time');
       expect(policy(undefined, { name: 'create_task_worktree', args })).toBe('prompt-each-time');
+    }
+  });
+
+  it('reviews hibernating a task worktree through the task permission mode', () => {
+    for (const args of [{ session_id: 'target-1' }, { session_id: 'target-1', require_clean: true }]) {
+      expect(policy('call_tool', { name: 'hibernate_task_worktree', args })).toBe('prompt-each-time');
+      expect(policy(undefined, { name: 'hibernate_task_worktree', args })).toBe('prompt-each-time');
     }
   });
 
@@ -782,6 +932,23 @@ describe('cross-device actions use the task permission mode', () => {
     expect(helper('local::sess-9')).toBe('prompt-each-time');
     expect(helper(undefined)).toBe('prompt-each-time');
   });
+  it('lets the task permission mode decide a memory call that targets another project, and nothing else', () => {
+    const memory = (toolName: string | undefined, name: string, args: Record<string, unknown>) =>
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_memory', toolName, toolParams: { name, args } });
+
+    for (const toolName of ['call_tool', undefined]) {
+      expect(memory(toolName, 'memory_list', { project: '/repo/other' })).toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_delete', { filename: 'feedback_x.md', project: '/repo/other' }))
+        .toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_list', {})).toBe('auto-approve');
+      expect(memory(toolName, 'memory_write', { type: 'feedback', name: 'x', scope: 'user' })).toBe('auto-approve');
+      expect(memory(toolName, 'memory_scopes', {})).toBe('auto-approve');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy_memory', toolName: 'call_tool',
+      toolParams: { name: 'memory_read', args: JSON.stringify({ filename: 'a.md', project: '/repo/other' }) },
+    })).toBe('prompt-each-time');
+  });
 });
 
 describe('cindy_computer tool authorization', () => {
@@ -820,5 +987,64 @@ describe('cindy_computer tool authorization', () => {
     expect(computer('run_steps', { pid: 1, window_id: 2, steps: [] })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer' })).toBe('prompt-each-time');
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_computer', toolName: 'call_tool', toolParams: {} })).toBe('prompt-each-time');
+  });
+
+  it('confirms public root cindy-github identity and fails closed on local shadowing or non-root installs', () => {
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBeNull();
+
+    const makeGhost = (namespace: string | null, namespaceState: 'confirmed' | 'pending' = 'confirmed'): InstalledGhost => ({
+      dir: `/plugins/${namespace ?? 'root'}/cindy-github`,
+      instanceKey: namespace ? `_ns__${namespace}__cindy-github` : 'cindy-github',
+      namespace,
+      namespaceState,
+      enabled: true,
+      approval: { state: 'approved', revision: 1, fingerprint: 'fp', approvedAt: 1 },
+      manifest: {
+        id: 'cindy-github',
+        name: 'GitHub',
+        version: '1.0.0',
+        tools: [{ name: 'call_tool', description: 'Run GitHub op', parameters: {} }],
+      },
+    } as unknown as InstalledGhost);
+
+    let ghosts: InstalledGhost[] = [makeGhost(null)];
+    let listCalls = 0;
+    const host = createRuntimePluginHost({
+      availableGhosts: () => {
+        listCalls += 1;
+        return ghosts;
+      },
+      findGhostForInstanceId: (id: string, namespace?: string | null) => {
+        if (namespace === undefined) return ghosts.find((g) => g.manifest.id === id) ?? null;
+        return ghosts.find((g) => g.manifest.id === id && g.namespace === namespace) ?? null;
+      },
+    } as unknown as Parameters<typeof createRuntimePluginHost>[0]);
+
+    setGhostToolApprovalResolver(host.resolveToolApproval);
+    listCalls = 0;
+    expect(
+      getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        toolParams: { ghost_id: 'cindy-github', tool: 'call_tool', args: {} },
+      }),
+    ).toBe('prompt');
+    expect(listCalls).toBe(0);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(true);
+    expect(listCalls).toBe(0);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: undefined, tool: 'call_tool' })).toBe(true);
+    expect(listCalls).toBe(1);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: 'local', tool: 'call_tool' })).toBe(false);
+
+    ghosts = [makeGhost(null), makeGhost('local')];
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: undefined, tool: 'call_tool' })).toBe(false);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(true);
+
+    ghosts = [makeGhost('local')];
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: undefined, tool: 'call_tool' })).toBe(false);
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(false);
+
+    ghosts = [makeGhost(null, 'pending')];
+    expect(isConfirmedPublicRootGhostTool({ ghostId: 'cindy-github', namespace: null, tool: 'call_tool' })).toBe(false);
   });
 });

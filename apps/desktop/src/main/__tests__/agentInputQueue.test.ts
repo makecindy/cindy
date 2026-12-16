@@ -1,3 +1,4 @@
+import { readQueueMerge } from '../maker-ipc/inputQueueEditCore.js';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -58,6 +59,13 @@ function queuedMessage(files: AgentInputQueuedMessage['files']): AgentInputQueue
 }
 
 describe('agentInputQueue', () => {
+  it('requires a dense list of distinct IDs at the desktop merge boundary', () => {
+    for (const ids of [['a', 'a'], ['a', , 'b'], [, 'b'], ['a', '']]) {
+      expect(() => readQueueMerge('task', ids)).toThrow();
+    }
+    expect(readQueueMerge('task', ['b', 'a'])).toEqual({ sessionId: 'task', clientIds: ['b', 'a'] });
+  });
+
   it('projects the send_to_session path only from the host-reconciled live session route', () => {
     const href = 'cindy://session/target';
     const queued = {
@@ -840,6 +848,31 @@ describe('agentInputQueue', () => {
     const updated = updateQueuedMessageContent(old, next);
     expect(updated.agentReferences).toBeUndefined();
     expect(updated.persistedContent).toBe(next.persistedContent);
+  });
+
+  it('adopts dictation that an edit adds to a typed queued row', () => {
+    const typed = queuedMessage(undefined);
+    const edited = queuedMessage(undefined);
+    edited.text = 'typed text plus dictated words';
+    edited.persistedContent = edited.text;
+    edited.chatMessage.content = edited.text;
+    edited.voiceDictation = true;
+
+    const updated = updateQueuedMessageContent(typed, edited);
+    expect(updated.text).toBe(edited.text);
+    expect(updated.voiceDictation).toBe(true);
+  });
+
+  it('keeps the dictation marker a queued row already carried', () => {
+    const dictated = queuedMessage(undefined);
+    dictated.voiceDictation = true;
+    const edited = queuedMessage(undefined);
+    edited.text = 'rewritten by hand';
+    edited.persistedContent = edited.text;
+    edited.chatMessage.content = edited.text;
+
+    const updated = updateQueuedMessageContent(dictated, edited);
+    expect(updated.voiceDictation).toBe(true);
   });
 });
 

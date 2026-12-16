@@ -5,8 +5,8 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { downloadFromCdn } from './agent-binary-cdn-fallback.mjs';
-import { verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
+import { downloadDirDistFromCdn, downloadFromCdn } from './agent-binary-cdn-fallback.mjs';
+import { missingDirDistFile, verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
@@ -34,7 +34,6 @@ const KINDS = {
     base: 'pi',
     module: '../tools/pi/update.mjs',
     dirDist: true,
-    requiredDirDistFiles: ['theme/dark.json', 'theme/light.json', 'theme/theme-schema.json'],
   },
 };
 
@@ -101,17 +100,9 @@ export function isValidBinary(absPath) {
 }
 
 export function isValidDirDist(binDirPath, binPath, requiredFiles = []) {
-  if (!isValidBinary(binPath) || !verifyDirDistManifest(binDirPath)) return false;
-  const root = path.resolve(binDirPath);
-  return requiredFiles.every((relativePath) => {
-    const filePath = path.resolve(root, relativePath);
-    if (filePath !== root && !filePath.startsWith(`${root}${path.sep}`)) return false;
-    try {
-      return fs.statSync(filePath).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return isValidBinary(binPath)
+    && missingDirDistFile(binDirPath, requiredFiles) === undefined
+    && verifyDirDistManifest(binDirPath);
 }
 
 export function listSiblingWorktreeRoots(rootDir) {
@@ -240,7 +231,11 @@ export function ensureCodexPackageLauncher(packageDir, platformKey) {
   writeDirDistManifest(packageDir);
 }
 
-export async function ensureBinary(kind, platformKey = currentPlatformKey(), { force = false } = {}) {
+export async function ensureBinary(
+  kind,
+  platformKey = currentPlatformKey(),
+  { force = false, dirDistCdnFallback = false } = {},
+) {
   const cfg = KINDS[kind];
   if (!cfg) throw new Error(`Unknown kind: ${kind} (known: ${Object.keys(KINDS).join(', ')})`);
 
@@ -252,6 +247,7 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
   const updateScript = updateScriptForKind(kind);
 
   const mod = await import(cfg.module);
+  const requiredFiles = mod.requiredDirDistFiles ?? requiredDirDistFilesFor(cfg, platformKey);
   const version = mod.readPinnedVersion();
   if (!version) {
     throw new Error(
@@ -261,12 +257,16 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
   }
 
   const presentAndValid = cfg.dirDist
-    ? isValidDirDist(binDirPath, binPath, requiredDirDistFilesFor(cfg, platformKey))
+    ? isValidDirDist(binDirPath, binPath, requiredFiles)
     : isValidBinary(binPath);
   if (!force && presentAndValid && readInstalledVersion(markerPath) === version) {
     if (kind === 'codex') ensureCodexPackageLauncher(binDirPath, platformKey);
     log(`${kind} ${platformKey}: already present @ ${version}, skip`);
     return binPath;
+  }
+  if (!presentAndValid && cfg.dirDist && fs.existsSync(binPath)) {
+    const missing = missingDirDistFile(binDirPath, requiredFiles);
+    if (missing) warn(`${kind} ${platformKey}: missing required file: ${path.join(binDirPath, missing)}; repairing`);
   }
 
   let reusedFrom = null;
@@ -283,7 +283,7 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
       ? tryReuseDirDistFromSiblingWorktree({
         ...reuseOptions,
         binaryRelativePath,
-        requiredFiles: requiredDirDistFilesFor(cfg, platformKey),
+        requiredFiles,
       })
       : tryReuseFromSiblingWorktree(reuseOptions);
     if (reusedFrom) {
@@ -296,7 +296,8 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
     try {
       await mod.ensurePlatform({ version, platformKey, force });
     } catch (upstreamErr) {
-      if (!supportsCdnFallback(kind)) {
+      const useDirDistCdn = cfg.dirDist === true && dirDistCdnFallback;
+      if (!supportsCdnFallback(kind) && !useDirDistCdn) {
         throw new Error(
           `Failed to download ${kind} ${platformKey}@${version} from upstream: ${upstreamErr.message}. ` +
             `This runtime is a directory distribution, so the single-binary CDN fallback is unsafe. ` +
@@ -305,9 +306,21 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
       }
       warn(`${kind} ${platformKey}: upstream failed/slow (${upstreamErr.message}); falling back to CDN...`);
       try {
-        const r = await downloadFromCdn({ kind, version, platformKey, binPath });
-        try { fs.writeFileSync(markerPath, version + '\n'); } catch { }
-        log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (gzVerified=${r.gzVerified}, binaryVerified=${r.binaryVerified})`);
+        if (useDirDistCdn) {
+          await downloadDirDistFromCdn({
+            kind,
+            version,
+            platformKey,
+            destDir: binDirPath,
+            unpack: mod.unpackCdnDist,
+            validate: (dir) => isValidDirDist(dir, path.join(dir, binaryRelativePath), requiredFiles),
+          });
+          log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (archive sha256 verified)`);
+        } else {
+          const r = await downloadFromCdn({ kind, version, platformKey, binPath });
+          try { fs.writeFileSync(markerPath, version + '\n'); } catch { }
+          log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (gzVerified=${r.gzVerified}, binaryVerified=${r.binaryVerified})`);
+        }
       } catch (cdnErr) {
         throw new Error(
           `Failed to download ${kind} ${platformKey}@${version} from both upstream and CDN fallback:\n` +
@@ -321,7 +334,7 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
 
   const installed = readInstalledVersion(markerPath);
   const finalValid = cfg.dirDist
-    ? isValidDirDist(binDirPath, binPath, requiredDirDistFilesFor(cfg, platformKey))
+    ? isValidDirDist(binDirPath, binPath, requiredFiles)
     : isValidBinary(binPath);
   if (!finalValid || installed !== version) {
     throw new Error(

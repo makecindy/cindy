@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SHARED_TASK_MAX_GUESTS, SHARED_TASK_MAX_SNAPSHOT_GUESTS } from '../sharedTask.js';
 import { createSharedTaskApi, SharedTaskScopeChangedError } from '../sharedTaskApi.js';
 
 const snapshot = () => ({
@@ -176,5 +177,25 @@ describe('sharedTask management client', () => {
     request.mockResolvedValueOnce({ ...snapshot(), sessionSource: null });
     const detail = await api.get('sharedTask');
     expect(detail.sessionSource).toBeNull();
+  });
+  it('parses detail snapshots with 10 guests and rejects payloads exceeding the anti-DoS cap', async () => {
+    const { api, request } = setup();
+    const makeGuests = (count: number) => Array.from({ length: count }, (_, index) => ({
+      memberId: `member-${index + 1}`,
+      accountId: `guest-${index + 1}`,
+      deviceIds: [`phone-${index + 1}`],
+      version: 1,
+      displayName: `Guest ${index + 1}`,
+      joinedAt: index + 1,
+    }));
+
+    request.mockResolvedValueOnce({ ...snapshot(), guests: makeGuests(SHARED_TASK_MAX_GUESTS) });
+    const detail = await api.get('sharedTask');
+    expect(detail.guests).toHaveLength(10);
+    expect(detail.memberLabels).toHaveLength(10);
+    expect(detail.memberLabels[9]).toEqual({ memberId: 'member-10', displayName: 'Guest 10', joinedAt: 10 });
+
+    request.mockResolvedValueOnce({ ...snapshot(), guests: makeGuests(SHARED_TASK_MAX_SNAPSHOT_GUESTS + 1) });
+    await expect(api.get('sharedTask')).rejects.toThrow('Invalid sharedTask guests');
   });
 });

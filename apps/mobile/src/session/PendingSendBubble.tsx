@@ -7,7 +7,9 @@ import { AttachmentImageRow } from '@/session/AttachmentImageRow';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { CompanionFadeIn } from '@/session/CompanionEntering';
 import { LOCAL_SEND_STATUS_DELAY_MS, localSendStartedAt } from '@/session/localSendMotion';
-import { Text } from '@/components/AppText';
+import { Text, TextInput } from '@/components/AppText';
+import { maintenanceDraftText } from './maintenanceOutboxDraft';
+import type { DurableOutboxRecord } from './durableOutbox';
 import { NativePullDownMenu, usesNativePullDownMenu, type NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
 import { AnchoredPullDownMenu } from '@/platform/chrome/AnchoredPullDownMenu';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
@@ -39,10 +41,7 @@ import {
 import { shouldShowSourceDevice } from '@cindy/maker-shared/message-source';
 import { sourceDeviceLabel } from '@/session/messageSourceLabels';
 import { useRemoteDeviceIdentity } from '@/session/remoteSessionStore';
-import {
-  getSentAttachmentThumbUri,
-  useSentAttachmentThumbsVersion,
-} from '@/session/sentAttachmentThumbStore';
+import { useSentAttachmentThumbUri } from '@/session/sentAttachmentThumbStore';
 import {
   isPendingSendItemInteractive,
   isPendingSendItemSelected,
@@ -71,6 +70,7 @@ import {
 import { radius, spacing, typeScale } from '@/theme/tokens';
 import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
+import { isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 
 function sourceIcon(kind: MobilePendingSendSourceKind): LucideIcon {
   switch (kind) {
@@ -91,6 +91,7 @@ export interface PendingSendBubbleActions {
   waitingComputerName?: string;
   onReconnectComputer?(): void;
   onRetryOutbox(clientId: string): void;
+  onSaveMaintenanceDraft?(record: DurableOutboxRecord, text: string): Promise<boolean>;
   onRemoveOutbox(clientId: string): void;
   onMutateUnsent?(mutation: import('@cindy/device-link').UnsentInputMutation): void;
   busy?: boolean;
@@ -103,7 +104,7 @@ function useThumbCellUri(
 ): string | null {
   const identity = thumb.uri ?? thumb.ossRef ?? thumb.key;
   const previewRef = thumb.previewRef ?? thumb.ossRef;
-  const durableUri = previewRef ? getSentAttachmentThumbUri(previewRef) : null;
+  const durableUri = useSentAttachmentThumbUri(previewRef);
   const localUri = [durableUri, thumb.uri].find((uri) => uri && !failedUris.includes(uri)) ?? null;
   const [remoteState, setRemoteState] = useState<{ uri: string; identity: string } | null>(null);
   const remoteUri = remoteState?.identity === identity && !failedUris.includes(remoteState.uri) ? remoteState.uri : null;
@@ -216,7 +217,6 @@ function AttachmentThumbStrip({
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  useSentAttachmentThumbsVersion();
   if (thumbs.length === 0) return null;
   const tileHeight = userImageTileHeight(thumbs.length);
   return (
@@ -284,13 +284,19 @@ export function PendingSendBubble({
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
   const styles = usePendingReadingStyles();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { t } = useTranslation();
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const spinning = pendingSendSpins(item.phase);
   const editing = item.phase === 'editing';
   const failed = item.phase === 'failed';
   const accepted = item.phase === 'accepted';
+  const [draftEdit, setDraftEdit] = useState<{ record: DurableOutboxRecord; text: string } | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const maintenanceDraft = item.maintenanceDraft;
+  const saveMaintenanceDraft = actions.onSaveMaintenanceDraft;
+  const activeEdit = draftEdit && draftEdit.record === item.maintenanceDraft ? draftEdit : null;
   const mutateFailed = (action: 'retry' | 'delete') => {
     if (item.unsentGeneration) {
       actions.onMutateUnsent?.({ clientId: item.clientId, generation: item.unsentGeneration, action });
@@ -487,7 +493,7 @@ export function PendingSendBubble({
               ) : null}
             </View>
           ) : null}
-          {hasBody || (item.replyQuote && renderReplyQuote) ? (
+          {activeEdit || hasBody || (item.replyQuote && renderReplyQuote) ? (
             <MessageBodyTapBoundary value={cancelBubbleTouch}>
             <View
               key={`body:${item.clientId}`}
@@ -500,12 +506,17 @@ export function PendingSendBubble({
                 styles.bubble,
                 density === 'compact' && styles.bubbleCompact,
                 density === 'rich' && styles.bubbleRich,
+                isWallpaperActive(wallpaper, paperAppearance) && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
                 userBubbleColors && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border },
               ]}
               testID={`pendingSend.body.${item.clientId}`}
             >
               {item.replyQuote && renderReplyQuote ? renderReplyQuote(item.replyQuote) : null}
-              {rendersSentInlineBody ? (
+              {activeEdit ? (
+                <TextInput testID={`pendingSend.maintenanceText.${item.clientId}`} multiline autoFocus editable={!savingDraft} style={styles.bubbleText} value={activeEdit.text}
+                  accessibilityLabel={t('message.queue.edit')}
+                  onChangeText={text => setDraftEdit({ ...activeEdit, text })} />
+              ) : rendersSentInlineBody ? (
                 <SentInlineAtomBody
                   interactiveAtoms={false}
                   maxVisibleLines={collapsedLines}
@@ -576,11 +587,27 @@ export function PendingSendBubble({
               {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('message.queue.notSent')}
             </Text>
             <View style={styles.statusDivider} />
-            <StatusAction busy={actions.busy} disabled={!!item.unsentGeneration && !actions.onMutateUnsent}
+            {maintenanceDraft && saveMaintenanceDraft && (
+              <StatusAction busy={actions.busy || savingDraft} disabled={savingDraft || (!!activeEdit && !activeEdit.text.trim() && !hasAttachments)}
+                label={t(activeEdit ? 'devices.common.save' : 'message.queue.edit')}
+                onPress={() => {
+                  if (!activeEdit) {
+                    setDraftEdit({ record: maintenanceDraft, text: maintenanceDraftText(maintenanceDraft) });
+                  } else {
+                    setSavingDraft(true);
+                    void saveMaintenanceDraft(activeEdit.record, activeEdit.text).then(saved => {
+                      if (saved) setDraftEdit(current => current === activeEdit ? null : current);
+                    }).finally(() => setSavingDraft(false));
+                  }
+                }} testID={`pendingSend.maintenanceEdit.${item.clientId}`} />
+            )}
+            {activeEdit && <StatusAction busy={savingDraft} disabled={savingDraft} label={t('devices.common.cancel')}
+              onPress={() => setDraftEdit(null)} testID={`pendingSend.maintenanceCancel.${item.clientId}`} />}
+            <StatusAction busy={actions.busy} disabled={!!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
               label={t('message.queue.retry')} primary
               onPress={() => mutateFailed('retry')} testID={`pendingSend.outboxRetry.${item.clientId}`} />
             {item.canCancel !== false ? (
-              <StatusAction busy={actions.busy} disabled={!!item.unsentGeneration && !actions.onMutateUnsent}
+              <StatusAction busy={actions.busy} disabled={!!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
                 label={t('message.queue.delete')}
                 onPress={() => mutateFailed('delete')} testID={`pendingSend.outboxRemove.${item.clientId}`} />
             ) : null}

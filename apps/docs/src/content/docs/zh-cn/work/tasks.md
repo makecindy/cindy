@@ -4,7 +4,27 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
+  - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
+  - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
+  - "apps/desktop/src/main/hook-control/session-runner.ts"
+  - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
+  - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
+  - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
+  - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
+  - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
+  - "apps/mobile/src/session/prepareNewSessionCreation.ts"
+  - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/offlineInboxIntents.ts"
+  - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
+  - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
+  - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
@@ -13,17 +33,68 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
+  - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
+  - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-05
-verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
+verified: 2026-12-16
+verifiedRevision: 2ad967800453968130301b4ef0029af1b680af36
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
-2. Git 项目可以打开分支控件里的 **在隔离副本中执行**。同时做两项改动时，每个任务可以在自己的副本中工作。
+2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，勾选 **worktree**，再点左侧的分支名。
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
+### 选择什么时候创建独立副本
+
+如果当前电脑和引擎支持按需创建，在桌面或手机上打开独立副本开关时，Cindy 会默认选用 **按需创建**。要提前准备副本，在分支菜单里选择 **立即创建**。手机上的菜单叫 **分支与工作区**。
+
+- **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
+- **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
+
+桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。没有设置过的远程项目沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
+
+打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
+
+普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
+
+手机与电脑断开连接时，你仍可在收件箱里点 **完成**。重连后，如果电脑上的任务有新进展，Cindy 会保留任务，在列表底部短暂提示。多个任务有新进展时，提示会显示总数。查看最新内容后，仍想结束任务时再点一次 **完成**。
+
+桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
+
+在已打开的桌面任务里，输入框下方的存储提示会显示后台估算的占用和可清理空间。首次估算前会显示 **未估算**。悬停可查看估算时间，在面板里点击刷新可以优先重新估算。磁盘空间告警根据磁盘剩余空间显示。
+
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
+
+在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
+
+手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
+
+## 在飞书等聊天中继续项目任务
+
+在收件箱里对仍绑定聊天的任务点 **完成**，任务会移到 **已处理**。在原聊天中继续提问，Cindy 会沿用原任务和已有的工作区。也可以从 **已处理** 中点 **恢复任务**。如果要结束这段对话，请明确选择 **归档**。归档后再发消息会新建任务。
+
+使用官方机器人连接 Git 项目时，本机 Claude Code、Codex 和 Pi 可以先只读查询。需要修改项目文件时，Cindy 会准备独立 worktree，在同一个任务中继续。如果准备失败，原项目不会被修改，重新发送请求即可重试。使用 ACP 或远程引擎时，Cindy 会先准备 worktree。
+
+在电脑或手机上打开同一个任务，直接从任务界面发送消息时，Cindy 会先为仍处于只读查询阶段的 Git 项目准备独立工作区。仅打开任务不会触发创建。
+
+开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
+
+## 在同一任务里切换模型
+
+在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
+
+如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
+
+## 恢复已归档任务的 worktree
+
+打开已归档的任务，在回收提示中点 **恢复 worktree**。如果提示无法核实其他任务是否仍在使用此 worktree，恢复会暂停，归档时保存的草稿仍在快照中。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+
+## 回到之前的一轮提问
+
+在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
 
 ## 查看消息从哪里发出
 
@@ -40,6 +111,7 @@ verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
 在任务菜单中打开 **移动任务**，在 **在另一台电脑继续** 下选一台电脑，核对弹窗内容后点击 **移到 <电脑名>**。任务会带着对话和项目文件移到那台电脑，并在那里接着做。原电脑上的任务变为只读，顶部提示它现在在哪台电脑，点击 **在 <电脑名> 打开** 即可过去。
 
 - 默认到达后自动继续。不需要时，在弹窗里取消勾选 **到达后自动继续**，Cindy 会记住这个选择。
+- 如果 Pi 任务提示模型来源已断开，在新电脑上打开该任务，从模型选择器换到已连接的来源，再点 **重试**。队首保留着原来的续跑消息，无需重新输入。
 - 任务正在运行时，可以选择等这一轮结束再移，或立即停止并移走。等待期间发了新消息，任务会留在原电脑。
 - 模型、推理强度和权限模式沿用原任务。那台电脑上没有同一模型时，会改用可用的模型，并在对话里的分隔线上注明。
 - 绑定在任务上的自动化和目标会跟着移过去，在新电脑上继续生效；原电脑上的这些自动化会删除，目标会停止。脚本自动化，以及配置了预运行命令、自定义 Webhook 或将结果发到指定 Cindy 群聊的自动化，会留在原电脑并暂停。伙伴的例行任务也留在原电脑，运行时会跳过已移走的任务。弹窗会分别列出跟着移走和留在原处的内容。

@@ -10,7 +10,7 @@ import type { HostClient } from '../host-delegation.js';
 import { deliverHostPluginPush } from '../hostPluginPushDelivery.js';
 import {
   HOST_GHOST_MIRROR_CHANNELS,
-  HOST_GHOST_MIRROR_WRITERS,
+  HOST_GHOST_MIRROR_REQUIREMENTS,
   registerHostGhostMirrors,
   selectHostGhostMirrors,
   type HostGhostMirrorRegistration,
@@ -431,20 +431,48 @@ describe('host ghost sync mirrors', () => {
     });
   });
 
-  it('switches each sync mirror only when its own Host writers are installed', () => {
+  it('switches each sync mirror only when its own Host reads and writers are installed', () => {
+    const allRequired = Object.values(HOST_GHOST_MIRROR_REQUIREMENTS)
+      .flatMap(({ hostReads, hostWriters }): string[] => [...hostReads, ...hostWriters]);
     expect(selectHostGhostMirrors([])).toEqual([]);
     expect(selectHostGhostMirrors(['ghosts:set-enabled'])).toEqual([]);
     expect(selectHostGhostMirrors(['ghosts:errand-prefs:set'])).toEqual([{ channel: 'ghosts:errand-prefs' }]);
     expect(selectHostGhostMirrors(['ghosts:workdir-prefs:set'])).toEqual([{ channel: 'ghosts:workdir-prefs' }]);
-    expect(selectHostGhostMirrors(['ghosts:mark-used', 'ghosts:uninstall'])).toEqual([{ channel: 'ghosts:recent-usage' }]);
+    expect(selectHostGhostMirrors(['ghosts:mark-used'])).toEqual([{ channel: 'ghosts:recent-usage' }]);
+    expect(selectHostGhostMirrors(['ghosts:set-enabled', 'ghosts:mark-used'])).toEqual([{ channel: 'ghosts:recent-usage' }]);
+    expect(selectHostGhostMirrors(['ghosts:list', 'ghosts:set-enabled', 'ghosts:mark-used', 'ghosts:clear-unread'])).toEqual([
+      { channel: 'ghosts:recommendations' },
+      { channel: 'ghosts:recent-usage' },
+    ]);
     for (const { channel } of ALL_MIRRORS) {
-      const relatedWriters: readonly string[] = HOST_GHOST_MIRROR_WRITERS[channel];
-      for (const localWriter of relatedWriters) {
-        const hostWriters = Object.values(HOST_GHOST_MIRROR_WRITERS).flat().filter((writer) => writer !== localWriter);
-        expect(selectHostGhostMirrors(hostWriters), localWriter).not.toContainEqual({ channel });
+      const { hostReads, hostWriters } = HOST_GHOST_MIRROR_REQUIREMENTS[channel];
+      for (const local of [...hostReads, ...hostWriters]) {
+        const hostChannels = allRequired.filter((required) => required !== local);
+        expect(selectHostGhostMirrors(hostChannels), local).not.toContainEqual({ channel });
       }
     }
-    expect(selectHostGhostMirrors(Object.values(HOST_GHOST_MIRROR_WRITERS).flat())).toEqual(ALL_MIRRORS);
+    expect(selectHostGhostMirrors(allRequired)).toEqual(ALL_MIRRORS);
+  });
+
+  it('narrows only recommendations and recent usage; unread and builtin status still need the whole roster writer group', () => {
+    const rosterWriters = [
+      'ghosts:install', 'ghosts:install-github-release', 'ghosts:update', 'ghosts:github-release',
+      'ghosts:uninstall', 'ghosts:restore-builtin', 'ghosts:set-enabled',
+    ];
+    const everything = [...rosterWriters, 'ghosts:list', 'ghosts:mark-used', 'ghosts:clear-unread',
+      'ghosts:workdir-prefs:set', 'ghosts:errand-prefs:set'];
+    expect(selectHostGhostMirrors(everything)).toEqual(ALL_MIRRORS);
+    for (const local of rosterWriters) {
+      const selected = selectHostGhostMirrors(everything.filter((channel) => channel !== local));
+      expect(selected, local).not.toContainEqual({ channel: 'ghosts:unread' });
+      expect(selected, local).not.toContainEqual({ channel: 'ghosts:builtin-status' });
+      expect(selected, local).toContainEqual({ channel: 'ghosts:recent-usage' });
+      if (local !== 'ghosts:set-enabled') expect(selected, local).toContainEqual({ channel: 'ghosts:recommendations' });
+    }
+    expect(selectHostGhostMirrors(everything.filter((channel) => channel !== 'ghosts:clear-unread')))
+      .not.toContainEqual({ channel: 'ghosts:unread' });
+    expect(selectHostGhostMirrors(everything.filter((channel) => channel !== 'ghosts:list')))
+      .not.toContainEqual({ channel: 'ghosts:recommendations' });
   });
 
   it('does not resurrect a locally cleared badge when a renderer boots after an old Host snapshot', async () => {
@@ -456,7 +484,7 @@ describe('host ghost sync mirrors', () => {
     });
     const snapshot = deferred<HostGhostMirrorsSnapshot>();
     const request = vi.fn(() => snapshot.promise);
-    const selected = selectHostGhostMirrors(['ghosts:mark-used', 'ghosts:uninstall']);
+    const selected = selectHostGhostMirrors(['ghosts:mark-used']);
     const onBroadcast = vi.fn();
     const mirrors = registerHostGhostMirrors({
       client: { request }, readOwner: () => ownerA, isTrusted: () => true,

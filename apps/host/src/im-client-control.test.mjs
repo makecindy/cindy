@@ -56,9 +56,15 @@ test('client personal transport actions use the Host once, and embedded or deskt
   const localCalls = [];
   const call = (channel, payload) => routePersonalImCall(channel, () => { localCalls.push(channel); return 'embedded'; })(payload);
   const credentials = { token: '123:fixture', ownerUserId: '456' };
+  const statusChannels = ['telegramBot:get-status', 'feishuBot:get-state', 'discordBot:get-status'];
   setHostClientMode(false);
+  for (const channel of statusChannels) assert.equal(call(channel), 'embedded');
   assert.equal(call('telegramBot:set-config', credentials), 'embedded');
   setHostClientMode(true);
+  for (const channel of statusChannels) {
+    const { status } = await call(channel);
+    assert.equal(typeof status === 'string' ? status : status.kind, 'connected');
+  }
   assert.equal((await call('telegramBot:set-config', credentials)).status.kind, 'connected');
   await call('telegramBot:set-online', { online: false });
   await call('telegramBot:set-online', { online: true });
@@ -76,8 +82,9 @@ test('client personal transport actions use the Host once, and embedded or deskt
   for (const channel of ['wecomBot:set-config', 'dingtalkBot:save', 'wechatBot:authorize']) {
     assert.equal(call(channel, {}), 'embedded');
   }
-  assert.deepEqual(localCalls, ['telegramBot:set-config', 'wecomBot:set-config', 'dingtalkBot:save', 'wechatBot:authorize']);
+  assert.deepEqual(localCalls, [...statusChannels, 'telegramBot:set-config', 'wecomBot:set-config', 'dingtalkBot:save', 'wechatBot:authorize']);
   assert.deepEqual(calls, [
+    ['telegram', 'list'], ['feishu', 'list'], ['discord', 'list'],
     ['telegram', 'connect'], ['telegram', 'offline'], ['telegram', 'online'], ['telegram', 'remove'],
     ['feishu', 'connect'], ['feishu', 'reconnect'], ['feishu', 'remove'],
     ['discord', 'connect'], ['discord', 'reconnect'], ['discord', 'set-channel-access'], ['discord', 'remove'],

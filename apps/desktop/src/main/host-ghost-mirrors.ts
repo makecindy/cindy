@@ -39,18 +39,26 @@ const GHOST_ROSTER_WRITERS = [
   'ghosts:set-enabled',
 ] as const;
 
-export const HOST_GHOST_MIRROR_WRITERS = {
-  'ghosts:recommendations': [...GHOST_ROSTER_WRITERS, 'ghosts:mark-used'],
-  'ghosts:recent-usage': ['ghosts:mark-used', 'ghosts:uninstall'],
-  'ghosts:unread': [...GHOST_ROSTER_WRITERS, 'ghosts:clear-unread'],
-  'ghosts:builtin-status': GHOST_ROSTER_WRITERS,
-  'ghosts:workdir-prefs': ['ghosts:workdir-prefs:set'],
-  'ghosts:errand-prefs': ['ghosts:errand-prefs:set'],
-} as const satisfies Record<HostGhostMirrorChannel, readonly string[]>;
+export interface HostGhostMirrorRequirement {
+  readonly hostReads: readonly string[];
+  readonly hostWriters: readonly string[];
+}
 
-export function selectHostGhostMirrors(hostWriteChannels: readonly string[]): HostGhostMirrorRegistration[] {
+export const HOST_GHOST_MIRROR_REQUIREMENTS = {
+  'ghosts:recommendations': { hostReads: ['ghosts:list'], hostWriters: ['ghosts:set-enabled', 'ghosts:mark-used'] },
+  'ghosts:recent-usage': { hostReads: [], hostWriters: ['ghosts:mark-used'] },
+  'ghosts:unread': { hostReads: [], hostWriters: [...GHOST_ROSTER_WRITERS, 'ghosts:clear-unread'] },
+  'ghosts:builtin-status': { hostReads: [], hostWriters: GHOST_ROSTER_WRITERS },
+  'ghosts:workdir-prefs': { hostReads: [], hostWriters: ['ghosts:workdir-prefs:set'] },
+  'ghosts:errand-prefs': { hostReads: [], hostWriters: ['ghosts:errand-prefs:set'] },
+} as const satisfies Record<HostGhostMirrorChannel, HostGhostMirrorRequirement>;
+
+export function selectHostGhostMirrors(hostChannels: readonly string[]): HostGhostMirrorRegistration[] {
   return HOST_GHOST_MIRROR_CHANNELS
-    .filter((channel) => HOST_GHOST_MIRROR_WRITERS[channel].every((writer) => hostWriteChannels.includes(writer)))
+    .filter((channel) => {
+      const { hostReads, hostWriters } = HOST_GHOST_MIRROR_REQUIREMENTS[channel];
+      return [...hostReads, ...hostWriters].every((required) => hostChannels.includes(required));
+    })
     .map((channel) => ({ channel }));
 }
 

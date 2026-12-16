@@ -1,9 +1,18 @@
-import { useEffect, useState } from 'react';
-import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  canProbeModelCatalogTransport,
+  invokeModelCatalog,
+  isModelCatalogTargetDisconnected,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  type ModelCatalogLinkShape,
+} from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
@@ -75,6 +84,7 @@ export interface AgentCapabilities {
   supportsOrcaWorkerDialogue?: boolean;
   supportsOrcaAgentRelocation?: boolean;
   supportsOrcaRemoteWorkerAgentRelocation?: boolean;
+  supportsNewMakerAgentDevicePref?: boolean;
   manualCompact?: CapabilityStatus;
   turnPermissionPolicy?: {
     supported: CapabilityStatus;
@@ -221,6 +231,7 @@ function parseAgentCapabilities(value: unknown): AgentCapabilities {
     !isOptionalBoolean(value.supportsOrcaWorkerDialogue) ||
     !isOptionalBoolean(value.supportsOrcaAgentRelocation) ||
     !isOptionalBoolean(value.supportsOrcaRemoteWorkerAgentRelocation) ||
+    !isOptionalBoolean(value.supportsNewMakerAgentDevicePref) ||
     !isOptionalCapabilityStatus(value.writableDirs) ||
     !isOptionalCapabilityStatus(value.manualCompact)
   ) {
@@ -234,9 +245,7 @@ interface MakerApiShape {
   listAvailableAgents: () => Promise<readonly AgentKind[]>;
 }
 
-interface DeviceLinkShape {
-  invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-}
+type DeviceLinkShape = ModelCatalogLinkShape;
 
 function getMakerApi(): MakerApiShape | null {
   const api = (
@@ -268,11 +277,21 @@ const inflight = new Map<CacheKey, Promise<AgentCapabilities | null>>();
 let localGen = 0;
 let localSnapshotRevision = 0;
 const localListeners = new Set<(agent: AgentKind, caps: AgentCapabilities | null) => void>();
+
+function notifyLocalCapabilities(agent: AgentKind, capabilities: AgentCapabilities | null): void {
+  for (const listener of localListeners) listener(agent, capabilities);
+}
+
+function subscribeLocalCapabilities(listener: () => void): () => void {
+  localListeners.add(listener);
+  return () => { localListeners.delete(listener); };
+}
+
 export type DeviceCapabilitiesEvent =
   | { status: 'loading'; retainDisplaySnapshot?: boolean }
   | { status: 'stale' }
   | { status: 'ready'; capabilities: AgentCapabilities }
-  | { status: 'error'; error: string };
+  | { status: 'error'; error: string; clearDisplay?: true };
 const remoteListeners = new Map<CacheKey, Set<(event: DeviceCapabilitiesEvent) => void>>();
 const EXPIRY_REREAD_MIN_INTERVAL_MS = 5_000;
 const expiryRereadAt = new Map<CacheKey, number>();
@@ -298,7 +317,12 @@ function notifyRemoteCapabilities(
   agentKind: AgentKind,
   event: DeviceCapabilitiesEvent,
 ): void {
-  for (const listener of remoteListeners.get(cacheKey(agentKind, deviceId)) ?? []) listener(event);
+  const bucket = remoteListeners.get(cacheKey(agentKind, deviceId));
+  if (!bucket) return;
+  const generation = getDeviceCapabilitiesGeneration(deviceId);
+  trackCatalogRecovery(bucket, event, deviceId, () => getDeviceCapabilitiesGeneration(deviceId) === generation,
+    () => fetchCapabilities(agentKind, deviceId));
+  for (const listener of bucket) listener(event);
 }
 
 export function hasDeviceCapabilitiesInterest(deviceId: string): boolean {
@@ -329,7 +353,10 @@ export function subscribeDeviceCapabilities(
   remoteListeners.set(key, bucket);
   return () => {
     bucket.delete(listener);
-    if (bucket.size === 0) remoteListeners.delete(key);
+    if (bucket.size === 0) {
+      cancelCatalogRecovery(bucket);
+      remoteListeners.delete(key);
+    }
   };
 }
 
@@ -360,6 +387,25 @@ async function fetchCapabilities(
   if (deviceId) {
     const dl = getDeviceLink();
     if (!dl) throw new Error('device-link IPC not available');
+    if (canProbeModelCatalogTransport(dl, deviceId)) {
+      const startOwner = getDataOwnerGeneration();
+      const status = await probeModelCatalogTransportReady(dl, deviceId);
+      if (!isDataOwnerGenerationCurrent(startOwner)) {
+        return null;
+      }
+      const refreshedCache = expiry.valid(key) ? cache.get(key) : undefined;
+      if (refreshedCache) return refreshedCache;
+      const activeInflight = inflight.get(key);
+      if (activeInflight) return activeInflight;
+      if ((deviceGen.get(deviceId) ?? 0) !== startGen) {
+        return null;
+      }
+      if (status !== 'ready') {
+        const message = modelCatalogTransportErrorMessage(status);
+        notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: message });
+        throw new Error(message);
+      }
+    }
     raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<AgentCapabilities>;
   } else {
     const api = getMakerApi();
@@ -399,8 +445,11 @@ async function fetchCapabilities(
         cache.set(key, caps);
         if (deviceId) displayCache.set(key, caps);
         inflight.delete(key);
-        if (deviceId)
+        if (deviceId) {
           notifyRemoteCapabilities(deviceId, agentKind, { status: 'ready', capabilities: caps });
+        } else {
+          notifyLocalCapabilities(agentKind, caps);
+        }
       } else if (!deviceId) {
         const current = cache.get(key);
         if (current) return current;
@@ -408,6 +457,7 @@ async function fetchCapabilities(
         const newer = inflight.get(key);
         if (newer) return newer;
         cache.set(key, caps);
+        notifyLocalCapabilities(agentKind, caps);
         return caps;
       }
       return caps;
@@ -456,36 +506,32 @@ export function useAgentCapabilities(
   deviceId?: string,
 ): UseAgentCapabilitiesResult {
   const selectedKey = agentKind ? cacheKey(agentKind, deviceId) : null;
-  const initialCapabilities = agentKind ? getRetainedCapabilities(agentKind, deviceId) ?? undefined : undefined;
+  const initialFresh = agentKind ? getCachedCapabilities(agentKind, deviceId) : null;
+  const initialCapabilities = initialFresh ?? (
+    agentKind ? getRetainedCapabilities(agentKind, deviceId) : null
+  );
   const [ownerKey, setOwnerKey] = useState<CacheKey | null>(
     initialCapabilities ? selectedKey : null,
   );
   const [capabilities, setCapabilities] = useState<AgentCapabilities | null>(
-    initialCapabilities ?? null,
+    initialCapabilities,
   );
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => selectedKey !== null && !initialFresh);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!agentKind) return undefined;
     const key = cacheKey(agentKind, deviceId);
     let cancelled = false;
-    let retryOwner = getDataOwnerGeneration();
-    let retryGeneration: number | undefined;
-    const retryCurrent = () => !!deviceId && !cancelled && isDataOwnerGenerationCurrent(retryOwner)
-      && retryGeneration !== undefined && retryGeneration === (deviceGen.get(deviceId) ?? 0);
     const applyRemoteEvent = (event: DeviceCapabilitiesEvent): void => {
       if (cancelled) return;
       if (event.status === 'stale') {
-        retryOwner = getDataOwnerGeneration();
-        retryGeneration = deviceId ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerKey(key);
         setLoading(false);
         setError(null);
         return;
       }
       if (event.status === 'loading') {
-        retryGeneration = undefined;
         if (!event.retainDisplaySnapshot) setCapabilities(null);
         setOwnerKey(key);
         setLoading(true);
@@ -493,32 +539,22 @@ export function useAgentCapabilities(
         return;
       }
       if (event.status === 'error') {
-        retryOwner = getDataOwnerGeneration();
         const recoverable = isTemporaryCatalogFailure(event.error);
-        retryGeneration = deviceId && recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerKey(key);
-        if (!recoverable) setCapabilities(null);
+        if (event.clearDisplay || !recoverable) setCapabilities(null);
         setLoading(false);
         setError(event.error);
         return;
       }
-      retryGeneration = undefined;
       setOwnerKey(key);
       setCapabilities(event.capabilities);
       setLoading(false);
       setError(null);
     };
     if (deviceId) {
-      const onVisibility = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible' && retryCurrent()) {
-          void fetchCapabilities(agentKind, deviceId).catch(() => undefined);
-        }
-      };
-      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
       const unsubscribe = subscribeDeviceCapabilities(deviceId, agentKind, applyRemoteEvent);
       return () => {
         cancelled = true;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
         unsubscribe();
       };
     }
@@ -585,9 +621,14 @@ export function useAgentCapabilities(
   }, [agentKind, deviceId]);
 
   const ownsSelection = ownerKey === selectedKey;
+  const syncCached = !ownsSelection && agentKind ? getCachedCapabilities(agentKind, deviceId) : null;
+  const syncRetained =
+    !ownsSelection && agentKind && !syncCached
+      ? getRetainedCapabilities(agentKind, deviceId)
+      : null;
   return {
-    capabilities: ownsSelection ? capabilities : null,
-    loading: selectedKey !== null && (!ownsSelection || loading),
+    capabilities: ownsSelection ? capabilities : (syncCached ?? syncRetained),
+    loading: selectedKey !== null && (ownsSelection ? loading : !syncCached),
     error: ownsSelection ? error : null,
   };
 }
@@ -600,8 +641,24 @@ export function getCachedCapabilities(
   return expiry.valid(key) ? cache.get(key) ?? null : null;
 }
 
-export async function prefetchDeviceCapabilities(deviceId: string): Promise<void> {
-  await Promise.allSettled(ALL_AGENT_KINDS.map((agent) => fetchCapabilities(agent, deviceId)));
+function getLocalWorkerHostCapabilities(): AgentCapabilities | null {
+  for (const agent of ALL_AGENT_KINDS) {
+    const capabilities = getCachedCapabilities(agent);
+    if (capabilities?.supportsOrcaWorkerProject !== undefined) return capabilities;
+  }
+  return null;
+}
+
+export function useCachedLocalWorkerHostCapabilities(enabled: boolean): AgentCapabilities | null {
+  const getSnapshot = () => enabled ? getLocalWorkerHostCapabilities() : null;
+  return useSyncExternalStore(subscribeLocalCapabilities, getSnapshot, getSnapshot);
+}
+
+export async function prefetchDeviceCapabilities(
+  deviceId: string,
+  agents: readonly AgentKind[] = ALL_AGENT_KINDS,
+): Promise<void> {
+  await Promise.allSettled(agents.map((agent) => fetchCapabilities(agent, deviceId)));
 }
 
 export function evictControlledDeviceCapabilities(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
@@ -666,7 +723,11 @@ export function evictDeviceCapabilities(
     const event: DeviceCapabilitiesEvent = options?.keepIdle
       ? retainedKinds.has(agentKind)
         ? { status: 'stale' }
-        : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE }
+        : {
+            status: 'error',
+            error: MODEL_CATALOG_TARGET_OFFLINE,
+            ...(!options.retainDisplaySnapshot ? { clearDisplay: true as const } : {}),
+          }
       : {
           status: 'loading',
           ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
@@ -681,13 +742,13 @@ export function getRoutedCapabilityGeneration(deviceId: string): number {
   return routedCapabilityGenerations.get(deviceId) ?? 0;
 }
 
-export function evictAllRemoteCapabilities(): void {
+export function evictAllRemoteCapabilities(options?: { keepIdle?: boolean }): void {
   const devices = new Set(deviceGen.keys());
   for (const key of [...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...remoteListeners.keys()]) {
     const deviceId = key.slice(0, key.lastIndexOf(':'));
     if (deviceId !== 'local') devices.add(deviceId);
   }
-  for (const deviceId of devices) evictDeviceCapabilities(deviceId);
+  for (const deviceId of devices) evictDeviceCapabilities(deviceId, options);
 }
 
 export type LocalCapabilitiesSnapshot = ReadonlyArray<readonly [AgentKind, AgentCapabilities]>;
@@ -746,8 +807,8 @@ export function commitLocalCapabilitiesSnapshot(
     const caps = snapshot.get(agent) ?? null;
     if (caps) cache.set(cacheKey(agent), caps);
     else cache.delete(cacheKey(agent));
-    for (const listener of localListeners) listener(agent, caps);
   }
+  for (const agent of ALL_AGENT_KINDS) notifyLocalCapabilities(agent, snapshot.get(agent) ?? null);
   return true;
 }
 

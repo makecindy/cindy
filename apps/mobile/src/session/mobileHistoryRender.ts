@@ -25,6 +25,7 @@ export function buildMobileHistoryRenderItems(options: {
   sessionId: string;
   sessionSource?: string | null;
   pendingQuestionIds?: ReadonlySet<string>;
+  keepHiddenTurnBoundaries?: boolean;
   pendingHandoff?: ReadonlySet<string>;
   onOrderedOverlayTail?(row: RemoteMessage): void;
   staleTail?: ReadonlySet<string>;
@@ -54,6 +55,7 @@ export function buildMobileHistoryRenderItems(options: {
         sessionId: options.sessionId,
         sessionSource: options.sessionSource,
         pendingQuestionIds: options.pendingQuestionIds,
+        keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
       }, taskUpdates: options.taskUpdates,
     }).items,
@@ -76,9 +78,26 @@ export function buildMobileHistoryRenderItems(options: {
         : item.type === 'message' || item.type === 'thinking' ? [item.message.source.clientId]
         : item.type === 'tool_group' || item.type === 'tool_media' ? item.tools.map((tool) => tool.source.clientId)
         : item.type === 'agent_task' && item.toolCall ? [item.toolCall.source.clientId] : [],
-      rebuild: (item, children, deferred) => item.type === 'work_group'
-        ? { ...item, children: children as MobileWorkChildItem[], deferred }
-        : item.type === 'subagent_group' ? { ...item, childItems: children, deferred } : item,
+      rebuild: (item, children, deferred) => {
+        if (item.type === 'work_group') {
+          const nextChildren = children as MobileWorkChildItem[];
+          const foldedCount = item.key.startsWith('work-summary-')
+            ? Math.max(0, nextChildren.length - Math.max(0, item.openTail ?? 0))
+            : nextChildren.length;
+          const hasRunningTools = item.hasRunningTools === true
+            || deferred?.hasRunningTools === true
+            || nextChildren.slice(0, foldedCount).some(
+              (child) => child.type === 'work_group' && child.hasRunningTools === true,
+            );
+          return {
+            ...item,
+            children: nextChildren,
+            ...(hasRunningTools ? { hasRunningTools: true } : {}),
+            deferred,
+          };
+        }
+        return item.type === 'subagent_group' ? { ...item, childItems: children, deferred } : item;
+      },
     },
   });
 }
@@ -101,7 +120,8 @@ export function buildMobileSessionRenderWindow({
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
   let orderedOverlayTail: RemoteMessage | undefined;
   const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
-    ...history, cacheKey: raw.cacheKey, onOrderedOverlayTail: row => { orderedOverlayTail = row; },
+    ...history, cacheKey: raw.cacheKey, keepHiddenTurnBoundaries: raw.options.keepHiddenTurnBoundaries,
+    onOrderedOverlayTail: row => { orderedOverlayTail = row; },
   });
   const readingTail = resolveHistoryReadingTail(
     history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,

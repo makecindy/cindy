@@ -52,6 +52,7 @@ import { useHomeRosterReader } from '@/session/HomeRosterContext';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
 import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
 import { botGroupRoute } from '@/session/botGroupNavigation';
@@ -143,7 +144,7 @@ function IncomingShareGroupTile({
       ]}
       onPress={onPress}
     >
-      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" />
+      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" picture={{ name, url: botGroupPictureFromAvatar(row.item.display.avatar) }} />
       <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
       <Text numberOfLines={1} style={styles.metadata}>{subtitle}</Text>
     </Pressable>

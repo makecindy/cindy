@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as botProfileFolder from '../botProfileFolder.js';
 
 vi.mock('drizzle-orm', () => ({
   and: () => ({}),
@@ -93,6 +94,24 @@ describe('saveBotSkillForSession', () => {
       .toMatchObject({ ok: false });
     expect(requestRefresh).not.toHaveBeenCalled();
   });
+
+  it.each(['MIGRATION_BUSY', 'MIGRATION_LOCK_UNAVAILABLE'])('refuses skill access on %s and allows retry after migration succeeds', async (message) => {
+    const deps = { ...depsFor('bot-1'), requestRefresh: vi.fn(async () => true) };
+    const migration = vi.spyOn(botProfileFolder, 'migrateBotSkillsIntoProfileFolder');
+    try {
+      migration.mockRejectedValue(new Error(message));
+      expect(await saveBotSkillForSession(SAVE, deps)).toMatchObject({ ok: false, message });
+      expect(deps.requestRefresh).not.toHaveBeenCalled();
+      expect(await listBotSkillsForSession({ callerSessionId: SAVE.callerSessionId }, deps)).toMatchObject({ ok: false, message });
+      await expect(readBotSkillForBot('bot-1', 'weekly-report', deps)).rejects.toThrow(message);
+    } finally {
+      migration.mockRestore();
+    }
+    expect(await readBotSkillForBot('bot-1', 'weekly-report', deps)).toBeNull();
+    expect(await saveBotSkillForSession(SAVE, deps)).toMatchObject({ ok: true, created: true });
+    expect((await readBotSkillForBot('bot-1', 'weekly-report', deps))?.body).toBe(SAVE.body);
+  });
+
   it('tells the model the skill only takes effect next session', async () => {
     const result = await saveBotSkillForSession(SAVE, depsFor('bot-1'));
 
@@ -201,6 +220,16 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
     await expect(
       fs.stat(path.join(mounts.pluginRoot, '.claude-plugin', 'plugin.json')),
     ).resolves.toBeTruthy();
+  });
+
+  it('does not authorize an empty sync when the skill home cannot be determined', async () => {
+    const deps = { userDataDir, readProjectMode: async () => { throw new Error('db unavailable'); } };
+    expect(await listBotSkillsForBot('bot-1', deps)).toEqual([]);
+    await expect(listBotSkillsForBot('bot-1', { ...deps, forConfigSync: true })).rejects.toMatchObject({ errorCode: 'READ_FAILED' });
+    const migration = vi.spyOn(botProfileFolder, 'migrateBotSkillsIntoProfileFolder').mockRejectedValueOnce(new Error('EIO'));
+    try {
+      await expect(listBotSkillsForBot('bot-1', { userDataDir, forConfigSync: true })).rejects.toMatchObject({ errorCode: 'READ_FAILED' });
+    } finally { migration.mockRestore(); }
   });
 
   it('drops the skill from both the settings list and the mount set after a delete', async () => {

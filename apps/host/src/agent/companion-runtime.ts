@@ -4,11 +4,14 @@ import type WebSocket from 'ws';
 import { createCompanionTranscriptCache, readAllRoomMessages } from '../../../desktop/src/main/companion-cloud/room.js';
 import { companionCloudView } from '../../../desktop/src/main/companion-cloud/view.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
-import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import type { CompanionDeletionDisposition } from '../../../desktop/src/shared/companionCloud.js';
+import type { CompanionCloudSyncSetting } from '../../../desktop/src/shared/companionCloudSync.js';
+import { readCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import {
   companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
 } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
+import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import { createHostCompanionWork, type CompanionRoom } from './companion-work.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -62,7 +65,7 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
-type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment'>;
+type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment' | 'profileConfigSnapshot'>;
 
 export interface CompanionReadAdmission {
   signal: AbortSignal;
@@ -83,13 +86,15 @@ export function createHostCompanionAuthority() {
 }
 export type CompanionReadAuthority = ReturnType<typeof createHostCompanionAuthority>;
 
-type CompanionActions = Pick<CompanionCloudRuntime, 'dismissArrivalNotices' | 'takeOver' | 'repairProfile' | 'switchHome'>;
+type CompanionActions = Pick<CompanionCloudRuntime, 'deleteCompanion' | 'dismissArrivalNotices' | 'takeOver' | 'repairProfile' | 'switchHome'>;
 
 export interface HostCompanionReadSource {
-  runCloudAction?<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>): Promise<T>;
+  runCloudAction?<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions & CompanionSyncAction) => T | Promise<T>): Promise<T>;
   readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>): Promise<T>;
   readCloudState(): ReturnType<typeof companionCloudView>;
 }
+
+type CompanionSyncAction = Pick<CompanionCloudRuntime, 'setCloudSync'>;
 
 export function startHostCompanionRuntime(ports: {
   entry: ReturnType<typeof createHostCompanionEntry>;
@@ -111,14 +116,21 @@ export function startHostCompanionRuntime(ports: {
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
   accountPreferenceChanged(key: string): void;
+  accountChangesResumed(missed: boolean): void;
   wakeQueued?(): void;
-  removeRetired?(botId: string, assertRetired: () => void): Promise<void>;
+  removeRetired?(botId: string, disposition: CompanionDeletionDisposition, assertRetired: () => void): Promise<void>;
   log: CompanionLog;
 }) {
   const shutdown = new AbortController();
   let registry: Registry | null = null;
   let runtime: CompanionCloudRuntime | null = null;
   let profiles: Profiles = [];
+  let cloudSync = new Map<string, CompanionCloudSyncSetting>();
+  let cloudSyncUnreadable = false;
+  let cloudSyncSettling: Promise<void> | undefined;
+  let cloudSyncReads = 0;
+  let cloudSyncReadApplied = 0;
+  const cloudSyncWrites = new Map<string, number>();
   let socket: WebSocket | null = null;
   let lastToken: string | null = null;
   let connecting = false;
@@ -132,6 +144,7 @@ export function startHostCompanionRuntime(ports: {
   let refreshAbort: AbortController | undefined;
   let revision = 0;
   let catchUp = false;
+  let changesMissed = false;
   let roomsSeen = new Set<string>();
   let lastProjection = '';
   const removing = new Set<string>();
@@ -139,6 +152,7 @@ export function startHostCompanionRuntime(ports: {
   const retirementRetryAt = new Map<string, number>();
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; signal?: AbortSignal; trackReply?: (check: () => void) => void; active: boolean }>();
   const readAccess = new AsyncLocalStorage<RoomRead>();
+  const cloudSyncAction = new AsyncLocalStorage<{ botId: string; active: boolean }>();
   const current = () => !shutdown.signal.aborted && ports.current();
   const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
   const assertActionAccess = () => {
@@ -295,13 +309,86 @@ export function startHostCompanionRuntime(ports: {
   function canRun(botId: string) {
     const actor = registry?.actors.get(botId);
     return current() && !identityBlocked && registryFresh() && !removing.has(botId)
-      && !!actor && !!runtime?.installConfirmed(botId) && !runtime.isShadowed(botId);
+      && !!actor && !!runtime?.installConfirmed(botId) && !runtime.isShadowed(botId) && !runtime.isLocalOnly(botId)
+      && !cloudSyncUnreadable && !cloudSyncSettling;
   }
 
-  async function captureHome(botId: string) {
+  function readLocalCloudSync(signal: AbortSignal) {
+    cloudSyncReads += 1;
+    const read = applyLocalCloudSync(cloudSyncReads, signal);
+    const settling = read.catch(() => undefined);
+    cloudSyncSettling = settling;
+    void settling.finally(() => {
+      if (cloudSyncSettling === settling) cloudSyncSettling = undefined;
+    });
+    return read;
+  }
+
+  async function applyLocalCloudSync(read: number, signal: AbortSignal) {
+    const writes = new Map(cloudSyncWrites);
+    try {
+      const loaded = await raceWithAbort(Promise.resolve()
+        .then(() => ports.host.readCloudSync?.() ?? new Map<string, CompanionCloudSyncSetting>()), signal);
+      if (read <= cloudSyncReadApplied) return;
+      cloudSyncReadApplied = read;
+      const merged = new Map(loaded);
+      for (const [botId, version] of cloudSyncWrites) {
+        if (writes.get(botId) === version) continue;
+        const kept = cloudSync.get(botId);
+        if (kept) merged.set(botId, kept);
+        else merged.delete(botId);
+      }
+      cloudSync = merged;
+      cloudSyncUnreadable = false;
+    } catch (error) {
+      const reason: unknown = signal.reason;
+      if (read > cloudSyncReadApplied
+        && (!signal.aborted || (reason instanceof Error && reason.message === 'COMPANION_REFRESH_TIMEOUT'))) {
+        cloudSyncReadApplied = read;
+        cloudSyncUnreadable = true;
+      }
+      throw error;
+    }
+  }
+
+  async function localCloudSyncSettled(signal: AbortSignal) {
+    for (let settling = cloudSyncSettling; settling; settling = cloudSyncSettling === settling ? undefined : cloudSyncSettling) {
+      await raceWithAbort(settling, signal);
+    }
+  }
+
+  function readRegistryUnlessDeferred(maxAgeMs: number | undefined, signal: AbortSignal) {
+    try {
+      gate.check();
+      return raceWithAbort(ports.entry.readRegistry(maxAgeMs, signal), signal);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  function cloudSyncWritingHost(): CompanionCloudHost {
+    const write = ports.host.writeCloudSync;
+    const guarded: CompanionCloudHost['writeCloudSync'] = write && (async (botId, enabled, at, assertCurrent) => {
+      const scope = cloudSyncAction.getStore();
+      if (scope?.active !== true || scope.botId !== botId) throw new Error('COMPANION_SYNC_SCOPE_CHANGED');
+      try {
+        await write(botId, enabled, at, assertCurrent);
+      } catch (error) {
+        void readLocalCloudSync(shutdown.signal).catch(() => undefined);
+        throw error;
+      }
+    });
+    return {
+      ...ports.host,
+      get writeCloudSync() { return cloudSyncAction.getStore()?.active ? guarded : undefined; },
+    };
+  }
+
+  async function captureHome(botId: string, { refreshOnMismatch = true } = {}) {
     if (!current() || identityBlocked) return null;
     if (!registryFresh()) await refreshAndConnect();
     if (current() && !identityBlocked && !registryFresh() && refreshFlight) await refreshAndConnect();
+    if (cloudSyncSettling) await localCloudSyncSettled(shutdown.signal).catch(() => undefined);
     if (!canRun(botId)) return null;
     const version = revision;
     const actor = registry?.actors.get(botId);
@@ -313,13 +400,16 @@ export function startHostCompanionRuntime(ports: {
     });
     if (!home || home.actorId !== actor?.id || home.deviceId !== ports.selfDeviceId
         || home.humanActorId !== registry?.humanActorId) {
-      if (current() && version === revision) {
+      if (refreshOnMismatch && current() && version === revision) {
         invalidate();
         void refreshAndConnect();
       }
       return null;
     }
     if (version === revision && !registryFresh()) await refreshAndConnect();
+    if (cloudSyncSettling) await localCloudSyncSettled(shutdown.signal).catch(() => undefined);
+    if (version !== revision || !canRun(botId) || registry?.actors.get(botId)?.id !== home.actorId
+        || registry?.humanActorId !== home.humanActorId) return null;
     const assertCurrent = () => {
       try { home.assertCurrent(); }
       catch { throwIpcError('PRECONDITION_FAILED', 'Companion home changed before delivery'); }
@@ -329,6 +419,66 @@ export function startHostCompanionRuntime(ports: {
     };
     assertCurrent();
     return { ...home, assertCurrent };
+  }
+
+  async function captureInvitationHome(botId: string, assertCurrent: () => void) {
+    const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
+    const assertAccess = () => { signal.throwIfAborted(); check(); assertCurrent(); };
+    const awaitRegistryWork = async (flight = refreshFlight) => {
+      while (flight) {
+        await raceWithAbort(flight, signal);
+        assertAccess();
+        flight = refreshFlight;
+      }
+    };
+    const refreshFromServer = async () => {
+      assertAccess();
+      await awaitRegistryWork();
+      assertAccess();
+      const previous = registry;
+      await awaitRegistryWork(refreshAndConnect(0));
+      if (!registryFresh() || registry === previous) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+    };
+    const readEligibleActor = () => {
+      if (!registry?.isFresh() || !runtime || runtime.isShadowed(botId)
+          || !profiles.some(profile => profile.id === botId && profile.status === 'active')) return null;
+      registry.assertCurrent();
+      const actors = registry.registeredActors.filter(actor => actor.kind === 'bot' && actor.externalId === botId);
+      return actors.length === 1 && !actors[0].disabled ? actors[0] : null;
+    };
+    await refreshFromServer();
+    const actor = readEligibleActor();
+    if (!actor) return null;
+    if (actor.homeDeviceId == null) {
+      const assertUnassigned = () => {
+        assertAccess();
+        const latest = readEligibleActor();
+        if (latest?.id !== actor.id || latest.homeDeviceId != null)
+          throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+      };
+      await ports.request(
+        `/actors/${encodeURIComponent(actor.id)}`, signal, 'PATCH',
+        { homeDeviceId: ports.selfDeviceId, expectedHomeDeviceId: null }, undefined, assertUnassigned, false, undefined, assertUnassigned,
+      );
+      await refreshFromServer();
+    }
+    while (true) {
+      await awaitRegistryWork();
+      assertAccess();
+      if (registry?.actors.get(botId)?.id !== actor.id || !runtime) return null;
+      const version = revision;
+      try {
+        await raceWithAbort(runtime.waitForInstallCheck(botId, actor.id), signal);
+        assertAccess();
+        if (version !== revision) continue;
+        const home = await raceWithAbort(captureHome(botId, { refreshOnMismatch: false }), signal);
+        assertAccess();
+        if (version === revision) return home?.actorId === actor.id && runtime?.installConfirmed(botId, actor.id) ? home : null;
+      } catch (error) {
+        assertAccess();
+        if (version === revision) throw error;
+      }
+    }
   }
 
   async function captureScheduleHome(botId: string) {
@@ -400,8 +550,9 @@ export function startHostCompanionRuntime(ports: {
     if (!snapshot?.isFresh()) return null;
     const matching = snapshot.registeredActors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === actor.externalId);
     const verified = matching[0];
+    const stateEntry = runtime?.state.bot(actor.externalId);
     return matching.length === 1 && verified?.id === actor.id && verified.disabled === true
-      && verified.homeDeviceId === null && runtime?.state.bot(actor.externalId)?.actorId === actor.id
+      && verified.homeDeviceId === null && (!stateEntry || stateEntry.actorId === actor.id)
       ? snapshot : null;
   }
 
@@ -419,12 +570,13 @@ export function startHostCompanionRuntime(ports: {
     };
     const cleanup = actionAccess.exit(() => Promise.resolve().then(async () => {
       assertRetired();
-      if (!await hasCompanionDeletionMarker(api, actorId)) {
+      const marker = await readCompanionDeletionMarker(api, actorId, actor.deleteDisposition);
+      if (!marker) {
         retirementRetryAt.set(actorId, Date.now() + RETIREMENT_RETRY_MS);
         return false;
       }
       assertRetired();
-      await remove(botId, assertRetired);
+      await remove(botId, marker.disposition, assertRetired);
       retirementRetryAt.delete(actorId);
       if (current()) {
         profiles = profiles.filter(profile => profile.id !== botId);
@@ -464,7 +616,11 @@ export function startHostCompanionRuntime(ports: {
 
   async function refresh(maxAgeMs?: number): Promise<void> {
     if (!current() || identityBlocked) return;
-    if (refreshFlight) return refreshFlight;
+    if (refreshFlight) {
+      const flight = refreshFlight;
+      const localSync = readLocalCloudSync(refreshAbort?.signal ?? shutdown.signal);
+      return localSync.catch(() => undefined).then(() => flight);
+    }
     const version = revision;
     let refreshed = false;
     const attempt = new AbortController();
@@ -475,9 +631,16 @@ export function startHostCompanionRuntime(ports: {
     }, REFRESH_TIMEOUT_MS);
     timeout.unref?.();
     refreshAbort = attempt;
-    const flight = (async () => {
-      gate.check();
-      const next = await raceWithAbort(ports.entry.readRegistry(maxAgeMs, attempt.signal), attempt.signal);
+    let flight: Promise<void> | undefined;
+    flight = cloudSyncAction.exit(() => (async () => {
+      const localSync = readLocalCloudSync(attempt.signal);
+      void localSync.catch(() => undefined);
+      const registryRead = readRegistryUnlessDeferred(maxAgeMs, attempt.signal);
+      void registryRead.catch(() => undefined);
+      await localSync;
+      if (attempt.signal.aborted || !current() || version !== revision) return;
+      const next = await registryRead;
+      await localCloudSyncSettled(attempt.signal);
       if (attempt.signal.aborted || !next?.isFresh() || !current() || version !== revision) return;
       next.assertCurrent();
       if (registeredHuman && next.humanActorId !== registeredHuman) {
@@ -504,7 +667,7 @@ export function startHostCompanionRuntime(ports: {
       profiles = localProfiles;
       runtime ??= startCompanionCloud({
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
-        host: ports.host, endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
+        host: cloudSyncWritingHost(), endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
         onRetiredCopy: ports.removeRetired && (actor => {
           if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
             void removeRetiredCopy(actor).catch(() => undefined);
@@ -530,24 +693,51 @@ export function startHostCompanionRuntime(ports: {
           await refresh();
         },
         syncProfile: ports.syncProfile && (async botId => {
+          const settle = () => localCloudSyncSettled(shutdown.signal);
+          await settle();
           const actor = registry?.registeredActors.find(candidate => candidate.externalId === botId && candidate.kind === 'bot');
           const assertCurrent = () => {
             check();
             assertActionAccess();
             if (!actor || !canRun(botId) || actor.homeDeviceId !== ports.selfDeviceId) throw new Error('NOT_HOME');
           };
+          const guardedApi: CompanionApi = async <T>(path: string, method?: string, body?: unknown, actorId?: string) => {
+            await settle();
+            assertCurrent();
+            return api<T>(path, method, body, actorId);
+          };
           assertCurrent();
-          await ports.syncProfile!(actor!, api, assertCurrent);
+          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle);
         }),
         media,
+        deleteDisposition: () => registry?.companionDeleteDisposition === true,
         store: { enabled: () => registry?.companionStore === true, transfer: media.companionTransfer },
+        cloudSync: {
+          read: botId => cloudSync.get(botId) ?? { off: false },
+          set: (botId, setting) => {
+            cloudSyncWrites.set(botId, (cloudSyncWrites.get(botId) ?? 0) + 1);
+            cloudSync = new Map(cloudSync).set(botId, setting);
+          },
+          offIds: () => [...cloudSync].flatMap(([botId, setting]) => setting.off ? [botId] : []),
+          settling: () => cloudSyncSettling,
+        },
         log: ports.log,
       });
-      await raceWithAbort(runtime.reconcile(localProfiles), attempt.signal);
-      if (attempt.signal.aborted || !current() || version !== revision) return;
-      refreshed = true;
-      publish();
-    })().catch(error => {
+      for (;;) {
+        await localCloudSyncSettled(attempt.signal);
+        if (attempt.signal.aborted || !current() || version !== revision) return;
+        const settledRead = cloudSyncReads;
+        await raceWithAbort(runtime.reconcile(localProfiles), attempt.signal);
+        if (attempt.signal.aborted || !current() || version !== revision) return;
+        refreshed = true;
+        publish();
+        if (cloudSyncReads === settledRead && !cloudSyncSettling) {
+          if (refreshAbort === attempt) refreshAbort = undefined;
+          if (refreshFlight === flight) refreshFlight = undefined;
+          break;
+        }
+      }
+    })()).catch(error => {
       if (current() && version === revision) {
         if (attempt.signal.aborted && error instanceof Error && error.message === 'COMPANION_REFRESH_TIMEOUT') {
           ports.entry.invalidate();
@@ -672,6 +862,7 @@ export function startHostCompanionRuntime(ports: {
               if (!human) { ws.terminate(); return; }
               subscribe = `actor:${human}`;
               send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor });
+              changesResumed();
             });
             return;
           }
@@ -695,10 +886,12 @@ export function startHostCompanionRuntime(ports: {
             else if (event.error?.code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head)) actorCursor = head;
             else { ws.terminate(); return; }
             recoveredCursor = true;
+            changesMissed = true;
             invalidate(); catchUp = true;
             void refresh().then(() => {
               if (!registryFresh()) { ws.terminate(); return; }
               send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor });
+              changesResumed();
             });
             return;
           }
@@ -723,7 +916,10 @@ export function startHostCompanionRuntime(ports: {
           if (actorChanged) {
             invalidate(); catchUp = true;
             void refresh().then(() => work.wake(hints));
-          } else if (hints.size) work.wake(hints);
+          } else if (hints.size) {
+            if (cloudSyncSettling) void localCloudSyncSettled(shutdown.signal).then(() => { if (current()) work.wake(hints); }, () => undefined);
+            else work.wake(hints);
+          }
           actorCursor = event.cursor;
           send(ws, { type: 'ack', scope: subscribe, cursor: actorCursor });
         } catch { ws.terminate(); }
@@ -731,6 +927,13 @@ export function startHostCompanionRuntime(ports: {
     } catch {
       disconnected();
     } finally { connecting = false; }
+  }
+
+  function changesResumed(): void {
+    const missed = changesMissed;
+    changesMissed = false;
+    try { ports.accountChangesResumed(missed); }
+    catch { ports.log.warn('Account change resume listener failed'); }
   }
 
   async function refreshAndConnect(maxAgeMs?: number) {
@@ -749,8 +952,16 @@ export function startHostCompanionRuntime(ports: {
   };
 
   return {
-    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
-    runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>) {
+    captureHome, captureInvitationHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    historyRuntime: (botId?: string): ReturnType<CompanionCloudHistoryDeps['getRuntime']> => {
+      if (!current() || identityBlocked || !runtime || (botId && runtime.isLocalOnly(botId))) return null;
+      return registryFresh() && registry?.enabled && !cloudSyncUnreadable && !cloudSyncSettling ? runtime : 'unavailable';
+    },
+    shadowCheck(): ((botId: string) => boolean) | null {
+      const active = runtime;
+      return active ? botId => active.isShadowed(botId) : null;
+    },
+    runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions & CompanionSyncAction) => T | Promise<T>) {
       check();
       const active = runtime;
       const authorization = authority.capabilityRevision;
@@ -781,6 +992,16 @@ export function startHostCompanionRuntime(ports: {
             active.dismissArrivalNotices(botId);
             publish();
           },
+          async setCloudSync(...[botId, enabled, options]: Parameters<CompanionSyncAction['setCloudSync']>) {
+            await localCloudSyncSettled(signal);
+            if (enabled === true && cloudSyncUnreadable) return { ok: false as const, code: 'BUSY' as const };
+            const scope = { botId, active: true };
+            try {
+              return await cloudSyncAction.run(scope, () => active.setCloudSync(botId, enabled, options));
+            } finally {
+              scope.active = false;
+            }
+          },
         };
         return run(actions);
       }, signal, trackReply);
@@ -805,7 +1026,12 @@ export function startHostCompanionRuntime(ports: {
       return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []),
         botId => runtime?.arrivalNotices(botId) ?? []);
     },
-    async deleteHere(botId: string, expectedActorId: string, confirmName: string, assertAccess: () => void) {
+    async deleteHere(
+      botId: string,
+      expectedActorId: string,
+      options: { confirmName?: string; keepLocalProject?: boolean },
+      assertAccess: () => void,
+    ) {
       return withAccess(assertAccess, async () => {
         const active = runtime;
         const home = await captureHome(botId);
@@ -813,11 +1039,10 @@ export function startHostCompanionRuntime(ports: {
         if (!ports.removeRetired || !active || !home || !actor || home.actorId !== actor.id || removing.has(botId)) {
           throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
         }
-        if (confirmName !== actor.name) throwIpcError('PRECONDITION_FAILED', 'Buddy name changed; refresh before retrying');
         home.assertCurrent();
         removing.add(botId);
         try {
-          const retired = await active.retireHere(botId, actor.id).catch(error => {
+          const retired = await active.retireHere(botId, actor.id, { keepLocalProject: options.keepLocalProject === true }).catch(error => {
             actionAccess.exit(() => { invalidate(); void refreshAndConnect(); });
             throw error;
           });
@@ -869,7 +1094,7 @@ export function startHostCompanionRuntime(ports: {
           const assertCurrent = () => { admission.assertCurrent(); check(); };
           assertCurrent();
           return read({
-            homeChoices: unavailable, cindyCopies: unavailable, attachment: unavailable,
+            homeChoices: unavailable, cindyCopies: unavailable, attachment: unavailable, profileConfigSnapshot: unavailable,
             async transcript(botId, before) {
               const room = known.get(botId);
               if (!room) return unavailable();

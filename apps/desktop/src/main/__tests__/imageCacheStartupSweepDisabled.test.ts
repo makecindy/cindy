@@ -62,11 +62,9 @@ describe('fixed cache directory settings', () => {
     );
 
     expect(confirmBlock).toContain('BrowserWindow.fromWebContents(event.sender)');
-    expect(confirmBlock).toContain('dialog.showMessageBox(ownerWindow');
+    expect(confirmBlock).toContain('confirmInWindow(ownerWindow');
     expect(confirmBlock).toContain("t('settings.about.storage.cancelButton')");
-    expect(confirmBlock).toContain('defaultId: 1');
-    expect(confirmBlock).toContain('cancelId: 1');
-    expect(confirmBlock).toContain('noLink: true');
+    expect(confirmBlock).toContain("confirmVariant: 'destructive'");
 
     for (const channel of [
       'cindy-media:legacy-images-clear',

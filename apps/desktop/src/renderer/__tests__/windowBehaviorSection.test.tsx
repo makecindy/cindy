@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AwayFromComputerSection } from '@/components/settings/AwayFromComputerSection';
 import { awayFromComputerSettings } from '@/components/settings/AwayFromComputerSection.settings-search';
+import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { WindowBehaviorSection } from '@/components/settings/WindowBehaviorSection';
 import { windowBehaviorSettings } from '@/components/settings/WindowBehaviorSection.settings-search';
 import type { LoginItemState } from '../../shared/loginItem';
@@ -13,12 +15,21 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+const writes = vi.hoisted(() => [] as string[]);
+const keepAwakeState = vi.hoisted(() => ({ keepAwake: false, succeeds: true }));
 vi.mock('@/hooks/useKeepAwakeSetting', () => ({
-  useKeepAwakeSetting: () => ({ keepAwake: false, setKeepAwake: vi.fn() }),
+  useKeepAwakeSetting: () => ({
+    keepAwake: keepAwakeState.keepAwake,
+    setKeepAwake: async (next: boolean, options?: { announce?: boolean }) => {
+      writes.push(`keepAwake:${next}:${options?.announce ?? true}`);
+      return keepAwakeState.succeeds;
+    },
+  }),
 }));
 
 const awayGuard = vi.hoisted(() => ({
   available: true,
+  readFailed: false,
   state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
     available: boolean;
     enabled: boolean;
@@ -27,11 +38,24 @@ const awayGuard = vi.hoisted(() => ({
   },
   busy: false,
   preview: null,
-  setEnabled: () => {},
+  setEnabled: async (enabled: boolean) => { writes.push(`privacy:${enabled}`); },
   setDelay: () => {},
   startPreview: () => {},
 }));
 vi.mock('@/hooks/useAwayGuardSetting', () => ({ useAwayGuardSetting: () => awayGuard }));
+
+const shortcutStore = vi.hoisted(() => ({
+  combos: [] as { code: string; ctrl: boolean; meta: boolean; alt: boolean; shift: boolean }[],
+  failures: [] as string[],
+}));
+vi.mock('@/lib/appShortcutStore', () => ({
+  getAppShortcutCombos: () => shortcutStore.combos,
+  getAppShortcutGlobalFailures: () => shortcutStore.failures,
+  getAppShortcutLinuxX11: () => false,
+  getAppShortcutOverrides: () => ({}),
+  getAppShortcutPlatform: () => window.electronAPI?.platform ?? 'darwin',
+  subscribeAppShortcuts: () => () => {},
+}));
 
 vi.mock('@/hooks/useSwallowActivationClickSettings', () => ({
   useSwallowActivationClickSettings: () => ({ enabled: false, setEnabled: vi.fn() }),
@@ -317,17 +341,178 @@ describe('WindowBehaviorSection close behavior', () => {
 });
 
 describe('AwayFromComputerSection', () => {
-  it.each([false, true])('shows keep-awake as included when the privacy screen is %s', (enabled) => {
+  const option = (id: string) => document.getElementById(id);
+  const ids = {
+    system: awayFromComputerSettings.awayModeSystem.targetId,
+    awake: awayFromComputerSettings.devicesKeepAwake.targetId,
+    privacy: awayFromComputerSettings.awayGuard.targetId,
+  };
+
+  beforeEach(() => {
+    writes.length = 0;
+    keepAwakeState.keepAwake = false;
+    keepAwakeState.succeeds = true;
+    awayGuard.available = true;
+    awayGuard.readFailed = false;
+    awayGuard.state = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+  });
+
+  it.each([
+    [false, false, 'system'],
+    [true, false, 'awake'],
+    [false, true, 'privacy'],
+    [true, true, 'privacy'],
+  ] as const)('with keep-awake %s and the privacy screen %s, selects %s', (keepAwake, enabled, selected) => {
+    keepAwakeState.keepAwake = keepAwake;
     awayGuard.state = { ...awayGuard.state, enabled };
     render(<AwayFromComputerSection />);
-    const keepAwake = document
-      .getElementById(awayFromComputerSettings.devicesKeepAwake.targetId)
-      ?.querySelector('[role="switch"]');
-    expect(keepAwake?.getAttribute('aria-checked')).toBe(String(enabled));
-    expect(keepAwake?.hasAttribute('disabled')).toBe(enabled);
-    expect(screen.queryByText('settings.devices.keepAwakeIncluded') !== null).toBe(enabled);
-    expect(document.getElementById(awayFromComputerSettings.awayGuardDelay.targetId) !== null).toBe(
-      enabled,
-    );
+    const modes = screen.getByRole('radiogroup', { name: 'settings.awayFromComputer.title' });
+    expect(within(modes).getAllByRole('radio')).toHaveLength(3);
+    expect(screen.queryByText('settings.devices.remotePowerControl')).toBeNull();
+    for (const [mode, id] of Object.entries(ids)) {
+      expect(option(id)?.getAttribute('aria-checked')).toBe(String(mode === selected));
+    }
+    expect(option(awayFromComputerSettings.awayGuardDelay.targetId) !== null).toBe(enabled);
+  });
+
+  it('keeps the computer awake before turning the privacy screen off', async () => {
+    awayGuard.state = { ...awayGuard.state, enabled: true };
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.awake)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:true:false', 'privacy:false']));
+  });
+
+  it('keeps the privacy screen on if saving keep-awake fails when switching modes', async () => {
+    keepAwakeState.succeeds = false;
+    awayGuard.state = { ...awayGuard.state, enabled: true };
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.awake)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:true:false']));
+    expect(writes).not.toContain('privacy:false');
+
+    cleanup();
+    writes.length = 0;
+    keepAwakeState.keepAwake = true;
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.system)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:false:false']));
+    expect(writes).not.toContain('privacy:false');
+  });
+
+  it('returns to the system behavior by turning both off', async () => {
+    keepAwakeState.keepAwake = true;
+    awayGuard.state = { ...awayGuard.state, enabled: true };
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.system)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:false:false', 'privacy:false']));
+  });
+
+  it('only turns the privacy screen on when it is chosen', async () => {
+    keepAwakeState.keepAwake = true;
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.privacy)!);
+    await waitFor(() => expect(writes).toEqual(['privacy:true']));
+    fireEvent.click(option(ids.awake)!);
+    expect(writes).toEqual(['privacy:true']);
+  });
+
+  it('moves the choice with the arrow keys', async () => {
+    render(<AwayFromComputerSection />);
+    fireEvent.keyDown(option(ids.system)!, { key: 'ArrowDown' });
+    await waitFor(() => expect(writes).toEqual(['keepAwake:true:false']));
+  });
+
+  it('falls back to a single keep-awake switch where the privacy screen is unavailable', () => {
+    awayGuard.available = false;
+    render(<AwayFromComputerSection />);
+    expect(screen.queryByRole('radiogroup', { name: 'settings.awayFromComputer.title' })).toBeNull();
+    expect(option(awayFromComputerSettings.devicesKeepAwake.targetId)?.querySelector('[role="switch"]')).not.toBeNull();
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
+  });
+});
+
+describe('AwayFromComputerSection privacy screen shortcut', () => {
+  const L = { code: 'KeyL', ctrl: true, meta: true, alt: false, shift: false };
+  const installMac = (osRelease: string) => {
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { platform: 'darwin', osRelease } as unknown as Window['electronAPI'],
+    });
+  };
+  function Location() {
+    const location = useLocation();
+    return <output data-testid="location">{location.pathname + location.search}</output>;
+  }
+  const renderSection = () => render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <Routes>
+        <Route path="*" element={<><AwayFromComputerSection /><Location /></>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const row = () => document.getElementById(awayFromComputerSettings.awayGuardShortcut.targetId);
+
+  beforeEach(() => {
+    shortcutStore.combos = [];
+    shortcutStore.failures = [];
+    awayGuard.available = true;
+    awayGuard.readFailed = false;
+    awayGuard.preview = null;
+    awayGuard.state = { available: true, enabled: true, delaySeconds: null, permission: 'granted' };
+  });
+
+  it('shows no privacy screen settings until it is chosen', () => {
+    installMac('24.0.0');
+    shortcutStore.combos = [L];
+    awayGuard.state = { ...awayGuard.state, enabled: false, permission: 'missing' };
+    awayGuard.preview = 'idle' as never;
+    renderSection();
+    expect(row()).toBeNull();
+    expect(document.getElementById(awayFromComputerSettings.awayGuardDelay.targetId)).toBeNull();
+    expect(document.getElementById(awayFromComputerSettings.awayGuard.targetId)?.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'settings.windowBehavior.awayGuard.preview' })).toBeNull();
+    expect(screen.queryByText('settings.windowBehavior.awayGuard.permissionMissing')).toBeNull();
+  });
+
+  it('shows the shortcut with the Touch ID and ⌃⌘Q note and opens it for recording on the shortcuts page', () => {
+    installMac('24.0.0');
+    shortcutStore.combos = [L];
+    renderSection();
+    expect(row()?.textContent).toContain('settings.windowBehavior.awayGuard.shortcut.label');
+    expect(row()?.textContent).toContain('settings.windowBehavior.awayGuard.shortcut.hint');
+    expect(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.preview' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.change' }));
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=shortcuts&section=shortcuts.away-guard');
+    expect(takeShortcutRecordingRequest()).toBe('away-guard');
+  });
+
+  it('offers to set a shortcut when none is bound and reports a shortcut another app holds', () => {
+    installMac('24.0.0');
+    renderSection();
+    expect(row()?.textContent).toContain('settings.shortcuts.none');
+    expect(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.set' })).toBeTruthy();
+    cleanup();
+    shortcutStore.combos = [L];
+    shortcutStore.failures = ['away-guard'];
+    renderSection();
+    expect(row()?.textContent).toContain('settings.shortcuts.errors.globalOccupied');
+  });
+
+  it('keeps the permission notice under the switch only and holds Try it now until access is granted', () => {
+    installMac('24.0.0');
+    shortcutStore.combos = [L];
+    awayGuard.preview = 'idle' as never;
+    awayGuard.state = { ...awayGuard.state, permission: 'missing' };
+    renderSection();
+    expect(screen.getAllByText('settings.windowBehavior.awayGuard.permissionMissing')).toHaveLength(1);
+    expect(row()?.textContent).not.toContain('settings.windowBehavior.awayGuard.permissionMissing');
+    expect(screen.queryByRole('button', { name: 'settings.windowBehavior.awayGuard.preview' })).toBeNull();
+  });
+
+  it('hides the shortcut row before macOS 14', () => {
+    installMac('22.6.0');
+    shortcutStore.combos = [L];
+    renderSection();
+    expect(row()).toBeNull();
   });
 });

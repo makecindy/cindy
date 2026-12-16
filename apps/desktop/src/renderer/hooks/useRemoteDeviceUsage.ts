@@ -3,6 +3,8 @@ import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-lin
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { localDeviceControl } from '@/features/device-link/localDeviceControl';
+import { extractIpcError } from '@/utils/ipcError';
 import { useDeviceLinkReconnectEpoch } from '../features/device-link/useDeviceLinkReconnectEpoch';
 import { CLAUDE_QUOTA_STATE_READ, isClaudeQuotaClear } from '../../shared/claudeQuotaState';
 
@@ -29,7 +31,7 @@ export type RemoteCodexAccountUsagePayload = RateLimitSnapshot & {
 const nativeQuotaReads = new Map<string, { promise: Promise<unknown>; stop: () => void }>();
 function readRemoteCodexNativeQuota(deviceId: string, providerId = 'openai', scheduling?: { background?: boolean }): Promise<unknown> {
   const owner = getDataOwnerGeneration();
-  const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, providerId, scheduling?.background === true]);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, localDeviceControl().epoch(deviceId), providerId, scheduling?.background === true]);
   const pending = nativeQuotaReads.get(key);
   if (pending) return pending.promise;
   const api = window.electronAPI.deviceLink;
@@ -110,6 +112,8 @@ const codexRateLimitsMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUs
   decodePush: value => value === null ? null : undefined,
   async read(deviceId, providerId = 'openai', scheduling) {
     const owner = getDataOwnerGeneration();
+    const control = localDeviceControl();
+    const epoch = control.epoch(deviceId);
     const matchesProvider = (value: { providerId?: string }) =>
       value.providerId === providerId || (value.providerId === undefined && providerId === 'openai');
     try {
@@ -130,9 +134,10 @@ const codexRateLimitsMirror = createRemoteDeviceUsageMirror<RemoteCodexAccountUs
           }])),
         };
       }
-    } catch {
+    } catch (error) {
+      if (extractIpcError(error)?.code === 'DEVICE_LINK_CONTROL_DISABLED') throw error;
     }
-    if (!isDataOwnerGenerationCurrent(owner)) return undefined;
+    if (!isDataOwnerGenerationCurrent(owner) || control.epoch(deviceId) !== epoch) return undefined;
     const fallback = await window.electronAPI.deviceLink.invoke(
       deviceId, 'maker:usage:account', providerId === 'openai'
         ? ['codex', providerId, DEFAULT_ACCOUNT_USAGE_SCOPE] : ['codex', providerId],
@@ -204,11 +209,7 @@ export function useRemoteCodexRateLimits(
   deviceId: string | null,
   providerId?: string,
 ): MobileCodexRateLimitsResult | null {
-  const snapshot = codexNativeRateLimitsMirror.useMirror(deviceId, providerId);
-  useEffect(() => {
-    if (deviceId) codexNativeRateLimitsMirror.request(deviceId, providerId);
-  }, [deviceId, providerId]);
-  return snapshot;
+  return codexNativeRateLimitsMirror.useMirror(deviceId, providerId);
 }
 
 export const requestRemoteCodexRateLimitsRefresh = codexNativeRateLimitsMirror.request;

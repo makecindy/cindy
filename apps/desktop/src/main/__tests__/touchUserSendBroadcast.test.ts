@@ -21,12 +21,15 @@ const h = vi.hoisted(() => {
       const error = updateErrors.shift();
       const committed = error === undefined ? Promise.resolve(undefined) : Promise.reject(error);
       return Object.assign(committed, {
-        returning: () => committed.then(() => {
-          if (typeof update.userSendAt === 'number') return selectResults.shift() ?? [];
-          if (!route.row) return [];
-          Object.assign(route.row, update);
-          return [{ ...route.row }];
-        }),
+        returning: () => {
+          const rows = committed.then(() => {
+            if (typeof update.userSendAt === 'number') return selectResults.shift() ?? [];
+            if (!route.row) return [];
+            Object.assign(route.row, update);
+            return [{ ...route.row }];
+          });
+          return Object.assign(rows, { all: () => rows });
+        },
       });
     };
     return chain;
@@ -305,6 +308,7 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
       atMs,
       process.platform,
       expect.objectContaining({ drizzle: h.fakeDb }),
+      undefined,
     );
     expect(h.webContentsSend).toHaveBeenCalledWith('local-db:recent-workdirs:changed', {
       path: projectDir,

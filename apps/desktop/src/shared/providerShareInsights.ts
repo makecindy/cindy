@@ -13,6 +13,7 @@ export interface ProviderShareVisibility {
 export interface ProviderShareQuotaAccount {
   state: 'ready' | 'unsupported' | 'unavailable' | 'offline' | 'needs-update' | 'unlimited';
   updatedAt: number | null;
+  routing?: { models: string[]; coolingScopes: Record<string, number> };
   windows: Array<{
     kind: 'session' | 'week' | 'scoped';
     label: string | null;
@@ -73,6 +74,11 @@ const money = z.object({ amount: number, currency: z.enum(['USD', 'CNY']) });
 const quotaAccount = z.object({
   state: z.enum(['ready', 'unsupported', 'unavailable', 'offline', 'needs-update', 'unlimited']),
   updatedAt: timestamp.nullable(),
+  routing: z.object({
+    models: z.array(z.string().min(1).max(256)).max(200),
+    coolingScopes: z.record(z.string().max(262), timestamp)
+      .refine(scopes => Object.keys(scopes).length <= 64),
+  }).optional().catch(undefined),
   windows: z
     .array(
       z.object({

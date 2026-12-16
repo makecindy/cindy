@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import { isCindyApp, isControllableDevice as isControllableCindyDevice, isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   useDeviceLinkDeviceList,
@@ -105,36 +105,15 @@ export function nextSelectableDevices(
   return devices === previous.devices && loaded === previous.loaded ? previous : { devices, loaded };
 }
 
+const EMPTY_CONTROLLABLE_DEVICES: ControllableDevice[] = [];
+
 export function useControllableDevices(): ControllableDevice[] {
-  const [devices, setDevices] = useState<ControllableDevice[]>([]);
-
-  useEffect(() => {
-    const deviceLink = (window as Partial<Window>).electronAPI?.deviceLink;
-    if (!deviceLink) return;
-    let cancelled = false;
-    const refresh = async () => {
-      try {
-        const { devices: list } = await deviceLink.listDevices();
-        if (cancelled) return;
-        const next = toControllableDevices(list);
-        setDevices((prev) => (sameControllableList(prev, next) ? prev : next));
-      } catch {
-        if (!cancelled) setDevices((prev) => (prev.length === 0 ? prev : []));
-      }
-    };
-    void refresh();
-    const off = deviceLink.onPresenceChanged(() => {
-      void refresh();
-    });
-    const offControlTarget = deviceLink.onControlTargetChanged(() => {
-      void refresh();
-    });
-    return () => {
-      cancelled = true;
-      off();
-      offControlTarget();
-    };
-  }, []);
-
-  return devices;
+  const list = useDeviceLinkDeviceList();
+  const previous = useRef<ControllableDevice[]>(EMPTY_CONTROLLABLE_DEVICES);
+  const next = useMemo(() => {
+    const projected = list ? toControllableDevices(list) : EMPTY_CONTROLLABLE_DEVICES;
+    return sameControllableList(previous.current, projected) ? previous.current : projected;
+  }, [list]);
+  previous.current = next;
+  return next;
 }

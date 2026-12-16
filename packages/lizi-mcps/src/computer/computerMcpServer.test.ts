@@ -2269,6 +2269,37 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
     }
   });
 
+  it('points a background shortcut refused as window_not_key to the menu route instead of a repeat', async () => {
+    const callTool = vi.fn(async () => ({ ok: false, code: 'window_not_key', message: 'hotkey refused: window 9 is not key' }));
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'hotkey-not-key' });
+    try {
+      const result = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: 'hotkey', args: {
+        pid: 7, window_id: 9, keys: ['cmd', 'shift', 'g'],
+      } } })) as { ok: boolean; errorCode?: string; data?: { hint?: string } };
+      expect(result).toMatchObject({ ok: false, errorCode: 'window_not_key' });
+      expect(result.data?.hint).toContain('invoke_menu');
+      expect(result.data?.hint).toContain('Do not repeat the same shortcut');
+    } finally { await h.cleanup(); }
+  });
+
+  it('tells the model an untrusted-source verification is unverifiable instead of a failed postcondition', async () => {
+    const callTool = vi.fn(async () => ({
+      status: 'unknown',
+      predicates: [{ status: 'unknown', unknown_reason: 'untrusted_source', matched: 1 }],
+    }));
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'verify-sess' });
+    try {
+      const result = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: 'verify_state', args: {
+        pid: 7, window_id: 9, expect: [{ element: { selector: { label_contains: 'Saved' }, exists: true } }], timeout_ms: 10000,
+      } } })) as { ok: boolean; errorCode?: string; outcome?: { status: string }; data?: { hint?: string } };
+      expect(result).toMatchObject({ ok: false, errorCode: 'POSTCONDITION_UNVERIFIABLE', outcome: { status: 'unknown' } });
+      expect(result.data?.hint).toContain('not evidence that the action failed');
+      expect(result.data?.hint).toContain('get_window_state');
+      expect(result.data?.hint).toContain('role-only selector');
+      expect(result.data?.hint).not.toContain('identifier');
+    } finally { await h.cleanup(); }
+  });
+
   it('runs bounded window-scoped run_steps through Cindy guards with one final observation', async () => {
     const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
     let reads = 0;

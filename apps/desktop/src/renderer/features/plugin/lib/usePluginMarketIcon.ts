@@ -429,24 +429,25 @@ function lookupServerMarketIcon(
 }
 
 export function usePluginMarketIcon(
-  item: Pick<PluginMarketItem, 'pluginId' | 'icon' | 'customIconKey' | 'sourceType'>,
+  item: Pick<PluginMarketItem, 'pluginId' | 'icon' | 'customIconKey' | 'sourceType'> | null | undefined,
   { deferUntilVisible }: { deferUntilVisible: boolean },
 ) {
   const request = useMemo<PluginMarketLocalIconRequest | null>(
     () =>
+      item &&
       item.sourceType !== 'server' &&
       item.customIconKey &&
       isPluginMarketCustomIconKey(item.customIconKey)
         ? { pluginId: item.pluginId, expectedIconKey: item.customIconKey }
         : null,
-    [item.customIconKey, item.pluginId, item.sourceType],
+    [item?.customIconKey, item?.pluginId, item?.sourceType],
   );
   const [target, setTarget] = useState<HTMLElement | null>(null);
   const [nearViewport, setNearViewport] = useState(
     () => !deferUntilVisible || typeof IntersectionObserver === 'undefined',
   );
   const [seenRemoteIcon, setSeenRemoteIcon] = useState(false);
-  const observeCard = deferUntilVisible && Boolean(request || item.icon?.url);
+  const observeCard = deferUntilVisible && Boolean(request || item?.icon?.url);
 
   useEffect(() => {
     if (!observeCard) {
@@ -487,13 +488,13 @@ export function usePluginMarketIcon(
 
   const [failedThumbnail, setFailedThumbnail] = useState<string>();
   const [failedCachedUrl, setFailedCachedUrl] = useState<string>();
-  const thumbnail = deferUntilVisible && !request ? item.icon?.thumbnailUrl : undefined;
+  const thumbnail = deferUntilVisible && !request ? item?.icon?.thumbnailUrl : undefined;
   const activeThumbnail = thumbnail === failedThumbnail ? undefined : thumbnail;
   const remoteReady = !deferUntilVisible || seenRemoteIcon || typeof IntersectionObserver === 'undefined';
   const serverSha256 =
-    !request && item.sourceType === 'server' && item.icon?.sha256 ? item.icon.sha256 : null;
+    !request && item?.sourceType === 'server' && item.icon?.sha256 ? item.icon.sha256 : null;
   const serverVariant: 'thumb' | 'full' = activeThumbnail ? 'thumb' : 'full';
-  const serverRemoteUrl = activeThumbnail ?? item.icon?.url;
+  const serverRemoteUrl = activeThumbnail ?? item?.icon?.url;
   const serverCacheKey = serverSha256 ? `${serverVariant}:${serverSha256}` : null;
   const hasServerCacheApi =
     typeof window !== 'undefined' &&
@@ -553,9 +554,9 @@ export function usePluginMarketIcon(
         : request
           ? undefined
           : remoteReady && !serverLookupPending
-            ? activeCachedServerUrl ?? activeThumbnail ?? item.icon?.url
+            ? activeCachedServerUrl ?? activeThumbnail ?? item?.icon?.url
             : undefined,
-      request ? undefined : item.icon?.sha256,
+      request ? undefined : item?.icon?.sha256,
     ),
     onIconLoad,
     onIconLoadError,

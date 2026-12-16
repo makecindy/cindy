@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, mkdir, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, realpath, mkdir, rm, symlink, readFile, writeFile, rename } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -22,7 +22,9 @@ vi.mock('../localDb/client/current.js', () => ({
     },
   }),
 }));
-import { readProjectDirectories, setProjectDirectories } from '../projectDirectoryStore';
+import { scanAtResourceCatalog } from '../maker-ipc/atResourcesCore.js';
+import { assertProjectRoot, captureProjectRoot } from '@cindy/maker-core/at-resources';
+import { forgetProjectRoot, forgetProjectRootIdentity, readAtResourceRootIdentities, resolveAtResourceRoot, readProjectDirectories, recordProjectRoot, setProjectDirectories } from '../projectDirectoryStore';
 import { configureProjectDirectoryProbe, validateProjectDirectories } from '../projectDirectoryValidation';
 import { applyProjectDirectoriesForTurn, createTaskWritableDirsUpdater } from '../projectDirectoryRuntime';
 import { applyRemoteDirectoryGrantUpdate } from '../maker-ipc/remoteDirectoryGrantUpdate.js';
@@ -295,4 +297,69 @@ it('resolves SSH selections on their host and checks the saved physical path at 
   setWritableDirs.mockClear();
   await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('TARGET_CHANGED');
   expect(setWritableDirs).not.toHaveBeenCalled();
+});
+
+it('admits explicit owner registrations and their listed directories only', async () => {
+  const registered = await captureProjectRoot(main);
+  await recordProjectRoot(registered, () => {});
+  await setProjectDirectories(`local:${main}`, [{ path: reference, access: 'read' }], () => {});
+  const unregistered = path.join(h.root, 'other', path.basename(main));
+  await mkdir(unregistered, { recursive: true });
+  const entries = readAtResourceRootIdentities([main]);
+  expect(entries.map(entry => entry.path)).toEqual([main, reference]);
+  expect(entries.some(entry => entry.path === unregistered)).toBe(false);
+  expect(readAtResourceRootIdentities([path.join(main, '.worktrees', 'task')])).toEqual([]);
+  expect(readAtResourceRootIdentities([])).toEqual([]);
+  h.owner = 'b';
+  expect(readAtResourceRootIdentities([main])).toEqual([]);
+});
+
+it('preserves the original identity when another directory is granted', async () => {
+  const parent = await mkdtemp(path.join(h.root, 'retained-parent-'));
+  const retained = path.join(parent, 'retained');
+  await mkdir(retained, { recursive: true });
+  const key = 'local:' + main;
+  const first = { path: retained, access: 'read' as const };
+  await setProjectDirectories(key, [first], () => {});
+  const before = readAtResourceRootIdentities([main]).find(item => item.path === retained)!;
+  await rename(parent, parent + '-old');
+  await mkdir(parent);
+  await rename(path.join(parent + '-old', 'retained'), retained);
+  await setProjectDirectories(key, [first, { path: output, access: 'write' }], () => {});
+  const after = readAtResourceRootIdentities([main]).find(item => item.path === retained)!;
+  expect(after).toEqual(before);
+  await expect(assertProjectRoot(after)).rejects.toThrow();
+});
+
+it('migrates only the requested physical legacy directory and preserves its first identity', async () => {
+  h.owner = path.basename(await mkdtemp(path.join(h.root, 'legacy-')));
+  const key = 'local:' + main;
+  const alias = path.join(h.root, h.owner, 'legacy-alias');
+  await symlink(reference, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const file = path.join(h.root, h.owner, 'project-directories.json');
+  await writeFile(file, JSON.stringify({ directories: { [key]: [reference, alias].map(path => ({ path, access: 'read' })) } }));
+  const scan = (workingDir: string) => scanAtResourceCatalog('pi', { workingDir }, (requested, check) =>
+    resolveAtResourceRoot([main], requested, check), () => {});
+  await writeFile(path.join(main, 'legacy.txt'), '');
+  expect((await scan(main)).items.map(item => item.name)).toContain('legacy.txt');
+  expect((await scan(reference)).success).toBe(true);
+  const before = await readFile(file, 'utf8');
+  expect((await scan(alias))).toMatchObject({ success: false, error: expect.stringContaining('physical directory') });
+  expect((await scan(main)).success).toBe(true);
+  expect(await readFile(file, 'utf8')).toBe(before);
+});
+
+it('rolls back only the root identity introduced by a failed registration', async () => {
+  await forgetProjectRoot(main, () => {});
+  await setProjectDirectories(`local:${main}`, [{ path: reference, access: 'read' }], () => {});
+  const identity = await captureProjectRoot(main);
+  expect(await recordProjectRoot(identity, () => {})).toBe(true);
+  expect(readAtResourceRootIdentities([main]).filter(root => root.path === main)).toHaveLength(1);
+  await forgetProjectRootIdentity(main, () => {});
+  expect(readAtResourceRootIdentities([main]).filter(root => root.path === main)).toHaveLength(0);
+  expect(readProjectDirectories()[`local:${main}`]).toEqual([{ path: reference, access: 'read' }]);
+  expect(await recordProjectRoot(identity, () => {})).toBe(true);
+  expect(await recordProjectRoot(identity, () => {})).toBe(false);
+  await forgetProjectRoot(main, () => {});
+  expect(readProjectDirectories()[`local:${main}`]).toBeUndefined();
 });

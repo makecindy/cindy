@@ -1,6 +1,6 @@
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST, scrubSharedProviderCatalog, type InvokeResultPayload } from '@cindy/device-link';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, MODEL_CATALOG_READ_CHANNELS, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
+import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, MODEL_CATALOG_READ_CHANNELS, isLiveShareCatalogRead, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
@@ -29,6 +29,7 @@ function temporarySourceFailure(code: unknown, message: unknown): IpcErrorCode |
 }
 
 export interface ControlledModelCatalogDeps {
+  assertReceivedShareNotRemoved: ((shareId: string, pluginEngineDeviceId?: string) => void) | null;
   isAccessRevokedByPeer?(deviceId: string): boolean;
   assertCaller(): void;
   captureOwner(): () => void;
@@ -43,16 +44,40 @@ export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 5_000;
 
 export function createControlledModelCatalogReader(deps: ControlledModelCatalogDeps) {
   let recent: { snapshot: LocationsSnapshot; at: number; assertOwner: () => void } | undefined;
+  let inFlightLocations: { generation: number; promise: Promise<LocationsSnapshot>; assertOwner: () => void } | undefined;
   let directoryGeneration = 0;
   const readLocations = async (assertOwner: () => void): Promise<LocationsSnapshot> => {
     const generation = directoryGeneration;
-    const startedAt = Date.now();
-    const snapshot = await deps.locations();
-    assertOwner();
-    if (generation === directoryGeneration && (!recent || recent.at <= startedAt)) {
-      recent = snapshot.status === 'complete' ? { snapshot, at: startedAt, assertOwner } : undefined;
+    const existing = inFlightLocations;
+    if (existing && existing.generation === generation) {
+      let sameOwner = false;
+      try {
+        existing.assertOwner();
+        sameOwner = true;
+      } catch {
+        if (inFlightLocations === existing) inFlightLocations = undefined;
+      }
+      if (sameOwner) {
+        const snapshot = await existing.promise;
+        existing.assertOwner();
+        assertOwner();
+        return snapshot;
+      }
     }
-    return snapshot;
+    const startedAt = Date.now();
+    const promise = deps.locations();
+    const flight = { generation, promise, assertOwner };
+    inFlightLocations = flight;
+    try {
+      const snapshot = await promise;
+      assertOwner();
+      if (generation === directoryGeneration && (!recent || recent.at <= startedAt)) {
+        recent = snapshot.status === 'complete' ? { snapshot, at: startedAt, assertOwner } : undefined;
+      }
+      return snapshot;
+    } finally {
+      if (inFlightLocations === flight) inFlightLocations = undefined;
+    }
   };
   const admissionLocations = async (deviceId: string, assertOwner: () => void): Promise<LocationsSnapshot> => {
     const cached = recent;
@@ -112,15 +137,21 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
       && Object.keys(providerOptions).every(key => key === 'capabilities')
       && Array.isArray(providerOptions.capabilities)
       && providerOptions.capabilities.every((value: unknown) => typeof value === 'string'));
+    const liveShareRead = isProviderShareAgentDeviceId(request.agentDeviceId)
+      && isLiveShareCatalogRead(request.channel as string, request.args);
     if (agentRead ? request.args.length !== 1 || !['claude-code', 'codex', 'pi'].includes(request.args[0] as string)
-      : request.channel === 'maker:provider:list' ? !validProviderOptions && !shareStatusRead : request.args.length !== 0) {
+      : request.channel === 'maker:provider:list' ? !validProviderOptions && !shareStatusRead && !liveShareRead : request.args.length !== 0) {
       throwIpcError('INVALID_PARAMS', 'Invalid model catalog arguments');
     }
     const deviceId = request.agentDeviceId;
     const snapshot = await admissionLocations(deviceId, assertOwner);
     const assertSourceAccess = () => {
       assertOwner();
-      if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
+      const shareId = providerShareIdOfAgentDeviceId(deviceId);
+      if (shareId) {
+        if (pluginEngineRead) deps.assertReceivedShareNotRemoved?.(shareId, deviceId);
+        else deps.assertReceivedShareNotRemoved?.(shareId);
+      } else if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
         throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'The model computer has revoked access from the task computer');
       }
     };

@@ -1,5 +1,15 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { invokeOpenPath } from './openPath';
+import {
+  MAIN_CONFIRMATION_ANSWER_CHANNEL,
+  MAIN_CONFIRMATION_DISMISSED_CHANNEL,
+  MAIN_CONFIRMATION_READY_CHANNEL,
+  MAIN_CONFIRMATION_REQUEST_CHANNEL,
+  type MainConfirmationApi,
+  type MainConfirmationChoice,
+  type MainConfirmationRequest,
+} from '../shared/mainConfirmation';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
 
@@ -14,6 +24,7 @@ import { createRemoteReadBridge } from './remoteReadBridge';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
+import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC } from '../shared/providerGroup';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../shared/modelAccess';
@@ -103,7 +114,18 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
   onPayload('fullscreen-change', cb);
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   platform: process.platform,
+  mainConfirmation: {
+    onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
+      onPayload(MAIN_CONFIRMATION_REQUEST_CHANNEL, listener),
+    onDismissed: (listener: (requestId: string) => void): (() => void) =>
+      onPayload(MAIN_CONFIRMATION_DISMISSED_CHANNEL, listener),
+    answer: (requestId: string, choice: MainConfirmationChoice): Promise<boolean> =>
+      ipcRenderer.invoke(MAIN_CONFIRMATION_ANSWER_CHANNEL, requestId, choice),
+    notifyReady: (ready: boolean): void =>
+      ipcRenderer.send(MAIN_CONFIRMATION_READY_CHANNEL, ready),
+  } satisfies MainConfirmationApi,
   onSelectionContextMenuAddToChat: (callback: () => void): (() => void) =>
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),
   accessibilitySupport: createAccessibilitySupportBridge(),
@@ -131,6 +153,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onLocaleChanged: (cb: (locale: SupportedLocale) => void): (() => void) =>
     onPayload(RSB_WINDOW_LOCALE_CHANGED_CHANNEL, cb),
   appearanceSettings: appearanceSnapshot,
+  openSettingsNavigation: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab): Promise<{ ok: true; deviceId: string }> =>
+    ipcRenderer.invoke(LOCAL_SETTINGS_NAVIGATE_CHANNEL, tab),
   localThemes: {
     listSync: (): LocalThemesResult => {
       try {
@@ -346,12 +370,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resolveModelPicker: (
       requestId: string,
       route: import('../shared/pluginModelPicker').PluginModelPickerRoute | null,
-      options?: { cleared?: true },
+      options?: {
+        cleared?: true;
+        decisionChoice?: import('../shared/pluginModelPicker').PluginDecisionModelPickerChoice;
+      },
     ) =>
       ipcRenderer.invoke('ghosts:model-picker:resolve', {
         requestId,
         route,
         ...(options?.cleared ? { cleared: true } : {}),
+        ...(options?.decisionChoice ? { decisionChoice: options.decisionChoice } : {}),
       }),
     listSync: (): { ghosts: unknown[] } => ipcRenderer.sendSync('ghosts:list'),
     recordViewActivation: (activation: import('../shared/pluginUsage').PluginViewUsageActivation): Promise<void> =>
@@ -683,6 +711,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:get'),
       listExecutionDevices: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:orca:execution-devices'),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: (leads: string[] | null, stamp?: unknown) => void) =>
+          onPayloadWithMetadata('host-client:orca-members-changed', cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('maker:orca:worker-changed', cb),
     },
   },
@@ -793,9 +825,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
       status: (): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:thread', input),
+      cachedThread: (input: Record<string, unknown>): Promise<unknown> =>
+        ipcRenderer.invoke('maker:chat-server:thread', { ...input, markRead: false, cacheOnly: true }),
       listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
+      editMessage: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:editMessage', input),
       shareToMain: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:shareToMain', input),
       react: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:react', input),
       readers: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:readers', input),
@@ -869,10 +904,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:input:update-text', sessionId, clientId, newText, sessionRefs, trustedContexts, opts),
       updateContent: (sessionId: string, clientId: string, item: unknown, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:update-content', sessionId, clientId, item, opts),
-      move: (sessionId: string, clientId: string, targetIndex: number, opts?: unknown): Promise<unknown> =>
-        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts),
+      move: (sessionId: string, clientId: string, targetIndex: number, opts?: unknown, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<unknown> =>
+        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (sessionId: string, expanded: boolean, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        ipcRenderer.invoke('maker:input:merge', sessionId, clientIds, opts, ...(windowOwner ? [windowOwner] : [])),
       setHold: (sessionId: string, clientId: string | null, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-hold', sessionId, clientId, opts),
       setInteractionLock: (sessionId: string, lockId: string, locked: boolean, opts?: unknown): Promise<unknown> =>

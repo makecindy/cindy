@@ -8,7 +8,7 @@ import type { XdtHelperHistoryDeps } from "./_history_types.js";
 import { resolveHistoryScope } from "./_history_scope.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
-export type HistoryQueryTool = "list_sessions" | "search_chat_history" | "list_teammates";
+export type HistoryQueryTool = "list_sessions" | "list_tasks" | "search_chat_history" | "list_teammates";
 export interface HistoryDevice {
   deviceId: string;
   deviceName: string;
@@ -18,6 +18,7 @@ export interface HistoryDevice {
 }
 export interface HistoryRemoteDeps {
   captureAccess(): () => void;
+  getLocalDeviceId?(): string | null;
   listDevices(): Promise<HistoryDevice[]>;
   query(
     deviceId: string,
@@ -61,6 +62,27 @@ export function qualifyHistoryPayload(
   if (Array.isArray(value.relationships)) return { ...value, relationships: value.relationships.map((link: Record<string, unknown>) => ({
     ...link, sessionId: qualify(String(link.sessionId)),
   })) };
+  if (Array.isArray(value.tasks)) {
+    const qualifyTask = (task: Record<string, unknown>) => {
+      const qualifiedId = qualify(String(task.id));
+      return {
+        ...task,
+        id: qualifiedId,
+        ...(sessionUrl ? { sessionUrl: sessionUrl(qualifiedId) } : {}),
+      };
+    };
+    return {
+      ...value,
+      tasks: value.tasks.map((task: Record<string, unknown>) => qualifyTask(task)),
+      ...(Array.isArray(value.recentInView)
+        ? {
+            recentInView: value.recentInView.map((task: Record<string, unknown>) =>
+              qualifyTask(task),
+            ),
+          }
+        : {}),
+    };
+  }
   if (Array.isArray(value.sessions)) {
     return {
       ...value,
@@ -155,6 +177,10 @@ export async function queryHistoryDevices(
   deps: HistoryDeviceToolDeps,
   tool: HistoryQueryTool,
   args: Record<string, unknown> & { device: string },
+  options?: {
+    prepareRemoteArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
+    projectGroup?: (group: Record<string, unknown>) => Record<string, unknown>;
+  },
 ): Promise<XdtHelperToolResult> {
   const assertCurrent = deps.history.remote?.captureAccess() ?? (() => {});
   const scope = await resolveHistoryScope(
@@ -246,13 +272,14 @@ export async function queryHistoryDevices(
                   await deps.history.remote!.query(
                     device.deviceId,
                     tool,
-                    queryArgs,
+                    options?.prepareRemoteArgs?.(queryArgs) ?? queryArgs,
                   ),
                   device.deviceId,
                   deps.history.sessionUrl,
                 );
             assertCurrent();
-            return { ...result, ...device };
+            const group = { ...result, ...device };
+            return options?.projectGroup?.(group) ?? group;
           } catch {
             return { ...device, ok: false, errorCode: "REMOTE_UNAVAILABLE" };
           }

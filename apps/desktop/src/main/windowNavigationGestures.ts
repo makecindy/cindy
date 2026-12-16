@@ -8,6 +8,7 @@ import {
   WINDOW_NAVIGATION_GESTURE_CHANNEL,
   type GuestScrollLifecycleEvent,
   type NavigationGestureDirection,
+  type ScrollLifecycleEvent,
   type WindowNavigationGestureEvent,
 } from '../shared/navigationGestures.js';
 
@@ -42,7 +43,7 @@ const registeredBrowserGuests = new WeakMap<WebContents, BrowserWindow | null>()
 const browserGuestsByWindowId = new Map<number, Set<WebContents>>();
 const windowsWithNativeScrollPhase = new Set<number>();
 
-function mapNativePhaseToLifecycle(phase: string): GuestScrollLifecycleEvent | null {
+function mapNativePhaseToLifecycle(phase: string): ScrollLifecycleEvent | null {
   if (phase === 'begin') return { type: 'scroll-begin', exact: true };
   if (phase === 'end') return { type: 'scroll-end', reason: 'end', exact: true };
   if (phase === 'cancel') return { type: 'scroll-end', reason: 'cancel', exact: true };
@@ -53,12 +54,18 @@ function mapNativePhaseToLifecycle(phase: string): GuestScrollLifecycleEvent | n
 
 function mapInputEventToLifecycle(
   type: InputEvent['type'],
-): GuestScrollLifecycleEvent | null {
+): ScrollLifecycleEvent | null {
   if (type === 'gestureScrollBegin') return { type: 'scroll-begin' };
   if (type === 'gestureScrollEnd') return { type: 'scroll-end', reason: 'end' };
   if (type === 'gestureFlingStart') return { type: 'scroll-end', reason: 'fling' };
   if (type === 'gestureFlingCancel') return { type: 'scroll-end', reason: 'cancel' };
   return null;
+}
+
+export function interruptBrowserGuestNavigationGesture(guestContents: WebContents): void {
+  if (guestContents.isDestroyed()) return;
+  const payload: GuestScrollLifecycleEvent = { type: 'interrupt' };
+  guestContents.send(GUEST_SCROLL_LIFECYCLE_CHANNEL, payload);
 }
 
 function navigateWebContents(
@@ -131,6 +138,7 @@ export function installWindowNavigationGestures(
     if (!contents) return;
     const focusedGuest = resolveFocusedBrowserGuest(win, contents, getFocused);
     if (focusedGuest) {
+      interruptBrowserGuestNavigationGesture(focusedGuest);
       navigateWebContents(focusedGuest, direction);
       return;
     }

@@ -22,8 +22,11 @@ export interface BotGroupTaskCard {
   data: { meta: BotCollaborationMeta; state: BotGroupTaskCardState; title: string; summary?: string };
 }
 
-export function botGroupMessageSummaryText(message: Pick<BotGroupMessageView, 'content' | 'task' | 'deleted'> & Partial<Pick<BotGroupMessageView, 'liveTask'>>): string {
-  return message.content.trim() || (message.deleted ? '' : message.task?.title.trim() ?? message.liveTask?.title.trim() ?? '');
+export function botGroupMessageSummaryText(
+  message: Pick<BotGroupMessageView, 'content' | 'task' | 'deleted'> & Partial<Pick<BotGroupMessageView, 'liveTask' | 'liveTasks'>>,
+): string {
+  return message.content.trim()
+    || (message.deleted ? '' : message.task?.title.trim() ?? message.liveTasks?.[0]?.title.trim() ?? message.liveTask?.title.trim() ?? '');
 }
 
 const TITLE_MAX = 120;
@@ -197,6 +200,18 @@ export function readBotGroupLiveTaskCard(block: unknown): BotGroupLiveTaskView |
   if (value.type !== 'card' || value.namespace !== BOT_GROUP_TASK_NAMESPACE
     || value.schemaRevision !== BOT_GROUP_LIVE_TASK_SCHEMA_REVISION) return null;
   return parseBotGroupLiveTaskView(value.data);
+}
+
+export function readBotGroupLiveTaskCards(blocks: readonly unknown[]): BotGroupLiveTaskView[] {
+  const seen = new Set<string>();
+  const cards: BotGroupLiveTaskView[] = [];
+  for (const block of blocks) {
+    const card = readBotGroupLiveTaskCard(block);
+    if (!card || seen.has(card.taskId)) continue;
+    seen.add(card.taskId);
+    cards.push(card);
+  }
+  return cards;
 }
 
 export function parseBotGroupLiveTaskView(value: unknown): BotGroupLiveTaskView | null {

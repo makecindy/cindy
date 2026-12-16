@@ -370,6 +370,61 @@ it('keeps Kimi account quota outside the provider-sharing projection', async () 
 });
 
 describe('shared plugin engine quota & Claude cold/unavailable recovery', () => {
+  it.each([false, true])('preserves original plugin scope exclusions when exporting expired windows (resolved=%s)', async (resolved) => {
+    const now = Date.now();
+    state.pluginPool = [{ usage: { updatedAt: now, windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, models: resolved ? ['gemini-4-neon'] : [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, models: [] },
+      { label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000 },
+    ] } }];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts[0]?.windows.map(window => window.label)).toEqual(resolved
+      ? ['Account · weekly']
+      : ['Claude and GPT models · weekly', 'Account · weekly']);
+  });
+
+  it('limits routing metadata to disclosed quota models, current admission and cooldown scopes', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-neon';
+    const opus = 'claude-opus-4-6-thinking';
+    const window = (models: string[], remainingPercent: number) => ({
+      label: 'Weekly', remainingPercent, resetsAt: now + 86_400_000, windowMinutes: 10_080, models,
+    });
+    state.pluginPool = [
+      {
+        usage: { updatedAt: now, windows: [window([gemini], 90), window([opus], 0)] },
+        routing: { admissible: true, supportedModels: [gemini, opus, 'private-model'], coolingScopes: {} },
+      },
+      {
+        usage: { updatedAt: now, windows: [window([gemini], 0), window([opus], 90)] },
+        routing: { admissible: true, supportedModels: [opus, 'private-model'], coolingScopes: {
+          '': now + 60_000, 'claude:opus': now + 120_000, 'model:private-model': now + 120_000,
+        } },
+      },
+      {
+        usage: { updatedAt: now, windows: [window([gemini], 90)] },
+        routing: { admissible: false, supportedModels: [gemini], coolingScopes: {} },
+      },
+    ];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts.map(account => account.routing)).toEqual([
+      { models: [gemini, opus], coolingScopes: {} },
+      { models: [opus], coolingScopes: { '': now + 60_000, 'claude:opus': now + 120_000 } },
+      { models: [], coolingScopes: {} },
+    ]);
+    expect(JSON.stringify(quota)).not.toContain('private-model');
+    const envelope = {
+      version: 1 as const, capabilities: { quota: true, usage: false },
+      status: { quota: 'ready' as const, usage: 'disabled' as const }, quota, usage: null,
+    };
+    expect(parseProviderShareInsights(envelope)).toEqual(envelope);
+    const malformed = { ...envelope, quota: { ...quota, accounts: [{ ...quota.accounts[0], routing: { models: [42] } }] } };
+    expect(parseProviderShareInsights(malformed)?.quota?.accounts[0]).toMatchObject({
+      state: 'ready', windows: quota.accounts[0]?.windows,
+    });
+    expect(parseProviderShareInsights(malformed)?.quota?.accounts[0]?.routing).toBeUndefined();
+  });
+
   it('projects Antigravity multi-window and pooled plugin engine quotas within the v1 insights contract', async () => {
     const now = Date.now();
     state.pluginPool = [
@@ -472,14 +527,6 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
         windowMinutes: null,
         models: ['claude-sonnet-4-6'],
       },
-      {
-        kind: 'week',
-        label: 'Unused · weekly',
-        remainingPercent: 0,
-        resetsAt: now + 86_400_000,
-        windowMinutes: 10_080,
-        models: [],
-      },
     ]);
     const envelope = {
       version: 1 as const,
@@ -492,6 +539,11 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
 
     state.owner++;
     state.group = { members: [{ kind: 'device', agentDeviceId: 'peer-1', providerId: 'acp-plugin:antigravity:agy' }] };
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy')).toEqual(quota);
+    expect(remote).not.toHaveBeenCalled();
+
+    state.owner++;
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'peer-1', providerId: 'xd' }] };
     remote.mockResolvedValue({
       state: 'ready',
       updatedAt: now,
@@ -508,7 +560,7 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
         },
       ],
     });
-    const groupQuota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    const groupQuota = await readProviderShareQuota('xd');
     expect(groupQuota.accounts[0]?.windows).toEqual([
       {
         kind: 'week',

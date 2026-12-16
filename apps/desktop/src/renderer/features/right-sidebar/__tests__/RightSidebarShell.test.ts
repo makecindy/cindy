@@ -566,29 +566,30 @@ describe('RightSidebarShell empty state', () => {
     const shell = (sessionId: string) => createElement(RightSidebarShell, { sessionId, workdir: '/docs', remoteHostId: null, isMac: true });
     const view = render(shell('task-a'));
     try {
-      await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
+      await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
       const entry = browserWebviewPool.peek('form')!;
       Object.assign(entry.webview, { getWebContentsId: () => 78 });
       fireEvent(entry.webview, new Event('did-attach'));
       expect(report).toHaveBeenCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: true });
-      const slot = entry.wrapper.parentElement;
+      const poolContainer = entry.wrapper.parentElement;
+      expect(poolContainer?.id).toBe('browser-webview-pool');
       const observer = new MutationObserver(() => {});
-      observer.observe(view.container, { childList: true, subtree: true });
+      observer.observe(document.body, { childList: true, subtree: true });
       view.rerender(shell('task-b'));
       expect([...observer.takeRecords()].flatMap(record => [...record.removedNodes]).some(node => node.contains(entry.webview))).toBe(false);
       expect(entry.wrapper.isConnected).toBe(true);
       expect(report).toHaveBeenLastCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: false });
       view.rerender(shell('task-a'));
       expect(report).toHaveBeenLastCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: true });
-      expect(view.container.querySelector('webview')).toBe(entry.webview);
-      expect(entry.wrapper.parentElement).toBe(slot);
+      expect(document.querySelector('webview')).toBe(entry.webview);
+      expect(entry.wrapper.parentElement).toBe(poolContainer);
       observer.disconnect();
       view.rerender(shell('task-b'));
       act(() => { for (let i = 0; i < 5; i++) browserWebviewPool.acquire('pressure-' + i); });
       expect(entry.wrapper.isConnected).toBe(false);
       expect(browserWebviewPool.peek('form')).toBeNull();
       view.rerender(shell('task-a'));
-      await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
+      await waitFor(() => expect(document.querySelector('[data-pool-tab-id="form"] webview')?.getAttribute('src')).toContain('form.html'));
       expect(browserWebviewPool.peek('form')?.webview).not.toBe(entry.webview);
     } finally {
       view.unmount();
@@ -641,8 +642,10 @@ describe('RightSidebarShell empty state', () => {
     const props = { workdir: '/tmp/task-a', remoteHostId: null, isMac: true };
     const view = render(createElement(RightSidebarShell, { ...props, sessionId: 'task-a' }));
     try {
-      await waitFor(() => expect(entry.wrapper.parentElement?.id).not.toBe('browser-webview-pool'));
-      const slot = entry.wrapper.parentElement!;
+      await waitFor(() => expect(view.container.querySelector('[data-browser-tab-slot="browser-a"]')).not.toBeNull());
+      const slot = view.container.querySelector<HTMLElement>('[data-browser-tab-slot="browser-a"]')!;
+      const poolContainer = entry.wrapper.parentElement!;
+      expect(poolContainer.id).toBe('browser-webview-pool');
       expect(slot.isConnected).toBe(true);
       const removedAncestors: Node[] = [];
       const observer = new MutationObserver((records) => {
@@ -650,15 +653,17 @@ describe('RightSidebarShell empty state', () => {
           if (node.contains(entry.wrapper)) removedAncestors.push(node);
         }
       });
-      observer.observe(view.container, { childList: true, subtree: true });
+      observer.observe(document.body, { childList: true, subtree: true });
       for (let i = 0; i < 3; i++) {
         view.rerender(createElement(RightSidebarShell, { ...props, workdir: '/tmp/task-b', sessionId: away }));
         if (away) await waitFor(() => expect(getBucket(away).hydrated).toBe(true));
-        expect(entry.wrapper.parentElement).toBe(slot);
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
+        expect(entry.wrapper.dataset.poolPresentation).toBe('parked');
+        expect(entry.wrapper.closest('.hidden')).toBeNull();
         expect(slot.isConnected).toBe(true);
         expect(slot.closest('[aria-hidden="true"]')).not.toBeNull();
         view.rerender(createElement(RightSidebarShell, { ...props, sessionId: 'task-a' }));
-        expect(entry.wrapper.parentElement).toBe(slot);
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
         expect(slot.closest('[aria-hidden="true"]')).toBeNull();
       }
       await act(async () => { await Promise.resolve(); });
@@ -739,9 +744,9 @@ describe('RightSidebarShell empty state', () => {
       const nextTaskInput = document.createElement('input');
       document.body.append(nextTaskInput);
       try {
-        await waitFor(() => expect(entry.wrapper.parentElement?.id).not.toBe('browser-webview-pool'));
-        const slot = entry.wrapper.parentElement;
-        let trigger = screen.getByRole('button', { name: 'rightSidebar.browser.moreTools' });
+        let trigger = await screen.findByRole('button', { name: 'rightSidebar.browser.moreTools' });
+        const poolContainer = entry.wrapper.parentElement;
+        expect(poolContainer?.id).toBe('browser-webview-pool');
         act(() => trigger.focus());
         fireEvent.keyDown(trigger, { key: 'Enter' });
         const firstMenu = await screen.findByRole('menu');
@@ -764,14 +769,14 @@ describe('RightSidebarShell empty state', () => {
           await new Promise((resolve) => setTimeout(resolve, 0));
         });
         expect(document.activeElement).toBe(nextTaskInput);
-        expect(entry.wrapper.parentElement).toBe(slot);
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
         expect(entry.wrapper.isConnected).toBe(true);
 
         view.rerender(createElement(RightSidebarShell, props));
         trigger = screen.getByRole('button', { name: 'rightSidebar.browser.moreTools' });
         expect(screen.queryByRole('menu')).toBeNull();
         expect(trigger.getAttribute('data-state')).toBe('closed');
-        expect(entry.wrapper.parentElement).toBe(slot);
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
         fireEvent.keyDown(trigger, { key: 'Enter' });
         expect(await screen.findByRole('menu')).toBeTruthy();
       } finally {

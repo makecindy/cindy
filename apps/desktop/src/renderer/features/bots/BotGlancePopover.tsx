@@ -1,8 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Check, ChevronDown, LayoutGrid, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
+import {
+  useRightSidebarCollapsed,
+  useRightSidebarDetached,
+  useRightSidebarHost,
+  useRightSidebarVisibleTabId,
+  type RightSidebarHostBridge,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { ensureBotGlanceOverviewTab, toggleBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -26,7 +35,9 @@ import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { BotAvatar } from './BotAvatar';
+import { LiveCompanionAvatar } from './LiveCompanionAvatar';
 import { isBotKnownOffline } from './BotConnectionStatus';
 import { HomeSwitchConfirm, useCompanionHomeSwitch, type HomeSwitch } from './BotHomeComputerSetting';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -266,7 +277,7 @@ function useCindyComputerRows(bot: BotChatIdentity, enabled: boolean): ComputerR
   }));
 }
 
-function Computers({
+export function BotGlanceComputers({
   bot,
   open,
   cloudHome,
@@ -290,6 +301,8 @@ function Computers({
     : selfName || t('bots.cloud.thisComputer');
   return <ComputerRows rows={[{ key: bot.deviceId ?? 'local', name, current: true, online: true }]} />;
 }
+
+const Computers = BotGlanceComputers;
 
 interface OutputFile {
   key: string;
@@ -467,14 +480,88 @@ function PrOutput({ pr }: { pr: SessionPrRef }) {
   );
 }
 
-export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; cloudHome: boolean }) {
+export function BotGlanceButton({
+  bot,
+  cloudHome,
+  rightSidebarHost: hostProp,
+}: {
+  bot: BotChatIdentity;
+  cloudHome: boolean;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const homeSwitch = useCompanionHomeSwitch({ id: bot.id, name: bot.name }, 'toast');
+  const contextHost = useRightSidebarHost();
+  const rightSidebarHost = hostProp ?? contextHost;
+  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
+  const rightSidebarDetached = useRightSidebarDetached(rightSidebarHost);
   const sessionId = bot.sessionId ?? '';
+  const visibleTabId = useRightSidebarVisibleTabId(rightSidebarHost, sessionId);
+  const sidebarBucket = useSyncExternalStore(
+    (listener) =>
+      rightSidebarHost && sessionId
+        ? subscribeSidebarTabs((changedId) => {
+            if (changedId === sessionId) listener();
+          })
+        : () => {},
+    () => (rightSidebarHost && sessionId ? getSidebarTabBucket(sessionId) : null),
+    () => null,
+  );
+  const ensuredSessionRef = useRef<string | null>(null);
+  const botIdentityRef = useRef(bot);
+  botIdentityRef.current = bot;
+  useEffect(() => {
+    if (!rightSidebarHost || rightSidebarDetached || rightSidebarCollapsed || !sessionId) {
+      if (rightSidebarCollapsed || rightSidebarDetached) ensuredSessionRef.current = null;
+      return;
+    }
+    if (ensuredSessionRef.current === sessionId) return;
+    ensuredSessionRef.current = sessionId;
+    const currentBot = botIdentityRef.current;
+    const availabilityInput = rightSidebarHost.getTabAvailabilityInput?.(sessionId) ?? undefined;
+    void ensureBotGlanceOverviewTab({
+      sessionId,
+      bot: currentBot,
+      ...(availabilityInput ? { availabilityInput } : {}),
+    });
+  }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
 
   const label = t('bots.glance.open', { name: bot.name });
+
+  if (rightSidebarHost && !rightSidebarDetached) {
+    const activeTabId = visibleTabId === undefined ? sidebarBucket?.activeTabId : visibleTabId;
+    const activeTab = sidebarBucket?.tabs.find((tab) => tab.id === activeTabId);
+    const panelActive = !rightSidebarCollapsed && activeTab?.kind === 'bot-glance';
+    return (
+      <Tip text={label}>
+        <button
+          type="button"
+          data-testid="bot-glance-button"
+          aria-label={label}
+          aria-pressed={panelActive}
+          onClick={() => {
+            void toggleBotGlanceTab({
+              sessionId,
+              bot,
+              cloudHome,
+              rightSidebarCollapsed,
+              visibleTabId,
+            });
+          }}
+          className={cn(
+            'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            panelActive && '[--button-face-bg:var(--surface-hover)] text-[var(--text-primary)]',
+          )}
+          style={WINDOW_NO_DRAG_STYLE}
+        >
+          <LayoutGrid size={15} aria-hidden />
+        </button>
+      </Tip>
+    );
+  }
+
   return (
     <>
     <Popover open={open} onOpenChange={setOpen}>
@@ -502,7 +589,9 @@ export function BotGlanceButton({ bot, cloudHome }: { bot: BotChatIdentity; clou
         style={{ maxHeight: 'var(--radix-popover-content-available-height, calc(100dvh - 24px))', ...WINDOW_NO_DRAG_STYLE }}
       >
         <div className="flex items-center gap-3 px-4 pb-1 pt-3">
-          <BotAvatar bot={bot} size="md" />
+          {isLiveBlackCatAvatar(bot.avatar)
+            ? <LiveCompanionAvatar bot={bot} size="lg" />
+            : <BotAvatar bot={bot} size="md" />}
           <span className="min-w-0 truncate text-15 font-medium text-[var(--text-primary)]">{bot.name}</span>
         </div>
         <Section label={t('bots.glance.computers')} divided={false}>

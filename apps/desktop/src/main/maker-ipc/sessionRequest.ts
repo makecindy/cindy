@@ -147,7 +147,9 @@ export function withCreateSessionStderr(
     typeof existingHook === 'function'
       ? existingHook
       : (line: string) => {
-          if (line.trim()) warnStderr(opts.agentKind, line);
+          if (line.trim()) warnStderr(opts.agentKind, opts.agentKind === 'claude-code'
+            ? `Received ${Buffer.byteLength(line, 'utf8')} bytes on stderr`
+            : line);
         };
   return {
     ...opts,

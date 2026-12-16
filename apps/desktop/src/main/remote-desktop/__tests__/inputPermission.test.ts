@@ -187,8 +187,13 @@ describe('desktop input permission detection', () => {
     expect(mocks.exec).toHaveBeenCalledTimes(2);
     expect(mocks.exec).toHaveBeenLastCalledWith(
       'cargo',
-      expect.arrayContaining(['--config', config]),
-      { timeout: 180_000 },
+      expect.arrayContaining([
+        '--target',
+        expect.stringMatching(/pc-windows-msvc$/),
+        '--config',
+        config,
+      ]),
+      { timeout: 180_000, windowsHide: true },
     );
   });
   it('probes XTest without granting control to missing helpers or XWayland', async () => {

@@ -1,3 +1,4 @@
+import type { ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import { createLogger } from '@/lib/logger';
@@ -18,6 +19,7 @@ import {
   type SidebarSettingsSnapshot,
 } from '../../../../../shared/sidebarSettings';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { isPinnedProjectEntryId } from '../../lib/pinnedSidebarOrder';
 import { isFirstRunOfFreshInstall } from '../../lib/sidebarInstallVintage';
 
 const log = createLogger('SidebarFilterCore');
@@ -93,6 +95,7 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+  'cc-agent.sidebar.filter.hideEmptyProjects',
 ] as const;
 
 let sidebarFilterChangeVersion = 0;
@@ -164,20 +167,39 @@ export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks
   return 'all';
 }
 
+const CREATORS_STORAGE_VERSION = 3;
+
+function parseCreatorKeys(value: unknown): FilterCreators {
+  if (!Array.isArray(value)) return 'all';
+  const keys = [...new Set(value.filter((key): key is string => typeof key === 'string' && key.length > 0))];
+  return keys.length ? keys : 'all';
+}
+
 export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterCreators {
   const raw = readSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId);
   if (!raw) return 'all';
   try {
-    const value: unknown = JSON.parse(raw);
-    if (value === 'none') return 'none';
-    if (!Array.isArray(value)) return 'all';
-    const keys = [...new Set(value.filter((key): key is string => typeof key === 'string' && key.length > 0))];
-    return keys.length ? keys : 'all';
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as { version?: unknown; value?: unknown };
+      if (record.version === CREATORS_STORAGE_VERSION) {
+        if (record.value === 'all' || record.value === 'none') return record.value;
+        return parseCreatorKeys(record.value);
+      }
+      if (record.value === 'all' || record.value === 'none') return 'all';
+      return parseCreatorKeys(record.value);
+    }
+    if (parsed === 'none' || parsed === 'all') return 'all';
+    return parseCreatorKeys(parsed);
   } catch { return 'all'; }
 }
 
 export function persistCreators(value: FilterCreators, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
-  writeSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId, JSON.stringify(value));
+  writeSidebarOwnerStorage(
+    sidebarModeKey(CREATORS_KEY, mode),
+    ownerId,
+    JSON.stringify({ version: CREATORS_STORAGE_VERSION, value }),
+  );
   notifySidebarFilterChange();
 }
 
@@ -218,7 +240,7 @@ export function persistProjects(p: FilterProjects, ownerId: string | null, mode:
 export function nextProjectsAfterToggle(
   prev: FilterProjects,
   workingDir: string,
-  localPlatform = 'linux',
+  localPlatform: ProjectKeyComparisonScope = 'linux',
 ): FilterProjects {
   const projectKey = normalizeFilterEntry(workingDir);
   if (!projectKey) return prev;
@@ -239,7 +261,7 @@ export function nextProjectsAfterToggle(
 export function includeProjectInFilter(
   prev: FilterProjects,
   workingDir: string,
-  localPlatform = 'linux',
+  localPlatform: ProjectKeyComparisonScope = 'linux',
 ): FilterProjects {
   if (prev === 'all') return prev;
   const projectKey = normalizeFilterEntry(workingDir);
@@ -254,7 +276,7 @@ export function includeProjectInFilter(
 export function projectFilterIncludes(
   projects: ReadonlySet<string>,
   projectKey: string,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): boolean {
   if (projectKey === DIALOGUE_FILTER_KEY) return projects.has(DIALOGUE_FILTER_KEY);
   const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
@@ -269,7 +291,7 @@ export function projectFilterIncludes(
 export function removeProjectsFromFilter(
   prev: FilterProjects,
   projectKeys: ReadonlySet<string>,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): FilterProjects {
   if (prev === 'all' || projectKeys.size === 0) return prev;
   const hiddenComparisonKeys = new Set(
@@ -533,6 +555,23 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+export const HIDE_EMPTY_PROJECTS_KEY = 'cc-agent.sidebar.filter.hideEmptyProjects';
+
+export function loadHideEmptyProjects(mode: TaskListMode = 'tasks'): boolean {
+  try { return safeStorage()?.getItem(sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, mode)) === 'true'; } catch { return false; }
+}
+
+export function persistHideEmptyProjects(hide: boolean, mode: TaskListMode = 'tasks'): void {
+  const key = sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, mode);
+  try {
+    if (hide) safeStorage()?.setItem(key, 'true');
+    else safeStorage()?.removeItem(key);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist empty-projects hide filter:', err);
+  }
+}
+
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -547,19 +586,30 @@ export function sidebarNarrowFilterCount(filter: {
     + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
 }
 
-export function sidebarHideCount(filter: {
-  creators: FilterCreators;
+type ProjectRowScope = {
+  groupBy?: FilterGroupBy;
+  manualPinnedOrder?: readonly string[];
+};
+
+export function canHideEmptyProjects(filter: ProjectRowScope, mode: TaskListMode): boolean {
+  return mode === 'inbox' || filter.groupBy !== 'flat' || !!filter.manualPinnedOrder?.some(isPinnedProjectEntryId);
+}
+
+export function sidebarHideCount(filter: ProjectRowScope & {
+  creators?: FilterCreators;
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
-}): number {
+  hideEmptyProjects?: boolean;
+}, mode: TaskListMode = 'tasks'): number {
   return (filter.hideAutomations ? 1 : 0)
     + (filter.hideIm ? 1 : 0)
     + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.hideEmptyProjects && canHideEmptyProjects(filter, mode) ? 1 : 0)
     + (filter.creators === 'none' ? 1 : 0);
 }
 
-export function sidebarContentFilterCount(filter: {
+export function sidebarContentFilterCount(filter: ProjectRowScope & {
   projects: FilterProjects;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
@@ -568,8 +618,9 @@ export function sidebarContentFilterCount(filter: {
   hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
-}): number {
-  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
+  hideEmptyProjects?: boolean;
+}, mode: TaskListMode = 'tasks'): number {
+  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter, mode);
 }
 
 export function loadGroupDevice(): boolean {
@@ -922,7 +973,7 @@ export function persistManualProjectOrder(order: readonly string[], ownerId: str
 export function normalizeManualProjectOrder(
   prev: readonly string[],
   activeWorkingDirs: readonly string[],
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const activeKeys = normalizeProjectKeyList(activeWorkingDirs, localPlatform);
   const activeIdentities = new Set(
@@ -953,7 +1004,7 @@ export function moveManualProjectOrder(
   sourceWorkingDir: string,
   targetWorkingDir: string,
   position: ManualProjectDropPosition,
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const normalized = normalizeManualProjectOrder(prev, activeWorkingDirs, localPlatform);
   const sourceKey = normalizeProjectKey(sourceWorkingDir);
@@ -1237,7 +1288,7 @@ export function buildManualPinnedReorder(
 export function snapshotManualProjectOrder(
   visualVisibleKeys: readonly string[],
   baselineKeys: readonly string[],
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const fullOrder = normalizeManualProjectOrder([], baselineKeys, localPlatform);
   return mergeVisibleReorder(
@@ -1250,7 +1301,7 @@ export function snapshotManualProjectOrder(
 export function gcProjectsAgainstActive(
   prev: FilterProjects,
   activeWorkingDirs: readonly string[],
-  localPlatform = 'linux',
+  localPlatform: ProjectKeyComparisonScope = 'linux',
 ): FilterProjects {
   if (prev === 'all') return prev;
   const activeComparisonKeys = new Set(
@@ -1276,7 +1327,7 @@ function normalizeFilterEntry(raw: unknown): string | null {
   return normalizeProjectKey(raw);
 }
 
-function normalizeFilterProjectList(values: readonly unknown[], localPlatform?: string): string[] {
+function normalizeFilterProjectList(values: readonly unknown[], localPlatform?: ProjectKeyComparisonScope): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
@@ -1291,7 +1342,7 @@ function normalizeFilterProjectList(values: readonly unknown[], localPlatform?: 
   return out;
 }
 
-function normalizeProjectKeyList(values: readonly unknown[], localPlatform: string = ''): string[] {
+function normalizeProjectKeyList(values: readonly unknown[], localPlatform: ProjectKeyComparisonScope = ''): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
@@ -1308,7 +1359,7 @@ function normalizeProjectKeyList(values: readonly unknown[], localPlatform: stri
 function findProjectFilterIndex(
   projectKeys: readonly string[],
   projectKey: string,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): number {
   const identity = projectFilterEntryIdentity(projectKey, localPlatform);
   if (identity == null) return -1;
@@ -1317,7 +1368,7 @@ function findProjectFilterIndex(
   );
 }
 
-function projectFilterEntryIdentity(projectKey: string, localPlatform: string): string | null {
+function projectFilterEntryIdentity(projectKey: string, localPlatform: ProjectKeyComparisonScope): string | null {
   if (projectKey === DIALOGUE_FILTER_KEY) return DIALOGUE_FILTER_KEY;
   return projectKeyComparisonKey(projectKey, localPlatform);
 }

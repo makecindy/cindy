@@ -32,6 +32,46 @@ describe("startup splash overlay", () => {
     expect(index).not.toContain('variant="splash"');
   });
 
+  it("defers non-first-screen bridges while keeping startup, auth, push, share, and outbox immediate", () => {
+    const layout = read("app/_layout.tsx");
+    const deferredStart = layout.indexOf("function DeferredStartupBridges()");
+    const rootAfterStart = layout.indexOf("function RootAfterUpdateChannel(");
+    const navGateStart = layout.indexOf("function NavigationGate()");
+    expect(deferredStart).toBeGreaterThan(-1);
+    expect(rootAfterStart).toBeGreaterThan(deferredStart);
+    const deferredSection = layout.slice(deferredStart, rootAfterStart);
+    const rootAfterSection = layout.slice(rootAfterStart, layout.indexOf("function RootAfterEndpoints()"));
+    const navGateSection = layout.slice(navGateStart, layout.indexOf("function EndpointHandoffBridge("));
+
+    for (const bridge of [
+      "<CarPlayCompanionBridge />",
+      "<WatchVoiceBridge />",
+      "<RemoteHistoryPrefetchBridge />",
+      "<UsageWidgetBridge />",
+      "<AgentActivityBridge />",
+      "<ShortcutsRuntimeBridge />",
+      "<HandheldModeBridge />",
+    ]) {
+      expect(deferredSection).toContain(bridge);
+      expect(rootAfterSection).not.toContain(bridge);
+    }
+
+    for (const critical of [
+      "<AuthProvider>",
+      "<AuthHandoffBridge />",
+      "<PushNotificationsBridge />",
+      "<DeviceLinkProvider>",
+      "<NotificationActionBridge />",
+      "<MobileOutboxBridge />",
+      "<DeferredStartupBridges />",
+    ]) {
+      expect(rootAfterSection).toContain(critical);
+    }
+
+    expect(navGateSection).toContain("<IncomingShareBridge />");
+    expect(navGateSection).toMatch(/<DeferredStartupMount waitForSplash=\{false\}>\s*<ShortcutsForegroundBridge \/>\s*<\/DeferredStartupMount>/);
+  });
+
   it("fades the Android native-frame bridge before releasing the outer overlay", () => {
     const overlay = read("src/components/StartupSplashOverlay.tsx");
 
@@ -86,7 +126,6 @@ describe("startup splash overlay", () => {
       imageWidth: 128,
       dark: {
         backgroundColor: darkColors.brandSplashBackground,
-        image: "./assets/login/login-hero@2x.png",
       },
     });
 
@@ -97,8 +136,11 @@ describe("startup splash overlay", () => {
     expect(heroSha256("assets/login/login-hero@2x.png")).toBe(
       "4e0ce24b482ac28e1160ded2166a29a0054f497c5f63a21b7211805e9aa3ff01",
     );
-    expect(heroSha256("assets/login/login-hero@3x.png")).toBe(
-      "d3cb03089d71e8f6cb6402ebce78009e5a72555380f81eaf932b74d96be0e8da",
+    expect(heroSha256("assets/login/login-hero@2x.webp")).toBe(
+      "bea66b43c0b3f6de34ceb2c84317086607e908447123d105a4d27f6810c7d645",
+    );
+    expect(heroSha256("assets/login/login-hero@3x.webp")).toBe(
+      "3c59ae5e73687bb8659031d379247b5f35d6d179d84fcb14ecd32824c0709599",
     );
   });
 

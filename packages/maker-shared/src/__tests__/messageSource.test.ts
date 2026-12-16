@@ -4,6 +4,7 @@ import {
   buildMessageSourceNote,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
+  isRealAutomationOrigin,
   parseSourceSessionTarget,
   messageSourceIdEntries,
   formatSourceRef,
@@ -22,6 +23,8 @@ import {
   captureMessageDispatchRoute,
   messageDispatchRouteMismatch,
   messageDispatchRouteLabel,
+  buildVoiceDictationInputNote,
+  VOICE_DICTATION_INPUT_NOTE,
 } from '../messageSource';
 
 describe('dispatch route snapshots', () => {
@@ -376,6 +379,20 @@ describe('buildClientDeviceNote', () => {
   });
 });
 
+describe('buildVoiceDictationInputNote', () => {
+  it('returns the fixed Chinese note only for a literal true marker', () => {
+    expect(buildVoiceDictationInputNote(true)).toBe(VOICE_DICTATION_INPUT_NOTE);
+    expect(VOICE_DICTATION_INPUT_NOTE).toBe(
+      '[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+      + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+      + '不必指出转写错误，关键内容拿不准时再向用户确认。',
+    );
+    for (const value of [undefined, null, false, 'true', 1, {}]) {
+      expect(buildVoiceDictationInputNote(value)).toBeNull();
+    }
+  });
+});
+
 describe('private group reply provenance', () => {
   it('shares sanitized group facts between UI and model handoff attribution', () => {
     const meta = { sourceGroup: { groupId: 'group-1', name: 'Design\nRoom' },
@@ -436,5 +453,17 @@ describe('message source conversation anchors', () => {
     expect(readMessageSourceGroupThread({
       groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
     })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+  });
+});
+
+describe('isRealAutomationOrigin', () => {
+  it('matches scheduled automation origins while excluding hooks and other origins', () => {
+    expect(isRealAutomationOrigin({ kind: 'scheduler' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'nightly' })).toBe(true);
+    expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'hook:slack-1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'session', senderSessionId: 's1' })).toBe(false);
+    expect(isRealAutomationOrigin({ kind: 'orca' })).toBe(false);
+    expect(isRealAutomationOrigin(undefined)).toBe(false);
+    expect(isRealAutomationOrigin(null)).toBe(false);
   });
 });

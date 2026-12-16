@@ -1,3 +1,8 @@
+import { sessionStillOwnsCheckout } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
+import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
+import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
+import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -18,14 +23,15 @@ import {
   resolveSessionGitDirLive,
   type SessionGitDirResult,
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
-import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import type { DetectCwdResp, ListBranchesResp } from '../../../desktop/src/main/worktree/types.js';
+import type { DetectCwdResp, ListBranchesResp, ListSparseProfilesResp, WorktreeSparseProfileOption } from '../../../desktop/src/main/worktree/types.js';
 import type { WorktreeRemovalPreview } from '../../../desktop/src/shared/worktreeRecycle.js';
 import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import type { WorktreeProvisioningProgress, WorktreeProvisioningSnapshot } from '../../../desktop/src/shared/worktreeProvisioning.js';
@@ -51,10 +57,13 @@ export interface GitWorktreeLifecycleReads {
   listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<HostWorktreeMeta[]>;
   browse: HostWorktreeLifecycle['browse'];
   restoreStatus: HostWorktreeLifecycle['restoreStatus'];
+  restore: HostWorktreeLifecycle['restore'];
   branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
 export interface GitWorktreeDeps {
+  assertWritable(): void;
+  profileHoldGeneration(): number;
   getWorktree(): GitWorktreeLifecycleReads;
   listWorktreeProvisioning?(): WorktreeProvisioningSnapshot[];
   isOwnerCurrent?(stamp: HostIpcHandlerContext['owner']): boolean;
@@ -108,26 +117,66 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:cleanup-candidates': {
     result: {
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
-      safeReclaimableBytes: 'required', isMacOs: 'required',
-    } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'sizeMeasuredAt' | 'probesPending' | 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
       sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
       merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
       protectedReason: 'optional',
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidate, 'unchecked' | 'sizeMeasuredAt'>>,
+  },
+  'worktree:cleanup-candidates:v2': {
+    result: {
+      sizeMeasuredAt: 'optional', probesPending: 'optional',
+      baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidatesResponse, 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
+    'result.items[]': {
+      path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
+      sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
+      merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
+      protectedReason: 'optional',
+    } satisfies ResultFields<Omit<WorktreeCleanupCandidate, 'unchecked' | 'sizeMeasuredAt'>>,
+  },
+  'worktree:cleanup-candidates:v3': {
+    result: {
+      sizeMeasuredAt: 'optional', probesPending: 'optional', measuredCount: 'optional', candidateCount: 'optional', nextCursor: 'optional', retryLater: 'optional',
+      baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
+    } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
+    'result.items[]': {
+      path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
+      sizeBytes: 'optional', sizeApproximate: 'optional', dirtyFiles: 'required', unpushedCommits: 'required',
+      merged: 'required', hasKeepSentinel: 'required', failedRecycle: 'required', idleDays: 'required',
+      protectedReason: 'optional', unchecked: 'optional', sizeMeasuredAt: 'optional',
     } satisfies ResultFields<WorktreeCleanupCandidate>,
   },
   'worktree:detect-cwd': {
     result: {
       isGitRepo: 'required', isInsideWorktree: 'required', gitInstalled: 'required',
       currentBranch: 'optional', repoRoot: 'optional', supportsRecoveryKeyDiscard: 'optional',
-      supportsCheckout: 'optional',
+      supportsCheckout: 'optional', supportsOnDemand: 'optional', recommendOnDemand: 'optional',
     } satisfies ResultFields<DetectCwdResp>,
   },
   'worktree:list-branches': {
     result: {
       branches: 'required', current: 'required', remoteDefaultBranch: 'optional',
     } satisfies ResultFields<ListBranchesResp & { remoteDefaultBranch?: string }>,
+  },
+  'worktree:list-sparse-profiles': {
+    result: {
+      profiles: 'required', defaultProfile: 'optional',
+    } satisfies ResultFields<ListSparseProfilesResp>,
+    'result.profiles[]': {
+      id: 'required', label: 'optional', summary: 'optional', pathCount: 'required',
+    } satisfies ResultFields<WorktreeSparseProfileOption>,
   },
   'worktree:provisioning:list': {
     'result[]': {
@@ -138,12 +187,16 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       phase: 'required', percent: 'optional', filesDone: 'optional', filesTotal: 'optional', bytesText: 'optional',
     } satisfies ResultFields<WorktreeProvisioningProgress>,
   },
+  'worktree:current-size:v1': {
+    result: { bytes: 'required', measuredAt: 'required' },
+  },
   'worktree:removal-preview': {
     result: {
       hasWorktree: 'required', dirty: 'required', state: 'optional', orphanRebaseHead: 'optional',
       unmerged: 'optional',
     } satisfies ResultFields<Omit<WorktreeRemovalPreview, 'canDiscardChanges'>>,
   },
+  'worktree:restore-for-session': { result: { ok: 'required', snapshotApplied: 'optional', reason: 'optional' } },
   'worktree:restore-status': {
     'result|0': { state: 'required' },
     'result|1': { state: 'required', worktreePath: 'required', hasSnapshot: 'optional' },
@@ -153,15 +206,52 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:storage-overview': {
     result: {
       repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
+    } satisfies ResultFields<Omit<WorktreeStorageOverviewResponse, 'sizeMeasuredAt' | 'probesPending'>>,
+    'result.repos[]': {
+      baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
+      activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
+    } satisfies ResultFields<Omit<WorktreeRepoStorageOverview, 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
+  },
+  'worktree:storage-overview:v2': {
+    result: {
+      sizeMeasuredAt: 'optional', probesPending: 'optional',
+      repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
     } satisfies ResultFields<WorktreeStorageOverviewResponse>,
     'result.repos[]': {
       baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
+      activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
+    } satisfies ResultFields<Omit<WorktreeRepoStorageOverview, 'measuredCount' | 'candidateCount' | 'nextCursor' | 'retryLater'>>,
+  },
+  'worktree:storage-overview:v3': {
+    result: {
+      sizeMeasuredAt: 'optional', probesPending: 'optional',
+      repos: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', unavailableCount: 'optional', isMacOs: 'required',
+    } satisfies ResultFields<WorktreeStorageOverviewResponse>,
+    'result.repos[]': {
+      baseRepo: 'required', name: 'required', idleCount: 'required', safeCount: 'required',
+      measuredCount: 'optional', candidateCount: 'optional', nextCursor: 'optional', retryLater: 'optional',
       activeCount: 'required', totalIdleBytes: 'required', safeReclaimableBytes: 'required', safePaths: 'required',
     } satisfies ResultFields<WorktreeRepoStorageOverview>,
   },
   'worktree:suggest-name': { result: { name: 'required' } },
   'worktree:workspace-clutter-summary': {
     result: {
+      localBranchCount: 'required', cindyBranchCount: 'required', worktreeCount: 'required',
+      idleWorktreeCount: 'required', activeWorktreeCount: 'required', failedCleanupCount: 'required',
+      protectedWorktreePaths: 'required', estimatedIdleBytes: 'optional', tier: 'required',
+    } satisfies ResultFields<Omit<WorkspaceClutterSummary, 'sizeMeasuredAt' | 'measuredCount' | 'countsPartial'>>,
+  },
+  'worktree:workspace-clutter-summary:v2': {
+    result: {
+      sizeMeasuredAt: 'optional',
+      localBranchCount: 'required', cindyBranchCount: 'required', worktreeCount: 'required',
+      idleWorktreeCount: 'required', activeWorktreeCount: 'required', failedCleanupCount: 'required',
+      protectedWorktreePaths: 'required', estimatedIdleBytes: 'optional', tier: 'required',
+    } satisfies ResultFields<Omit<WorkspaceClutterSummary, 'measuredCount' | 'countsPartial'>>,
+  },
+  'worktree:workspace-clutter-summary:v3': {
+    result: {
+      sizeMeasuredAt: 'optional', measuredCount: 'optional', countsPartial: 'optional',
       localBranchCount: 'required', cindyBranchCount: 'required', worktreeCount: 'required',
       idleWorktreeCount: 'required', activeWorktreeCount: 'required', failedCleanupCount: 'required',
       protectedWorktreePaths: 'required', estimatedIdleBytes: 'optional', tier: 'required',
@@ -172,7 +262,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -183,7 +273,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result[].pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -196,6 +286,15 @@ function normalizePrRefs(rows: SessionPrRef[]): SessionPrRef[] {
 }
 
 export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, HostIpcBinding> {
+  return gitWorktreeAccess(deps).bindings;
+}
+
+export function gitWorktreeRepositoryAccess(deps: GitWorktreeDeps) {
+  const { withRepository, authorizeGitDir } = gitWorktreeAccess(deps);
+  return { withRepository, authorizeGitDir };
+}
+
+function gitWorktreeAccess(deps: GitWorktreeDeps) {
   const isOwnerCurrent = deps.isOwnerCurrent ?? (stamp => {
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === stamp.dataOwnerId && now.ownerGeneration === stamp.ownerGeneration;
@@ -328,53 +427,67 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
   async function browseScope(
     ctx: HostIpcHandlerContext,
     admission: HostAdmission,
-    options?: { allowRegisteredProjects?: boolean },
+    options?: { allowRegisteredProjects?: boolean; signal?: AbortSignal },
   ) {
-    const budget = budgetFor(ctx);
-    const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+    const readBudget = budgetFor(ctx);
+    const signal = options?.signal ? AbortSignal.any([ctx.signal, options.signal]) : ctx.signal;
+    const budget = { ...readBudget, signal };
+    const scope = await readOwnerWorktreeScope(admission.client, signal);
     if (options?.allowRegisteredProjects) {
       const registered = await listRegisteredProjectPaths(admission.client.client);
-      ctx.signal.throwIfAborted();
+      signal.throwIfAborted();
       scope.roots = [...new Set([...scope.roots, ...registered.filter(dir => path.isAbsolute(dir)).map(dir => path.resolve(dir))])];
     }
-    const mayReadCheckout = deps.getWorktree().browse.checkoutAdmission({ scope, owner: admission.owner });
-    const assertCheckout = async (physical: string) => {
+    const backgroundGitBudget = () => createReadOnlyGitBudget({
+      assertBeforeSpawn: () => {
+        if (!isOwnerCurrent(ctx.owner) || isOwnerBoundaryPending() || getCurrentDbClientSnapshot() !== admission.client) {
+          throwIpcError('OWNER_CHANGED', 'Git request belongs to an inactive account');
+        }
+      },
+    });
+    const mayReadCheckout = deps.getWorktree().browse.checkoutAdmission({ scope: { ...scope, signal: undefined }, owner: admission.owner });
+    const assertCheckout = async (physical: string, activeSignal: AbortSignal) => {
+      activeSignal.throwIfAborted();
       if (!(await mayReadCheckout(physical))) {
         throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
       }
-      ctx.signal.throwIfAborted();
+      activeSignal.throwIfAborted();
     };
-    const readRepository = async (physical: string) => {
-      await assertCheckout(physical);
-      const repo = await browseRepository(physical, scope, budget);
-      if (repo && repo.root !== physical) await assertCheckout(repo.root);
+    const readRepository = async (physical: string, scanSignal?: AbortSignal) => {
+      const activeSignal = scanSignal ?? signal;
+      const scanBudget = scanSignal ? { ...backgroundGitBudget(), signal: scanSignal } : budget;
+      await assertCheckout(physical, activeSignal);
+      const repo = await browseRepository(physical, { ...scope, signal: activeSignal }, scanBudget);
+      if (repo && repo.root !== physical) await assertCheckout(repo.root, activeSignal);
       return repo;
     };
-    const resolveCheckout = async (candidate: string) => {
-      ctx.signal.throwIfAborted();
-      const physical = path.isAbsolute(candidate) ? await resolveOwnedDirectory(candidate, scope) : null;
+    const resolveCheckout = async (candidate: string, scanSignal?: AbortSignal) => {
+      const activeSignal = scanSignal ?? signal;
+      activeSignal.throwIfAborted();
+      const physical = path.isAbsolute(candidate) ? await resolveOwnedDirectory(candidate, { ...scope, signal: activeSignal }) : null;
       if (!physical) return null;
       try {
-        return await readRepository(physical);
+        return await readRepository(physical, scanSignal);
       } catch (error) {
         if (isIpcError(error) && error.code === 'PERMISSION_DENIED') return null;
         throw error;
       }
     };
-    const resolveMissingCheckout = async (candidate: string) => {
-      const physical = await resolveMissingOwnedLeaf(candidate, scope);
+    const resolveMissingCheckout = async (candidate: string, scanSignal?: AbortSignal) => {
+      const activeSignal = scanSignal ?? signal;
+      const physical = await resolveMissingOwnedLeaf(candidate, { ...scope, signal: activeSignal });
       if (!physical || !(await mayReadCheckout(physical))) return null;
-      ctx.signal.throwIfAborted();
+      activeSignal.throwIfAborted();
       return physical;
     };
-    return { scope, budget, owner: admission.owner, readRepository, resolveCheckout, resolveMissingCheckout };
+    return { scope, budget, backgroundGitBudget, owner: admission.owner, readRepository, resolveCheckout, resolveMissingCheckout };
   }
 
   async function withRepository<T>(
     args: readonly unknown[],
     ctx: HostIpcHandlerContext,
     run: (repo: WorktreeBrowseRepository, input: Awaited<ReturnType<typeof browseScope>>) => Promise<T>,
-    options?: { allowRegisteredProjects?: boolean },
+    options?: { allowRegisteredProjects?: boolean; signal?: AbortSignal },
   ): Promise<T> {
     return read(ctx, async (admission) => {
       const requested = requireWorkdir((args[0] as { baseRepo?: unknown }).baseRepo);
@@ -398,20 +511,90 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       root: primary.root,
       input: {
         ...input,
-        async resolveCheckout(candidate: string) {
-          const checkout = await input.resolveCheckout(candidate);
+        async resolveCheckout(candidate: string, scanSignal?: AbortSignal) {
+          const checkout = await input.resolveCheckout(candidate, scanSignal);
           return checkout?.commonDir === repo.commonDir && checkout.physical === checkout.root ? checkout : null;
         },
-        async resolveMissingCheckout(candidate: string) {
+        async resolveMissingCheckout(candidate: string, scanSignal?: AbortSignal) {
           if (!path.isAbsolute(candidate) || !isDirectManagedWorktreeChild(primary.root, candidate)) return null;
-          const physical = await input.resolveMissingCheckout(candidate);
+          const physical = await input.resolveMissingCheckout(candidate, scanSignal);
           return physical && isDirectManagedWorktreeChild(primary.root, physical) ? physical : null;
         },
       },
     };
   }
 
-  return {
+  const storageOwner = (ctx: HostIpcHandlerContext) => JSON.stringify([ctx.owner.dataOwnerId, ctx.owner.ownerGeneration]);
+
+  const cleanupCandidates = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) => {
+    assertCurrent(ctx);
+    const query = args[0] as { baseRepo: string; viewId?: string; cacheOnly?: boolean; refreshSizes?: boolean; sizesStale?: boolean } & WorktreeStoragePageRequest;
+    const viewId = includeSizeTimestamp ? query.viewId : undefined;
+    if (includeSizeTimestamp && query.cacheOnly) {
+      return read(ctx, async (admission) => {
+        if (viewId) {
+          cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
+          return readWorktreeDiskSnapshot(query.baseRepo, false);
+        }
+        const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        const dir = await resolveOwnedDirectory(requireWorkdir(query.baseRepo), scope);
+        const mayReadCheckout = deps.getWorktree().browse.checkoutAdmission({ scope, owner: admission.owner });
+        if (!dir || !(await mayReadCheckout(dir))) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
+        return readWorktreeDiskSnapshot(dir);
+      });
+    }
+    const demand = viewId ? beginWorktreeProbeDemand(storageOwner(ctx), viewId) : boundedWorktreeProbeSignal();
+    if (demand?.aborted) return readWorktreeDiskSnapshot(query.baseRepo, false);
+    return withWorktreeProbeEntry('candidates', () => withRepository(args, ctx, async (repo, input) => {
+      const scan = await scanPrimaryRepo(repo, input);
+      if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
+      return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
+        'background',
+        includeSizeTimestamp && query.sizesStale === true, demand, false, { cursor: query.cursor, currentPath: query.currentPath, forceRefresh: query.forceRefresh ?? (viewId === undefined && query.refreshSizes === true) });
+    }, { signal: demand }));
+  };
+
+  const workspaceClutterSummary = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean) =>
+    read(ctx, async admission => {
+      const requested = path.resolve(requireWorkdir((args[0] as { baseRepo: string }).baseRepo));
+      const [scope, registeredProjects] = await Promise.all([
+        readOwnerWorktreeScope(admission.client, ctx.signal),
+        listRegisteredProjectPaths(admission.client.client),
+      ]);
+      const summary = await deps.getWorktree().browse.registeredClutter(requested, { scope, owner: admission.owner }, registeredProjects);
+      if (!summary) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
+      if (includeSizeTimestamp) return summary;
+      const { countsPartial: _partial, measuredCount: _count, sizeMeasuredAt: _time, ...legacy } = summary;
+      return { ...legacy, tier: 'healthy' as const };
+    });
+
+  const storageOverview = (args: readonly unknown[], ctx: HostIpcHandlerContext, includeSizeTimestamp: boolean, scoped = false) => withWorktreeProbeEntry('overview', () => read(ctx, async (admission) => {
+    const viewId = includeSizeTimestamp && typeof args[2] === 'string' ? args[2] : undefined;
+    if (includeSizeTimestamp && args[1] === true) {
+      if (viewId) cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
+      return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    }
+    const demand = viewId ? beginWorktreeProbeDemand(storageOwner(ctx), viewId) : boundedWorktreeProbeSignal();
+    const requestedRepo = includeSizeTimestamp && typeof args[3] === 'string' ? requireWorkdir(args[3]) : undefined;
+    if (scoped && !requestedRepo) return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    const input = await browseScope(ctx, admission, { allowRegisteredProjects: requestedRepo !== undefined, signal: demand });
+    const repos = new Map<string, typeof input>();
+    const commonDirs = new Set<string>();
+    for (const dir of requestedRepo ? [requestedRepo] : input.scope.roots) {
+      if (demand?.aborted) break;
+      const repo = await input.resolveCheckout(dir);
+      if (!repo || commonDirs.has(repo.commonDir)) continue;
+      const scan = await scanPrimaryRepo(repo, input);
+      if (!scan) continue;
+      commonDirs.add(repo.commonDir);
+      repos.set(scan.root, scan.input);
+      if (repos.size === (demand ? 1 : 24)) break;
+    }
+    return deps.getWorktree().browse.storageOverview(repos, includeSizeTimestamp, 'background', demand,
+      (args[4] as WorktreeStoragePageRequest | undefined) ?? { forceRefresh: !viewId && args[0] === true });
+  }));
+
+  const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
       const sessionId = requireSessionId(body.sessionId);
@@ -463,7 +646,8 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     }),
     'git-context:pr-refs:list-all': (_args, ctx) => read(ctx, (admission) => {
       if (!admission.client.userId) return null;
-      return listAllPrRefs(admission.client.client).then(normalizePrRefs);
+      const remote = ctx.caller !== 'local' || isDeviceLinkInvoke();
+      return (remote ? listRemoteListablePrRefs : listAllPrRefs)(admission.client.client).then(normalizePrRefs);
     }),
     'worktree:branch-sync-status': (args, ctx) => read(ctx, async (admission) => {
       const request: BranchSyncRequest = parseBranchSyncRequest(args[0]);
@@ -512,24 +696,44 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       }
       ctx.signal.throwIfAborted();
       const detected = await detectHostWorktreeForRead(physical, input.budget);
-      return { ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
+      return checkoutAdvice({ ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
     }),
     'worktree:list-branches': (args, ctx) => withRepository(args, ctx, (repo, input) =>
       deps.getWorktree().browse.listBranches(repo.physical, input.budget), { allowRegisteredProjects: true }),
+    'worktree:list-sparse-profiles': (args, ctx) => withRepository(args, ctx, (repo) =>
+      deps.getWorktree().browse.listSparseProfiles(repo.root), { allowRegisteredProjects: true }),
     'worktree:suggest-name': (args, ctx) => withRepository(args, ctx, async (repo, input) => ({
       name: await deps.getWorktree().browse.suggestName(repo.physical, input, input.budget),
     }), { allowRegisteredProjects: true }),
     'worktree:removal-preview': (args, ctx) => read(ctx, async (admission) =>
       deps.getWorktree().browse.removalPreview(requireSessionId(args[0]), await browseScope(ctx, admission))),
-    'worktree:cleanup-candidates': (args, ctx) => withRepository(args, ctx, async (repo, input) => {
-      const scan = await scanPrimaryRepo(repo, input);
-      if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
-      return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input);
-    }),
-    'worktree:workspace-clutter-summary': (args, ctx) => withRepository(args, ctx, async (repo, input) => {
-      const scan = await scanPrimaryRepo(repo, input);
-      if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
-      return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input);
+    'worktree:cleanup-candidates': async (args, ctx) => legacyWorktreeCandidates(await cleanupCandidates(args, ctx, false)),
+    'worktree:cleanup-candidates:v2': async (args, ctx) => legacyWorktreeCandidates(await cleanupCandidates(args, ctx, true)),
+    'worktree:cleanup-candidates:v3': (args, ctx) => cleanupCandidates(args, ctx, true),
+    'worktree:workspace-clutter-summary': (args, ctx) => workspaceClutterSummary(args, ctx, false),
+    'worktree:workspace-clutter-summary:v2': (args, ctx) => workspaceClutterSummary(args, ctx, false),
+    'worktree:workspace-clutter-summary:v3': (args, ctx) => workspaceClutterSummary(args, ctx, true),
+    'worktree:restore-for-session': (args, ctx) => read(ctx, async admission => {
+      const generation = deps.profileHoldGeneration();
+      const sessionId = requireSessionId(args[0]);
+      const worktree = deps.getWorktree();
+      const result = await worktree.restore(sessionId, admission.owner.dataOwnerId!, async () => {
+        const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        return { scope, owner: admission.owner, budget: budgetFor(ctx),
+          checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry) };
+      }, () => {
+        assertCurrent(ctx);
+        deps.assertWritable();
+        if (deps.profileHoldGeneration() !== generation) {
+          throwIpcError('PRECONDITION_FAILED', 'Profile hold changed during worktree restore');
+        }
+        if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
+      });
+      const { ok, snapshotApplied, reason } = result;
+      if (reason === 'references-unverified') {
+        throwIpcError('WORKTREE_REFERENCES_UNVERIFIED', 'Could not verify worktree references');
+      }
+      return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
     }),
     'worktree:restore-status': async (args, ctx) => {
       try {
@@ -547,21 +751,23 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
         throw error;
       }
     },
-    'worktree:storage-overview': (_args, ctx) => read(ctx, async (admission) => {
-      const input = await browseScope(ctx, admission);
-      const repos = new Map<string, typeof input>();
-      const commonDirs = new Set<string>();
-      for (const dir of input.scope.roots) {
-        const repo = await input.resolveCheckout(dir);
-        if (!repo || commonDirs.has(repo.commonDir)) continue;
-        const scan = await scanPrimaryRepo(repo, input);
-        if (!scan) continue;
-        commonDirs.add(repo.commonDir);
-        repos.set(scan.root, scan.input);
-        if (repos.size === 24) break;
+    'worktree:current-size:v1': (args, ctx) => read(ctx, async admission => {
+      const { sessionId, viewId, cancel } = args[0] as { sessionId: string; viewId: string; cancel?: boolean };
+      if (cancel) {
+        cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
+        return null;
       }
-      return deps.getWorktree().browse.storageOverview(repos);
+      const signal = AbortSignal.any([ctx.signal, beginWorktreeProbeDemand(storageOwner(ctx), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS)]);
+      if (signal.aborted) return null;
+      const scope = await readOwnerWorktreeScope(admission.client, signal);
+      return withWorktreeProbeEntry('current-size', () =>
+        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner }, signal,
+          async meta => await sessionStillOwnsCheckout(admission.client, meta)
+            && isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
     }),
+    'worktree:storage-overview': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, false)),
+    'worktree:storage-overview:v2': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, true)),
+    'worktree:storage-overview:v3': (args, ctx) => storageOverview(args, ctx, true, true),
     'worktree:provisioning:list': (_args, ctx) => read(ctx, () => deps.listWorktreeProvisioning?.() ?? []),
     'worktree:get-for-session': (args, ctx) => read(ctx, (admission) => {
       const sessionId = requireSessionId(args[0]);
@@ -570,4 +776,5 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     'worktree:list-all': (_args, ctx) => read(ctx, (admission) =>
       deps.getWorktree().listAll(admission.owner, admission.client)),
   };
+  return { bindings, withRepository, authorizeGitDir };
 }

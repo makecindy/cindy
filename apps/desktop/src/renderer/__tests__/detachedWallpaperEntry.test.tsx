@@ -34,6 +34,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 vi.mock('../cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered: vi.fn() }));
 vi.mock('../cindy-brain/PluginModelPickerHost', () => ({ PluginModelPickerHost: () => null }));
+vi.mock('../components/MainConfirmationHost', () => ({ MainConfirmationHost: () => null }));
 vi.mock('../components/layout/SidebarWindowLayout', () => ({
   SidebarWindowLayout: () => <div>sidebar host</div>,
 }));
@@ -53,6 +54,12 @@ afterEach(async () => {
   gateWindow.__xdtHiddenAnimationGateDisposer?.();
   delete gateWindow.__xdtHiddenAnimationGateLastHidden;
   document.documentElement.classList.remove('dark');
+  document.documentElement.removeAttribute('data-own-bubble-color');
+  for (const mode of ['light', 'dark'] as const) {
+    for (const role of ['background', 'foreground', 'border', 'secondary'] as const) {
+      document.documentElement.style.removeProperty(`--own-bubble-${mode}-${role}`);
+    }
+  }
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -64,6 +71,7 @@ it.each(['sidebar'] as const)(
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     localStorage.setItem('theme', 'light');
     localStorage.setItem('theme.familyId', 'cindy');
+    localStorage.setItem('appearance.userBubbleColor', 'sage');
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
@@ -117,6 +125,14 @@ it.each(['sidebar'] as const)(
     });
     expect(document.body.textContent).toContain('sidebar host');
     expect(addListener.mock.calls.filter(([event]) => event === 'storage')).toHaveLength(1);
+    expect(document.documentElement.hasAttribute('data-own-bubble-color')).toBe(true);
+    const initialBubbleBg = document.documentElement.style.getPropertyValue('--own-bubble-light-background');
+    expect(initialBubbleBg).not.toBe('');
+    localStorage.setItem('appearance.userBubbleColor', 'peach');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'appearance.userBubbleColor', newValue: 'peach' }));
+    });
+    expect(document.documentElement.style.getPropertyValue('--own-bubble-light-background')).not.toBe(initialBubbleBg);
     expect(document.documentElement.dataset.wallpaperActive).toBe('true');
     expect(document.querySelectorAll('video')).toHaveLength(1);
     expect(document.querySelector('video')?.getAttribute('src')).toBe(videoUrl);

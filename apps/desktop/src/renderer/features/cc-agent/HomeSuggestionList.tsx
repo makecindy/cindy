@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AppWindow,
@@ -89,9 +89,8 @@ export function HomeSuggestionList({
 }) {
   const { t, i18n } = useTranslation();
   const batchSize = narrow ? 2 : 4;
-  const draw = (previous: HomeTaskBatch | null) => {
-    const snapshot = readPluginRecommendationSnapshot();
-    return nextHomeTaskBatch(
+  const draw = (previous: HomeTaskBatch | null, snapshot = readPluginRecommendationSnapshot()) => {
+    const batch = nextHomeTaskBatch(
       buildHomeTaskCatalog(
         snapshot,
         i18n?.resolvedLanguage ?? i18n?.language ?? 'en',
@@ -102,8 +101,20 @@ export function HomeSuggestionList({
       previous,
       batchSize,
     );
+    return { ...batch, ownerId: snapshot.ownerId };
   };
   const [batch, setBatch] = useState(() => draw(null));
+  const refreshHydratedRecommendations = useEffectEvent(() => {
+    const snapshot = readPluginRecommendationSnapshot();
+    setBatch((previous) => previous.ownerId === snapshot.ownerId ? previous : draw(null, snapshot));
+  });
+  const pluginsEnabled = includePlugins && !!onPluginSelect;
+  useEffect(() => {
+    if (!pluginsEnabled) return;
+    const unsubscribe = window.electronAPI?.ghosts?.onRecentUsageChanged?.(() => refreshHydratedRecommendations());
+    refreshHydratedRecommendations();
+    return unsubscribe;
+  }, [pluginsEnabled]);
   const [hidden, setHidden] = useState(isHomeSuggestionsHidden);
   const onPreviewChangeRef = useRef(onPreviewChange);
   onPreviewChangeRef.current = onPreviewChange;

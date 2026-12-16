@@ -24,23 +24,27 @@ export class ConnectionPool {
     this.deps = deps;
   }
 
-  async hydrate(configs: HostConfig[]): Promise<void> {
+  async hydrate(configs: HostConfig[], check: () => void = () => {}): Promise<void> {
     const incoming = new Set<string>();
     for (const config of configs) {
       if (incoming.has(config.id)) throw new Error(`duplicate host id: ${config.id}`);
       incoming.add(config.id);
     }
-    for (const [id, host] of this.hosts) {
-      if (!incoming.has(id)) {
-        await host.dispose();
+    for (const [id, host] of [...this.hosts]) {
+      if (!incoming.has(id) && this.hosts.get(id) === host) {
+        check();
         this.hosts.delete(id);
+        await host.dispose();
+        check();
       }
     }
     for (const cfg of configs) {
+      check();
       const existing = this.hosts.get(cfg.id);
       if (existing) {
         if (connectionFieldsChanged(existing.config, cfg)) {
           await existing.disconnect();
+          check();
         }
         existing.updateConfig(cfg);
       } else {
@@ -59,8 +63,8 @@ export class ConnectionPool {
   async remove(id: string): Promise<void> {
     const host = this.hosts.get(id);
     if (!host) return;
-    await host.dispose();
     this.hosts.delete(id);
+    await host.dispose();
   }
 
   get(id: string): RemoteHost | undefined {
@@ -108,7 +112,7 @@ export class ConnectionPool {
       formatHostKeyError: this.deps.formatHostKeyError,
       formatAgentUnavailableError: this.deps.formatAgentUnavailableError,
     });
-    host.onStatus((snap) => this.events.emit('status', snap));
+    host.onStatus((snap) => { if (this.hosts.get(cfg.id) === host) this.events.emit('status', snap); });
     this.hosts.set(cfg.id, host);
     return host;
   }

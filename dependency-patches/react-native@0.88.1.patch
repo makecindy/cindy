@@ -337,3 +337,165 @@ index 1761214fc3bd7a85165bdc0118ce458a3023a7fb..b394352f0868fabb8ad4c84e936bcd02
    [self invalidateCachedConstants];
    NSDictionary *nextInterfaceDimensions = _constants[@"Dimensions"];
  
+diff --git a/ReactCommon/react/renderer/scheduler/Scheduler.cpp b/ReactCommon/react/renderer/scheduler/Scheduler.cpp
+index e74e8025c267022145beca65dbb525b8fc1c7836..bfb9c49023cdad834bbe5d45ff7cafaabd01eb1d 100644
+--- a/ReactCommon/react/renderer/scheduler/Scheduler.cpp
++++ b/ReactCommon/react/renderer/scheduler/Scheduler.cpp
+@@ -150,6 +150,7 @@ Scheduler::Scheduler(
+           componentDescriptorRegistry_));
+ 
+   delegate_ = delegate;
++  delegateHolder_->delegate = delegate;
+   commitHooks_ = schedulerToolbox.commitHooks;
+ 
+   // Layout events (`onLayout`) are emitted as a standalone consumer of the
+@@ -181,6 +182,12 @@ Scheduler::~Scheduler() {
+   LOG(WARNING) << "Scheduler::~Scheduler() was called (address: " << this
+                << ").";
+ 
++  {
++    std::lock_guard<std::recursive_mutex> lock(delegateHolder_->mutex);
++    delegate_ = nullptr;
++    delegateHolder_->delegate = nullptr;
++  }
++
+   auto weakRuntimeScheduler =
+       contextContainer_->find<std::weak_ptr<RuntimeScheduler>>(
+           RuntimeSchedulerKey);
+@@ -270,11 +277,14 @@ Scheduler::findComponentDescriptorByHandle_DO_NOT_USE_THIS_IS_BROKEN(
+ #pragma mark - Delegate
+ 
+ void Scheduler::setDelegate(SchedulerDelegate* delegate) {
++  std::lock_guard<std::recursive_mutex> lock(delegateHolder_->mutex);
+   delegate_ = delegate;
++  delegateHolder_->delegate = delegate;
+ }
+ 
+ SchedulerDelegate* Scheduler::getDelegate() const {
+-  return delegate_;
++  std::lock_guard<std::recursive_mutex> lock(delegateHolder_->mutex);
++  return delegateHolder_->delegate;
+ }
+ 
+ #pragma mark - UIManagerAnimationDelegate
+@@ -293,29 +303,47 @@ void Scheduler::uiManagerDidFinishTransaction(
+     bool mountSynchronously) {
+   TraceSection s("Scheduler::uiManagerDidFinishTransaction");
+ 
+-  if (delegate_ != nullptr) {
+-    // This is no-op on all platforms except for Android where we need to
+-    // observe each transaction to be able to mount correctly.
+-    delegate_->schedulerDidFinishTransaction(mountingCoordinator);
+-
+-    if (!mountSynchronously) {
+-      auto surfaceId = mountingCoordinator->getSurfaceId();
+-
+-      runtimeScheduler_->scheduleRenderingUpdate(
+-          surfaceId,
+-          [delegate = delegate_,
+-           mountingCoordinator = std::move(mountingCoordinator)]() {
+-            delegate->schedulerShouldRenderTransactions(mountingCoordinator);
+-          });
+-    } else {
+-      delegate_->schedulerShouldRenderTransactions(mountingCoordinator);
++  auto delegateHolder = delegateHolder_;
++  bool shouldScheduleAsyncRender = false;
++  {
++    std::lock_guard<std::recursive_mutex> lock(delegateHolder->mutex);
++    if (delegateHolder->delegate != nullptr) {
++      // This is no-op on all platforms except for Android where we need to
++      // observe each transaction to be able to mount correctly.
++      delegateHolder->delegate->schedulerDidFinishTransaction(
++          mountingCoordinator);
++
++      if (!mountSynchronously) {
++        shouldScheduleAsyncRender = true;
++      } else {
++        delegateHolder->delegate->schedulerShouldRenderTransactions(
++            mountingCoordinator);
++      }
+     }
+   }
++
++  if (shouldScheduleAsyncRender) {
++    auto surfaceId = mountingCoordinator->getSurfaceId();
++
++    runtimeScheduler_->scheduleRenderingUpdate(
++        surfaceId,
++        [delegateHolder = std::move(delegateHolder),
++         mountingCoordinator = std::move(mountingCoordinator)]() {
++          std::lock_guard<std::recursive_mutex> lock(delegateHolder->mutex);
++          if (delegateHolder->delegate != nullptr) {
++            delegateHolder->delegate->schedulerShouldRenderTransactions(
++                mountingCoordinator);
++          }
++        });
++  }
+ }
+ 
+ void Scheduler::uiManagerDidCreateShadowNode(const ShadowNode& shadowNode) {
+-  if (delegate_ != nullptr) {
+-    delegate_->schedulerDidRequestPreliminaryViewAllocation(shadowNode);
++  auto delegateHolder = delegateHolder_;
++  std::lock_guard<std::recursive_mutex> lock(delegateHolder->mutex);
++  if (delegateHolder->delegate != nullptr) {
++    delegateHolder->delegate->schedulerDidRequestPreliminaryViewAllocation(
++        shadowNode);
+   }
+ }
+ 
+@@ -325,15 +353,25 @@ void Scheduler::uiManagerDidDispatchCommand(
+     const folly::dynamic& args) {
+   TraceSection s(
+       "Scheduler::uiManagerDispatchCommand", "commandName", commandName);
+-  if (delegate_ != nullptr) {
++  auto delegateHolder = delegateHolder_;
++  bool hasDelegate = false;
++  {
++    std::lock_guard<std::recursive_mutex> lock(delegateHolder->mutex);
++    hasDelegate = delegateHolder->delegate != nullptr;
++  }
++  if (hasDelegate) {
+     auto shadowView = ShadowView(*shadowNode);
+     runtimeScheduler_->scheduleRenderingUpdate(
+         shadowNode->getSurfaceId(),
+-        [delegate = delegate_,
++        [delegateHolder = std::move(delegateHolder),
+          shadowView = std::move(shadowView),
+          commandName,
+          args]() {
+-          delegate->schedulerDidDispatchCommand(shadowView, commandName, args);
++          std::lock_guard<std::recursive_mutex> lock(delegateHolder->mutex);
++          if (delegateHolder->delegate != nullptr) {
++            delegateHolder->delegate->schedulerDidDispatchCommand(
++                shadowView, commandName, args);
++          }
+         });
+   }
+ }
+diff --git a/ReactCommon/react/renderer/scheduler/Scheduler.h b/ReactCommon/react/renderer/scheduler/Scheduler.h
+index 1f5a59d1e1e296629f3d525430d4dcd90c5d4f25..fc5434c86f6075ba20429a80b0971388b320b463 100644
+--- a/ReactCommon/react/renderer/scheduler/Scheduler.h
++++ b/ReactCommon/react/renderer/scheduler/Scheduler.h
+@@ -11,6 +11,7 @@
+ 
+ #include <atomic>
+ #include <memory>
++#include <mutex>
+ #include <vector>
+ 
+ #include <ReactCommon/RuntimeExecutor.h>
+@@ -125,7 +126,13 @@ class Scheduler final : public UIManagerDelegate {
+  private:
+   friend class SurfaceHandler;
+ 
++  struct DelegateHolder {
++    mutable std::recursive_mutex mutex;
++    SchedulerDelegate *delegate{nullptr};
++  };
++
+   SchedulerDelegate *delegate_;
++  std::shared_ptr<DelegateHolder> delegateHolder_{std::make_shared<DelegateHolder>()};
+   SharedComponentDescriptorRegistry componentDescriptorRegistry_;
+   RuntimeExecutor runtimeExecutor_;
+   std::shared_ptr<UIManager> uiManager_;

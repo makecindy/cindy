@@ -90,6 +90,23 @@ test('Host terminal client rejects every untrusted dedicated sender before dispa
   assert.deepEqual(calls, []);
 });
 
+test('trusted shell reads return their respective Host replies once with the active owner', async () => {
+  const shells = [{ id: 'sh', command: '/bin/sh', displayName: 'sh', isAutoDetectTarget: true }];
+  const replies = new Map([
+    ['/api/terminal/list-available-shells', shells],
+    ['/api/terminal/get-default-shell-pref', 'sh'],
+  ]);
+  const { handlers, calls, owner, makeSender } = createClientFixture(pathname => replies.get(pathname));
+  const event = { sender: makeSender() };
+
+  assert.deepEqual(await handlers.get(TERMINAL_INVOKE.LIST_AVAILABLE_SHELLS)(event), shells);
+  assert.equal(await handlers.get(TERMINAL_INVOKE.GET_DEFAULT_SHELL_PREF)(event), 'sh');
+  assert.deepEqual(calls, [
+    ['/api/terminal/list-available-shells', { owner }],
+    ['/api/terminal/get-default-shell-pref', { owner }],
+  ]);
+});
+
 test('Host terminal client encodes owner and object bodies for trusted dispose and restart', async () => {
   const { handlers, calls, owner, makeSender } = createClientFixture();
   const event = { sender: makeSender() };

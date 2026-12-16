@@ -38,6 +38,7 @@ export function recycleFailureReason(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === 'WORKTREE_UNMERGED_INDEX') return 'unmerged-conflict';
   if (code === 'WORKTREE_SUBMODULE_UNSUPPORTED') return 'submodule-unsupported';
+  if (code === 'WORKTREE_GIT_LOCKED') return 'git-locked';
   if ((error as { cause?: { code?: unknown } } | null)?.cause?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
     return 'git-output-too-large';
   }

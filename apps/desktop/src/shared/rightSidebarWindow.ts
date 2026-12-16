@@ -36,6 +36,8 @@ export type RsbWindowCommand =
       resourceViewId?: string;
       resourceInput?: Record<string, unknown>;
       resourceWorkingDir?: string;
+      targetSessionId?: string;
+      targetDeviceId?: string | null;
       usageActivation?: PluginViewUsageActivation;
       userInitiated?: boolean;
     }

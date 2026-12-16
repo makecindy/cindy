@@ -55,8 +55,12 @@ describe('createHorizontalSwipeGesture', () => {
     });
 
     gesture.onWheel(wheel(-24));
-    gesture.onWheel(wheel(-32));
-    gesture.onWheel(wheel(-36));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     expect(progressEvents.at(-1)).toEqual({
       direction: 'back',
       progress: 1,
@@ -64,9 +68,9 @@ describe('createHorizontalSwipeGesture', () => {
     });
     expect(onTrigger).not.toHaveBeenCalled();
 
-    gesture.onWheel(wheel(-26));
-    gesture.onWheel(wheel(-18));
-    gesture.onWheel(wheel(-11));
+    gesture.onWheel(wheel(-20));
+    gesture.onWheel(wheel(-14));
+    gesture.onWheel(wheel(-9));
     expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
     expect(onEnd).toHaveBeenCalledTimes(1);
 
@@ -78,8 +82,13 @@ describe('createHorizontalSwipeGesture', () => {
 
     vi.advanceTimersByTime(250);
     gesture.onScrollBegin();
-    gesture.onWheel(wheel(45));
-    gesture.onWheel(wheel(45));
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
     gesture.onScrollEnd('end');
     expect(onTrigger).toHaveBeenNthCalledWith(2, 'forward');
 
@@ -100,9 +109,13 @@ describe('createHorizontalSwipeGesture', () => {
     });
 
     gesture.onScrollBegin();
-    gesture.onWheel(wheel(-32));
-    gesture.onWheel(wheel(-32));
-    gesture.onWheel(wheel(-32));
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     expect(progressEvents.at(-1)?.ready).toBe(true);
 
     gesture.onWheel(wheel(-24));
@@ -112,7 +125,7 @@ describe('createHorizontalSwipeGesture', () => {
     expect(onTrigger).not.toHaveBeenCalled();
     expect(onEnd).not.toHaveBeenCalled();
 
-    gesture.onWheel(wheel(40));
+    gesture.onWheel(wheel(48));
     expect(progressEvents.at(-1)?.ready).toBe(false);
 
     gesture.onScrollEnd('end');
@@ -136,6 +149,7 @@ describe('createHorizontalSwipeGesture', () => {
 
     gesture.onScrollBegin(true);
     gesture.onWheel(wheel(-25));
+    vi.advanceTimersByTime(16);
     gesture.onWheel(wheel(-20));
     expect(progressEvents.at(-1)?.ready).toBe(false);
 
@@ -148,8 +162,13 @@ describe('createHorizontalSwipeGesture', () => {
     expect(onTrigger).not.toHaveBeenCalled();
 
     gesture.onScrollBegin(true);
-    gesture.onWheel(wheel(-45));
-    gesture.onWheel(wheel(-50));
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     expect(progressEvents.at(-1)?.ready).toBe(true);
 
     vi.advanceTimersByTime(3000);
@@ -165,8 +184,13 @@ describe('createHorizontalSwipeGesture', () => {
     expect(onTrigger).toHaveBeenCalledTimes(1);
 
     gesture.onScrollBegin(true);
-    gesture.onWheel(wheel(50));
-    gesture.onWheel(wheel(50));
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
     gesture.onScrollEnd('end', true);
     expect(onTrigger).toHaveBeenNthCalledWith(2, 'forward');
 
@@ -185,9 +209,13 @@ describe('createHorizontalSwipeGesture', () => {
       onTrigger,
     });
 
-    gesture.onWheel(wheel(-30));
-    gesture.onWheel(wheel(-30));
-    gesture.onWheel(wheel(-30));
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
     expect(onTrigger).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(95);
@@ -245,12 +273,141 @@ describe('createHorizontalSwipeGesture', () => {
     expect(onProgress).not.toHaveBeenCalled();
     expect(onTrigger).not.toHaveBeenCalled();
 
-    if (exact) gesture.onMomentumEnd();
-    else gesture.onScrollEnd('cancel');
-    gesture.onWheel(wheel(-50));
-    gesture.onWheel(wheel(-50));
+    if (exact) {
+      gesture.onMomentumEnd();
+      gesture.onScrollBegin(true);
+    } else {
+      gesture.onScrollEnd('cancel');
+    }
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     gesture.onScrollEnd('end', exact);
     expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
+    gesture.dispose();
+  });
+
+  it('ignores stray wheel events outside an active native scroll cycle once exact lifecycle is active', () => {
+    const onProgress = vi.fn();
+    const onTrigger = vi.fn();
+
+    const gesture = createHorizontalSwipeGesture({
+      canNavigate: () => true,
+      isBlockedTarget: () => false,
+      onProgress,
+      onEnd: vi.fn(),
+      onTrigger,
+    });
+
+    gesture.onScrollEnd('cancel', true);
+    for (let i = 0; i < 6; i += 1) {
+      gesture.onWheel(wheel(-32));
+      vi.advanceTimersByTime(16);
+    }
+    vi.advanceTimersByTime(200);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-32));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-32));
+    gesture.onScrollEnd('cancel', true);
+    for (let i = 0; i < 6; i += 1) {
+      gesture.onWheel(wheel(-32));
+      vi.advanceTimersByTime(16);
+    }
+    vi.advanceTimersByTime(200);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.dispose();
+  });
+
+  it('rejects brief horizontal bursts with too few samples or too short duration', () => {
+    const progressEvents: SwipeIndicatorState[] = [];
+    const onTrigger = vi.fn();
+
+    const gesture = createHorizontalSwipeGesture({
+      canNavigate: () => true,
+      isBlockedTarget: () => false,
+      onProgress: (state) => progressEvents.push(state),
+      onEnd: vi.fn(),
+      onTrigger,
+    });
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-60));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-60));
+    gesture.onScrollEnd('end', true);
+    expect(progressEvents.at(-1)?.ready).toBe(false);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-30));
+    vi.advanceTimersByTime(8);
+    gesture.onWheel(wheel(-30));
+    vi.advanceTimersByTime(8);
+    gesture.onWheel(wheel(-30));
+    vi.advanceTimersByTime(8);
+    gesture.onWheel(wheel(-30));
+    gesture.onScrollEnd('end', true);
+    expect(progressEvents.at(-1)?.ready).toBe(false);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.dispose();
+  });
+
+  it('cancels in-progress swipe and suppresses trailing wheel bursts on interrupt', () => {
+    const onEnd = vi.fn();
+    const onTrigger = vi.fn();
+
+    const gesture = createHorizontalSwipeGesture({
+      canNavigate: () => true,
+      isBlockedTarget: () => false,
+      onProgress: vi.fn(),
+      onEnd,
+      onTrigger,
+    });
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+
+    gesture.interrupt();
+    expect(onEnd).toHaveBeenCalledTimes(1);
+
+    gesture.onWheel(wheel(-32));
+    gesture.onScrollEnd('end', true);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(60);
+    gesture.onScrollBegin(true);
+    for (let i = 0; i < 4; i += 1) {
+      gesture.onWheel(wheel(-30));
+      vi.advanceTimersByTime(16);
+    }
+    gesture.onScrollEnd('end', true);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(250);
+    gesture.onScrollBegin(true);
+    for (let i = 0; i < 4; i += 1) {
+      gesture.onWheel(wheel(-30));
+      vi.advanceTimersByTime(16);
+    }
+    gesture.onScrollEnd('end', true);
+    expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
+
     gesture.dispose();
   });
 
@@ -386,6 +543,7 @@ describe('navigationGestures payload parsers', () => {
       type: 'scroll-end',
       reason: 'fling',
     });
+    expect(parseGuestScrollLifecycleEvent({ type: 'interrupt' })).toEqual({ type: 'interrupt' });
     expect(parseGuestScrollLifecycleEvent({ type: 'scroll-end', reason: 'bogus' })).toBeNull();
     expect(
       parseGuestBrowserSwipeMessage({ type: 'progress', direction: 'forward', progress: 1.5, ready: true }),

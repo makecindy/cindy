@@ -102,6 +102,31 @@ enum IncomingShareSlotTest {
     }
     do { try IncomingShareSlot.withLock(at: lock) { throw POSIXError(.EIO) } } catch {}
     try IncomingShareSlot.withLock(at: lock) {}
+    try IncomingShareSlot.withLock(at: lock) {
+      var cancellationChecks = 0
+      do {
+        try IncomingShareSlot.withLock(at: lock, checkCancellation: {
+          cancellationChecks += 1
+          if cancellationChecks == 3 { throw POSIXError(.ECANCELED) }
+        }) {
+          fatalError("Expired wait entered critical section")
+        }
+      } catch let error as POSIXError {
+        precondition(error.code == .ECANCELED)
+      }
+    }
+    var acquisitionChecks = 0
+    do {
+      try IncomingShareSlot.withLock(at: lock, checkCancellation: {
+        acquisitionChecks += 1
+        if acquisitionChecks == 3 { throw POSIXError(.ECANCELED) }
+      }) {
+        fatalError("Expired operation entered critical section")
+      }
+    } catch let error as POSIXError {
+      precondition(error.code == .ECANCELED)
+    }
+    try IncomingShareSlot.withLock(at: lock, wait: false) {}
     let briefHolder = Process()
     briefHolder.executableURL = URL(fileURLWithPath: arguments[0])
     briefHolder.arguments = ["--hold-brief", lock.path]

@@ -2,7 +2,7 @@
 import { transferableAbortController } from 'node:util';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -11,7 +11,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { RouteErrorFallback } from '../RouteErrorFallback';
 
@@ -36,6 +36,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   clearDraft(NEW_MAKER_DRAFT_KEY);
+  clearDraft(remoteNewMakerDraftKey('device-1'));
 });
 
 describe('RouteErrorFallback', () => {
@@ -66,17 +67,22 @@ describe('RouteErrorFallback', () => {
   });
 
   it.each([
-    { path: '/cc-agent/crashed-session', link: 'session/crashed-session' },
-    { path: '/bots/remote/device-1/bot-1/session/bot-session', link: 'session/bot-session?device=device-1' },
-  ])('诊断把崩溃详情和出错任务链接预填进新建任务并离开崩溃页: $path', ({ path, link }) => {
+    { path: '/cc-agent/crashed-session', link: 'session/crashed-session', deviceId: null, draftKey: NEW_MAKER_DRAFT_KEY },
+    { path: '/bots/remote/device-1/bot-1/session/bot-session', link: 'session/bot-session?device=device-1', deviceId: 'device-1', draftKey: remoteNewMakerDraftKey('device-1') },
+  ])('诊断把崩溃详情和出错任务链接预填进新建任务并离开崩溃页: $path', ({ path, link, deviceId, draftKey }) => {
     const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let capturedState: unknown = null;
+    function CaptureNewTask() {
+      capturedState = useLocation().state;
+      return <div>new-task-page</div>;
+    }
     try {
       const router = createMemoryRouter([
         {
           path: '/',
           errorElement: <RouteErrorFallback variant="section" />,
           children: [
-            { path: 'cc-agent/new', element: <div>new-task-page</div> },
+            { path: 'cc-agent/new', element: <CaptureNewTask /> },
             { path: 'cc-agent/:sessionId', element: <Bomb /> },
             { path: 'bots/remote/:deviceId/:botId/session/:sessionId', element: <Bomb /> },
           ],
@@ -88,11 +94,19 @@ describe('RouteErrorFallback', () => {
 
       expect(screen.getByText('new-task-page')).toBeTruthy();
       expect(screen.queryByText('appError.title')).toBeNull();
-      const prompt = JSON.stringify(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
+      const prompt = JSON.stringify(getDraft(draftKey)?.text);
       expect(prompt).toContain('chat.errorBanner.diagnosePrompt');
       expect(prompt).toContain(link);
       expect(prompt).toContain('boom: element type is invalid');
       expect(prompt).toContain(`page: ${path}`);
+      expect(capturedState).toMatchObject({
+        workspacePrompt: 'dialogue',
+        workspaceTargetRequest: {
+          deviceId,
+          workingDir: null,
+          explicitNoProject: true,
+        },
+      });
     } finally {
       silence.mockRestore();
     }

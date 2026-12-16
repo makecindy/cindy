@@ -26,10 +26,15 @@ export type ImChannelName =
   | 'wecom'
   | 'imessage';
 
+export interface ImDefaultResolutionOptions {
+  dryRun?: boolean;
+  newTask?: true;
+}
+
 export interface ImLaneProjectDefaults {
   fingerprint: string;
   permissionMode: PermissionMode | null;
-  resolve(providerSnapshot?: ProviderView[] | null, options?: { dryRun?: boolean }): Promise<ResolvedImSessionDefaults>;
+  resolve(providerSnapshot?: ProviderView[] | null, options?: ImDefaultResolutionOptions): Promise<ResolvedImSessionDefaults>;
 }
 
 export interface ImLaneRouteOverride {
@@ -95,6 +100,7 @@ export interface ImChannelAdapter {
   getBotContextId?(): string;
   getBotDisplayName?(): string;
   output: ImOutputDriver;
+  connectedOwnerChatForInput?(botId: string, input: ImMessageSource): string | undefined;
   connectedChatForLane?(botId: string, routeKey: string): string | undefined;
   scheduledNotificationText?(text: string): string | null | undefined;
   config: ImOrchestratorConfig;

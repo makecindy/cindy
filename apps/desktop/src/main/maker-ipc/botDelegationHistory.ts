@@ -41,8 +41,8 @@ function viewStatus(row: Pick<DelegationRow, 'status' | 'lastError'>): BotDelega
   return row.status === 'failed' && /^TIMEOUT(?:_|:)/i.test(row.lastError ?? '') ? 'timed-out' : row.status;
 }
 
-export async function listBotDelegationHistory(callerSessionId: string): Promise<BotDelegationListResult> {
-  const db = getDbClient().drizzle;
+export async function listBotDelegationHistory(callerSessionId: string, client = getDbClient()): Promise<BotDelegationListResult> {
+  const db = client.drizzle;
   const [caller] = await db
     .select({
       botId: botSessionLinks.botId,

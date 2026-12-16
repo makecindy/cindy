@@ -2,9 +2,9 @@ import { messageContentToPreview } from './messageNormalize.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { isSyntheticTriggerText } from './syntheticTrigger.js';
-import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionInterruptionState } from './sessionActivity.js';
+import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionErrorAttentionDeadline, type SessionInterruptionState } from './sessionActivity.js';
 import type { RemoteSchedule, RemoteScheduleRun } from './scheduleTypes.js';
-import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
+import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrecheckContext, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
 import { sessionCollaborationLabel, sessionWorktreeLabel } from './sessionIdentity.js';
 import { isDefaultDraftSessionTitle } from './sessionTitle.js';
 import { getSessionListCollapseView } from './sessionListCollapse.js';
@@ -23,6 +23,7 @@ export function compareSessionListStrings(left: string, right: string): number {
 }
 
 export interface RemoteSessionListSessionLike extends SessionInterruptionState {
+  archivedSchedule?: { id: string; name: string } | null;
   pluginSession?: import('./mcpApps.js').PluginSessionSource;
   pluginPageActivityPhase?: RemoteSessionLiveActivityPhase | 'idle';
   snoozedUntil?: string | null;
@@ -55,6 +56,8 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
     deviceName?: string;
     botId?: string;
     botName?: string;
+    groupId?: string;
+    groupName?: string;
   } | null;
   permissionMode?: string | null;
   pinnedAt?: string | null;
@@ -100,6 +103,8 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  errorAttention?: SessionErrorAttentionDeadline;
+  completionToken?: string;
   turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;
   sessionId: string;
@@ -675,7 +680,11 @@ export function buildSessionScheduleIndex(
         ...(schedule?.status ? { scheduleStatus: schedule.status } : {}),
         ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
         failureKind: classifyScheduleFailure(run),
-        ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
+        ...(run.status === 'failed' && (run.preRunBlocked === true || run.preRunHookResult?.decision === 'block') ? {
+          preRunBlocked: true as const,
+          scheduleName: schedule?.name,
+          precheckContext: readPrecheckContext(run.precheckContext ?? run.preRunHookResult?.precheckContext),
+        } : {}),
         errorMsg: run.status === 'failed' ? run.errorMsg : undefined,
         prCheckDiagnosis: run.status === 'failed' ? readPrCheckDiagnosis(run.prCheckDiagnosis ?? run.preRunHookResult?.prCheckDiagnosis) : undefined,
         missingPlugin: run.status === 'failed' ? scheduleRunMissingPlugin(run) : undefined,
@@ -817,7 +826,7 @@ function projectTitle(workingDir: string): string {
 
 const SCHEDULE_PREFIX = '[Schedule] ';
 
-function isAutomationGeneratedSession(session: RemoteSession): boolean {
+export function isAutomationGeneratedSession(session: Pick<RemoteSession, 'source' | 'title'>): boolean {
   return session.source === 'scheduler'
     || (typeof session.title === 'string' && session.title.startsWith(SCHEDULE_PREFIX));
 }
@@ -840,9 +849,10 @@ function automationDisplayTitle(session: RemoteSession): string {
 function fallbackScheduleInfo(session: RemoteSession): RemoteSessionScheduleInfo | null {
   if (!isAutomationGeneratedSession(session)) return null;
   const title = automationDisplayTitle(session) || '自动化';
+  const archivedSchedule = session.status === 'archived' ? session.archivedSchedule : undefined;
   return {
-    scheduleId: '',
-    scheduleName: title,
+    scheduleId: archivedSchedule?.id ?? '',
+    scheduleName: archivedSchedule?.name ?? title,
     allSchedulesStopped: false,
     unreadRunIds: [],
     unreadCount: 0,

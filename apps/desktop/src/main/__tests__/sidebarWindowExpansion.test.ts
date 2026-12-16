@@ -26,17 +26,17 @@ describe('sidebar window expansion', () => {
     controller.update(native, 0, area);
     expect(win.getBounds().width).toBe(900);
   });
-  it('keeps drag, height, and manual width edits while retracting only expansion width, per window', () => {
+  it('keeps drag and height while restoring standalone width, per window', () => {
     const a = fixture(); const b = fixture();
     const controller = new SidebarWindowExpansion();
     controller.update(a.native, 400, a.area);
     a.win.setBounds({ x: -1400, y: 90, width: 1200, height: 850 });
     controller.update(b.native, 0, b.area);
     controller.update(a.native, 0, a.area);
-    expect(a.win.getBounds()).toEqual({ x: -1400, y: 90, width: 800, height: 850 });
+    expect(a.win.getBounds()).toEqual({ x: -1400, y: 90, width: 900, height: 850 });
     expect(b.win.setBounds).not.toHaveBeenCalled();
   });
-  it('reuses the expansion delta across divider drags and preserves open/standalone resizes', () => {
+  it('keeps standalone and expanded widths independent while preserving shared height and avoiding reverse shrink', () => {
     const { win, native, area } = fixture();
     const controller = new SidebarWindowExpansion();
     controller.update(native, 400, area);
@@ -44,31 +44,41 @@ describe('sidebar window expansion', () => {
     expect(win.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 800 });
     controller.update(native, 600, area);
     expect(win.getBounds().width).toBe(1300);
-    win.setBounds({ x: -1800, y: 40, width: 1600, height: 950 });
+    win.setBounds({ x: -1800, y: 40, width: 1400, height: 950 });
     controller.update(native, 0, area);
-    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1200, height: 950 });
-    controller.update(native, 800, area);
-    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1600, height: 950 });
+    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 900, height: 950 });
+    win.setBounds({ x: -1800, y: 40, width: 1100, height: 950 });
+    controller.update(native, 500, area);
+    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1400, height: 950 });
     controller.update(native, 0, area);
-    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1200, height: 950 });
+    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1100, height: 950 });
     win.setBounds({ x: -1800, y: 40, width: 1500, height: 950 });
     controller.update(native, 500, area);
-    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1800, height: 950 });
+    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1500, height: 950 });
     controller.update(native, 0, area);
     expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1500, height: 950 });
+    win.setBounds({ x: -1800, y: 40, width: 900, height: 950 });
+    controller.update(native, 500, area);
+    expect(win.getBounds()).toEqual({ x: -1800, y: 40, width: 1400, height: 950 });
   });
-  it('clamps retracted width to the window minimum width when shrunk while open', () => {
+  it('does not shrink standalone width when shrinking while sidebar is open', () => {
     const { win, native, area } = fixture();
-    (win as Record<string, unknown>).getMinimumSize = () => [800, 600];
     const controller = new SidebarWindowExpansion();
     const saved = controller.persistenceView(native);
     controller.update(native, 400, area);
-    win.setBounds({ x: -1600, y: 40, width: 950, height: 700 });
-    expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 800, height: 700 });
+    win.setBounds({ x: -1600, y: 40, width: 1050, height: 700 });
+    expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 700 });
+    expect(controller.getStandaloneBounds(native)).toEqual({ x: -1600, y: 40, width: 900, height: 700 });
     controller.update(native, 0, area);
-    expect(win.getBounds()).toEqual({ x: -1600, y: 40, width: 800, height: 700 });
+    expect(win.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 700 });
+    controller.update(native, 400, area);
+    expect(win.getBounds()).toEqual({ x: -1600, y: 40, width: 1050, height: 700 });
+    win.setBounds({ x: -1600, y: 40, width: 700, height: 680 });
+    expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 680 });
+    controller.update(native, 0, area);
+    expect(win.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 680 });
   });
-  it('keeps remembered expanded width per window and respects the current display edge', () => {
+  it('keeps remembered expanded width per window across display-edge clamps', () => {
     const a = fixture(); const b = fixture();
     const controller = new SidebarWindowExpansion();
     controller.update(a.native, 600, a.area);
@@ -80,6 +90,9 @@ describe('sidebar window expansion', () => {
     expect(a.win.getBounds().width).toBe(1200);
     controller.update(a.native, 0, a.area);
     expect(a.win.getBounds()).toEqual({ x: -1200, y: 40, width: 900, height: 800 });
+    a.win.setBounds({ x: -1600, y: 40, width: 900, height: 800 });
+    controller.update(a.native, 200, a.area);
+    expect(a.win.getBounds().width).toBe(1500);
   });
   it('leaves maximized/fullscreen windows alone', () => {
     const { win, native, area } = fixture();
@@ -101,15 +114,15 @@ describe('sidebar window expansion', () => {
     (win as Record<string, unknown>).getNormalBounds = () => ({ ...normalWhileOpen });
     win.isMaximized.mockReturnValue(true);
     win.setBounds({ ...area });
-    expect(controller.getStandaloneBounds(native)).toEqual({ x: -1600, y: 40, width: 1100, height: 860 });
-    expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 1100, height: 860 });
+    expect(controller.getStandaloneBounds(native)).toEqual({ x: -1600, y: 40, width: 900, height: 860 });
+    expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 860 });
     delete (win as Record<string, unknown>).getNormalBounds;
     win.isMaximized.mockReturnValue(false);
     win.isFullScreen.mockReturnValue(true);
     expect(controller.getStandaloneBounds(native)).toEqual({ x: -1600, y: 40, width: 900, height: 800 });
     expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 800 });
   });
-  it('persists standalone edits and open-state resizes without cumulative geometry drift', () => {
+  it('persists standalone width with live height and drag offset without cumulative drift', () => {
     const { win, native, area } = fixture();
     const controller = new SidebarWindowExpansion();
     const saved = controller.persistenceView(native);
@@ -117,12 +130,12 @@ describe('sidebar window expansion', () => {
     controller.update(native, 400, area);
     expect(saved.getBounds()).toEqual(before);
     win.setBounds({ ...win.getBounds(), width: 1500, height: 850 });
-    expect(saved.getBounds()).toEqual({ ...before, width: 1100, height: 850 });
+    expect(saved.getBounds()).toEqual({ ...before, width: 900, height: 850 });
     win.setBounds({ ...win.getBounds(), x: -1500, y: 90 });
-    const draggedAndResized = { x: -1500, y: 90, width: 1100, height: 850 };
-    expect(saved.getBounds()).toEqual(draggedAndResized);
+    const draggedAndTall = { x: -1500, y: 90, width: 900, height: 850 };
+    expect(saved.getBounds()).toEqual(draggedAndTall);
     controller.update(native, 0, area);
-    expect(win.getBounds()).toEqual(draggedAndResized);
+    expect(win.getBounds()).toEqual(draggedAndTall);
     const edited = { x: -1500, y: 60, width: 1000, height: 850 };
     win.setBounds(edited);
     expect(saved.getBounds()).toEqual(edited);
@@ -187,14 +200,18 @@ describe('sidebar window expansion', () => {
     expect(keeper.isMaximized()).toBe(true);
     expect(keeper.getBounds()).toEqual(before);
   });
-  it('keeps user-added width when opening had no space to expand', () => {
+  it('does not lock expanded width when opening had no room and still restores standalone width', () => {
     const { win, native, area } = fixture();
     win.setBounds({ x: -900, y: 40, width: 900, height: 800 });
     const controller = new SidebarWindowExpansion();
     expect(controller.update(native, 400, area)).toBe(0);
+    controller.update(native, 0, area);
+    win.setBounds({ x: -1600, y: 40, width: 900, height: 800 });
+    expect(controller.update(native, 400, area)).toBe(400);
+    expect(win.getBounds()).toEqual({ x: -1600, y: 40, width: 1300, height: 800 });
     win.setBounds({ x: -1200, y: 40, width: 1100, height: 860 });
     controller.update(native, 0, area);
-    expect(win.getBounds()).toEqual({ x: -1200, y: 40, width: 1100, height: 860 });
+    expect(win.getBounds()).toEqual({ x: -1200, y: 40, width: 900, height: 860 });
   });
   it('still reports a Snap fill while open, but not its own expansion', () => {
     const { win, native, area } = fixture();
@@ -235,7 +252,7 @@ describe('sidebar window expansion', () => {
     currentArea = { x: 0, y: 0, width: 1280, height: 720 };
     win.setBounds({ x: 100, y: 200, width: 1100, height: 600 });
     const stored = keeper.getBounds();
-    expect(stored).toEqual({ x: 100, y: 120, width: 700, height: 600 });
+    expect(stored).toEqual({ x: 100, y: 120, width: 900, height: 600 });
     controller.update(native, 0, currentArea, screenApi);
     expect(win.getBounds()).toEqual(stored);
   });

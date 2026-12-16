@@ -111,22 +111,47 @@ describe('list text reused by the actual history wire projection', () => {
     );
   });
 
-  it('reuses structured user text but leaves attachments on demand', () => {
-    const row = { ...message(), role: 'user', content: { text } };
+  it('reuses structured user text (including empty attachment arrays) but leaves real attachments on demand', () => {
+    const plain = { ...message(), role: 'user', content: { text } };
+    const serializedPlain = {
+      ...message(),
+      id: 'm2',
+      clientId: 'c2',
+      role: 'user',
+      content: { text, images: [], files: [], slashCommandRanges: [] },
+    };
     const cache = new SessionMessageReuse();
-    expect(isListMessagePush('local-db:messages:created', { message: row })).toBe(true);
+    expect(isListMessagePush('local-db:messages:created', { message: plain })).toBe(true);
+    expect(isListMessagePush('local-db:messages:created', { message: serializedPlain })).toBe(true);
     expect(
       isListMessagePush('local-db:messages:created', {
-        message: { ...row, content: { text, images: [{ url: 'image' }] } },
+        message: { ...plain, content: { text, images: [{ url: 'image' }], files: [] } },
+      }),
+    ).toBe(false);
+    expect(
+      isListMessagePush('local-db:messages:created', {
+        message: { ...plain, content: { text, images: [], files: [{ name: 'a.pdf', path: '/a.pdf' }] } },
+      }),
+    ).toBe(false);
+    expect(
+      isListMessagePush('local-db:messages:created', {
+        message: { ...plain, content: { text, images: [], files: [], quotesEncoded: true } },
       }),
     ).toBe(false);
     cache.receive('host', 'local-db:messages:created', {
       sessionId: 's1',
-      message: versionMessageBody(row),
+      message: versionMessageBody(plain),
+    });
+    cache.receive('host', 'local-db:messages:created', {
+      sessionId: 's1',
+      message: versionMessageBody(serializedPlain),
     });
     const read = cache.prepare('host', { channel: 'local-db:messages:list', args: ['s1'] });
-    const packed = encodeMessageBodies('local-db:messages:list', read.payload.args, [row]);
+    const packed = encodeMessageBodies('local-db:messages:list', read.payload.args, [
+      plain,
+      serializedPlain,
+    ]);
     expect(JSON.stringify(packed)).not.toContain(text);
-    expect(read.decode(packed)).toMatchObject([row]);
+    expect(read.decode(packed)).toMatchObject([plain, serializedPlain]);
   });
 });

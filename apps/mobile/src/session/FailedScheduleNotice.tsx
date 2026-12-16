@@ -6,6 +6,7 @@ import {
   localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
+  precheckDescription,
   scheduleFailureDetails,
   type FailedScheduleRunSnapshot,
 } from '@cindy/maker-shared/schedule-model';
@@ -63,13 +64,16 @@ export function FailedScheduleNotice({
   };
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const subscriptionMessage = localizeScheduleSubscriptionError(run, t, locale);
-  const message = subscriptionMessage ?? t(`session.failedScheduleNotice.${scheduleFailureMessageKey(run)}`,
+  const messageKey = scheduleFailureMessageKey(run);
+  const noticeKey = messageKey === 'precheck' && run.preRunBlocked ? 'preRunBlocked' : messageKey;
+  const message = subscriptionMessage ?? t(`session.failedScheduleNotice.${noticeKey}`,
     scheduleFailureMessageParams(run, locale));
   return (
     <ErrorNotice
       style={{ marginTop: spacing.sm }}
       testID="session.failedScheduleNotice"
       message={message}
+      description={precheckDescription(run, failures => t('session.failedScheduleNotice.checkStreak', { failures }))}
       onDismiss={dismiss}
       dismissLabel={t('session.failedScheduleNotice.dismissTitle')}
     >

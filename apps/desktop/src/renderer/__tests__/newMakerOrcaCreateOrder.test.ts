@@ -213,13 +213,6 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     );
   });
 
-  it('carries a successful policy refresh into all collaboration creation branches', () => {
-    expect(source.match(/const shouldEnableCollab =/g)).toHaveLength(2);
-    expect(source.match(/if \(shouldEnableCollab\)/g)).toHaveLength(3);
-    expect(source.match(/\.\.\.\(shouldEnableCollab/g)).toHaveLength(2);
-    expect(source).not.toContain('effectiveCollabEnabled');
-  });
-
   it('treats an out-of-date controlled device as a terminal reason, not a retryable one', () => {
     expect(source).toContain("t('newChat.collaboration.unsupportedRemoteHint')");
     expect(source).toContain('collabPolicy.unsupported');

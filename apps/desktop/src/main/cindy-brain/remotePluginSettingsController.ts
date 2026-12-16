@@ -1,12 +1,12 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { randomUUID } from 'node:crypto';
 import {
   BrowserWindow,
-  dialog,
   session,
   shell,
-  type MessageBoxOptions,
   type WebContents,
 } from 'electron';
+import { confirmInWindow } from '../mainConfirmation.js';
 import {
   PLUGIN_OAUTH_CHANNEL,
   PLUGIN_SETTINGS_ACTION,
@@ -277,31 +277,22 @@ export async function openRemotePluginSettings(
     modelPickers.delete(requestId);
     if (!host.isDestroyed()) host.send('ghosts:model-picker:dismissed', { requestId }, getSafeDataOwnerPushStamp());
   };
-  const prompt = (options: MessageBoxOptions) => {
-    assertCurrent();
-    const parent = BrowserWindow.fromWebContents(host);
-    if (!parent || parent.isDestroyed()) throw unavailable();
-    return dialog.showMessageBox(parent, options);
-  };
   const confirm = async (value: PluginPagePoll['confirms'][number]) => {
     if (confirmations.has(value.id)) return;
     confirmations.add(value.id);
     if (confirmations.size > 256) confirmations.delete(confirmations.values().next().value!);
     try {
       assertCurrent();
-      const { response } = await prompt({
-        type: 'question',
+      const parent = BrowserWindow.fromWebContents(host);
+      if (!parent || parent.isDestroyed()) throw unavailable();
+      const accepted = await confirmInWindow(parent, {
+        title: value.title ?? value.body,
         message: value.body,
-        title: value.title,
-        buttons: [
-          value.confirmText ?? t('settings.ghosts.connections.confirmAllow'),
-          value.cancelText ?? t('settings.ghosts.connections.confirmCancel'),
-        ],
-        defaultId: 1,
-        cancelId: 1,
+        confirmText: value.confirmText ?? t('settings.ghosts.connections.confirmAllow'),
+        cancelText: value.cancelText ?? t('settings.ghosts.connections.confirmCancel'),
       });
       assertCurrent();
-      await send({ kind: 'confirm', requestId: value.id, accepted: response === 0 });
+      await send({ kind: 'confirm', requestId: value.id, accepted });
     } catch {
     }
   };
@@ -511,7 +502,7 @@ export async function openRemotePluginSettings(
       clearTimeout(keepAlive);
       clearTimeout(attachDeadline);
       views.delete(partition);
-      host.removeListener('destroyed', view.close);
+      offDestroyed();
       ses.protocol.unhandle('cindy-ghost');
       if (guest && !guest.isDestroyed()) guest.close();
       void ses.clearStorageData().catch(() => {});
@@ -538,18 +529,17 @@ export async function openRemotePluginSettings(
           event.preventDefault();
           if (['https:', 'http:'].includes(target.protocol))
             void (async () => {
-              const answer = await prompt({
-                type: 'question',
+              assertCurrent();
+              const parent = BrowserWindow.fromWebContents(host);
+              if (!parent || parent.isDestroyed()) throw unavailable();
+              const accepted = await confirmInWindow(parent, {
+                title: t('ghostPanel.externalLinkConfirm.title'),
                 message: url,
-                buttons: [
-                  t('settings.ghosts.connections.confirmAllow'),
-                  t('settings.ghosts.connections.confirmCancel'),
-                ],
-                defaultId: 1,
-                cancelId: 1,
+                confirmText: t('settings.ghosts.connections.confirmAllow'),
+                cancelText: t('settings.ghosts.connections.confirmCancel'),
               });
               assertCurrent();
-              if (answer.response === 0) await shell.openExternal(url);
+              if (accepted) await shell.openExternal(url);
             })().catch(() => {});
         } catch {
           event.preventDefault();
@@ -559,7 +549,7 @@ export async function openRemotePluginSettings(
     },
   };
   views.set(partition, view);
-  host.once('destroyed', view.close);
+  const offDestroyed = onceWebContentsEvent(host, 'destroyed', view.close);
   scheduleKeepAlive();
   return { id, partition, src };
 }

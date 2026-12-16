@@ -11,7 +11,7 @@ import {
 } from './sessionRebalanceCache';
 export { applySessionRebalancePreferencePatch } from './sessionRebalanceCache';
 
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { PROVIDER_GROUP_REMOTE_CHANNEL, isSharedTaskPeer } from '@cindy/device-link';
 
 import { formatQuotaResetCountdown } from '@/components/status/usageCardModel';
 
@@ -49,7 +49,7 @@ function withTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
 async function command(hostDeviceId: string | undefined, request: RebalanceRequest): Promise<unknown> {
   if (hostDeviceId) {
     const deviceLink = window.electronAPI?.deviceLink;
-    if (typeof deviceLink?.invoke !== 'function') return null;
+    if (typeof deviceLink?.invoke !== 'function' || isSharedTaskPeer(hostDeviceId)) return null;
     return deviceLink.invoke(hostDeviceId, PROVIDER_GROUP_REMOTE_CHANNEL, [request]);
   }
   const api = window.electronAPI?.providerGroup;
@@ -76,7 +76,10 @@ export async function prefetchSessionRebalance(sessionId: string, hostDeviceId?:
 export function useSessionRebalancePrefetch(sessionId: string | undefined, hostDeviceId: string | undefined, idle: boolean): void {
   useEffect(() => {
     if (!sessionId || !idle) return;
-    void prefetchSessionRebalance(sessionId, hostDeviceId);
+    const existing = prefetched.get(cacheKey(sessionId, hostDeviceId));
+    if (!existing || Date.now() - existing.at >= SESSION_REBALANCE_REFRESH_MS) {
+      void prefetchSessionRebalance(sessionId, hostDeviceId);
+    }
     const timer = setInterval(() => void prefetchSessionRebalance(sessionId, hostDeviceId), SESSION_REBALANCE_REFRESH_MS);
     return () => clearInterval(timer);
   }, [sessionId, hostDeviceId, idle]);
@@ -105,7 +108,7 @@ async function recordDecision(
 }
 
 export function describeSessionRebalance(
-  suggestion: NonNullable<ProviderGroupRebalanceSuggestion>,
+  suggestion: Exclude<NonNullable<ProviderGroupRebalanceSuggestion>, { kind: 'plugin-switch' }>,
   t: TFunction,
   nowMs = Date.now(),
 ): string {
@@ -127,7 +130,7 @@ export async function offerSessionRebalance(options: {
 }): Promise<((clientId: string) => Promise<void>) | undefined> {
   const { sessionId, hostDeviceId, confirm, t } = options;
   const suggestion = takePrefetched(sessionId, hostDeviceId);
-  if (!suggestion) return;
+  if (!suggestion || suggestion.kind === 'plugin-switch') return;
   if (suggestion.kind === 'auto') {
     return async (clientId) => { await recordDecision(sessionId, suggestion.memberKey, false, hostDeviceId, clientId); };
   }
@@ -153,4 +156,15 @@ export async function offerSessionRebalance(options: {
     return;
   }
   return async (clientId) => { await recordDecision(sessionId, suggestion.memberKey, selection.value === 'auto', hostDeviceId, clientId); };
+}
+
+export async function readPluginGroupSwitchOffer(sessionId: string, hostDeviceId?: string) {
+  const raw = await withTimeout(command(hostDeviceId, { action: 'rebalance-suggestion', sessionId }), null);
+  const suggestion = parseProviderGroupRebalanceSuggestion(raw);
+  return suggestion?.kind === 'plugin-switch' ? suggestion : null;
+}
+
+export async function acceptPluginGroupSwitchOffer(sessionId: string, memberKey: string, hostDeviceId?: string): Promise<boolean> {
+  const raw = await command(hostDeviceId, { action: 'rebalance-decision', sessionId, memberKey, remember: false });
+  return !!raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true;
 }

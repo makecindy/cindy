@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import type { PeerUpdateEntry } from './peerAppUpdateStore';
+import type { MobilePeerUpdatePolicy, MobilePeerUpdatePolicyPatch, PeerUpdateEntry } from './peerAppUpdateStore';
 
 export interface DeviceInformationNativeListProps {
   glyph: ReactElement;
@@ -10,12 +10,18 @@ export interface DeviceInformationNativeListProps {
   onOpenRemoteTerminal?: (() => void) | null;
   onImportSessions: (() => void) | null;
   onOpenProviderShares: (() => void) | null;
+  onOpenMcpServers?: (() => void) | null;
   update: {
     entry: PeerUpdateEntry | undefined;
     feedback: string | null;
     submitting: boolean;
+    blocked: string | null;
+    onCheckAgain(): void;
+    policy?: MobilePeerUpdatePolicy;
+    onSavePolicy(patch: MobilePeerUpdatePolicyPatch): Promise<boolean>;
     onRequestUpdate(): void;
   } | null;
+  agentNetUpgrade?: ReactElement | null;
   liveStatus: {
     content: ReactElement;
     canRefresh: boolean;

@@ -1,5 +1,4 @@
-import { ChatResponseError, chatErrorDiagnostic, chatRetryDeadline, rememberUploadRetryDeadline } from './chatServerErrors.js';
-import { ReplyFileUnavailable } from './chatServerReplyAttachments.js';
+import { ChatResponseError, chatErrorDiagnostic, chatRetryDeadline, isPermanentAttachmentUploadError, rememberUploadRetryDeadline } from './chatServerErrors.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -192,8 +191,10 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           }
           return { type: 'media', mediaId: upload.id, caption: metadata.name };
         } catch (error) {
-          if (stage === 'read' && attachment.omitIfUnavailable && onFileOmitted && error instanceof ReplyFileUnavailable) {
+          if (onFileOmitted && isPermanentAttachmentUploadError(error)) {
             await checkFile();
+            log?.warn('Chat media attachment omitted', { stage, groupId: roomId,
+              trace: createHash('sha256').update(source).digest('hex').slice(0, 16), durationMs: Date.now() - started, ...chatErrorDiagnostic(error) });
             onFileOmitted();
             return null;
           }

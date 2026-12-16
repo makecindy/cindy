@@ -1,0 +1,12 @@
+{
+  "maker:codex-compaction:get": "9cda9ed92449f337",
+  "maker:codex-compaction:set": "c2a4617a5d991d86",
+  "maker:compaction:get-pct": "c7eea16dc291e64a",
+  "maker:compaction:get-state": "929b4ff642e1719d",
+  "maker:compaction:reset-pct": "b8c59c548d8942ca",
+  "maker:compaction:set-pct": "5585fff9b5b34012",
+  "maker:pi-compaction:get-pct": "d4ffbe75be6def92",
+  "maker:pi-compaction:get-state": "557409bb81bc8cd5",
+  "maker:pi-compaction:reset-pct": "1363be37356a62f2",
+  "maker:pi-compaction:set-pct": "3e763e7a05d2e44a"
+}

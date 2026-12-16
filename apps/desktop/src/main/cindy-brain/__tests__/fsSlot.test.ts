@@ -1,3 +1,5 @@
+import { GhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
+import { PluginRetirement } from '../pluginRetirement.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -5,9 +7,19 @@ import * as path from 'node:path';
 import { Session } from '@cindy/maker-core';
 import { pagePermissionGrants } from '../../mcp-apps/pagePermissions.js';
 
-import { GhostFsSlot, validateFsRelPath, workdirWriteVerdict, type FsSlotDeps, type FsSessionSnapshot } from '../fsSlot.js';
+import {
+  GHOST_FS_WATCH_BUFFER_CAPACITY,
+  GHOST_FS_WATCH_IGNORED_DOT_ENTRIES,
+  GHOST_FS_WATCH_IGNORE_PATTERNS,
+  GhostFsSlot,
+  GhostFsWatchRingBuffer,
+  validateFsRelPath,
+  workdirWriteVerdict,
+  type FsSlotDeps,
+  type FsSessionSnapshot,
+} from '../fsSlot.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot.js';
-import { GHOST_FS_WRITE_MAX_BYTES, type InstalledGhost } from '../../../shared/ghost.js';
+import { GHOST_FS_WRITE_MAX_BYTES, isSafeGhostRelativePath, type InstalledGhost } from '../../../shared/ghost.js';
 
 const GHOST_ID = 'test-ghost';
 
@@ -156,6 +168,120 @@ describe('GhostFsSlot', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await fs.promises.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it.each(['before-write', 'accepted-write'] as const)('retirement drains real data fs at %s without reviving the old caller', async point => {
+    const { deps } = makeHarness(dataRoot);
+    const reached = deferredSignal(), release = deferredSignal();
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    gate.admit(GHOST_ID);
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
+    const originalMkdir = fs.promises.mkdir, originalWrite = fs.promises.writeFile;
+    const target = path.join(dataRoot, GHOST_ID, 'record.txt');
+    const write = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+      if (String(args[0]) === target && point === 'accepted-write') { reached.resolve(); await release.promise; }
+      return originalWrite(...args);
+    });
+    vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+      const result = await originalMkdir(...args);
+      if (String(args[0]) === path.dirname(target) && point === 'before-write') { reached.resolve(); await release.promise; }
+      return result;
+    });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'record.txt', content: 'anonymous' });
+    await reached.promise;
+    const retired = gate.retire(GHOST_ID);
+    expect(gate.admit(GHOST_ID)).not.toBeNull();
+    expect(slot.hasInFlightRequests(GHOST_ID)).toBe(true);
+    release.resolve();
+    expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    await retired;
+    expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
+    if (point === 'before-write') { expect(write).not.toHaveBeenCalled(); expect(fs.existsSync(target)).toBe(false); }
+    else expect(await fs.promises.readFile(target, 'utf8')).toBe('anonymous');
+    expect(await slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'new.txt', content: 'new epoch' })).toMatchObject({ ok: true });
+  });
+
+  it.each(['session-ask', 'session-auto', 'realpath-ask', 'realpath-auto', 'lstat-ask', 'lstat-auto',
+    'review-allow', 'review-block', 'review-ask', 'review-reject'] as const)(
+    'retirement before confirmation at %s prevents late prompts and drains the request', async point => {
+      const reached = deferredSignal(), release = deferredSignal();
+      const pause = async () => { reached.resolve(); await release.promise; };
+      const reviewAction = vi.fn(async () => {
+        if (point.startsWith('review-')) await pause();
+        if (point === 'review-reject') throw new Error('review unavailable');
+        return { verdict: point === 'review-allow' ? 'allow' as const : point === 'review-block' ? 'block' as const : 'ask' as const };
+      });
+      const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir,
+        permissionMode: point.endsWith('-ask') && !point.startsWith('review-') ? 'ask' : 'auto',
+        planModeEnabled: false, remoteHostId: null, reviewAction } });
+      const broadcast = vi.fn();
+      const bridge = new GhostGrantConfirmBridge({ broadcast });
+      const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+        invalidate: id => bridge.invalidate(id), revoke: async () => {} });
+      const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
+        getSessionSnapshot: async (...args) => {
+          if (point.startsWith('session-')) await pause();
+          return deps.getSessionSnapshot(...args);
+        },
+        requestWriteConfirm: (id, payload) => {
+          const result = bridge.request(id, payload);
+          bridge.resolve(bridge.pendingSnapshots()[0]!.request.requestId, { confirmed: true });
+          return result;
+        } });
+      const realpath = fs.promises.realpath, lstat = fs.promises.lstat;
+      const target = path.join(await realpath(workdir), 'late.txt');
+      await fs.promises.writeFile(target, 'unchanged');
+      if (point.startsWith('realpath-')) vi.spyOn(fs.promises, 'realpath').mockImplementation(async (...args) => {
+        if (String(args[0]) === workdir) await pause();
+        return realpath(...args);
+      });
+      if (point.startsWith('lstat-')) vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+        if (String(args[0]) === target) await pause();
+        return lstat(...args);
+      });
+      const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'late.txt', content: 'stale' });
+      await reached.promise;
+      const retired = gate.retire(GHOST_ID);
+      release.resolve();
+      expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+      await retired;
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(reviewAction).toHaveBeenCalledTimes(point.startsWith('review-') ? 1 : 0);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('unchanged');
+      expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
+      expect(gate.admit(GHOST_ID)).toBeNull();
+    });
+
+  it('instance invalidation drains a real pending write grant without recording a user denial', async () => {
+    const asked = deferredSignal();
+    const broadcast = vi.fn((_channel: string, _payload: unknown) => asked.resolve());
+    const bridge = new GhostGrantConfirmBridge({ broadcast });
+    const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null } });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate: id => bridge.invalidate(id), revoke: async () => {} });
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
+      requestWriteConfirm: (id, payload) => bridge.request(id, payload) });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
+    await asked.promise;
+    const requestId = bridge.pendingSnapshots()[0]!.request.requestId;
+    await gate.retire(GHOST_ID);
+    expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    expect(bridge.resolve(requestId, { confirmed: true })).toBe(false);
+    expect(broadcast.mock.calls.at(-1)?.[1]).not.toHaveProperty('resolvedAs');
+    expect(fs.existsSync(path.join(workdir, 'old.txt'))).toBe(false);
+  });
+
+  it('does not write from an old workdir confirmation after retirement', async () => {
+    const asked = deferredSignal(), answer = deferredSignal();
+    const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+      confirm: async () => { asked.resolve(); await answer.promise; return { confirmed: true }; } });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    gate.admit(GHOST_ID);
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
+    await asked.promise; const retired = gate.retire(GHOST_ID); answer.resolve();
+    expect(await pending).toMatchObject({ ok: false }); await retired;
+    expect(fs.existsSync(path.join(workdir, 'old.txt'))).toBe(false);
   });
 
   it('亲选引用可自主读写列删监听，撤权与根替换立即失效', async () => {
@@ -849,8 +975,8 @@ describe('GhostFsSlot', () => {
     expect(await fs.promises.readFile(path.join(outside, 'x.md'), 'utf8')).toBe('private');
   });
 
-  it('workdir:监听通过游标续读，拒绝他插件，交卷立即释放宿主 watcher', async () => {
-    const { slot, deps } = makeHarness(dataRoot, {
+  it.each(['call-end', 'retired-generation'] as const)('workdir watch survives setup, then closes at %s', async ending => {
+    const { deps } = makeHarness(dataRoot, {
       session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
     });
     const lifetime = new AbortController();
@@ -858,6 +984,8 @@ describe('GhostFsSlot', () => {
     let changed!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
     deps.getCallSignal = () => lifetime.signal;
     deps.watchDirectory = async (_root, emit) => { changed = emit; return close; };
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
     const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
     expect(started).toMatchObject({ ok: true, op: 'watch', cursor: 0 });
@@ -870,7 +998,12 @@ describe('GhostFsSlot', () => {
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: true, op: 'changes', cursor: 1,
       events: [{ sequence: 1, path: 'x.md', type: 'update' }], resetRequired: false });
     expect(await slot.handleFsRequest(GHOST_ID, { ...pull, cursor: 1 })).toMatchObject({ ok: true, events: [] });
-    lifetime.abort();
+    if (ending === 'call-end') lifetime.abort();
+    else {
+      await gate.retire(GHOST_ID);
+      expect(gate.admit(GHOST_ID)).toBeNull();
+      changed({ path: 'stale.md', type: 'update' });
+    }
     expect(close).toHaveBeenCalledOnce();
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: false });
   });
@@ -1036,4 +1169,302 @@ describe('GhostFsSlot', () => {
     expect((denied as { message: string }).message).toContain('仅授权写入');
     expect(fs.existsSync(path.join(workdir, 'src', 'evil.ts'))).toBe(false);
   });
+
+  it('data:batched dirUsage quota scan accurately accounts for nested files and enforces byte quota', async () => {
+    const { slot } = makeHarness(dataRoot);
+    const ghostDir = path.join(dataRoot, GHOST_ID);
+    const subA = path.join(ghostDir, 'batch-a');
+    const subB = path.join(ghostDir, 'batch-b');
+    await fs.promises.mkdir(subA, { recursive: true });
+    await fs.promises.mkdir(subB, { recursive: true });
+    for (let i = 0; i < 40; i += 1) {
+      const targetDir = i % 2 === 0 ? subA : subB;
+      await fs.promises.writeFile(path.join(targetDir, `f-${i}.txt`), 'x'.repeat(100));
+    }
+
+    const ok = await slot.handleFsRequest(GHOST_ID, {
+      type: 'fs-request',
+      op: 'write',
+      root: 'data',
+      path: 'batch-a/extra.txt',
+      content: 'hello',
+    });
+    expect(ok).toMatchObject({ ok: true, op: 'write', path: 'batch-a/extra.txt', bytes: 5 });
+
+    const listed = await slot.handleFsRequest(GHOST_ID, {
+      type: 'fs-request',
+      op: 'list',
+      root: 'data',
+    });
+    expect(listed).toMatchObject({ ok: true, op: 'list' });
+    expect((listed as { entries: unknown[] }).entries).toHaveLength(41);
+
+    const origLstat = fs.promises.lstat.bind(fs.promises);
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (targetPath, options) => {
+      const actual = await origLstat(targetPath, options as never);
+      if (String(targetPath).includes('batch-')) {
+        return Object.assign(Object.create(Object.getPrototypeOf(actual)), actual, {
+          size: 8 * 1024 * 1024,
+        });
+      }
+      return actual;
+    });
+    try {
+      const overQuota = await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        op: 'write',
+        root: 'data',
+        path: 'overflow.txt',
+        content: 'overflow',
+      });
+      expect(overQuota).toMatchObject({ ok: false });
+      expect((overQuota as { message: string }).message).toContain('容量已达上限');
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it('data:dirUsage bounds lstat concurrency to <= 16 and performs 0 file stats when FUSE trips', async () => {
+    const { slot } = makeHarness(dataRoot);
+    const ghostDir = path.join(dataRoot, GHOST_ID);
+    const dir = path.join(ghostDir, 'conc');
+    await fs.promises.mkdir(dir, { recursive: true });
+    for (let i = 0; i < 48; i += 1) {
+      await fs.promises.writeFile(path.join(dir, `item-${i}.txt`), 'abcd');
+    }
+
+    const origLstat = fs.promises.lstat.bind(fs.promises);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let concCalls = 0;
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (targetPath, options) => {
+      const isConcFile = String(targetPath).includes(`${path.sep}item-`);
+      if (isConcFile) {
+        concCalls += 1;
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+      }
+      try {
+        await Promise.resolve();
+        return await origLstat(targetPath, options as never);
+      } finally {
+        if (isConcFile) inFlight -= 1;
+      }
+    });
+    try {
+      const written = await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        op: 'write',
+        root: 'data',
+        path: 'conc/new.txt',
+        content: 'ok',
+      });
+      expect(written).toMatchObject({ ok: true });
+      expect(concCalls).toBe(48);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(16);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    const fakeEntries = Array.from({ length: 8001 }, (_, idx) => ({
+      name: `f-${idx}.txt`,
+      isDirectory: () => false,
+      isFile: () => true,
+    }));
+    let fuseFileLstats = 0;
+    const fuseLstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (targetPath, options) => {
+      if (String(targetPath).includes('f-')) fuseFileLstats += 1;
+      return origLstat(targetPath, options as never);
+    });
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockResolvedValueOnce(fakeEntries as never);
+    try {
+      const tripped = await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        op: 'write',
+        root: 'data',
+        path: 'tripped.txt',
+        content: 'no',
+      });
+      expect(tripped).toMatchObject({ ok: false });
+      expect((tripped as { message: string }).message).toContain('私有目录结构过大');
+      expect(fuseFileLstats).toBe(0);
+    } finally {
+      readdirSpy.mockRestore();
+      fuseLstatSpy.mockRestore();
+    }
+  });
+
+  it('watcher prefilter list contains only dot-prefixed entries rejected by isSafeGhostRelativePath and excludes legal dirs', () => {
+    expect(GHOST_FS_WATCH_IGNORED_DOT_ENTRIES.length).toBeGreaterThan(0);
+    expect(GHOST_FS_WATCH_IGNORE_PATTERNS).toHaveLength(GHOST_FS_WATCH_IGNORED_DOT_ENTRIES.length);
+    for (const entry of GHOST_FS_WATCH_IGNORED_DOT_ENTRIES) {
+      expect(entry.startsWith('.')).toBe(true);
+      expect(isSafeGhostRelativePath(entry)).toBe(false);
+      expect(isSafeGhostRelativePath(`${entry}/nested.txt`)).toBe(false);
+      expect(isSafeGhostRelativePath(`dir/${entry}/nested.txt`)).toBe(false);
+      expect(validateFsRelPath(entry)).not.toBeNull();
+    }
+    for (const legal of ['node_modules', 'dist', 'build', 'out', 'target', 'src', 'Library']) {
+      expect(isSafeGhostRelativePath(legal)).toBe(true);
+      expect(GHOST_FS_WATCH_IGNORED_DOT_ENTRIES as readonly string[]).not.toContain(legal);
+      for (const pattern of GHOST_FS_WATCH_IGNORE_PATTERNS) {
+        expect(pattern.toLowerCase()).not.toContain(legal.toLowerCase());
+      }
+    }
+  });
+
+  it('ring buffer handles exact capacity, single overflow, and multi-wrap cursors with exact resetRequired semantics', async () => {
+    const ring = new GhostFsWatchRingBuffer(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.size).toBe(0);
+    expect(ring.oldestSequence()).toBeUndefined();
+    expect(ring.since(0)).toEqual([]);
+
+    for (let seq = 1; seq <= GHOST_FS_WATCH_BUFFER_CAPACITY; seq += 1) {
+      ring.push({ sequence: seq, path: `f${seq}.txt`, type: 'update' });
+    }
+    expect(ring.size).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.oldestSequence()).toBe(1);
+    const full = ring.since(0);
+    expect(full).toHaveLength(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(full[0]?.sequence).toBe(1);
+    expect(full[full.length - 1]?.sequence).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+
+    ring.push({ sequence: GHOST_FS_WATCH_BUFFER_CAPACITY + 1, path: 'overflow.txt', type: 'create' });
+    expect(ring.size).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.oldestSequence()).toBe(2);
+    expect(ring.since(1)[0]?.sequence).toBe(2);
+    expect(ring.since(1)).toHaveLength(GHOST_FS_WATCH_BUFFER_CAPACITY);
+
+    for (let seq = GHOST_FS_WATCH_BUFFER_CAPACITY + 2; seq <= 1000; seq += 1) {
+      ring.push({ sequence: seq, path: `f${seq}.txt`, type: 'update' });
+    }
+    expect(ring.size).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.oldestSequence()).toBe(1000 - GHOST_FS_WATCH_BUFFER_CAPACITY + 1);
+    expect(ring.since(995).map((event) => event.sequence)).toEqual([996, 997, 998, 999, 1000]);
+    expect(ring.since(1000)).toEqual([]);
+
+    const { slot, deps } = makeHarness(dataRoot, {
+      session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+    });
+    const lifetime = new AbortController();
+    let emit!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
+    deps.getCallSignal = () => lifetime.signal;
+    deps.watchDirectory = async (_root, changed) => {
+      emit = changed;
+      return async () => {};
+    };
+    const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
+    const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
+    expect(started.ok).toBe(true);
+    if (!started.ok || started.op !== 'watch') return;
+
+    for (let n = 1; n <= GHOST_FS_WATCH_BUFFER_CAPACITY; n += 1) {
+      emit({ path: `item_${n}.txt`, type: 'create' });
+    }
+    const atLimit = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor: 0 });
+    expect(atLimit).toMatchObject({ ok: true, cursor: GHOST_FS_WATCH_BUFFER_CAPACITY, resetRequired: false });
+    if (atLimit.ok && atLimit.op === 'changes') expect(atLimit.events).toHaveLength(GHOST_FS_WATCH_BUFFER_CAPACITY);
+
+    for (let n = 1; n <= 44; n += 1) {
+      emit({ path: `extra_${n}.txt`, type: 'update' });
+    }
+    const lost = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor: 43 });
+    expect(lost).toMatchObject({ ok: true, cursor: 300, resetRequired: true });
+    const exactBoundary = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor: 44 });
+    expect(exactBoundary).toMatchObject({ ok: true, cursor: 300, resetRequired: false });
+    if (exactBoundary.ok && exactBoundary.op === 'changes') {
+      expect(exactBoundary.events[0]?.sequence).toBe(45);
+      expect(exactBoundary.events[exactBoundary.events.length - 1]?.sequence).toBe(300);
+    }
+    lifetime.abort();
+  });
+
+  it('real @parcel/watcher filters .git/objects burst while delivering legal node_modules, dist, build, and src events without resetRequired', async () => {
+    const parcelWatcher = await import('@parcel/watcher');
+    const watchRoot = await fs.promises.realpath(workdir);
+    const gitObjectsDir = path.join(watchRoot, '.git', 'objects', 'ab');
+    const nestedGitDir = path.join(watchRoot, 'packages', '.git', 'objects');
+    await fs.promises.mkdir(gitObjectsDir, { recursive: true });
+    await fs.promises.mkdir(nestedGitDir, { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, '.next', 'cache'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'node_modules', 'pkg'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'dist'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'build'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'src'), { recursive: true });
+
+    const rawRelativeEvents: string[] = [];
+    let unsubscribePromise: Promise<void> | undefined;
+    const { slot, deps } = makeHarness(dataRoot, {
+      session: { workingDir: watchRoot, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+    });
+    const lifetime = new AbortController();
+    deps.getCallSignal = () => lifetime.signal;
+    deps.watchDirectory = async (root, changed, failed) => {
+      const opts = process.platform === 'win32'
+        ? { ignore: [...GHOST_FS_WATCH_IGNORE_PATTERNS], backend: 'windows' as const }
+        : { ignore: [...GHOST_FS_WATCH_IGNORE_PATTERNS] };
+      const subscription = await parcelWatcher.subscribe(root, (err, events) => {
+        if (err) {
+          failed();
+          return;
+        }
+        for (const event of events) {
+          const relative = path.relative(root, event.path).split(path.sep).join('/');
+          rawRelativeEvents.push(relative);
+          changed({ type: event.type, path: relative });
+        }
+      }, opts);
+      return () => {
+        unsubscribePromise ??= subscription.unsubscribe();
+        return unsubscribePromise;
+      };
+    };
+
+    const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
+    const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
+    expect(started.ok).toBe(true);
+    if (!started.ok || started.op !== 'watch') return;
+
+    try {
+      await fs.promises.mkdir(path.join(watchRoot, '.cache', 'nested'), { recursive: true });
+      const gitWrites: Array<Promise<void>> = [];
+      for (let i = 0; i < 300; i += 1) {
+        gitWrites.push(fs.promises.writeFile(path.join(gitObjectsDir, `obj_${i}`), String(i)));
+      }
+      gitWrites.push(fs.promises.writeFile(path.join(nestedGitDir, 'nested_obj'), 'n'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.next', 'cache', 'chunk.bin'), 'c'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.cache', 'nested', 'item.bin'), 'k'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.DS_Store'), 'd'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.xdt-tmp'), 't'));
+      await Promise.all(gitWrites);
+
+      await Promise.all([
+        fs.promises.writeFile(path.join(watchRoot, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;'),
+        fs.promises.writeFile(path.join(watchRoot, 'dist', 'bundle.js'), 'bundle'),
+        fs.promises.writeFile(path.join(watchRoot, 'build', 'out.js'), 'out'),
+        fs.promises.writeFile(path.join(watchRoot, 'src', 'app.ts'), 'export const ok = true;'),
+      ]);
+
+      await vi.waitFor(async () => {
+        const res = await slot.handleFsRequest(GHOST_ID, {
+          ...request, op: 'changes', watchId: started.watchId, cursor: 0,
+        });
+        expect(res.ok).toBe(true);
+        if (!res.ok || res.op !== 'changes') return;
+        const paths = new Set(res.events.map((event) => event.path));
+        expect(paths.has('node_modules/pkg/index.js')).toBe(true);
+        expect(paths.has('dist/bundle.js')).toBe(true);
+        expect(paths.has('build/out.js')).toBe(true);
+        expect(paths.has('src/app.ts')).toBe(true);
+        expect(res.resetRequired).toBe(false);
+      }, { timeout: 8_000 });
+
+      expect(rawRelativeEvents.filter((rel) => rel.split('/').some((seg) => seg.startsWith('.')))).toEqual([]);
+    } finally {
+      await slot.handleFsRequest(GHOST_ID, { ...request, op: 'unwatch', watchId: started.watchId });
+      lifetime.abort();
+      await unsubscribePromise;
+    }
+  }, 15_000);
 });

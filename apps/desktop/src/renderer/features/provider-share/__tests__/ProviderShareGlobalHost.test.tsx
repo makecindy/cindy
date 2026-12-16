@@ -15,6 +15,7 @@ import type {
   ProviderShareReceivedSnapshot,
 } from '../../../../shared/providerShare';
 import { ProviderShareGlobalHost } from '../ProviderShareGlobalHost';
+import { requestProviderShareJoin } from '../joinIntent';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
 
@@ -288,6 +289,40 @@ describe('ProviderShareGlobalHost', () => {
       expect.stringContaining('providerShare.apply.toastApproved'),
       expect.anything(),
     );
+  });
+
+  it('delivers reversed decisions to the open request and the original closed request', async () => {
+    currentOwner = ownerState([]);
+    const linkFor = (id: string) => `https://fixture.test/provider-share/join#${id}`;
+    const previewFor = (id: string) => ({
+      ...receivedShare, shareId: `share-${id}`, providerLabel: `Provider ${id}`,
+      owner: { ...receivedShare.owner, displayName: `Owner ${id}` },
+      state: 'unused' as const, expiresAt: request.expiresAt,
+    });
+    const pendingFor = (id: string) => ({
+      requestId: `request-${id}`, pairingCode: id === 'A' ? '1111' : '2222',
+      status: 'pending' as const, expiresAt: request.expiresAt,
+    });
+    renderHost();
+    await waitFor(() => expect(bus.settled.size).toBeGreaterThan(0));
+    for (const id of ['A', 'B']) {
+      bus.command.mockResolvedValueOnce(previewFor(id));
+      act(() => requestProviderShareJoin(linkFor(id)));
+      const send = await screen.findByRole('button', { name: 'providerShare.apply.send' });
+      bus.command.mockResolvedValueOnce(pendingFor(id));
+      fireEvent.click(send);
+      expect((await screen.findByTestId('provider-share-pairing-code')).textContent).toBe(pendingFor(id).pairingCode);
+    }
+    const deliver = (id: string, status: 'approved' | 'rejected') => act(() => {
+      for (const listener of bus.settled) listener({ state: { ...pendingFor(id), status }, preview: previewFor(id) });
+    });
+    deliver('B', 'approved');
+    const title = await screen.findByText(/providerShare\.apply\.doneTitle:/);
+    expect(title.textContent).toContain('Owner B');
+    deliver('A', 'rejected');
+    const { toast } = await import('@/lib/toast');
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('Owner A'), expect.anything());
+    expect(screen.getByText(/providerShare\.apply\.doneTitle:/).textContent).toContain('Provider B');
   });
 
   it('does not pop requests on this computer\'s share when another computer generated the link', async () => {

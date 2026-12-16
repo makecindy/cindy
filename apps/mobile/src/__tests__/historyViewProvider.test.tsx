@@ -25,7 +25,8 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
-import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
+import { clearDeviceDirectoryCache, getCachedDeviceDirectory } from '../device-link/deviceDirectoryCache';
+import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
 import { createPluginManagementController } from '../plugins/pluginManagementController';
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
@@ -543,10 +544,9 @@ if (!effectStatement || !ts.isCallExpression(effectStatement.expression)) throw 
 const callback = effectStatement.expression.arguments[0].getText(screen.source);
 
 const wirePage = new Function(
-  'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
-  'resolveSessionLinkDeviceId', 'useMobileMakerTransport', 'isScopedPeer',
+  'resolvedDeviceId', 'sessionId', 'remoteSessionStore', 'useMobileMakerTransport', 'isScopedPeer',
   productionBindings(pagePath, 'SessionScreenContent', [
-    'linkedDeviceId', 'listedSession', 'deviceId', 'maker', 'credentialNoticeAlias',
+    'listedSession', 'deviceId', 'maker', 'credentialNoticeAlias',
   ]) + '\nreturn { deviceId, maker, credentialNoticeAlias };',
 );
 const wireLayout = new Function(
@@ -593,9 +593,9 @@ it.each(scenarios)('$name', async info => {
   const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
 
   const readRouteParam = (value: string) => value;
-  const routed = wirePage(params, taskId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId, doSelect, isScopedPeer);
   const layout = wireLayout(params, taskId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId,
     () => row, (device: string, id: string) => [device, id]);
+  const routed = wirePage(layout.deviceId, taskId, fixtureStore, doSelect, isScopedPeer);
   expect(layout).toEqual({ deviceId: info.expected, session: [info.expected, taskId] });
   expect(routed.deviceId).toBe(info.expected);
   const client = transport.clients[0];
@@ -638,6 +638,70 @@ it.each(scenarios)('$name', async info => {
     unsubscribeRecord();
     stopWatchingA?.();
   }
+});
+
+it.each([
+  { name: 'ordinary message', params: { focusClientId: 'msg' }, listed: 'current', expected: 'current' },
+  { name: 'companion message', params: { resourceKind: 'bot', focusClientId: 'msg' }, listed: 'other', expected: 'current' },
+  { name: 'thread root session', params: { resourceThreadRootSessionId: 'root' }, listed: 'current', expected: 'current' },
+  { name: 'thread root client', params: { resourceThreadRootClientId: 'root' }, listed: 'other', expected: 'current' },
+  { name: 'unknown alias', params: { focusClientId: 'msg' }, listed: 'other', expected: 'retired', alias: null },
+  { name: 'shared message', params: { focusClientId: 'msg' }, linked: shared, listed: 'other', expected: shared },
+  { name: 'MCP execution', params: { deviceIdSource: 'mcp-app', focusClientId: 'msg' }, listed: 'current', expected: 'retired' },
+])('resolves a pinned $name consistently before the gate and in the session', ({ params, listed, expected, alias = 'current', linked = 'retired' }) => {
+  const route = { ...params, deviceId: linked };
+  const row = { id: 'pinned', deviceLinkDeviceId: listed, canonicalDeviceId: listed };
+  const store = {
+    getSessions: () => [row],
+    getSessionDeviceId: () => listed,
+    resolveCanonicalDeviceId: (id: string) => id === linked ? alias : id,
+    getCompanionHomeDeviceId: vi.fn(() => 'other'),
+  };
+  const read = (value: string | undefined) => value ?? null;
+  const layout = wireLayout(route, row.id, store, read, resolveSessionLinkDeviceId,
+    () => row, (device: string, id: string) => [device, id]);
+  const page = wirePage(layout.deviceId, row.id, store,
+    (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke }), isScopedPeer);
+  expect(layout).toEqual({ deviceId: expected, session: [expected, row.id] });
+  expect(page.deviceId).toBe(expected);
+  expect(store.getCompanionHomeDeviceId).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'both thread root params', extra: { resourceThreadRootSessionId: 'old-main', resourceThreadRootClientId: 'root-1' } },
+  { name: 'only resourceThreadRootSessionId', extra: { resourceThreadRootSessionId: 'old-main' } },
+  { name: 'only resourceThreadRootClientId', extra: { resourceThreadRootClientId: 'root-1' } },
+  { name: 'focusClientId message link', extra: { focusClientId: 'msg-anchor-1' } },
+])('pins companion threads and message-focused routes to their source computer in both layout and page when $name is set', ({ extra }) => {
+  const topicId = 'topic-on-old-mac';
+  const params = {
+    deviceId: 'old-mac',
+    resourceCollectionId: 'teammates',
+    resourceKind: 'bot',
+    resourceId: 'bot-1',
+    ...extra,
+  };
+  const getCompanionHomeDeviceId = vi.fn(() => 'new-mini');
+  const fixtureStore = {
+    getSessions: () => [{ id: topicId, canonicalDeviceId: 'old-mac', deviceLinkDeviceId: 'old-mac', source: 'bot' }],
+    getSessionDeviceId: () => 'old-mac',
+    getCompanionHomeDeviceId,
+  };
+  const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
+  const readRouteParam = (value: string | undefined) => value ?? null;
+  const layout = wireLayout(
+    params,
+    topicId,
+    fixtureStore,
+    readRouteParam,
+    resolveSessionLinkDeviceId,
+    () => fixtureStore.getSessions()[0],
+    (device: string, id: string) => [device, id],
+  );
+  const routed = wirePage(layout.deviceId, topicId, fixtureStore, doSelect, isScopedPeer);
+  expect(layout).toEqual({ deviceId: 'old-mac', session: ['old-mac', topicId] });
+  expect(routed.deviceId).toBe('old-mac');
+  expect(getCompanionHomeDeviceId).not.toHaveBeenCalled();
 });
 
 it.each(['after the first selection', 'during a newer selection'])(
@@ -902,6 +966,20 @@ describe('Provider device roster reads', () => {
       expect(roster.partial).toBe('partial' in source ? true : undefined);
       expect(roster.accountDirectory).toBe(accountDirectory);
     });
+  });
+
+  it('persists a complete roster but never lets a partial roster overwrite the stored device directory', async () => {
+    const device = (deviceId: string): DeviceView => ({ deviceId, name: deviceId, platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: null, isSelf: false });
+    setMobileAuthOwner('owner');
+    clearDeviceDirectoryCache();
+    await act(async () => { render(); });
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one'), device('two')] });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
+    auth.apiFetch.mockResolvedValueOnce({ devices: [device('one')], partial: true });
+    await act(async () => { await context.readDeviceList({ fresh: true }); });
+    expect(getCachedDeviceDirectory()?.map(row => row.deviceId)).toEqual(['one', 'two']);
   });
 
   it('keeps a complete private relay snapshot outside the account roster', async () => {
@@ -2435,6 +2513,73 @@ describe('Provider network recovery priority', () => {
     expect(client.stop).not.toHaveBeenCalled();
   });
 
+  it('deduplicates redundant foreground network recovery when getNetworkStateAsync returns the unchanged network, while still restarting on real route changes', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+    expect(client.restartConnection).not.toHaveBeenCalled();
+
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+    networkEvents.read.mockResolvedValueOnce({ ...wifi, type: 'CELLULAR' });
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.restartConnection).toHaveBeenCalledWith('network-path-changed');
+  });
+
+  it('does not swallow foreground network recovery after leaving online for connecting and returning via inactive to active', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+
+    client.notifyNetworkChanged.mockClear();
+    await act(async () => {
+      client.status = 'connecting';
+      client.statusChanged('connecting');
+    });
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'inactive'; networkEvents.app('inactive');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: false });
+  });
+
   it('detects Wi-Fi to cellular route changes under connected UNKNOWN via local interface IPs', async () => {
     vi.useFakeTimers();
     const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
@@ -2485,6 +2630,73 @@ describe('Provider network recovery priority', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(700); });
       expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
       expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+    } finally {
+      supportsSpy.mockRestore();
+      ipsSpy.mockRestore();
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('normalizes local IP signatures to ignore ULA and IPv6 privacy churn and probes when a primary IPv4 stays active', async () => {
+    expect(normalizeLocalIpSignature([
+      '192.168.1.50',
+      'fd7a:115c:a1e0::1',
+      '240e:390:1234:5678:aaaa:bbbb:cccc:1111',
+    ])).toBe('192.168.1.50');
+    expect(normalizeLocalIpSignature([
+      '192.168.1.50',
+      'fd7a:115c:a1e0::2',
+      '240e:390:1234:5678:9999:8888:7777:2222',
+    ])).toBe('192.168.1.50');
+    expect(normalizeLocalIpSignature([
+      'fd00::1',
+      '240e:390:1234:5678:aaaa:bbbb:cccc:1111',
+    ])).toBe(normalizeLocalIpSignature([
+      'fc00::2',
+      '240e:390:1234:5678:1111:2222:3333:4444',
+    ]));
+    expect(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '240e:390:aaaa:1111::1',
+    ])).not.toBe(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '2409:8a00:bbbb:2222::1',
+    ]));
+    expect(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '240e:390:aaaa:1111::1',
+    ])).toBe(normalizeLocalIpSignature([
+      '198.18.0.1',
+      '240e:390:aaaa:1111::9999',
+    ]));
+    expect(isLocalIpRouteReplaced('192.168.1.50,198.18.0.1', '10.22.33.44,198.18.0.1')).toBe(true);
+    expect(isLocalIpRouteReplaced('192.168.1.50,198.18.0.1', '10.0.0.2,192.168.1.50,198.18.0.1')).toBe(false);
+
+    vi.useFakeTimers();
+    const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
+    let currentIps: string[] = ['192.168.1.50', '198.18.0.1'];
+    const ipsSpy = vi.spyOn(MobileAgentNetEngine, 'localIpAddresses').mockImplementation(async () => currentIps);
+    try {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+      const client = transport.clients.at(-1)!;
+      await act(async () => {
+        client.status = 'online';
+        client.statusChanged('online');
+      });
+      agentNetNetworkChanged.mockClear();
+      client.restartConnection.mockClear();
+      client.notifyNetworkChanged.mockClear();
+      const unknownConnected: NetworkState = { type: 'UNKNOWN', isConnected: true, isInternetReachable: true };
+
+      await act(async () => { networkEvents.network(unknownConnected); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      currentIps = ['192.168.1.50', '10.0.0.2', '198.18.0.1'];
+      await act(async () => { networkEvents.network(unknownConnected); });
+
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: false });
+      expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
     } finally {
       supportsSpy.mockRestore();
       ipsSpy.mockRestore();
@@ -2856,5 +3068,126 @@ describe('Provider Agent-Net peer redial window', () => {
     expect((client.options as { timing?: unknown })?.timing).toMatchObject(expectedTiming);
     expect((client.crossAccountOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
     expect((client.legacyOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
+  });
+
+  it.each(['REMOTE_DISABLED', 'DEVICE_OFFLINE'] as const)('updates cached presence after rehydration returns %s', async (code) => {
+    const client = transport.clients[0]!;
+    const online: PresenceSnapshot = {
+      deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
+    };
+    client.openLink.mockResolvedValue(accepted(supported));
+    await act(async () => {
+      client.presenceChanged(online);
+      await context.openLink('host');
+      await context.subscribe('home', 'host', ['sessions']);
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+
+    client.openLink.mockRejectedValueOnce(new DeviceLinkError(code, 'host unavailable'));
+    await act(async () => {
+      client.status = 'connecting'; client.statusChanged('connecting');
+      client.status = 'online'; client.statusChanged('online');
+    });
+    expect(client.openLink).toHaveBeenCalledTimes(2);
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(context.getPresenceSnapshots?.()).toContainEqual({
+      ...online,
+      online: code === 'REMOTE_DISABLED',
+      remoteControlEnabled: code !== 'REMOTE_DISABLED',
+    });
+
+    await act(async () => client.presenceChanged(online));
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+  });
+
+  it('tracks live presence snapshots via getPresenceSnapshots and clears them on account switch', async () => {
+    const client = transport.clients[0]!;
+    await act(async () => {
+      client.presenceChanged({
+        deviceId: 'studio',
+        deviceName: 'Dash的Mac Studio',
+        platform: 'darwin',
+        app: 'cindy',
+        appVersion: '0.1.300',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        lastSeenAt: 1000,
+      });
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(expect.objectContaining({
+      deviceId: 'studio',
+      deviceName: 'Dash的Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+    }));
+
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    expect(context.getPresenceSnapshots?.()).toEqual([]);
+  });
+
+  it('fast-fails non-probe openLink with DEVICE_UNRESPONSIVE while an unresponsive probe openLink is in flight', async () => {
+    const client = transport.clients[0]!;
+    const peerId = 'stale-peer';
+    try {
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: false,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 1000,
+        });
+      });
+      await act(async () => {
+        for (let i = 0; i < 3; i += 1) {
+          const slot = acquireDeviceSendSlot(peerId);
+          settleDeviceSend(peerId, slot, 'timeout');
+        }
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(true);
+
+      const probeGate = deferredAccept();
+      client.openLink.mockImplementationOnce(() => probeGate.promise);
+      client.invoke.mockResolvedValue({ ok: true, result: [] });
+
+      await act(async () => {
+        client.presenceChanged({
+          deviceId: peerId,
+          deviceName: 'Stale Peer',
+          platform: 'darwin',
+          app: 'cindy',
+          appVersion: '0.1.300',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          lastSeenAt: 2000,
+        });
+      });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      let callerError: unknown;
+      await act(async () => {
+        callerError = await context.openLink(peerId).catch((error) => error);
+      });
+      expect(callerError).toMatchObject({ code: 'DEVICE_UNRESPONSIVE' });
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        probeGate.resolve(accepted());
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      });
+      expect(unresponsiveDevicesStore.has(peerId)).toBe(false);
+    } finally {
+      await act(async () => {
+        resetDeviceResponsivenessTracking();
+      });
+    }
   });
 });

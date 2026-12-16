@@ -11,7 +11,7 @@ import { learnApiFor, subscribeLearnEvents } from './learnTransport';
 export function useLearnRun(
   runId: string | undefined,
   contextSessionId?: string | null,
-): LearnRunPublic | null {
+): [LearnRunPublic | null, (incoming: LearnRunPublic) => void] {
   const [run, setRun] = useState<LearnRunPublic | null>(null);
   const originDeviceId = useSyncExternalStore(
     remoteProjectsStore.subscribe,
@@ -50,7 +50,11 @@ export function useLearnRun(
     };
   }, [runId, contextSessionId, originDeviceId]);
 
-  return run;
+  return [run, incoming => {
+    if (incoming.runId === runId) {
+      setRun(prev => prev?.runId === incoming.runId && prev.updatedAt > incoming.updatedAt ? prev : incoming);
+    }
+  }];
 }
 
 export async function listActiveRunsForSession(

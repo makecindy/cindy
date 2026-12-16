@@ -18,7 +18,10 @@ import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
 import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
+  classifyPersistentPrecheckHookFailure,
+  computePersistentPrecheckBackoffMs,
   isTransientPrecheckHookFailure,
+  isTransientPrecheckSpawnError,
   TRANSIENT_PRECHECK_ESCALATION_MS,
   type TransientPrecheckOutageState,
 } from '../precheck-transient.js';
@@ -28,6 +31,7 @@ class InMemoryStorage implements ScheduleStorage {
   runs = new Map<string, ScheduleRun>();
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
+  pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -47,8 +51,11 @@ class InMemoryStorage implements ScheduleStorage {
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
     if (!ex) return null;
-    if (expected && (['lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
-      'cronExpr', 'timezone', 'intervalMs', 'expireAt'] as const).some((key) => ex[key] !== expected[key])) return null;
+    if (expected && (['scheduleRevision', 'lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
+      'cronExpr', 'timezone', 'intervalMs', 'expireAt', 'workingDir', 'targetSessionId', 'executionMode'] as const)
+      .some((key) => ex[key] !== expected[key])) return null;
+    if (expected && (['preRunHook', 'preRunPlugin', 'prTrigger', 'webhookTrigger', 'scriptConfig'] as const)
+      .some((key) => JSON.stringify(ex[key] ?? null) !== JSON.stringify(expected[key] ?? null))) return null;
     const merged: Schedule = { ...ex, ...patch };
     if (patch.lastFinishedAt !== undefined) {
       merged.lastFinishedAt = Math.max(ex.lastFinishedAt ?? patch.lastFinishedAt, patch.lastFinishedAt);
@@ -214,6 +221,65 @@ it('preserves interrupted runs on app exit instead of recording a provider-close
   reject(new Error('scheduler session ended without a terminal event (closed)'));
   await pending;
   expect(h.storage.runs.get(runId)?.status).toBe('interrupted');
+});
+
+it.each(['automatic', 'manual', 'event'])(
+  'records a timeout after a transient terminal write failure (%s)',
+  async (source) => {
+    const h = makeHarness({ runnerImpl: async () => { throw new Error('execution timed out'); } });
+    await h.scheduler.start();
+    try {
+      const schedule = await h.scheduler.create(source === 'event' ? { ...baseInput, webhookTrigger: {} } : baseInput);
+      const events: Array<{ runId: string; error: string }> = [];
+      h.scheduler.on('failed', (event) => events.push(event));
+      const update = h.storage.updateRun.bind(h.storage);
+      let failedWrites = 0;
+      vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+        if (patch.status === 'failed' && failedWrites++ === 0) throw new Error('temporary storage failure');
+        return update(id, patch);
+      });
+      if (source === 'automatic') {
+        h.clock.setTo(schedule.nextFireAt!);
+        await h.scheduler.tick();
+      } else if (source === 'event') {
+        await h.scheduler.dispatchEvent(schedule.id, {
+          kind: 'webhook',
+          webhook: { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        });
+      } else {
+        await h.scheduler.runNow(schedule.id);
+      }
+      const runs = await h.storage.listRuns(schedule.id);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ status: 'failed', errorMsg: 'execution timed out' });
+      expect(events).toEqual([expect.objectContaining({ runId: runs[0]!.id, error: 'execution timed out' })]);
+      expect(failedWrites).toBe(2);
+    } finally {
+      await h.scheduler.stop();
+    }
+  },
+);
+
+it('reports the execution failure when terminal persistence remains unavailable', async () => {
+  const h = makeHarness({ runnerImpl: async () => { throw new Error('process exited unexpectedly'); } });
+  await h.scheduler.start();
+  try {
+    const schedule = await h.scheduler.create(baseInput);
+    const events: Array<{ runId: string; error: string }> = [];
+    h.scheduler.on('failed', (event) => events.push(event));
+    const update = h.storage.updateRun.bind(h.storage);
+    vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+      if (patch.status === 'failed') throw new Error('storage unavailable');
+      return update(id, patch);
+    });
+    await expect(h.scheduler.runNow(schedule.id)).rejects.toThrow('storage unavailable');
+    const runs = await h.storage.listRuns(schedule.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.status).toBe('running');
+    expect(events).toEqual([expect.objectContaining({ runId: runs[0]!.id, error: 'process exited unexpectedly' })]);
+  } finally {
+    await h.scheduler.stop();
+  }
 });
 
 it.each([false, true])('drops an old tick after stop (restarted=%s)', async (restarted) => {
@@ -442,6 +508,43 @@ it('keeps the original fire context while claiming an interrupted run', async ()
   await h.scheduler.stop();
 });
 
+it('keeps a pending interrupted-run claim active when excluding a different run on the same target', async () => {
+  const storage = new InMemoryStorage();
+  const sessionId = 'shared-task';
+  let releaseRun!: (result: FireResult) => void;
+  let markRunEntered!: (runId: string) => void;
+  const runEntered = new Promise<string>(resolve => { markRunEntered = resolve; });
+  const runGate = new Promise<FireResult>(resolve => { releaseRun = resolve; });
+  let releaseClaim!: () => void;
+  const claimGate = new Promise<void>(resolve => { releaseClaim = resolve; });
+  storage.claimInterruptedRun = async () => {
+    await claimGate;
+    return null;
+  };
+  const h = makeHarness({ storage, runnerImpl: async (_schedule, ctx) => {
+    markRunEntered(ctx.runId);
+    return runGate;
+  } });
+  const schedule = await h.scheduler.create({ ...baseInput, targetSessionId: sessionId });
+  await h.scheduler.start();
+  const running = h.scheduler.runNow(schedule.id);
+  const excludedRunId = await runEntered;
+  let resume: ReturnType<Scheduler['resumeInterruptedRun']> | undefined;
+  try {
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(false);
+    resume = h.scheduler.resumeInterruptedRun(sessionId);
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(true);
+    releaseClaim();
+    expect(await resume).toBeNull();
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(false);
+  } finally {
+    releaseClaim();
+    releaseRun({ sessionId });
+    await Promise.allSettled([running, resume]);
+    await h.scheduler.stop();
+  }
+});
+
 it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'finish-rejected'] as const)(
   'restores the same run and silence lookup after restart (%s)', async (failure) => {
   const storage = new InMemoryStorage();
@@ -489,6 +592,7 @@ it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'f
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
   expect(h.fireCalls[0]!.ctx).toMatchObject({ runId: oldRun.id, firedAt: oldRun.firedAt, resumeSessionId: oldRun.sessionId });
   expect(h.scheduler.resolveInflightRunForSession('original-task')).toBe(oldRun.id);
+  expect(h.scheduler.hasInflightRunForSession('original-task', oldRun.id)).toBe(false);
   expect(h.scheduler.silenceRun(oldRun.id)).toBe(true);
   if (failure === 'finish-rejected') {
     vi.spyOn(storage, 'update').mockRejectedValueOnce(new Error('completion metadata unavailable'));
@@ -692,12 +796,15 @@ function makeHarness(opts?: {
   generateId?: () => string;
   passive?: boolean;
   maxConcurrentRuns?: number;
+  getMaxConcurrentRuns?: () => number;
+  maxConcurrentPrechecks?: number;
   runStallMs?: number;
   runStallAbortGraceMs?: number;
   suspendGapMs?: number;
+  didSystemSuspendSince?: (sinceMs: number) => boolean | undefined;
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
-  canTick?: () => boolean;
+  canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
@@ -726,9 +833,12 @@ function makeHarness(opts?: {
     validateModelSelection: opts?.validateModelSelection,
     passive: opts?.passive,
     maxConcurrentRuns: opts?.maxConcurrentRuns,
+    getMaxConcurrentRuns: opts?.getMaxConcurrentRuns,
+    maxConcurrentPrechecks: opts?.maxConcurrentPrechecks,
     runStallMs: opts?.runStallMs,
     runStallAbortGraceMs: opts?.runStallAbortGraceMs,
     suspendGapMs: opts?.suspendGapMs ?? 0,
+    didSystemSuspendSince: opts?.didSystemSuspendSince,
     preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
     canTick: opts?.canTick,
@@ -4370,14 +4480,14 @@ describe('Scheduler', () => {
       expect((await h.storage.listRuns(sch.id))[0]).toMatchObject({ status: 'running', triggerSource: 'webhook' });
       expect(h.runner.fire).not.toHaveBeenCalled();
     });
-    await h.scheduler.runNow(sch.id, { deferToCaller: true, webhook, onRunCreated });
+    await h.scheduler.dispatchEvent(sch.id, { kind: 'webhook', webhook, onRunCreated });
     expect(onRunCreated).toHaveBeenCalledOnce();
     expect(h.runner.fire.mock.calls[0]![1].webhook).toEqual(webhook);
     expect((await h.storage.listRuns(sch.id))[0]?.triggerSource).toBe('webhook');
 
     const before = (await h.storage.get(sch.id))?.nextFireAt;
     h.runner.fire.mockResolvedValueOnce({ sessionId: '', deferred: true, deferRetryMs: 1 });
-    const result = await h.scheduler.runNow(sch.id, { deferToCaller: true, webhook });
+    const result = await h.scheduler.dispatchEvent(sch.id, { kind: 'webhook', webhook });
     expect(result.deferred).toBe(true);
     expect((await h.storage.get(sch.id))?.nextFireAt).toBe(before);
     expect(await h.storage.listRuns(sch.id)).toHaveLength(1);
@@ -4388,7 +4498,7 @@ describe('Scheduler', () => {
     const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
     const onRunCreated = vi.fn(async () => { throw new Error('handoff failed'); });
     if (phase === 'insert') vi.spyOn(h.storage, 'insertRun').mockRejectedValueOnce(new Error('insert failed'));
-    await expect(h.scheduler.runNow(sch.id, { webhook, onRunCreated })).rejects.toThrow(`${phase} failed`);
+    await expect(h.scheduler.dispatchEvent(sch.id, { kind: 'webhook', webhook, onRunCreated })).rejects.toThrow(`${phase} failed`);
     expect(onRunCreated).toHaveBeenCalledTimes(phase === 'insert' ? 0 : 1);
     expect(h.runner.fire).not.toHaveBeenCalled();
     expect(await h.storage.listRuns(sch.id)).toHaveLength(0);
@@ -4396,15 +4506,15 @@ describe('Scheduler', () => {
     expect(h.runner.fire).toHaveBeenCalledOnce();
   });
 
-  it('gates webhook runs with the shared slots before the first storage await', async () => {
+  it('gates webhook runs with the shared slots while manual runs bypass admission', async () => {
     const gated = makeHarness({ maxConcurrentRuns: 1 });
     const a = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
     const b = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
     const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
     let finish!: () => void;
     gated.runner.fire.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ sessionId: '' }); }));
-    const running = gated.scheduler.runNow(a.id, { webhook, deferToCaller: true });
-    const blocked = await gated.scheduler.runNow(b.id, { webhook, deferToCaller: true });
+    const running = gated.scheduler.dispatchEvent(a.id, { kind: 'webhook', webhook });
+    const blocked = await gated.scheduler.dispatchEvent(b.id, { kind: 'webhook', webhook });
     expect(blocked.deferred).toBe(true);
     expect(await gated.storage.listRuns(b.id)).toHaveLength(0);
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
@@ -4412,7 +4522,7 @@ describe('Scheduler', () => {
     expect(gated.runner.fire).toHaveBeenCalledTimes(2);
     finish();
     await running;
-    await gated.scheduler.runNow(b.id, { webhook, deferToCaller: true });
+    await gated.scheduler.dispatchEvent(b.id, { kind: 'webhook', webhook });
     expect(gated.runner.fire).toHaveBeenCalledTimes(3);
     await gated.scheduler.stop();
   });
@@ -4915,6 +5025,144 @@ describe('Scheduler', () => {
     expect(second.fireCalls).toHaveLength(0);
     await second.scheduler.stop();
     await first.scheduler.stop();
+  });
+
+  it('supplies due schedule timing to a shadow tick observer without blocking the run', async () => {
+    const canTick = vi.fn(() => true);
+    const local = makeHarness({ canTick });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      local.clock.setTo(schedule.nextFireAt! + 2_000);
+      await local.scheduler.tick();
+      expect(canTick).toHaveBeenCalledWith({ scheduleId: schedule.id,
+        plannedFireAt: schedule.nextFireAt, lateMs: 2_000 });
+      expect(local.fireCalls).toHaveLength(1);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it.each(['success', 'skipped', 'failed'] as const)('keeps the sleep note with the original %s outcome', async status => {
+    const output = '[QUEUE_WAIT_TIMEOUT] Original output';
+    const runnerImpl = vi.fn(async (_schedule: Schedule, ctx: FireContext) => {
+      expect((await local.storage.listRuns(_schedule.id))[0]).toMatchObject({ status: 'running', resultText: expect.stringContaining('Catch-up after sleep.') });
+      expect(ctx.sleepCatchUpPlannedAt).toBe(local.clock.now() - 180_000);
+      if (status === 'failed') throw new Error('pre-run hook timed out after 180000ms');
+      return { sessionId: '', resultText: output, skipped: status === 'skipped' };
+    });
+    const local = makeHarness({ canTick: due => due ? 'sleep-catch-up' : true, runnerImpl });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const plannedAt = schedule.nextFireAt!;
+      local.clock.setTo(plannedAt + 180_000);
+      await local.scheduler.tick();
+      expect(runnerImpl).toHaveBeenCalledOnce();
+      const [run] = await local.storage.listRuns(schedule.id);
+      const note = `Catch-up after sleep. Originally scheduled for ${new Date(plannedAt).toISOString().slice(0, 19).replace('T', ' ')} UTC.`;
+      expect(run.status).toBe(status);
+      expect(run.resultText).toBe(status === 'failed' ? note : output + '\n\n' + note);
+      expect(run.errorMsg).toBe(status === 'failed' ? 'pre-run hook timed out after 180000ms' : undefined);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('holds missed automatic ticks and coalesces recurring occurrences into one run on wake', async () => {
+    let held = true;
+    const local = makeHarness({ canTick: () => !held });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const first = schedule.nextFireAt!;
+      local.clock.setTo(first + 5 * 60_000);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(first);
+      held = false;
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBeGreaterThan(local.clock.now());
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('catches up one unexpired one-shot after an automatic hold and still honors an explicit deadline', async () => {
+    let held = true;
+    const local = makeHarness({ canTick: due => held ? false : due ? 'sleep-catch-up' : true });
+    await local.scheduler.start();
+    try {
+      const once = { ...baseInput, recurring: false, intervalMs: 60_000 };
+      const missed = await local.scheduler.create(once);
+      const expired = await local.scheduler.create({ ...once, expireAt: local.clock.now() + 120_000 });
+      local.clock.advance(180_000);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect(await local.storage.get(missed.id)).toMatchObject({ status: 'active', nextFireAt: missed.nextFireAt });
+      held = false;
+      await local.scheduler.tick();
+      await local.scheduler.tick();
+      expect(local.fireCalls.map(call => call.schedule.id)).toEqual([missed.id]);
+      expect(local.fireCalls[0].ctx.sleepCatchUpPlannedAt).toBe(missed.nextFireAt);
+      expect(await local.storage.listRuns(missed.id)).toMatchObject([{
+        status: 'success',
+        resultText: `Catch-up after sleep. Originally scheduled for ${new Date(missed.nextFireAt!).toISOString().slice(0, 19).replace('T', ' ')} UTC.`,
+      }]);
+      expect(await local.storage.get(missed.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect(await local.storage.get(expired.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect(await local.storage.listRuns(expired.id)).toHaveLength(0);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('keeps manual and event-only runs available during an automatic hold', async () => {
+    const local = makeHarness({ canTick: () => false });
+    await local.scheduler.start();
+    try {
+      const manual = await local.scheduler.create({ ...baseInput, manual: true });
+      const eventOnly = await local.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
+      const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
+      await local.scheduler.runNow(manual.id);
+      await local.scheduler.runNow(eventOnly.id, { webhook });
+      expect(local.fireCalls.map(call => call.schedule.id)).toEqual([manual.id, eventOnly.id]);
+      expect(local.fireCalls.map(call => call.ctx.timed)).toEqual([undefined, undefined]);
+      expect(local.fireCalls[1]?.ctx.webhook).toEqual(webhook);
+      expect((await local.storage.listRuns(eventOnly.id))[0]?.triggerSource).toBe('webhook');
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('keeps a gated pre-run schedule eligible without waiting for a storage refresh', async () => {
+    let online = false;
+    const local = makeHarness({
+      canTick: due => !due || online,
+      runnerImpl: async () => {
+        if (!online) throw new Error('pre-run hook requires outbound network');
+        return { sessionId: 'network-ready' };
+      },
+    });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create({ ...baseInput, preRunHook: { command: 'check-network' } });
+      local.clock.setTo(schedule.nextFireAt!);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+      local.clock.setTo(schedule.nextFireAt! + 10_000);
+      online = true;
+      await local.scheduler.tick();
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.scheduler.listRuns(schedule.id, 1))[0]).toMatchObject({ status: 'success', sessionId: 'network-ready' });
+    } finally {
+      await local.scheduler.stop();
+    }
   });
 
   it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
@@ -6299,6 +6547,25 @@ describe('Scheduler preRunHook results', () => {
     });
   });
 
+  it('includes the blocked check in the count for both immediate notifications and stored diagnosis', async () => {
+    const storage = Object.assign(new InMemoryStorage(), { previousPrecheckFailures: async () => 3 });
+    let notified: number | undefined;
+    const h = makeHarness({ storage, runnerImpl: async (_schedule, ctx) => {
+      const outcome = await ctx.onPreRunHookCompleted?.({
+        status: 'failed', decision: 'block', exitCode: 1, durationMs: 1, stdout: '', stderr: 'HTTP 404',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        precheckContext: { script: 'watch.mjs', code: 'HTTP 404' },
+      });
+      notified = outcome?.precheckFailures;
+      throw new Error('pre-run hook failed');
+    } });
+    const sch = await h.scheduler.create({ ...baseInput });
+    await h.scheduler.runNow(sch.id);
+    expect(notified).toBe(4);
+    expect((await h.scheduler.listRuns(sch.id))[0]?.preRunHookResult?.precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404', failures: 4 });
+  });
+
   it('runNow fail-closed:检查结果在无 session 时仍落库，run 记 failed 且未读', async () => {
     const preRunHookResult: NonNullable<ScheduleRun['preRunHookResult']> = {
       status: 'failed',
@@ -6329,12 +6596,15 @@ describe('Scheduler preRunHook results', () => {
     expect(run?.preRunHookResult).toEqual(preRunHookResult);
   });
 
-  it('cron fire skipped: run 保留为 skipped(生而已读)、照常重排、发 skipped 事件', async () => {
+  it.each([
+    'exit 2: no new PRs',
+    '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.',
+  ])('cron fire skipped with %s: remains read and emits only skipped, not completed or failed', async (resultText) => {
     const h = makeHarness({
       runnerImpl: async () => ({
         sessionId: '',
         skipped: true,
-        resultText: 'exit 2: no new PRs',
+        resultText,
       }),
     });
     const sch = await h.scheduler.create({
@@ -6355,7 +6625,7 @@ describe('Scheduler preRunHook results', () => {
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe('skipped');
     expect(runs[0].readAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
-    expect(runs[0].resultText).toBe('exit 2: no new PRs');
+    expect(runs[0].resultText).toBe(resultText);
     expect(runs[0].sessionId).toBeUndefined();
 
     const after = await h.storage.get(sch.id);
@@ -6364,6 +6634,7 @@ describe('Scheduler preRunHook results', () => {
 
     expect(skippedEvents).toHaveLength(1);
     expect(skippedEvents[0].sessionId).toBe('');
+    expect(skippedEvents[0]).not.toHaveProperty('preRunCheckSucceeded');
     expect(completedEvents).toHaveLength(0);
     expect(failedEvents).toHaveLength(0);
   });
@@ -6456,6 +6727,102 @@ describe('Scheduler preRunHook results', () => {
     await h.scheduler.tick();
     expect((await h.storage.get(once.id))?.status).toBe('expired');
     expect(changedEvents).toEqual([once.id]);
+  });
+
+  it('propagates FireResult.preRunCheckSucceeded on skipped automatic and runNow fires without hook callback', async () => {
+    let shouldFail = true;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (shouldFail) throw new Error('pre-run hook failed: spawn /bin/sh ENOENT');
+        return {
+          sessionId: '',
+          skipped: true,
+          resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+          preRunCheckSucceeded: true,
+        };
+      },
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+
+    const skippedEvents: Array<Record<string, unknown>> = [];
+    const changedEvents: string[] = [];
+    h.scheduler.on('skipped', (e) => skippedEvents.push(e as unknown as Record<string, unknown>));
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    shouldFail = false;
+    changedEvents.length = 0;
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    shouldFail = true;
+    await h.scheduler.runNow(sch.id);
+    shouldFail = false;
+    skippedEvents.length = 0;
+    changedEvents.length = 0;
+
+    await h.scheduler.runNow(sch.id);
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    let expireOnSkip = false;
+    const hExpire = makeHarness({
+      runnerImpl: async (s) => {
+        if (expireOnSkip) {
+          const current = await hExpire.storage.get(s.id);
+          await hExpire.storage.update(s.id, { expireAt: hExpire.clock.now() }, current ?? undefined);
+          return {
+            sessionId: '',
+            skipped: true,
+            resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+            preRunCheckSucceeded: true,
+          };
+        }
+        return { sessionId: '', skipped: true, preRunCheckSucceeded: true };
+      },
+    });
+    const expiring = await hExpire.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+    const expireSkipped: Array<Record<string, unknown>> = [];
+    const expireChanged: string[] = [];
+    hExpire.scheduler.on('skipped', (e) => expireSkipped.push(e as unknown as Record<string, unknown>));
+    hExpire.scheduler.on('changed', (e) => expireChanged.push(e.scheduleId));
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expireSkipped.length = 0;
+    expireChanged.length = 0;
+    expireOnSkip = true;
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expect((await hExpire.storage.get(expiring.id))?.status).toBe('expired');
+    expect(expireSkipped).toHaveLength(1);
+    expect(expireSkipped[0]).toMatchObject({
+      scheduleId: expiring.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(expireSkipped[0].nextFireAt).toBeUndefined();
+    expect(expireChanged).toEqual([expiring.id]);
   });
 
   it('keeps independent intervalMs/cron schedules on time across continuous ordinary webhook or non-matching watch runs', async () => {
@@ -8098,6 +8465,47 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
     }
   });
 
+  it('无系统休眠的大时钟跳变记为 event-loop-stall 告警并仍吸收进卡死计时', async () => {
+    vi.useFakeTimers();
+    try {
+      let sawAbort = false;
+      const logger: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        suspendGapMs: 30_000,
+        didSystemSuspendSince: () => false,
+        logger,
+        runnerImpl: (_s, ctx) =>
+          new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => { sawAbort = true; });
+          }),
+      });
+      await h.scheduler.create({ ...baseInput, intervalMs: 24 * 3_600_000 });
+      h.clock.advance(24 * 3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+
+      h.clock.advance(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(60_000);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+
+      expect(sawAbort).toBe(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        'scheduler: absorbed event-loop stall gap into stall accounting',
+        expect.objectContaining({ cause: 'event-loop-stall', shiftedRuns: 1 }),
+      );
+      expect(logger.info).not.toHaveBeenCalledWith(
+        'scheduler: absorbed system-suspend gap into stall accounting',
+        expect.anything(),
+      );
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('终态落库抛错不吞掉排期恢复', async () => {
     vi.useFakeTimers();
     try {
@@ -9572,5 +9980,1740 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     ).rejects.toThrow(/groupId/i);
 
     await h.scheduler.stop();
+  });
+
+  it('decouples preRunHook precheck pool from heavy Agent slots and promotes via acquireExecutionSlot', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const agentGate = Promise.withResolvers<void>();
+    const precheckStarted = Promise.withResolvers<void>();
+    const precheckGate = Promise.withResolvers<void>();
+    let promoteMode: 'skip' | 'promote' = 'skip';
+    let slotResult: boolean | undefined;
+
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 4,
+      runnerImpl: async (schedule, ctx) => {
+        if (schedule.name === 'Heavy Agent') {
+          await agentGate.promise;
+          return { sessionId: 'sess-heavy' };
+        }
+        precheckStarted.resolve();
+        await precheckGate.promise;
+        if (promoteMode === 'skip') {
+          return { sessionId: '', skipped: true, resultText: 'no changes' };
+        }
+        slotResult = ctx.acquireExecutionSlot?.();
+        if (!slotResult) {
+          return { sessionId: '', deferred: true, deferRetryMs: 15_000, deferReason: 'concurrency-gate' };
+        }
+        return { sessionId: 'sess-promoted' };
+      },
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+
+    const heavy = await h.scheduler.create({
+      ...baseInput,
+      name: 'Heavy Agent',
+      cronExpr: '*/5 * * * *',
+    });
+    const prFollow = await h.scheduler.create({
+      ...baseInput,
+      name: 'PR Gate',
+      cronExpr: '*/5 * * * *',
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    h.clock.setTo(Math.max(heavy.nextFireAt!, prFollow.nextFireAt!) + 1000);
+    const tickPromise = h.scheduler.tick();
+    await precheckStarted.promise;
+
+    const snap = h.scheduler.getRuntimeSnapshot();
+    expect(snap.slotsInUse).toBe(1);
+    expect(snap.prechecksInUse).toBe(1);
+    expect(snap.maxConcurrentPrechecks).toBe(4);
+    expect(h.scheduler.hasFreeSlot()).toBe(false);
+    expect(h.scheduler.hasFreePrecheckSlot()).toBe(true);
+
+    precheckGate.resolve();
+    await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().prechecksInUse).toBe(0));
+    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
+
+    promoteMode = 'promote';
+    const deferredRun = await h.scheduler.runNow(prFollow.id, { deferToCaller: true });
+    expect(slotResult).toBe(false);
+    expect(deferredRun.deferred).toBe(true);
+    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
+
+    agentGate.resolve();
+    await tickPromise;
+    await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+    const promoted = await h.scheduler.runNow(prFollow.id, { deferToCaller: true });
+    expect(slotResult).toBe(true);
+    expect(promoted.deferred).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  it.each([
+    { pool: 'precheck', duplicates: false },
+    { pool: 'agent', duplicates: false },
+    { pool: 'precheck', duplicates: true },
+    { pool: 'agent', duplicates: true },
+  ])('atomically admits automatic event arrivals in the $pool pool (duplicates=$duplicates)', async ({ pool, duplicates }) => {
+    const cap = 2;
+    const total = 6;
+    const expectedStarts = duplicates ? 1 : cap;
+    const runGate = Promise.withResolvers<void>();
+    const readGate = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: cap,
+      maxConcurrentPrechecks: cap,
+      runnerImpl: async () => {
+        await runGate.promise;
+        return { sessionId: '', skipped: true };
+      },
+    });
+    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
+    const first = await h.scheduler.create(input);
+    const schedules = [first];
+    for (let index = 1; index < total; index++) {
+      schedules.push(duplicates ? first : await h.scheduler.create(input));
+    }
+    const get = h.storage.get.bind(h.storage);
+    const reads = vi.spyOn(h.storage, 'get').mockImplementation(async (id) => {
+      const schedule = await get(id);
+      await readGate.promise;
+      return schedule;
+    });
+    const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const watch = { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' } as const;
+    const runs = schedules.map((schedule, index) => h.scheduler.dispatchEvent(schedule.id, index % 2 === 0
+      ? { kind: 'webhook', webhook }
+      : { kind: 'watch', trigger: watch, expectedSchedule: schedule }));
+    try {
+      expect(reads).toHaveBeenCalledTimes(total);
+      readGate.resolve();
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(expectedStarts));
+      const snapshot = h.scheduler.getRuntimeSnapshot();
+      expect(snapshot.prechecksInUse).toBe(pool === 'precheck' ? expectedStarts : 0);
+      expect(snapshot.slotsInUse).toBe(pool === 'agent' ? expectedStarts : 0);
+      runGate.resolve();
+      const results = await Promise.all(runs);
+      expect(results.filter((result) => !result.deferred)).toHaveLength(expectedStarts);
+      expect(h.runner.fire).toHaveBeenCalledTimes(expectedStarts);
+      if (duplicates) expect(await h.storage.listRuns(first.id)).toHaveLength(1);
+    } finally {
+      readGate.resolve();
+      runGate.resolve();
+      await Promise.all(runs);
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { pool: 'agent', first: 'timed' },
+    { pool: 'precheck', first: 'timed' },
+    { pool: 'agent', first: 'event' },
+    { pool: 'precheck', first: 'event' },
+  ])('shares $pool admission between timed and external runs before persistence ($first first)', async ({ pool, first }) => {
+    const h = makeHarness({ maxConcurrentRuns: 1, maxConcurrentPrechecks: 1 });
+    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
+    const a = await h.scheduler.create(input);
+    const b = await h.scheduler.create(input);
+    h.clock.setTo(a.nextFireAt! + 1);
+    const insertStarted = Promise.withResolvers<void>();
+    const insertGate = Promise.withResolvers<void>();
+    const insertRun = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementationOnce(async (run) => {
+      insertStarted.resolve();
+      await insertGate.promise;
+      return insertRun(run);
+    });
+    const webhook = { events: [{ deliveryId: 'mixed', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const dispatch = (id: string) => h.scheduler.dispatchEvent(id, { kind: 'webhook', webhook });
+    const pending = first === 'timed' ? h.scheduler.tick() : dispatch(a.id);
+    try {
+      await insertStarted.promise;
+      const snapshot = h.scheduler.getRuntimeSnapshot();
+      expect(snapshot.slotsInUse).toBe(pool === 'agent' ? 1 : 0);
+      expect(snapshot.prechecksInUse).toBe(pool === 'precheck' ? 1 : 0);
+      expect(await dispatch(a.id)).toMatchObject({ deferred: true });
+      expect(await dispatch(b.id)).toMatchObject({ deferred: true });
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+      expect(h.storage.runs.size).toBe(0);
+      insertGate.resolve();
+      await pending;
+      expect(h.runner.fire).toHaveBeenCalledTimes(1);
+      expect(await h.storage.listRuns(a.id)).toHaveLength(1);
+      expect(await h.storage.listRuns(b.id)).toHaveLength(0);
+      await h.scheduler.tick();
+      if (first === 'event') {
+        expect(await h.storage.listRuns(a.id)).toHaveLength(2);
+        await h.scheduler.tick();
+      }
+      expect(await h.storage.listRuns(b.id)).toHaveLength(1);
+    } finally {
+      insertGate.resolve();
+      await pending;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timed', 'event'] as const)('rejects cross-source duplicate admission with spare slots (%s first)', async (first) => {
+    const h = makeHarness({ maxConcurrentRuns: 2 });
+    const schedule = await h.scheduler.create(baseInput);
+    h.clock.setTo(schedule.nextFireAt! + 1);
+    const gate = Promise.withResolvers<void>();
+    const insert = h.storage.insertRun.bind(h.storage);
+    const spy = vi.spyOn(h.storage, 'insertRun').mockImplementationOnce(async (run) => {
+      await gate.promise;
+      return insert(run);
+    });
+    const webhook = { events: [{ deliveryId: 'duplicate', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const dispatch = () => h.scheduler.dispatchEvent(schedule.id, { kind: 'webhook', webhook });
+    const pending = first === 'timed' ? h.scheduler.tick() : dispatch();
+    try {
+      await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+      expect(h.scheduler.hasFreeSlot()).toBe(true);
+      if (first === 'timed') expect(await dispatch()).toMatchObject({ deferred: true });
+      else await h.scheduler.tick();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(h.runner.fire).not.toHaveBeenCalled();
+      gate.resolve();
+      await pending;
+      expect(await h.storage.listRuns(schedule.id)).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await pending;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([false, true] as const)('preserves manual runNow bypass on precheck promotion when Agent pool is full (passive=%s)', async (passive) => {
+    const blockerStarted = Promise.withResolvers<void>();
+    const blockerGate = Promise.withResolvers<void>();
+    const promotionResults: Array<boolean | undefined> = [];
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 4,
+      passive,
+      runnerImpl: async (schedule, ctx) => {
+        if (!schedule.preRunHook) {
+          blockerStarted.resolve();
+          await blockerGate.promise;
+          return { sessionId: 'blocker-session' };
+        }
+        const acquired = ctx.acquireExecutionSlot?.();
+        promotionResults.push(acquired);
+        return acquired
+          ? { sessionId: 'manual-promoted-session' }
+          : { sessionId: '', deferred: true, deferReason: 'concurrency-gate' };
+      },
+    });
+    const blocker = await h.scheduler.create(baseInput);
+    const hooked = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const blockerRun = h.scheduler.runNow(blocker.id);
+    try {
+      await blockerStarted.promise;
+      expect(h.scheduler.hasFreeSlot()).toBe(false);
+
+      const autoWatch = await h.scheduler.runNow(hooked.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' },
+        deferToCaller: true,
+      });
+      expect(autoWatch.deferred).toBe(true);
+      expect(promotionResults).toEqual([false]);
+
+      const manual = await h.scheduler.runNow(hooked.id);
+      expect(manual.deferred).toBeUndefined();
+      expect(promotionResults).toEqual([false, true]);
+    } finally {
+      blockerGate.resolve();
+      await blockerRun;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('accounts a manual precheck in the precheck pool while its run is being persisted', async () => {
+    const persisting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 1,
+      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+    });
+    const hooked = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const another = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const insert = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementation(async (run) => {
+      if (run.scheduleId === hooked.id) {
+        persisting.resolve();
+        await release.promise;
+      }
+      return insert(run);
+    });
+    const running = h.scheduler.runNow(hooked.id);
+    try {
+      await persisting.promise;
+      expect(h.scheduler.getRuntimeSnapshot()).toMatchObject({ slotsInUse: 0, prechecksInUse: 1 });
+      expect(await h.scheduler.runNow(another.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' },
+      })).toMatchObject({ deferred: true });
+      expect(await h.storage.listRuns(another.id)).toEqual([]);
+    } finally {
+      release.resolve();
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('reserves webhook prechecks from storage and holds no Agent slot after refused promotion', async () => {
+    const agent = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const agentStarted = Promise.withResolvers<void>();
+    const gateStarting = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 1,
+      runnerImpl: async (schedule, ctx) => {
+        if (!schedule.preRunHook) {
+          agentStarted.resolve();
+          await agent.promise;
+          return { sessionId: 'agent' };
+        }
+        gateStarting.resolve();
+        await gate.promise;
+        return ctx.acquireExecutionSlot?.()
+          ? { sessionId: 'promoted' }
+          : { sessionId: '', deferred: true, deferReason: 'concurrency-gate' };
+      },
+    });
+    const agentSchedule = await h.scheduler.create(baseInput);
+    const first = await h.scheduler.create(baseInput);
+    await h.storage.update(first.id, { preRunHook: { command: 'gate' } });
+    const second = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const agentRun = h.scheduler.runNow(agentSchedule.id);
+    await agentStarted.promise;
+    const firstRun = h.scheduler.runNow(first.id, { webhook, deferToCaller: true });
+    try {
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().prechecksInUse).toBe(1));
+      await gateStarting.promise;
+      const secondRun = await h.scheduler.runNow(second.id, { webhook, deferToCaller: true });
+      expect(secondRun.deferred).toBe(true);
+      expect(await h.scheduler.listRuns(second.id)).toEqual([]);
+      const slotCounts: number[] = [];
+      const deleteRun = h.storage.deleteRun.bind(h.storage);
+      vi.spyOn(h.storage, 'deleteRun').mockImplementation((...args) => {
+        slotCounts.push(h.scheduler.getRuntimeSnapshot().slotsInUse);
+        return deleteRun(...args);
+      });
+      gate.resolve();
+      expect(await firstRun).toMatchObject({ deferred: true });
+      expect(slotCounts).toEqual([1]);
+    } finally {
+      gate.resolve();
+      agent.resolve();
+      await Promise.all([firstRun, agentRun]);
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { label: 'long interval', intervalMs: 300_000, hintMs: 4 * 3_600_000 },
+    { label: 'short cron', intervalMs: undefined, hintMs: 30_000 },
+  ])('keeps a $label hook hint across restart', async ({ intervalMs, hintMs }) => {
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + hintMs }),
+    });
+    try {
+      await h.scheduler.start();
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs, cronExpr: '*/5 * * * *', preRunHook: { command: 'gate' },
+      });
+      h.clock.setTo(schedule.nextFireAt!);
+      const nextCheckAt = h.clock.now() + hintMs;
+      await h.scheduler.tick();
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(nextCheckAt);
+      await h.scheduler.stop();
+      h.clock.setTo(h.clock.now() + 1_000);
+      await h.scheduler.start();
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(nextCheckAt);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { cadence: 'interval', hintOffset: 360_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'interval', hintOffset: 4 * 3_600_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'interval', hintOffset: 360_000, deadlineOffset: 240_000, expectedOffset: undefined },
+    { cadence: 'cron', hintOffset: 360_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'cron', hintOffset: 4 * 3_600_000, deadlineOffset: 360_000, expectedOffset: 300_000 },
+    { cadence: 'cron', hintOffset: 360_000, deadlineOffset: 300_000, expectedOffset: undefined },
+  ])('restores $cadence cadence for a persisted hint at +$hintOffset with deadline +$deadlineOffset', async ({
+    cadence, hintOffset, deadlineOffset, expectedOffset,
+  }) => {
+    const h = makeHarness();
+    const now = Date.UTC(2026, 6, 1, 10);
+    h.clock.setTo(now);
+    try {
+      const schedule = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '*/5 * * * *',
+        intervalMs: cadence === 'interval' ? 300_000 : undefined,
+        preRunHook: { command: 'gate' },
+      });
+      await h.storage.update(schedule.id, {
+        lastFinishedAt: now,
+        nextFireAt: now + hintOffset,
+        expireAt: now + deadlineOffset,
+      });
+
+      await h.scheduler.start();
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(expectedOffset === undefined ? undefined : now + expectedOffset);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timer', 'pr-watch'] as const)('publishes the pulled-back %s skip nextFireAt when webhook delivery degrades during a precheck', async (source) => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const h = makeHarness({
+      runnerImpl: async () => {
+        started.resolve();
+        await gate.promise;
+        return { sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 };
+      },
+    });
+    await h.scheduler.start();
+    const url = 'https://github.com/example/project/pull/1';
+    const schedule = await h.scheduler.create({
+      ...baseInput,
+      intervalMs: 300_000,
+      prTrigger: { url, change: 'any' },
+      preRunHook: { command: 'gate' },
+    });
+    h.clock.setTo(schedule.nextFireAt!);
+    const normalNextAt = h.clock.now() + 300_000;
+    const skipped = vi.fn();
+    h.scheduler.on('skipped', skipped);
+    const running = source === 'timer'
+      ? h.scheduler.tick()
+      : h.scheduler.runNow(schedule.id, {
+          trigger: { kind: 'watch', source: 'pr-status', detail: url },
+          deferToCaller: true,
+        });
+    try {
+      await started.promise;
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      gate.resolve();
+      await running;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id,
+        nextFireAt: normalNextAt,
+      }));
+    } finally {
+      gate.resolve();
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([
+    { source: 'timer', cadence: 'interval', hint: 'beyond', hasNext: true },
+    { source: 'timer', cadence: 'cron', hint: 'at', hasNext: true },
+    { source: 'pr-watch', cadence: 'interval', hint: 'at', hasNext: true },
+    { source: 'pr-watch', cadence: 'cron', hint: 'beyond', hasNext: true },
+    { source: 'timer', cadence: 'interval', hint: 'beyond', hasNext: false },
+    { source: 'pr-watch', cadence: 'cron', hint: 'at', hasNext: false },
+  ])('uses the remaining $cadence cadence after a $source hint $hint the deadline (remaining slot=$hasNext)', async ({ source, cadence, hint, hasNext }) => {
+    const fireAt = Date.UTC(2026, 6, 1, 10, 5);
+    const intervalMs = 300_000;
+    const nextAt = fireAt + intervalMs;
+    const expireAt = hasNext ? nextAt + intervalMs : nextAt;
+    const url = 'https://github.com/example/project/pull/1';
+    const h = makeHarness({
+      runnerImpl: async () => ({
+        sessionId: '', skipped: true, nextCheckAt: expireAt + (hint === 'beyond' ? intervalMs : 0),
+      }),
+    });
+    h.clock.setTo(fireAt - intervalMs);
+    await h.scheduler.start();
+    try {
+      const schedule = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '*/5 * * * *',
+        intervalMs: cadence === 'interval' ? intervalMs : undefined,
+        expireAt,
+        prTrigger: { url, change: 'any' },
+        preRunHook: { command: 'gate' },
+      });
+      expect(schedule.nextFireAt).toBe(fireAt);
+      h.clock.setTo(fireAt);
+      const skipped = vi.fn();
+      h.scheduler.on('skipped', skipped);
+      if (source === 'timer') await h.scheduler.tick();
+      else await h.scheduler.runNow(schedule.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: url }, deferToCaller: true,
+      });
+      const expectedNext = hasNext ? nextAt : undefined;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(expectedNext);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id, nextFireAt: expectedNext,
+      }));
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      h.clock.setTo(nextAt);
+      await h.scheduler.tick();
+      expect(h.runner.fire).toHaveBeenCalledTimes(hasNext ? 2 : 1);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timer', 'pr-watch'] as const)('publishes the corrected %s skip time when webhook delivery degrades during persistence', async (source) => {
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    const url = 'https://github.com/example/project/pull/1';
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 }),
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({
+      ...baseInput, intervalMs: 300_000, prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+    });
+    h.clock.setTo(schedule.nextFireAt!);
+    const stretchedAt = h.clock.now() + 4 * 3_600_000;
+    const normalNextAt = h.clock.now() + 300_000;
+    const update = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.nextFireAt === stretchedAt) {
+        writeStarted.resolve();
+        await writeGate.promise;
+      }
+      return update(id, patch, expected);
+    });
+    const skipped = vi.fn();
+    h.scheduler.on('skipped', skipped);
+    const running = source === 'timer' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id, {
+      trigger: { kind: 'watch', source: 'pr-status', detail: url }, deferToCaller: true,
+    });
+    try {
+      await writeStarted.promise;
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      writeGate.resolve();
+      await running;
+      expect((await h.scheduler.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        scheduleId: schedule.id, nextFireAt: normalNextAt,
+      }));
+    } finally {
+      writeGate.resolve();
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
+  it('honors dynamic getMaxConcurrentRuns, nextCheckAt skip replanning, and rearmDeferredPrSchedules', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    let dynamicCap = 12;
+    let skipNextCheckAt: number | undefined;
+    const h = makeHarness({
+      getMaxConcurrentRuns: () => dynamicCap,
+      runnerImpl: async () => ({
+        sessionId: '',
+        skipped: true,
+        resultText: 'not-due',
+        ...(skipNextCheckAt !== undefined ? { nextCheckAt: skipNextCheckAt } : {}),
+      }),
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+
+    expect(h.scheduler.getRuntimeSnapshot().maxConcurrentRuns).toBe(12);
+    dynamicCap = 20;
+    expect(h.scheduler.getRuntimeSnapshot().maxConcurrentRuns).toBe(20);
+
+    const prUrl = 'https://github.com/makecindy/cindy/pull/15600';
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'Follow PR #15600',
+      cronExpr: '*/5 * * * *',
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    const fireTime = sch.nextFireAt!;
+    h.clock.setTo(fireTime);
+    skipNextCheckAt = fireTime + 4 * 3_600_000;
+    await h.scheduler.tick();
+    await vi.waitFor(async () => {
+      const updated = await h.scheduler.get(sch.id);
+      expect(updated?.nextFireAt).toBe(skipNextCheckAt);
+    });
+
+    skipNextCheckAt = fireTime + 72 * 3_600_000;
+    await h.scheduler.runNow(sch.id, {
+      trigger: { kind: 'watch', source: 'pr-status', detail: prUrl },
+      deferToCaller: true,
+    });
+    await vi.waitFor(async () => {
+      const updated = await h.scheduler.get(sch.id);
+      expect(updated?.nextFireAt).toBe(fireTime + 24 * 3_600_000);
+    });
+
+    const rearmed = await h.scheduler.rearmDeferredPrSchedules([prUrl]);
+    expect(rearmed).toBe(1);
+    const afterRearm = await h.scheduler.get(sch.id);
+    expect(afterRearm!.nextFireAt!).toBeLessThanOrEqual(fireTime + 5 * 60_000);
+
+    await h.scheduler.stop();
+  });
+
+  it('does not rearm a normal PR interval aligned to its original phase after backlog', async () => {
+    const h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+    const intervalMs = 300_000;
+    const url = 'https://github.com/example/project/pull/1';
+    try {
+      await h.scheduler.start();
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs, prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+      });
+      h.clock.setTo(schedule.nextFireAt! + intervalMs / 2);
+      await h.scheduler.tick();
+      const normalNext = h.clock.now() + intervalMs * 1.5;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('invokes storage.pruneOldSkippedRuns opportunistically on a 6h cadence', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const pruneCalls: Array<{ olderThanMs: number; keepPerSchedule?: number }> = [];
+    const h = makeHarness();
+    h.clock.setTo(t0);
+    h.storage.pruneOldSkippedRuns = async (olderThanMs, keepPerSchedule) => {
+      pruneCalls.push({ olderThanMs, keepPerSchedule });
+      return 5;
+    };
+    await h.scheduler.start();
+
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(1));
+    expect(pruneCalls[0]).toEqual({
+      olderThanMs: t0 - 8 * 24 * 60 * 60_000,
+      keepPerSchedule: 50,
+    });
+
+    h.clock.setTo(t0 + 2 * 3_600_000);
+    await h.scheduler.tick();
+    expect(pruneCalls.length).toBe(1);
+
+    h.clock.setTo(t0 + 6 * 3_600_000 + 1);
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(2));
+
+    await h.scheduler.stop();
+  });
+});
+
+describe('persistent pre-run hook failure bounded exponential backoff', () => {
+  const baseBlockHook = {
+    status: 'failed' as const,
+    decision: 'block' as const,
+    exitCode: null as number | null,
+    durationMs: 5,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    aborted: false,
+  };
+
+  it('backs off 15m -> 30m -> 60m after 3 consecutive same-class failures, ignores hostOnly synthetic passes, and resets on recovery/manual/update', async () => {
+    const startMs = Date.UTC(2026, 6, 1, 12, 0, 0);
+    let nextOutcome:
+      | { kind: 'persistent'; spawnError?: string; error?: string; includeHostOnly?: boolean }
+      | { kind: 'transient' }
+      | { kind: 'skip'; nextCheckAt?: number } = {
+        kind: 'persistent',
+        spawnError: 'working directory does not exist: /removed/wt',
+        includeHostOnly: true,
+      };
+
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        if (nextOutcome.kind === 'persistent') {
+          if (nextOutcome.includeHostOnly) {
+            await ctx.onPreRunHookCompleted?.({
+              ...baseBlockHook,
+              status: 'passed',
+              decision: 'run',
+              exitCode: 0,
+              automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+            });
+          }
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            spawnError: nextOutcome.spawnError,
+            error: nextOutcome.error ?? nextOutcome.spawnError,
+          });
+          throw new Error(`pre-run hook failed: ${nextOutcome.error ?? nextOutcome.spawnError}`);
+        }
+        if (nextOutcome.kind === 'transient') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            exitCode: 1,
+            stderr: 'HTTP 503 Service Unavailable',
+          });
+          throw new Error('pre-run hook failed: HTTP 503 Service Unavailable');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseBlockHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+          ...(nextOutcome.nextCheckAt !== undefined ? { nextCheckAt: nextOutcome.nextCheckAt } : {}),
+        });
+        return {
+          sessionId: '',
+          skipped: true,
+          ...(nextOutcome.nextCheckAt !== undefined ? { nextCheckAt: nextOutcome.nextCheckAt } : {}),
+        };
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+
+      const fireDue = async () => {
+        const current = (await h.storage.get(sch.id))!;
+        h.clock.setTo(current.nextFireAt!);
+        await h.scheduler.tick();
+        return (await h.storage.get(sch.id))!;
+      };
+
+      const after1 = await fireDue();
+      expect(after1.nextFireAt! - after1.lastFinishedAt!).toBe(5 * 60_000);
+      const after2 = await fireDue();
+      expect(after2.nextFireAt! - after2.lastFinishedAt!).toBe(5 * 60_000);
+      const after3 = await fireDue();
+      expect(after3.nextFireAt! - after3.lastFinishedAt!).toBe(15 * 60_000);
+      const after4 = await fireDue();
+      expect(after4.nextFireAt! - after4.lastFinishedAt!).toBe(30 * 60_000);
+      const after5 = await fireDue();
+      expect(after5.nextFireAt! - after5.lastFinishedAt!).toBe(60 * 60_000);
+      const after6 = await fireDue();
+      expect(after6.nextFireAt! - after6.lastFinishedAt!).toBe(60 * 60_000);
+
+      const updated = await h.scheduler.update(sch.id, {
+        preRunHook: { command: 'node /skills/fixed-check.mjs' },
+      });
+      expect(updated.nextFireAt! - h.clock.now()).toBe(5 * 60_000);
+
+      const afterReset1 = await fireDue();
+      expect(afterReset1.nextFireAt! - afterReset1.lastFinishedAt!).toBe(5 * 60_000);
+
+      nextOutcome = { kind: 'transient' };
+      const afterTransient = await fireDue();
+      expect(afterTransient.nextFireAt! - afterTransient.lastFinishedAt!).toBe(5 * 60_000);
+
+      nextOutcome = {
+        kind: 'persistent',
+        spawnError: 'working directory does not exist: /removed/wt',
+      };
+      const afterPostTransient1 = await fireDue();
+      expect(afterPostTransient1.nextFireAt! - afterPostTransient1.lastFinishedAt!).toBe(5 * 60_000);
+      const afterPostTransient2 = await fireDue();
+      expect(afterPostTransient2.nextFireAt! - afterPostTransient2.lastFinishedAt!).toBe(5 * 60_000);
+      const afterPostTransient3 = await fireDue();
+      expect(afterPostTransient3.nextFireAt! - afterPostTransient3.lastFinishedAt!).toBe(15 * 60_000);
+
+      nextOutcome = { kind: 'skip' };
+      await h.scheduler.runNow(sch.id);
+      const afterManualRecovery = (await h.storage.get(sch.id))!;
+      expect(afterManualRecovery.nextFireAt! - h.clock.now()).toBe(5 * 60_000);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('classifies persistent env/config failures and excludes transient, aborted, timed_out, hostOnly, and generic failures', () => {
+    const base = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: 1 as number | null,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+    };
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      missingPlugin: { ghostId: 'cindy-github' },
+    })).toBe('missing-plugin');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      spawnError: 'working directory does not exist: /removed/wt',
+    })).toBe('workdir-unavailable');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      error: 'shell syntax error in command: unexpected EOF',
+    })).toBe('shell-syntax');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      spawnError: 'spawn /missing/bin ENOENT',
+    })).toBe('spawn-error');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: 127,
+      stderr: '/bin/sh: node: command not found',
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: 1,
+      stderr: 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module /x.mjs',
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      prCheckDiagnosis: { kind: 'auth' },
+    })).toBe('auth-config');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'You are not logged into any GitHub hosts. Run gh auth login',
+    })).toBe('auth-config');
+
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+      spawnError: 'working directory does not exist: /x',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'aborted',
+      aborted: true,
+      spawnError: 'working directory does not exist: /x',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'timed_out',
+      timedOut: true,
+      stderr: 'command not found',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'HTTP 503 Service Unavailable',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      prCheckDiagnosis: { kind: 'rate-limit' },
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'custom business check failed',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'skipped',
+      decision: 'skip',
+      exitCode: 2,
+    })).toBeNull();
+
+    for (const code of ['ETIMEDOUT', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'ENOMEM', 'ECONNRESET', 'EPIPE']) {
+      const transientSpawn = { ...base, exitCode: null, spawnError: `spawn /bin/sh ${code}` };
+      expect(isTransientPrecheckHookFailure(transientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(transientSpawn)).toBeNull();
+      const uvTransientSpawn = {
+        ...base,
+        exitCode: null,
+        spawnError: `${code}: resource temporarily unavailable, spawn '/bin/sh'`,
+      };
+      expect(isTransientPrecheckHookFailure(uvTransientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(uvTransientSpawn)).toBeNull();
+    }
+    const workdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'working directory does not exist: /tmp/EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(workdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(workdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const multilineWorkdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'cannot access /foo\nworking directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const hyphenPathSpawn = {
+      ...base,
+      exitCode: null,
+      spawnError: 'spawn /tmp/cannot access-working directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(hyphenPathSpawn)).toBe(true);
+    expect(classifyPersistentPrecheckHookFailure(hyphenPathSpawn)).toBeNull();
+    for (const nonTransientSpawnError of [
+      'spawn /tmp/EAGAIN/nonexistent-review-shell ENOENT',
+      'spawn /tmp/my EAGAIN ENOENT',
+      'spawn /tmp/EAGAIN',
+    ]) {
+      const exeNamedLikeErrno = {
+        ...base,
+        exitCode: null,
+        spawnError: nonTransientSpawnError,
+      };
+      expect(isTransientPrecheckHookFailure(exeNamedLikeErrno)).toBe(false);
+      expect(classifyPersistentPrecheckHookFailure(exeNamedLikeErrno)).toBe('spawn-error');
+    }
+
+    expect(isTransientPrecheckSpawnError(' \t\r\nError: EAGAIN: temporary failure\r\n\t ')).toBe(true);
+    expect(isTransientPrecheckSpawnError('  spawn /bin/sh (ETIMEDOUT)]. \n')).toBe(true);
+    expect(isTransientPrecheckSpawnError(' \t\r\n ')).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'\t'.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`spawn /bin/sh ${' '.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}EAGAIN`)).toBe(true);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}working directory EAGAIN`)).toBe(false);
+
+    expect(computePersistentPrecheckBackoffMs(1)).toBeUndefined();
+    expect(computePersistentPrecheckBackoffMs(2)).toBeUndefined();
+    expect(computePersistentPrecheckBackoffMs(3)).toBe(15 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(4)).toBe(30 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(5)).toBe(60 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(9)).toBe(60 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(5, 20 * 60_000)).toBe(20 * 60_000);
+  });
+
+  it('never pulls a slow daily cron earlier and resets streak when failure category changes', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 8, 59, 0);
+    const categories: Array<'workdir' | 'syntax'> = ['workdir', 'workdir', 'syntax', 'syntax', 'syntax'];
+    let callIdx = 0;
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        const mode = categories[callIdx] ?? 'workdir';
+        callIdx += 1;
+        if (mode === 'workdir') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            spawnError: 'working directory does not exist: /removed',
+            error: 'working directory does not exist: /removed',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseBlockHook,
+          error: 'shell syntax error in command: bad token',
+        });
+        throw new Error('pre-run hook failed: shell syntax error');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const fast = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+      const fireDue = async (id: string) => {
+        const current = (await h.storage.get(id))!;
+        h.clock.setTo(current.nextFireAt!);
+        await h.scheduler.tick();
+        return (await h.storage.get(id))!;
+      };
+
+      const f1 = await fireDue(fast.id);
+      expect(f1.nextFireAt! - f1.lastFinishedAt!).toBe(5 * 60_000);
+      const f2 = await fireDue(fast.id);
+      expect(f2.nextFireAt! - f2.lastFinishedAt!).toBe(5 * 60_000);
+      const f3 = await fireDue(fast.id);
+      expect(f3.nextFireAt! - f3.lastFinishedAt!).toBe(5 * 60_000);
+      const f4 = await fireDue(fast.id);
+      expect(f4.nextFireAt! - f4.lastFinishedAt!).toBe(5 * 60_000);
+      const f5 = await fireDue(fast.id);
+      expect(f5.nextFireAt! - f5.lastFinishedAt!).toBe(15 * 60_000);
+
+      await h.scheduler.pause(fast.id);
+      callIdx = 10;
+      const daily = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        preRunHook: { command: 'node /skills/daily.mjs' },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const after = await fireDue(daily.id);
+        expect(after.nextFireAt! - after.lastFinishedAt!).toBe(24 * 60 * 60_000);
+      }
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('rearms persisted persistentBackoffUntil across restart even after hostOnly or manual failures, while preserving healthy 6h nextCheckAt hints', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'fail' | 'hostOnlyFail' | 'skip6h' | 'skipPlain' = 'fail';
+    const baseHook = {
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const runner: ScheduleRunner = {
+      fire: async (_sch, ctx) => {
+        if (mode === 'fail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            spawnError: 'working directory does not exist: /gone',
+            error: 'working directory does not exist: /gone',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        if (mode === 'hostOnlyFail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+            error: 'host offline',
+          });
+          throw new Error('host offline');
+        }
+        const nextCheckAt = mode === 'skip6h' ? clock.now() + 6 * 60 * 60_000 : undefined;
+        await ctx.onPreRunHookCompleted?.({
+          ...baseHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+          ...(nextCheckAt !== undefined ? { nextCheckAt } : {}),
+        });
+        return { sessionId: '', skipped: true, ...(nextCheckAt !== undefined ? { nextCheckAt } : {}) };
+      },
+    };
+    const s1 = new Scheduler({ storage, runner, clock });
+    await s1.start();
+    const backedOffSch = await s1.create({
+      ...baseInput,
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/check.mjs' },
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      const cur = (await storage.get(backedOffSch.id))!;
+      clock.setTo(cur.nextFireAt!);
+      await s1.tick();
+    }
+    const after3 = (await storage.get(backedOffSch.id))!;
+    expect(after3.nextFireAt! - after3.lastFinishedAt!).toBe(15 * 60_000);
+    const runsAfter3 = await storage.listRuns(backedOffSch.id, 5);
+    expect(runsAfter3[0]?.preRunHookResult?.persistentBackoffUntil).toBe(after3.nextFireAt);
+
+    mode = 'hostOnlyFail';
+    await s1.runNow(backedOffSch.id);
+    mode = 'fail';
+    await s1.runNow(backedOffSch.id);
+
+    const healthySch = await s1.create({
+      ...baseInput,
+      name: 'healthy-6h',
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/pr-check.mjs' },
+    });
+    mode = 'skip6h';
+    const healthyCur = (await storage.get(healthySch.id))!;
+    clock.setTo(healthyCur.nextFireAt!);
+    await s1.tick();
+    const healthyAfter6h = (await storage.get(healthySch.id))!;
+    const expectedHealthyNext = healthyAfter6h.nextFireAt!;
+    expect(expectedHealthyNext - healthyAfter6h.lastFinishedAt!).toBe(6 * 60 * 60_000);
+
+    mode = 'fail';
+    await s1.runNow(healthySch.id);
+    expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+    await s1.stop();
+
+    const s2 = new Scheduler({ storage, runner, clock });
+    await s2.start();
+    try {
+      expect((await storage.get(backedOffSch.id))!.nextFireAt).toBe(after3.nextFireAt);
+      expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+      const updatedHealthy = await s2.update(healthySch.id, { workingDir: '/new/dir' });
+      expect(updatedHealthy.nextFireAt).toBe(expectedHealthyNext);
+
+      mode = 'skipPlain';
+      await s2.runNow(healthySch.id);
+      expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+      await s2.runNow(backedOffSch.id);
+      expect((await storage.get(backedOffSch.id))!.nextFireAt! - clock.now()).toBe(5 * 60_000);
+
+      mode = 'fail';
+      for (let i = 0; i < 3; i += 1) {
+        const cur = (await storage.get(backedOffSch.id))!;
+        clock.setTo(cur.nextFireAt!);
+        await s2.tick();
+      }
+      const backedOffAgain = (await storage.get(backedOffSch.id))!;
+      expect(backedOffAgain.nextFireAt! - backedOffAgain.lastFinishedAt!).toBe(15 * 60_000);
+      await s2.stop();
+
+      const s3 = new Scheduler({ storage, runner, clock });
+      await s3.start();
+      try {
+        const fixedByUpdate = await s3.update(backedOffSch.id, { workingDir: '/restored/dir' });
+        expect(fixedByUpdate.nextFireAt! - clock.now()).toBe(5 * 60_000);
+      } finally {
+        await s3.stop();
+      }
+    } finally {
+      await s2.stop();
+    }
+  });
+
+  it('prevents a late in-flight persistent failure from applying backoff or recreating a streak after update()', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    let callCount = 0;
+    let releaseThirdBeforeHook!: () => void;
+    let releaseThirdAfterHook!: () => void;
+    let thirdHookCompleted!: () => void;
+    const thirdHookDone = new Promise<void>((resolve) => { thirdHookCompleted = resolve; });
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      spawnError: 'working directory does not exist: /removed',
+      error: 'working directory does not exist: /removed',
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        callCount += 1;
+        if (callCount === 3) {
+          await new Promise<void>((resolve) => { releaseThirdBeforeHook = resolve; });
+          await ctx.onPreRunHookCompleted?.(baseBlockHook);
+          thirdHookCompleted();
+          await new Promise<void>((resolve) => { releaseThirdAfterHook = resolve; });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        await ctx.onPreRunHookCompleted?.(baseBlockHook);
+        throw new Error('pre-run hook failed: working directory does not exist');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+      }
+      const cur3 = (await h.storage.get(sch.id))!;
+      h.clock.setTo(cur3.nextFireAt!);
+      const thirdTick = h.scheduler.tick();
+      await vi.waitFor(() => expect(releaseThirdBeforeHook).toBeTypeOf('function'));
+      releaseThirdBeforeHook();
+      await thirdHookDone;
+      h.clock.advance(1_000);
+      await h.scheduler.update(sch.id, { preRunHook: { command: 'node /skills/fixed.mjs' } });
+      releaseThirdAfterHook();
+      await thirdTick;
+
+      const afterThird = (await h.storage.get(sch.id))!;
+      expect(afterThird.nextFireAt! - afterThird.lastFinishedAt!).toBe(5 * 60_000);
+      const runs = await h.storage.listRuns(sch.id, 5);
+      expect(runs[0]?.preRunHookResult?.persistentBackoffUntil).toBeUndefined();
+
+      h.clock.setTo(afterThird.nextFireAt!);
+      await h.scheduler.tick();
+      const afterFourth = (await h.storage.get(sch.id))!;
+      expect(afterFourth.nextFireAt! - afterFourth.lastFinishedAt!).toBe(5 * 60_000);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('retries CAS and drops persistent backoff when update() commits after patch construction but before scheduling write', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      spawnError: 'working directory does not exist: /removed',
+      error: 'working directory does not exist: /removed',
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        await ctx.onPreRunHookCompleted?.(baseBlockHook);
+        throw new Error('pre-run hook failed: working directory does not exist');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+      }
+
+      let intercepted = false;
+      const rawUpdate = h.storage.update.bind(h.storage);
+      h.storage.update = async (id, patch, expected) => {
+        if (!intercepted && expected && patch.nextFireAt !== undefined && patch.lastFinishedAt !== undefined) {
+          intercepted = true;
+          await h.scheduler.update(sch.id, { preRunHook: { command: 'node /skills/fixed.mjs' } });
+        }
+        return rawUpdate(id, patch, expected);
+      };
+
+      const cur3 = (await h.storage.get(sch.id))!;
+      h.clock.setTo(cur3.nextFireAt!);
+      await h.scheduler.tick();
+
+      expect(intercepted).toBe(true);
+      const afterThird = (await h.storage.get(sch.id))!;
+      expect(afterThird.preRunHook?.command).toBe('node /skills/fixed.mjs');
+      expect(afterThird.nextFireAt! - afterThird.lastFinishedAt!).toBe(5 * 60_000);
+      const runs = await h.storage.listRuns(sch.id, 5);
+      expect(runs[0]?.preRunHookResult?.persistentBackoffUntil).toBeUndefined();
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('does not trigger persistent backoff for transient spawnError errnos like ETIMEDOUT or EAGAIN', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const errors = ['spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh EAGAIN'];
+    let idx = 0;
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        const spawnError = errors[idx % errors.length]!;
+        idx += 1;
+        await ctx.onPreRunHookCompleted?.({
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 10,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError,
+          error: spawnError,
+        });
+        throw new Error(`pre-run hook failed: ${spawnError}`);
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+        const after = (await h.storage.get(sch.id))!;
+        expect(after.nextFireAt! - after.lastFinishedAt!).toBe(5 * 60_000);
+      }
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('rearms persisted persistent backoff across restart even after 12 intervening hostOnly runs', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'fail' | 'hostOnly' | 'skip' = 'fail';
+    const baseHook = {
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const runner: ScheduleRunner = {
+      fire: async (_sch, ctx) => {
+        if (mode === 'fail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            spawnError: 'working directory does not exist: /removed',
+            error: 'working directory does not exist: /removed',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        if (mode === 'hostOnly') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+          });
+          throw new Error('host unavailable');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+        });
+        return { sessionId: '', skipped: true };
+      },
+    };
+
+    const s1 = new Scheduler({ storage, runner, clock });
+    await s1.start();
+    const sch = await s1.create({
+      ...baseInput,
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/check.mjs' },
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const cur = (await storage.get(sch.id))!;
+      clock.setTo(cur.nextFireAt!);
+      await s1.tick();
+    }
+    const backedOff = (await storage.get(sch.id))!;
+    expect(backedOff.nextFireAt! - backedOff.lastFinishedAt!).toBe(15 * 60_000);
+
+    mode = 'hostOnly';
+    for (let i = 0; i < 12; i += 1) {
+      clock.advance(1_000);
+      await s1.runNow(sch.id);
+    }
+    await s1.stop();
+
+    const s2 = new Scheduler({ storage, runner, clock });
+    await s2.start();
+    try {
+      expect((await storage.get(sch.id))!.nextFireAt).toBe(backedOff.nextFireAt);
+      mode = 'skip';
+      await s2.runNow(sch.id);
+      const recovered = (await storage.get(sch.id))!;
+      expect(recovered.nextFireAt! - clock.now()).toBe(5 * 60_000);
+    } finally {
+      await s2.stop();
+    }
+  });
+
+  it('auto-pauses an active schedule after two consecutive permission-blocked runs and resets on clean run or resume', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const forcedNotifications: Array<{ scheduleId: string; runId: string; errorMsg: string; autoPaused?: boolean }> = [];
+    let blockedTools: string[] | null = ['Shell'];
+
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () =>
+          blockedTools
+            ? { sessionId: 'sess-1', permissionBlocked: { count: blockedTools.length, tools: blockedTools } }
+            : { sessionId: 'sess-1' },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+      notifyForcedFailure: (input) => {
+        forcedNotifications.push(input);
+      },
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(0);
+
+      blockedTools = null;
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+
+      blockedTools = ['mcp__cindy__ghost_call'];
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(0);
+
+      blockedTools = ['Shell'];
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+      expect(forcedNotifications).toHaveLength(1);
+      expect(forcedNotifications[0]!.scheduleId).toBe(sch.id);
+      expect(forcedNotifications[0]!.errorMsg).toContain('Auto-paused');
+      expect(forcedNotifications[0]!.autoPaused).toBe(true);
+      expect(forcedNotifications[0]!.errorMsg).toContain('mcp__cindy__ghost_call');
+      expect(forcedNotifications[0]!.errorMsg).toContain('Shell');
+
+      const runsBeforePausedTick = (await storage.listRuns(sch.id)).length;
+      clock.advance(10 * 60_000);
+      await scheduler.tick();
+      expect((await storage.listRuns(sch.id)).length).toBe(runsBeforePausedTick);
+
+      await scheduler.resume(sch.id);
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      expect(forcedNotifications).toHaveLength(1);
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('resets the permission-block streak when a failed run intervenes', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'blocked' | 'failed' = 'blocked';
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          if (mode === 'failed') throw new Error('boom');
+          return { sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000 });
+      for (const next of ['blocked', 'failed', 'blocked'] as const) {
+        mode = next;
+        clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+        await scheduler.tick();
+      }
+      expect((await storage.get(sch.id))!.status).toBe('active');
+      mode = 'blocked';
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      expect((await storage.get(sch.id))!.status).toBe('paused');
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('does not keep a silentWhenIdle run silent when it was blocked on unattended permission', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => ({ sessionId: 'sess-1', permissionBlocked: { count: 1, tools: ['Shell'] } }),
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, intervalMs: 5 * 60_000, silentWhenIdle: true });
+      clock.setTo((await storage.get(sch.id))!.nextFireAt!);
+      await scheduler.tick();
+      const [run] = await storage.listRuns(sch.id);
+      expect(run!.status).toBe('success');
+      expect(run!.readAt).toBeUndefined();
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('runNow with returnOnAccept returns runId after durable acceptance and finishes detached in runInBackground', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const fireEntered = Promise.withResolvers<void>();
+    const releaseFire = Promise.withResolvers<void>();
+    const backgroundRuns: number[] = [];
+    let inBackground = false;
+    let runnerObservedBackground = false;
+    const events: string[] = [];
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          runnerObservedBackground = inBackground;
+          fireEntered.resolve();
+          await releaseFire.promise;
+          return { sessionId: 'sess-detached', resultText: 'completed' };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+      runInBackground: <T,>(work: () => T): T => {
+        backgroundRuns.push(1);
+        const previous = inBackground;
+        inBackground = true;
+        try {
+          return work();
+        } finally {
+          inBackground = previous;
+        }
+      },
+    });
+    scheduler.on('fired', () => events.push('fired'));
+    scheduler.on('completed', () => events.push('completed'));
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, manual: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      expect(accepted.runId).toBeTruthy();
+      expect(events).toEqual(['fired']);
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+      expect((await storage.listRuns(sch.id))[0]?.status).toBe('running');
+      expect((await storage.get(sch.id))?.lastFiredAt).toBe(startMs);
+
+      await fireEntered.promise;
+      expect(runnerObservedBackground).toBe(true);
+      expect(backgroundRuns.length).toBeGreaterThan(0);
+
+      releaseFire.resolve();
+      await vi.waitFor(async () => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        const [run] = await storage.listRuns(sch.id);
+        expect(run?.status).toBe('success');
+        expect(run?.resultText).toBe('completed');
+      });
+      expect(events).toEqual(['fired', 'completed']);
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('runNow with returnOnAccept still rejects pre-acceptance errors and cleans up detached failures', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const releaseFailure = Promise.withResolvers<void>();
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          await releaseFailure.promise;
+          throw new Error('detached runner exploded');
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      await expect(scheduler.runNow('missing-id', { returnOnAccept: true })).rejects.toThrow('Schedule not found');
+
+      const sch = await scheduler.create({ ...baseInput, manual: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+
+      releaseFailure.resolve();
+      await vi.waitFor(async () => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        const [run] = await storage.listRuns(sch.id);
+        expect(run?.id).toBe(accepted.runId);
+        expect(run?.status).toBe('failed');
+        expect(run?.errorMsg).toBe('detached runner exploded');
+      });
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('pause immediately after returnOnAccept aborts the detached run and releases inflight tracking', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const fireEntered = Promise.withResolvers<void>();
+    let aborted = false;
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          fireEntered.resolve();
+          await new Promise<void>((resolve) => {
+            if (ctx.signal.aborted) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            ctx.signal.addEventListener('abort', () => {
+              aborted = true;
+              resolve();
+            }, { once: true });
+          });
+          return { sessionId: '' };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, manual: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      await fireEntered.promise;
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+
+      const paused = await scheduler.pause(sch.id);
+      expect(paused.status).toBe('paused');
+      expect(aborted).toBe(true);
+      await vi.waitFor(async () => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        expect(scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([]);
+        const [run] = await storage.listRuns(sch.id);
+        expect(run?.id).toBe(accepted.runId);
+        expect(run?.status).toBe('aborted');
+      });
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
+  it('logs and cleans up inflight and silence state if detached terminal persistence throws', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const originalUpdateRun = storage.updateRun.bind(storage);
+    storage.updateRun = async () => {
+      throw new Error('terminal write failed');
+    };
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    const releaseFire = Promise.withResolvers<void>();
+    const warnings: Array<{ message: string; meta: unknown }> = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const scheduler = new Scheduler({
+      storage,
+      runner: {
+        fire: async () => {
+          await releaseFire.promise;
+          return { sessionId: 'sess-silent', resultText: 'done' };
+        },
+      },
+      clock,
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+      logger: {
+        info: () => undefined,
+        warn: (message, meta) => { warnings.push({ message, meta }); },
+        error: () => undefined,
+      },
+    });
+    await scheduler.start();
+    try {
+      const sch = await scheduler.create({ ...baseInput, manual: true, silentWhenIdle: true });
+      const accepted = await scheduler.runNow(sch.id, { returnOnAccept: true });
+      expect(scheduler.isRunSilenced(accepted.runId)).toBe(true);
+      expect(scheduler.getInflightCount(sch.id)).toBe(1);
+
+      releaseFire.resolve();
+      await vi.waitFor(() => {
+        expect(scheduler.getInflightCount(sch.id)).toBe(0);
+        expect(scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([]);
+        expect(scheduler.isRunSilenced(accepted.runId)).toBe(false);
+        expect(warnings.some((entry) => entry.message === 'schedule detached runNow failed')).toBe(true);
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      storage.updateRun = originalUpdateRun;
+      process.off('unhandledRejection', onUnhandled);
+      await scheduler.stop();
+    }
   });
 });

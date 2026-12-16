@@ -3,44 +3,57 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
+  modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   type ModelGroupSessionBindingView,
 } from '../../../desktop/src/shared/modelGroups.js';
 import type { ModelPricingCatalog } from '../../../desktop/src/shared/regionalMoney.js';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import {
   isDeviceLinkInvoke,
   readDeviceLinkModelSelectionOrigin,
   runOutsideDeviceLinkInvokeContext,
 } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
-import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { isSendToSessionLockHeldByCurrentCall, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { claudeSource, codexSource, subscriptionAccountUsageWindows } from '../../../desktop/src/main/menubar/collect.js';
+import type { MenubarWindowInput } from '../../../desktop/src/main/menubar/snapshot.js';
 import {
   recordFailedSessionRuntimeFallbackCandidate,
   type SessionRuntimeProfile,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import type { ModelGroupRecovery } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.js';
-import type { RunModelGroupBeforeSendSessionRow } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
+import {
+  describeModelGroupTurnSwitchCause,
+  type RunModelGroupBeforeSendSessionRow,
+} from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import {
   createAutoUsageProfileStore,
   readLocalAutoUsageSamples,
 } from '../../../desktop/src/main/model-groups/autoUsageProfile.js';
 import {
   createModelGroupHandlers,
+  type ModelGroupAccountRecovery,
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
+import { scopedWindowApplies, type ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
   bindModelGroupSession,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
+  readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
+  readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
@@ -48,12 +61,84 @@ import {
   isModelGroupRecoverySource,
   type ModelGroupSwitchOfferSessionRow,
 } from '../../../desktop/src/main/model-groups/switchOffer.js';
-import type { ModelGroupTurnDecisionSwitch } from '../../../desktop/src/main/model-groups/turnRouting.js';
+import type {
+  ModelGroupTurnDecisionSwitch,
+  ModelGroupTurnSwitchNoteDetail,
+} from '../../../desktop/src/main/model-groups/turnRouting.js';
 import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-model/auxiliaryRouteRefsCore.js';
+
+import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
+import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
+import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
 const log = createLogger('host-model-groups');
 
-export interface HostModelGroupsPorts {
+function modelGroupWindows(windows: readonly MenubarWindowInput[]) {
+  return windows.map(({ usedPercent, resetsAtMs, windowMinutes }) =>
+    ({ usedPercent, resetAtMs: resetsAtMs, windowMs: windowMinutes * 60_000 }));
+}
+
+async function readLocalSubscriptionQuota(
+  view: ProviderView,
+  accountId: string | undefined,
+  now: number,
+  model: string,
+  reservePercent = 0,
+): Promise<ModelGroupLocalSubscriptionQuota | null> {
+  const ref = resolveSubscriptionPoolProvider(view.id);
+  if (!ref || ref.apiKey) return null;
+  const modelName = view.models['claude-code']?.find((entry) => entry.id === model)?.name ?? model;
+  const applicableWindows = (windows: readonly MenubarWindowInput[]) => modelGroupWindows(windows.filter(
+    (window) => window.kind !== 'scoped' || !window.label || scopedWindowApplies(window.label, model, modelName),
+  ));
+  const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true });
+  const wholePool = !accountId && pool.accounts.length > 1;
+  const soleAccount = pool.accounts.length === 1 || (!accountId && !pool.configured);
+  const members = pool.accounts.filter(account => !accountId || account.id === accountId);
+  const eligible = members.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
+  if (eligible.length === 0 && (pool.configured || accountId)) return { available: false, credits: false };
+
+  const readStandalone = async (): Promise<ModelGroupLocalSubscriptionQuota | null> => {
+    if (ref.kind === 'anthropic') {
+      if (ref.providerId !== 'anthropic' || (accountId && accountId !== 'default')) return null;
+      const snapshot = await readClaudeSubscriptionUsageSnapshot();
+      return snapshot ? { credits: false, windows: applicableWindows(claudeSource(view, snapshot, now).windows) } : null;
+    }
+    const snapshot = await readCodexAccountUsageSnapshot(view.id);
+    if (!snapshot) return null;
+    const usage = codexSource(view, snapshot, now, model);
+    return {
+      credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows),
+      ...(soleAccount ? { soleAccount: true } : {}),
+    };
+  };
+  if (eligible.length === 0) return readStandalone();
+
+  const choices = await Promise.all(eligible.map(async account => {
+    const windows = applicableWindows(subscriptionAccountUsageWindows(ref.kind, account.usage, now, model));
+    const credits = account.usage?.codex?.credits;
+    const balance = credits?.balance == null ? Number.NaN : Number(credits.balance);
+    const fact = !account.apiKey && !account.usage && account.id === ref.ownAccount ? await readStandalone() : null;
+    const quota = fact ?? {
+      windows,
+      ...(soleAccount ? { soleAccount: true as const } : {}),
+      credits: !account.apiKey && (credits?.unlimited === true
+        || (credits?.hasCredits === true && (!Number.isFinite(balance) || balance > 0))),
+    };
+    return { quota, state: quotaWindowsScheduleState(quota.windows ?? [], now) };
+  }));
+  const aboveReserve = choices.filter(({ state }) => reservePercent <= 0
+    || (!state.limited && (state.minWindowLeft == null || state.minWindowLeft > reservePercent)));
+  const quota = (aboveReserve.find(choice => !choice.state.limited)
+    ?? aboveReserve.find(choice => choice.quota.credits)
+    ?? choices.reduce((earliest, choice) =>
+      (choice.state.resetAtMs ?? Infinity) < (earliest.state.resetAtMs ?? Infinity) ? choice : earliest)).quota;
+  return wholePool ? { ...quota, credits: false } : quota;
+}
+
+export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
   listProviderViews(): Promise<ProviderView[]>;
   listLocalAgents(): readonly string[];
   runningSessions: ModelGroupRuntimePorts['runningSessions'];
@@ -62,7 +147,8 @@ export interface HostModelGroupsPorts {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
-  isProfileHeld?(): boolean;
+  isProfileHeld(): boolean;
+  profileHoldGeneration(): number;
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -93,9 +179,12 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: sessions.agentKind,
       providerId: sessions.providerId,
       model: sessions.model,
+      effort: sessions.effort,
       fastMode: sessions.fastMode,
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
+      contextTokens: sessions.contextTokens,
+      scheduledModelBaseline: sessions.scheduledModelBaseline,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row) return null;
     return {
@@ -103,8 +192,12 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: row.agentKind,
       providerId: row.providerId,
       model: row.model,
+      effort: row.effort,
+      fastMode: row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true,
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
+      contextTokens: row.contextTokens,
+      scheduledModelBaseline: row.scheduledModelBaseline,
     };
   }
 
@@ -121,6 +214,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: sessions.sdkSessionId,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
+      contextWindow: sessions.contextWindow,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
       permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
@@ -137,6 +231,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      contextWindow: row.contextWindow,
       scheduledModelBaseline: row.scheduledModelBaseline,
       permissionMode: row.permissionMode,
     };
@@ -158,12 +253,15 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       return ports.listLocalAgents().includes(makerAgent);
     },
     quotaWindows: async () => new Map(),
+    localSubscriptionQuota: (view, accountId, now, _quota, model, reservePercent) =>
+      readLocalSubscriptionQuota(view, accountId, now, model, reservePercent).catch(() => null),
     usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
     runningSessions: () => ports.runningSessions(),
     onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
+    taskAccount: readSessionBoundSubscriptionAccount,
     isShared: () => false,
     hasGoal: async () => false,
   });
@@ -192,9 +290,31 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const handlers = createModelGroupHandlers({
     runtime: () => runtime,
+    isProfileHeld: () => ports.isProfileHeld(),
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
+    withSelectionLock: (sessionId, work) => {
+      const owner = activeOwnerScopeKey();
+      const db = getCurrentDbClientSnapshot();
+      const generation = ports.profileHoldGeneration();
+      const assertCurrent = () => {
+        if (!db || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
+          || ports.isProfileHeld() || generation !== ports.profileHoldGeneration() || !isSendToSessionLockHeldByCurrentCall(sessionId)) {
+          throwIpcError('PRECONDITION_FAILED', 'Host session selection is no longer current');
+        }
+      };
+      return withSendToSessionLock(sessionId, () => {
+        assertCurrent();
+        return work(assertCurrent);
+      });
+    },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
+    readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+      readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId),
+    hasLiveSession: id => ports.hasLiveSession(id),
+    rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
+    pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>
+      accountId && options.replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, options) : false,
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
@@ -231,7 +351,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const auxRefs = createAuxiliaryRouteRefs({
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),
-    mayResolve: () => ports.isProfileHeld?.() !== true,
+    mayResolve: () => !ports.isProfileHeld(),
   });
 
   registerModelGroupStartBridge({
@@ -258,6 +378,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         binding,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        includeAlignment: !isDeviceLinkInvoke(),
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -272,6 +394,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     try {
       const row = await getSessionRowSnapshot(sessionId);
       if (!row || !isModelGroupRecoverySource(row.source)) return null;
+      const scheduledState = readScheduledBaselineModelGroupState(row.scheduledModelBaseline);
+      if (scheduledState.active) {
+        if (!scheduledState.selection) return null;
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
+        return modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), scheduledState.selection)
+          ? 'enabled'
+          : 'disabled';
+      }
       const binding = await readModelGroupBindingForDispatch(sessionId);
       if (!binding) return null;
       const project = () => projectModelGroupSessionBinding({
@@ -283,6 +413,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
           model: row.model ?? createOpts?.model ?? null,
           agentDeviceId: row.agentDeviceId ?? null,
         },
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
       let projected = project();
@@ -307,13 +438,17 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     const row = await getSessionRowSnapshot(sessionId);
     const currentProviderId = current.providerId;
     if (!row || !isModelGroupRecoverySource(row.source) || !currentProviderId) return null;
-    const binding = await readModelGroupBindingForDispatch(sessionId);
+    const scheduledState = readScheduledBaselineModelGroupState(row.scheduledModelBaseline);
+    const binding = scheduledState.active
+      ? (scheduledState.selection ? { selection: scheduledState.selection, fromScheduledBaseline: true as const } : null)
+      : await readModelGroupBindingForDispatch(sessionId);
     if (!binding) return null;
     const excluded = new Set(visited.map((key) => key.replace(/^claude-code\u0000/, 'cc\u0000')));
 
     const offer = await runOutsideDeviceLinkInvokeContext(() => runtime.readModelGroupRecoveryOffer(sessionId, {
       visited: excluded,
       ...recovery,
+      ...('fromScheduledBaseline' in binding ? { overrideSelection: binding.selection } : {}),
       recordUnavailable: (candidate) => {
         if (candidate.agentKind === 'acp') return;
         recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
@@ -348,6 +483,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       return { candidate: null };
     }
 
+    const fromScheduledBaseline = 'fromScheduledBaseline' in binding;
     return {
       candidate: {
         agentKind: dbToMakerEngineKind(offer.agentKind),
@@ -358,23 +494,41 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         fastMode: offer.fastMode ?? false,
       },
       labels: { from: offer.fromLabel ?? current.model, to: `${offer.modelName} · ${offer.sourceName}` },
-      bindCommittedRoute: (profile: SessionRuntimeProfile) => {
-        if (profile.providerId) {
-          bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
-            agentKind: makerToDbEngineKind(profile.agentKind),
-            model: profile.model,
-            providerId: profile.providerId,
-            agentDeviceId: profile.agentDeviceId || undefined,
-          }));
-        }
-      },
+      ...(fromScheduledBaseline
+        ? { scheduledModelSwitch: true }
+        : {
+            bindCommittedRoute: (profile: SessionRuntimeProfile) => {
+              if (profile.providerId) {
+                bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
+                  agentKind: makerToDbEngineKind(profile.agentKind),
+                  model: profile.model,
+                  providerId: profile.providerId,
+                  agentDeviceId: profile.agentDeviceId || undefined,
+                }));
+              }
+            },
+          }),
     };
   }
 
-  function describeTurnSwitchCause(cause: ModelGroupTurnDecisionSwitch['cause']): string {
-    if (cause === 'preflight-unavailable') return i18n.t('modelGroups.turnSwitch.preflightUnavailable' as never) as string;
-    if (cause === 'image-input') return i18n.t('modelGroups.turnSwitch.imageInput' as never) as string;
-    return i18n.t('modelGroups.turnSwitch.cacheExpired' as never) as string;
+  function describeTurnSwitchCause(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string {
+    return describeModelGroupTurnSwitchCause(
+      (key) => i18n.t(key as never) as string,
+      cause,
+      detail,
+    );
+  }
+
+  function commitTurnRoutePick(decisionId: string): void {
+    runtime.resolver.commit(decisionId);
+  }
+
+  function resolveBoundScheduleModelGroup(request: BoundScheduleModelGroupRequest) {
+    return runtime.resolveBoundScheduleModelGroup(
+      request,
+      async (sessionId, permanentTarget) =>
+        (await readActiveModelGroupBindingForDispatch(sessionId, permanentTarget))?.selection ?? null,
+    );
   }
 
   return {
@@ -386,8 +540,10 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readFallbackCandidate,
     readBeforeSendSessionRow,
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    resolveBoundScheduleModelGroup,
     pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
+    commitTurnRoutePick,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
     subagentRouteMembers: (routeId: string) =>
       auxRefs.localRouteCandidatesInPickOrder(routeId)

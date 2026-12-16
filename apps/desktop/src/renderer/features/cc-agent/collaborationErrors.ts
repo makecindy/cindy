@@ -7,8 +7,8 @@ import type { CreateWorkerForm } from './CreateWorkerPopover';
 import { extractIpcError } from '@/utils/ipcError';
 
 export class RemoteWorkerProjectCapabilityError extends Error {
-  constructor() {
-    super('Could not confirm Worker project capability on the controlled computer');
+  constructor(cause?: unknown) {
+    super('Could not confirm Worker project capability on the controlled computer', { cause });
   }
 }
 

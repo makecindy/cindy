@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
+import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { AgentErrorDetails } from '@/session/AgentErrorDetails';
@@ -67,6 +68,48 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   const [historical] = normalizeRemoteMessages([row(message)]);
   expect(historical.body).toBe(i18n.t('session.tail.replyFailed'));
   expect(historical.rawError).toBe(message);
+});
+
+it('shows Claude sign-in recovery in both history and the live queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const reason = 'claude-session-login-mismatch';
+  const message = 'Claude Code cannot resume this session with the current sign-in.';
+  const summary = '当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。';
+  const [historical] = normalizeRemoteMessages([{ ...row(message), content: JSON.stringify({ message, reason }) }]);
+  expect(historical.body).toBe(summary);
+  expect(localizeAgentError(undefined, null, message)).not.toBe(summary);
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
+});
+
+it.each(['openai', 'xd'])('shows confirmed request budget guidance in history and the live queue for %s', async providerId => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'This request exceeds the available budget.';
+  const reason = 'request_budget_exceeded';
+  const summary = '本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。';
+  const [historical, ordinary] = normalizeRemoteMessages([
+    { ...row(message), content: JSON.stringify({ message, reason, providerId }) },
+    { ...row('HTTP 429 Too Many Requests'), id: 'ordinary', clientId: 'ordinary' },
+  ]);
+  expect(historical.body).toBe(summary);
+  expect(ordinary.body).not.toBe(summary);
+
+  await act(async () => root.render(<InlineQueueSection providerId={providerId}
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
+  const explain = host.querySelector<HTMLButtonElement>('[data-testid="agentError.explain"]');
+  if (providerId === 'openai') {
+    expect(explain).toBeTruthy();
+    await act(async () => explain!.click());
+    const details = host.querySelector('[data-testid="notice-explain-details"]');
+    expect(details?.textContent).toContain(i18n.t('message.errorExplain.providerQuotaExceeded.title'));
+    expect(details?.textContent).toContain(summary);
+  } else {
+    expect(explain).toBeNull();
+  }
 });
 
 it.each([
@@ -410,7 +453,7 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
   });
 
-  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
+  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
     'preserves %s guidance across history, live and tail, including language changes', async code => {
       await i18n.changeLanguage(locale);
       const message = `Error invoking remote method 'maker:send': Error: [${code}] upstream diagnostic; api_key=private-test-value`;
@@ -541,6 +584,18 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
   });
 });
 
+it('shows plugin cooldown and viewer-local retry time in the mobile queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const until = Date.now() + 120_000;
+  const error = `LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=${until}\nCause: Error: No subscription account is available`;
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('订阅账号正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('PLUGIN_ENGINE_POOL_UNAVAILABLE');
+});
+
 it('explains a mixed subscription pool failure in the mobile queue', async () => {
   await i18n.changeLanguage('zh-CN');
   const until = Date.now() + 3_600_000;
@@ -550,7 +605,7 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain('当前模型的订阅额度已达上限');
   expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
-  expect(host.textContent).toContain('另有订阅账号已登出');
+  expect(host.textContent).toContain('另有订阅账号已退出登录');
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
 });
 
@@ -658,4 +713,132 @@ it('shows certificate guidance on mobile for remote history and live errors', as
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain(i18n.t('session.tail.certificateError'));
   expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.certificateError'));
+});
+
+it('shows an unsent Pi restore timeout only for the recovered queue head', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const timeout = 'LAZY_CREATE_FAILED: pi rpc timeout after 60000ms: switch_session';
+  const pendingQueue = [{ clientId: 'first' }, { clientId: 'second' }];
+  const recovery = { kind: 'queue-head', clientId: 'first' };
+  const render = async (error: string, owner: unknown, queue = pendingQueue) => {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error, recovery: owner, pendingQueue: queue, errorRetryText: 'original' } as InputProjection}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  };
+  await render(timeout, recovery);
+  expect(host.textContent).toContain('Pi 恢复任务超时。消息未发送，仍在队列。');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain(timeout);
+  for (const owner of [undefined, { kind: 'active-turn', item: pendingQueue[0] }, { ...recovery, clientId: 'second' }]) {
+    await render(timeout, owner);
+    expect(host.textContent).toContain('回复未完成');
+  }
+  await render(timeout, recovery, []);
+  expect(host.textContent).toContain('回复未完成');
+  await render(timeout.replace('switch_session', 'get_state'), recovery);
+  expect(host.textContent).toContain('回复未完成');
+});
+
+it.each(['live', 'tail'] as const)('offers switch-model-and-retry on mobile %s safety refusal and unlocks plain Retry after switching model', async surface => {
+  await i18n.changeLanguage('zh-CN');
+  const error = 'This content was flagged for possible cybersecurity risk.';
+  const retry = vi.fn();
+  const switchModelAndRetry = vi.fn();
+  const modelGroupSwitch = vi.fn();
+  const state = resolveSessionTailBanner({
+    messages: [{ ...row(error), content: { message: error, reason: 'provider-safety-refusal' } }],
+    session: null,
+    projection: { error: null, credentialSwitchWait: null },
+    isSessionStreaming: false,
+    continuationInFlight: false,
+    sessionMetadataSyncedForConnection: true,
+    interruptAcked: false,
+    hiddenErrorClientIds: new Set(),
+  });
+  expect(state?.kind === 'error-tail' && state.retryable).toBe(false);
+
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection
+        projection={{ error, errorReason: 'provider-safety-refusal', errorRetryText: 'blocked-prompt' } as InputProjection}
+        onRetryError={retry}
+        onClearError={vi.fn()}
+        onResume={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelGroupSwitchOffer={{ label: '换到 Claude Opus 4.6 继续', onPress: modelGroupSwitch }}
+      />
+    : <SessionTailBanner
+        state={state!}
+        onContinue={retry}
+        onDismiss={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelGroupSwitchOffer={{ label: '换到 Claude Opus 4.6 继续', onPress: modelGroupSwitch }}
+      />));
+
+  expect(host.textContent).toContain(i18n.t('session.tail.providerSafetyRefusal'));
+  expect(host.querySelector(surface === 'live' ? '[data-testid="queue.inline.retryButton"]' : '[data-testid="session.tailBanner.continue"]')).toBeNull();
+  const switchBtn = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.switchModelAndRetryButton"]'
+    : '[data-testid="session.tailBanner.switchModelAndRetry"]');
+  expect(switchBtn).not.toBeNull();
+  await act(async () => { (switchBtn as HTMLButtonElement).click(); });
+  expect(switchModelAndRetry).toHaveBeenCalledOnce();
+
+  const groupBtn = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.modelGroupSwitchButton"]'
+    : '[data-testid="session.tailBanner.modelGroupSwitch"]');
+  expect(groupBtn).not.toBeNull();
+  await act(async () => { (groupBtn as HTMLButtonElement).click(); });
+  expect(modelGroupSwitch).toHaveBeenCalledOnce();
+
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection
+        projection={{ error, errorReason: 'provider-safety-refusal', errorRetryText: 'blocked-prompt' } as InputProjection}
+        onRetryError={retry}
+        onClearError={vi.fn()}
+        onResume={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelSwitchedSinceRefusal
+      />
+    : <SessionTailBanner
+        state={state!}
+        onContinue={retry}
+        onDismiss={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelSwitchedSinceRefusal
+      />));
+
+  expect(host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.switchModelAndRetryButton"]'
+    : '[data-testid="session.tailBanner.switchModelAndRetry"]')).toBeNull();
+  const unlockedRetry = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.retryButton"]'
+    : '[data-testid="session.tailBanner.continue"]');
+  expect(unlockedRetry).not.toBeNull();
+  await act(async () => { (unlockedRetry as HTMLButtonElement).click(); });
+  expect(retry).toHaveBeenCalledOnce();
+});
+
+
+it('guides plugin-managed sign-in to the task computer without showing plugin details', async () => {
+  await i18n.changeLanguage('en');
+  const providerId = 'acp-plugin:fixture:droid@byok-fixture';
+  const [engine] = boundByokPickerEngines('computer', { version: 1, routes: [{
+    providerId: 'byok-fixture', routeProviderId: providerId, modelId: 'example', modelName: 'Example',
+    engineName: 'Fixture Engine', efforts: [], defaultEffort: null, permissionModes: [],
+    defaultPermissionMode: 'ask', pluginOwnLogin: true,
+  }] });
+  const message = 'Fixture plugin diagnostic should be hidden';
+  const projection = { error: message, errorReason: 'acp-auth-required' } as InputProjection;
+  const actions = { onResume: vi.fn(), onRetryError: vi.fn(), onClearError: vi.fn(), onDiagnose: vi.fn() };
+  const render = (routeProviderId: string) => root.render(
+    <InlineQueueSection {...actions} projection={projection} providerId={routeProviderId} boundByokLoginEngine={engine} />,
+  );
+
+  await act(async () => render(providerId));
+  expect(host.textContent).toContain('On the computer running Fixture Engine, open its settings and sign in. Then try again.');
+  expect(host.textContent).not.toContain(message);
+  expect(host.querySelector('[aria-expanded]')).toBeNull();
+
+  await act(async () => render('acp-plugin:ordinary:droid'));
+  expect(host.textContent).toContain(i18n.t('chat.subscriptionAccountError.loginRequired'));
 });

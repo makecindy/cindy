@@ -10,7 +10,13 @@
     "refused": "Agent-Net hat dieses Handy abgelehnt, daher verbindet es sich vorerst ohne Agent-Net. Tritt wieder bei, um dich erneut über Agent-Net zu verbinden.",
     "rejoin": "Agent-Net wieder beitreten",
     "rejoining": "Tritt Agent-Net wieder bei…",
-    "rejoinFailed": "Das Handy konnte Agent-Net nicht wieder beitreten. Prüfe dein Netzwerk und versuche es erneut."
+    "rejoinFailed": "Das Handy konnte Agent-Net nicht wieder beitreten. Prüfe dein Netzwerk und versuche es erneut.",
+    "refusedNeedsApproval": "Die Agent-Net-Identität dieses Handys stimmt nicht mit dem Cloud-Eintrag überein; es wurde auf Device Link zurückgesetzt und andere Agent-Net-Geräte können sich nicht verbinden. Versuche unten erneut beizutreten oder entferne dieses Handy zuerst unter Meine Geräte auf einem anderen Gerät.",
+    "refusedRejoinRequiresRemoval": "Eine ältere Agent-Net-Identität dieses Handys ist noch aktiv. Entferne dieses Handy zuerst auf einem anderen Gerät unter Meine Geräte und tippe dann hier auf Agent-Net wieder beitreten.",
+    "bannerTitle": "Agent-Net-Prüfung fehlgeschlagen",
+    "bannerHint": "Andere Geräte lehnen Verbindungen ggf. ab. Öffne die Einstellungen, um Agent-Net wieder beizutreten.",
+    "bannerNeedsApprovalHint": "Identität weicht vom Cloud-Eintrag ab. Öffne die Einstellungen zum erneuten Beitritt.",
+    "openSettings": "Einstellungen"
   },
   "settings": {
     "sectionTitle": "Relay-Dienst",

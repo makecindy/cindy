@@ -1,8 +1,7 @@
-import { nativeWallpaperHeader } from "./nativeWallpaperHeader";
 import { Stack } from "expo-router";
 import { useTranslation } from 'react-i18next';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import type { Edge } from "react-native-safe-area-context";
 import { Text } from "@/components/AppText";
@@ -19,7 +18,9 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { useWallpaperReadingSurface } from "@/theme/useWallpaperReadingSurface";
-import type { WallpaperChoice } from "@/theme/wallpaper";
+import { isWallpaperActive, type WallpaperChoice } from "@/theme/wallpaper";
+import { SessionHeaderNativeBlur } from "@/session/SessionHeaderNativeControls";
+import { useOptionalHeaderHeight } from "@/session/useOptionalHeaderHeight";
 import { lineHeight } from "@/theme/tokens";
 
 export function usesNativeStackHeader(): boolean {
@@ -63,11 +64,52 @@ export function SimpleStackHeader({
   scrollEdge?: boolean;
   wallpaper?: WallpaperChoice;
 }) {
-  const { colors, mode } = useTheme();
+  const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeNativeTitleStyles);
 
   const navigationSurface = useWallpaperReadingSurface(wallpaper);
+  const wallpaperVisible = Boolean(wallpaper && isWallpaperActive(wallpaper.selected, wallpaper.appearance));
+  const headerHeight = useOptionalHeaderHeight();
+
+  const screenOptions = useMemo(
+    () => ({
+      headerShown: true,
+      headerShadowVisible: false,
+      headerBackVisible: false,
+      headerTransparent: scrollEdge,
+      headerBlurEffect: undefined,
+      headerStyle: { backgroundColor: scrollEdge ? "transparent" : colors.surface },
+      scrollEdgeEffects: scrollEdge
+        ? { bottom: "soft" as const, left: "hidden" as const, right: "hidden" as const, top: "soft" as const }
+        : undefined,
+      headerTintColor: colors.textPrimary,
+      headerTitle: () => (
+        <View style={styles.wrap} testID={titleTestID}>
+          <Text numberOfLines={1} style={styles.title}>
+            {title}
+          </Text>
+          {syncing !== undefined ? <QuietSyncIndicator active={syncing} /> : null}
+        </View>
+      ),
+      headerRight: right ? () => right : action
+        ? () => <MainWindowActionButton action={action} density="compact" />
+        : undefined,
+    }),
+    [
+      action,
+      colors.surface,
+      colors.textPrimary,
+      right,
+      scrollEdge,
+      styles.title,
+      styles.wrap,
+      syncing,
+      title,
+      titleTestID,
+    ],
+  );
+
   if (!usesNativeStackHeader()) {
     return (
       <ScreenHeader
@@ -85,31 +127,8 @@ export function SimpleStackHeader({
 
   return (
     <>
-    <Stack.Screen
-      options={{
-        headerShown: true,
-        headerShadowVisible: false,
-        headerBackVisible: false,
-        ...(scrollEdge ? nativeWallpaperHeader(navigationSurface, mode) : {
-          headerTransparent: false, headerBlurEffect: undefined, headerStyle: { backgroundColor: colors.surface },
-        }),
-        scrollEdgeEffects: scrollEdge
-          ? { bottom: "soft", left: "hidden", right: "hidden", top: "soft" }
-          : undefined,
-        headerTintColor: colors.textPrimary,
-        headerTitle: () => (
-          <View style={styles.wrap} testID={titleTestID}>
-            <Text numberOfLines={1} style={styles.title}>
-              {title}
-            </Text>
-            {syncing !== undefined ? <QuietSyncIndicator active={syncing} /> : null}
-          </View>
-        ),
-        headerRight: right ? () => right : action
-          ? () => <MainWindowActionButton action={action} density="compact" />
-          : undefined,
-      }}
-    />
+    <Stack.Screen options={screenOptions} />
+    {scrollEdge && wallpaperVisible && headerHeight > 0 ? <SessionHeaderNativeBlur height={headerHeight} /> : null}
     {rightToolbar}
     {onBack ? <Stack.Toolbar placement="left">
       <Stack.Toolbar.Button icon="chevron.backward" onPress={onBack} accessibilityLabel={t('shared.back')} />

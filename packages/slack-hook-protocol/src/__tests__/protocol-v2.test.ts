@@ -151,6 +151,16 @@ describe('v2 新帧 round-trip', () => {
         workspaces: ['cindy', 'blog'],
       }),
     );
+    roundTrip(
+      makeQueryResponse({
+        queryId: 'q-companion',
+        kind: 'workspaces',
+        ok: true,
+        error: null,
+        workspaces: ['chat', 'cindy'],
+        replyTarget: 'companion',
+      }),
+    );
     roundTrip(makeQueryResponse(MODELS_RESPONSE));
     roundTrip(makeQueryResponse(MODELS_RESPONSE_LEGACY));
     roundTrip(

@@ -13,6 +13,7 @@ export interface DraftModelPendingInput {
   capabilitiesLoading: boolean;
   deviceProvidersLoading: boolean;
   deviceProvidersUnsupported: boolean;
+  controlledLeadAgentPending: boolean;
   controlledPluginEnginePending: boolean;
   controlledModelGroupPending: boolean;
   localPluginEnginePending: boolean;
@@ -47,6 +48,9 @@ export function resolveDraftModelPending(input: DraftModelPendingInput): boolean
       return false;
     }
     if (input.remoteEngineFollowPending) {
+      return true;
+    }
+    if (input.controlledLeadAgentPending) {
       return true;
     }
     if (input.hasDlSel) {
