@@ -617,7 +617,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function stageLocalReplay(localKey: string, key: string, text: JSONContent | null): void {
     const doc = text ?? { type: 'doc', content: [] };
     const updatedAt = Date.now();
-    if (pendingLegacySessions.has(localKey)) writePersistedComposerDraft(key, doc, updatedAt);
+    if (pendingLegacySessions.has(localKey)) {
+      writePersistedComposerDraft(key, doc, updatedAt, !!composerDocumentToPlainText(doc).trim());
+    }
     if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, { v: 1, text: doc, updatedAt })) {
       log.warn('could not retain unconfirmed local draft');
     }
@@ -957,10 +959,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function ensureSubscriptions(): void {
     if (!stopLocalProjectionSubscriptions && usesDesktopDraftOwnerStamp()) {
-      const refreshActiveProjection = () => {
+      let awaitingOwner = false;
+      const refreshActiveProjection = (reconnected = false) => {
         listRequest++;
         const owner = adapter.getActiveOwnerId();
-        if (owner) void refreshLocalProjection(owner, adapter.getOwnerPrefix(), ownerGeneration);
+        if (localProjectionConnection === null) return;
+        if (!owner || !captureLocalDraftOwner(owner)) {
+          awaitingOwner ||= reconnected;
+          return;
+        }
+        if (!reconnected && !awaitingOwner) {
+          void refreshLocalProjection(owner, adapter.getOwnerPrefix(), ownerGeneration);
+          return;
+        }
+        awaitingOwner = false;
+        void refreshOwnerDrafts(owner, adapter.getOwnerPrefix(), 'reconnect').catch(err => {
+          log.warn('deferred composer draft hydration failed', err);
+        });
       };
       const offOwner = subscribeDataOwnerGeneration(refreshActiveProjection);
       const hostConnection = window.electronAPI?.hostClientMode ? window.electronAPI.hostConnection : undefined;
@@ -969,7 +984,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const previous = localProjectionConnection;
         if (next === previous) return;
         localProjectionConnection = next;
-        if (next === null || previous !== undefined) refreshActiveProjection();
+        if (next === null || previous !== undefined) refreshActiveProjection(next !== null);
       });
       stopLocalProjectionSubscriptions = () => { offOwner(); offConnection?.(); };
     }
@@ -1266,12 +1281,20 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (hydratedOwners.has(prefix)) return;
     hydratedOwners.add(prefix);
     ensureSubscriptions();
+    await refreshOwnerDrafts(ownerId, prefix, 'initial');
+  }
+
+  async function refreshOwnerDrafts(ownerId: string, prefix: string, phase: 'initial' | 'reconnect'): Promise<void> {
     const generation = ownerGeneration;
     const localOwner = captureLocalDraftOwner(ownerId);
-    await hydrateStoredDrafts(ownerId, prefix);
+    if (phase === 'initial') await hydrateStoredDrafts(ownerId, prefix);
+    else if (await refreshLocalProjection(ownerId, prefix, generation) === 'stale') return;
     if (!pendingLegacySessions.size || !window.electronAPI?.localDb?.sessions) return;
     if (usesDesktopDraftOwnerStamp() && !localOwner) return;
-    const current = () => isRequestOwnerCurrent(ownerId, generation, localOwner);
+    const connection = localProjectionConnection;
+    const current = () => localProjectionConnection !== null &&
+      (connection === undefined || connection === localProjectionConnection) &&
+      isRequestOwnerCurrent(ownerId, generation, localOwner);
     const ids = [...pendingLegacySessions];
     const confirmed = new Set<string>();
     for (let offset = 0; offset < ids.length; offset += SESSION_READ_BATCH_LIMIT) {

@@ -1426,6 +1426,64 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each(['quota', 'oversize', 'delete'])('handles deferred storage failure: %s', async mode => {
+    const sessionKey = 'deferred-storage';
+    const original = plainTextToComposerDocument('saved');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, original)).toBe(true);
+    const bridge = createBridge({ isKnownLocalSession: () => false });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    });
+    try {
+      const edit = mode === 'oversize' ? 'x'.repeat(270000) : 'edited';
+      bridge.stageLocalTextEdit(sessionKey, mode === 'delete' ? null : plainTextToComposerDocument(edit));
+      if (mode === 'oversize') expect(quota).not.toHaveBeenCalled();
+    } finally {
+      quota.mockRestore();
+    }
+    bridge.resetForTest();
+    await createBridge({ resolveRemoteSessionDeviceId: () => 'mac-mini' }).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'delete' ? undefined : original);
+  });
+
+  it.each(['recover', 'clear', 'owner', 'disconnect', 'owner last'])('rechecks pending ownership after Host reconnect: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    const sessionKey = 'outside-cache';
+    const text = plainTextToComposerDocument('saved');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
+    const pending = Promise.withResolvers<unknown>();
+    const get = vi.fn().mockRejectedValueOnce(new Error('offline')).mockReturnValue(pending.promise);
+    Object.assign(window.electronAPI!, { localDb: { sessions: { get } } });
+    const { bridge, connect, onConnection, reconnect } = connectableHostBridge({ isKnownLocalSession: () => false });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    expect(get).toHaveBeenCalledTimes(1);
+    if (mode === 'owner last') {
+      setDataOwnerGeneration(null, 2);
+      onConnection('disconnected', 1);
+      onConnection('connected', 2);
+      expect(get).toHaveBeenCalledTimes(1);
+      setDataOwnerGeneration(ownerId, 3);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    } else await reconnect(2);
+    onConnection('connected', 2);
+    expect(get).toHaveBeenCalledTimes(2);
+    if (mode === 'disconnect') onConnection('disconnected', 2);
+    if (mode === 'clear') await bridge.pushClear(sessionKey);
+    if (mode === 'owner') setDataOwnerGeneration(null, 2);
+    localList.mockResolvedValueOnce({ revision: 2, drafts: [
+      { sessionKey, text: 'saved', attachments: [], revision: 2, updatedAt: Date.now() },
+    ] });
+    pending.resolve({ id: sessionKey, status: 'active' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const recovered = mode === 'recover' || mode === 'owner last';
+    expect(localMutate.mock.calls.filter(([mutation]) => mutation.op === 'importLegacy')).toHaveLength(recovered ? 1 : 0);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(recovered || mode === 'clear' ? 0 : 1);
+    if (recovered) expect(activeText.get(sessionKey)).toEqual(text);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['saved', 'restart', 'offline', 'deleted', 'older snapshot', 'older clear'] as const)('hands off the latest deferred edit: %s', async mode => {
     const sessionKey = 'waiting-for-device';
     const key = ownerPrefix + sessionKey;
