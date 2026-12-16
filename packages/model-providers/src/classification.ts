@@ -132,6 +132,7 @@ function hasEmbeddingId(id: string): boolean {
   return (
     name === 'bge-m3' ||
     name.startsWith('embed-') ||
+    /^(?:textembedding-gecko(?:-multilingual)?|multimodalembedding)(?:@\d+)?$/.test(name) ||
     /(?:^|[-_.:])embedding(?:s|gemma)?(?:$|[-_.:])/.test(name) ||
     id.startsWith('voyage/voyage-')
   );

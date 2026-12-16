@@ -1119,6 +1119,8 @@ export interface InstalledGhost {
   trust?: GhostTrustInfo;
   iconDataUrl?: string;
   builtin?: boolean;
+  installedAt?: number;
+  updatedAt?: number;
   oauthScopeStale?: {
     secretKey: string;
     missingScopeCount: number;

@@ -1825,6 +1825,11 @@ body.resizing-pane [data-ghost-webview] {
   contain-intrinsic-size: none;
 }
 
+[data-message-scrolling] .msg-stream-items,
+[data-message-scrolling] .msg-stream-items * {
+  transition-property: none;
+}
+
 .msg-stream-items > *:has([data-fixed-menu-anchor]) {
   content-visibility: visible;
   contain-intrinsic-size: none;

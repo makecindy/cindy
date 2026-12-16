@@ -404,7 +404,7 @@
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Tentar enviar novamente",
     "clearError": "Limpar erro",
-    "usageLimitAutoContinueAt": "Continua automaticamente às {{time}}",
+    "usageLimitAutoContinueAt": "Retomada automática · {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuação automática",
     "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
     "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",

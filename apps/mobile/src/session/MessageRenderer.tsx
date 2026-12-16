@@ -280,6 +280,7 @@ import {
   copyMessageText,
   formatMessageAbsoluteTime,
   formatMessageRelativeTime,
+  formatModelShortLabel,
   formatMessageTurnCost,
   formatMessageTurnTokens,
   mobileMessageShowsActionBar,
@@ -6817,8 +6818,16 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const total = data?.handoffWorkLedgerCount;
   const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? formatTurnModelChange(data, directory.providers, directory.deviceId) : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
-    ?? t('message.renderer.agentSwitchLabel', { from, to }));
+  const sameSource = modelOnly && data.fromProviderId === data.toProviderId
+    && data.fromProviderDeviceId === data.toProviderDeviceId;
+  const shortFrom = sameSource && typeof data.fromModel === 'string' ? formatModelShortLabel(data.fromModel) : '';
+  const shortTo = sameSource ? formatModelShortLabel(rawToModel) : '';
+  const label = !modelOnly
+    ? formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+      ?? t('message.renderer.agentSwitchLabel', { from, to })
+    : shortFrom && shortTo && shortFrom !== shortTo
+      ? `${shortFrom} → ${shortTo}`
+      : formatTurnModelChange(data, directory.providers, directory.deviceId);
   const modelLabel = modelOnly ? '' : toModel;
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
     ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')
