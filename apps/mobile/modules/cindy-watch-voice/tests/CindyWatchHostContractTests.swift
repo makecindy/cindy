@@ -2,6 +2,53 @@ import XCTest
 @testable import CindyWatchVoiceCore
 
 final class CindyWatchHostContractTests: XCTestCase {
+  func testTimeoutStillAcceptsOnlyTheExpectedPhoneReceipt() throws {
+    var dispatch = CindyWatchDispatch()
+    let sent = dispatch.start(deviceId: "mac", text: "Draft", viaPhone: true)
+    let round = try XCTUnwrap(dispatch.round)
+    XCTAssertTrue(dispatch.timeout(round))
+    XCTAssertFalse(dispatch.timeout(round))
+    XCTAssertEqual(dispatch.statusQuery, [
+      "type": "check_dispatch", "deviceId": "mac", "clientRequestId": sent.sessionId,
+    ])
+    XCTAssertFalse(dispatch.receive(requestId: "other", deviceId: "mac", accepted: true))
+    XCTAssertFalse(dispatch.receive(requestId: sent.sessionId, deviceId: "other", accepted: true))
+    XCTAssertTrue(dispatch.receive(requestId: sent.sessionId, deviceId: "mac", accepted: true))
+    XCTAssertFalse(dispatch.receive(requestId: sent.sessionId, deviceId: "mac", accepted: false))
+    XCTAssertNil(dispatch.statusQuery)
+    XCTAssertNotEqual(dispatch.start(deviceId: "mac", text: "Draft", viaPhone: true), sent)
+  }
+
+  func testPhoneAndDirectRetriesShareIdentityButNotTimeouts() throws {
+    var dispatch = CindyWatchDispatch()
+    let first = dispatch.start(deviceId: "mac", text: "Draft", viaPhone: true)
+    let oldRound = try XCTUnwrap(dispatch.round)
+    XCTAssertTrue(dispatch.receive(requestId: first.sessionId, deviceId: "mac", accepted: false))
+    XCTAssertEqual(dispatch.start(deviceId: "mac", text: "Draft", viaPhone: true), first)
+    XCTAssertFalse(dispatch.timeout(oldRound))
+    XCTAssertTrue(dispatch.timeout(try XCTUnwrap(dispatch.round)))
+    XCTAssertEqual(dispatch.start(deviceId: "mac", text: "Draft", viaPhone: false), first)
+    XCTAssertNil(dispatch.statusQuery)
+    XCTAssertFalse(dispatch.receive(requestId: first.sessionId, deviceId: "mac", accepted: true))
+    dispatch.finish(accepted: false)
+    XCTAssertEqual(dispatch.start(deviceId: "mac", text: "Draft", viaPhone: true), first)
+    XCTAssertNotEqual(dispatch.start(deviceId: "mac", text: "Edited", viaPhone: true), first)
+    let other = dispatch.start(deviceId: "other", text: "Edited", viaPhone: true)
+    XCTAssertFalse(dispatch.receive(requestId: first.sessionId, deviceId: "mac", accepted: true))
+    dispatch = CindyWatchDispatch()
+    XCTAssertNil(dispatch.statusQuery)
+    XCTAssertNotEqual(dispatch.start(deviceId: "other", text: "Edited", viaPhone: true), other)
+  }
+
+  func testLateSuccessCanSettleAnEarlierFailureUntilTheDraftIsReplaced() {
+    var dispatch = CindyWatchDispatch()
+    let sent = dispatch.start(deviceId: "mac", text: "Draft", viaPhone: true)
+    XCTAssertTrue(dispatch.receive(requestId: sent.sessionId, deviceId: "mac", accepted: false))
+    XCTAssertTrue(dispatch.receive(requestId: sent.sessionId, deviceId: "mac", accepted: true))
+    XCTAssertFalse(dispatch.receive(requestId: sent.sessionId, deviceId: "mac", accepted: false))
+    XCTAssertNil(dispatch.attempt)
+  }
+
   func testListArgumentsFollowHostOrder() {
     XCTAssertEqual(CindyWatchHostContract.sessionListArgs.first as? Int, 20)
     XCTAssertEqual(CindyWatchHostContract.sessionListArgs.last as? String, "active")

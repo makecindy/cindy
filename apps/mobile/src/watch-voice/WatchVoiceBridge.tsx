@@ -84,6 +84,10 @@ type RemoteBotProfile = {
 
 type HostMeta = { name?: string; online?: boolean | null; desktop?: boolean };
 type FocusedWatchDetail = { deviceId: string; sessionId: string; focusId: string; pending: boolean; initial: boolean };
+const MAX_DISPATCH_RECEIPTS = 64;
+const WATCH_DISPATCH_ID = /^watch-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type DispatchReceipt = Extract<PhoneToWatchEvent, { type: 'session_created' }>;
+type DispatchEntry = { deviceId: string; receipt?: DispatchReceipt };
 type HostTaskAgent = 'claude-code' | 'codex' | 'pi';
 type HostTaskDefaults = {
   selectedAgentKind?: HostTaskAgent;
@@ -300,7 +304,25 @@ export function WatchVoiceBridge({
     let publishedApprovals: WatchApprovalItem[] = [];
     let publishedQuestions: WatchQuestionItem[] = [];
     const submittedMessageClientIds = new Set<string>();
-    const createdSessionRequests = new Set<string>();
+    const createdSessionRequests = new Map<string, DispatchEntry>();
+    const dispatchOwner = () => {
+      const { isAuthenticated, user, accountGeneration } = latestAuth.current;
+      return api.enabled && isAuthenticated && user?.id && user.id === api.userId ? accountGeneration : null;
+    };
+    let lastDispatchWarning = -Infinity;
+    const warnDispatch = (stage: 'create' | 'enqueue') => {
+      const now = Date.now();
+      if (now - lastDispatchWarning < 30_000) return;
+      lastDispatchWarning = now;
+      console.warn('[watch] dispatch failed', stage);
+    };
+    let dispatchScope = dispatchOwner();
+    const syncDispatchScope = () => {
+      const scope = dispatchOwner();
+      if (scope !== dispatchScope) createdSessionRequests.clear();
+      dispatchScope = scope;
+      return scope;
+    };
     let mounted = true;
     let reachable = false;
     let paired = false;
@@ -1042,16 +1064,23 @@ export function WatchVoiceBridge({
       }
     };
 
-    const enqueueWatchText = async (deviceId: string, sessionId: string, text: string, clientId: string) => {
+    const enqueueWatchText = async (
+      deviceId: string, sessionId: string, text: string, clientId: string, active = ownerCurrent,
+    ) => {
       const session = await latestLink.current.invoke<RemoteSession | null>(
         deviceId, 'local-db:sessions:get', [sessionId], { background: true, noResultCache: true },
       );
-      if (!ownerCurrent() || !reachable || session?.id !== sessionId || !session.workingDir || !session.model ||
+      if (!active() || !reachable || session?.id !== sessionId || !session.workingDir || !session.model ||
+        session.status === 'archived' || session.status === 'deleted' ||
         (session.agentKind !== 'cc' && session.agentKind !== 'codex' && session.agentKind !== 'pi')) {
         throw new Error('session_unavailable');
       }
       const queued = buildQueuedTextMessage(session, text, new Date(), clientId);
-      await latestLink.current.invoke(deviceId, 'maker:input:enqueue', [sessionId, queued], { background: true });
+      if (clientId.startsWith('watch-init-')) queued.durableDelivery = true;
+      const result = await latestLink.current.invoke<{ accepted?: boolean; ok?: boolean }>(
+        deviceId, 'maker:input:enqueue', [sessionId, queued], { background: true },
+      );
+      if (result?.accepted === false || result?.ok === false) throw new Error('send_failed');
     };
 
     const handleCreateSessionFromWatch = async (cmd: {
@@ -1060,100 +1089,121 @@ export function WatchVoiceBridge({
       title?: string;
       initialMessage?: string;
     }) => {
-      if (!ownerCurrent() || !reachable) return;
-      if (createdSessionRequests.has(cmd.clientRequestId)) return;
+      if (!ownerCurrent() || !reachable || syncDispatchScope() === null) return;
+      const { clientRequestId, initialMessage } = cmd;
+      const stable = WATCH_DISPATCH_ID.test(clientRequestId);
+      if (stable && (!cmd.deviceId || !initialMessage)) {
+        void sendEvent({ type: 'session_created', clientRequestId, ok: false, error: 'invalid_request' });
+        return;
+      }
+      const previous = createdSessionRequests.get(clientRequestId);
+      if (previous && cmd.deviceId && previous.deviceId !== cmd.deviceId) return;
+      if (previous && !previous.receipt) return;
+      if (previous?.receipt?.ok) {
+        void sendEvent(previous.receipt);
+        return;
+      }
       const targetDeviceId =
-        cmd.deviceId ||
+        previous?.deviceId || cmd.deviceId ||
         selected?.homeDeviceId ||
         Array.from(deviceHosts.entries()).find(([, m]) => m.online !== false)?.[0] ||
         '';
       if (!targetDeviceId) {
-        void sendEvent({
-          type: 'session_created',
-          clientRequestId: cmd.clientRequestId,
-          ok: false,
-          error: 'host_offline',
-        });
+        void sendEvent({ type: 'session_created', clientRequestId, ok: false, error: 'host_offline' });
         return;
       }
-      createdSessionRequests.add(cmd.clientRequestId);
+      if (!previous && createdSessionRequests.size >= MAX_DISPATCH_RECEIPTS) {
+        const oldest = Array.from(createdSessionRequests).find(([, entry]) => entry.receipt);
+        if (!oldest) {
+          void sendEvent({ type: 'session_created', clientRequestId, ok: false, error: 'busy' });
+          return;
+        }
+        createdSessionRequests.delete(oldest[0]);
+      }
+      const entry: DispatchEntry = { deviceId: targetDeviceId };
+      createdSessionRequests.set(clientRequestId, entry);
+      const active = () => ownerCurrent() && dispatchScope === dispatchOwner() &&
+        createdSessionRequests.get(clientRequestId) === entry;
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
       try {
-        const readDefaults = (agentKind: HostTaskAgent) => latestLink.current.invoke<HostTaskDefaults>(
-          targetDeviceId, 'maker:get-new-maker-defaults', [agentKind], { background: true, noResultCache: true },
-        );
-        const defaults = await readDefaults('claude-code');
-        if (!ownerCurrent()) return;
-        const agentKind = defaults?.selectedAgentKind ?? 'claude-code';
-        if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
-          throw new Error('model_unavailable');
-        }
-        const route = agentKind === 'claude-code' ? defaults : await readDefaults(agentKind);
-        if (!ownerCurrent()) return;
-        if (!reachable || typeof route?.model !== 'string' || !route.model.trim() ||
-          (route.selectedAgentKind && route.selectedAgentKind !== agentKind)) throw new Error('model_unavailable');
-        const sessionId = 'watch-' + randomUUID();
-        const created = await latestLink.current.invoke<{ id?: string; sessionId?: string; title?: string }>(
-          targetDeviceId,
-          'maker:create-session',
-          [
-            {
-              id: sessionId,
-              workspaceKind: 'dialogue',
-              agentKind,
-              model: route.model,
-              ...(route.providerId ? { providerId: route.providerId } : {}),
-              ...(route.effort ? { effort: route.effort } : {}),
-              ...(route.fastMode === undefined ? {} : { fastMode: route.fastMode }),
-              ...(cmd.title ? { title: cmd.title } : {}),
-            },
-          ],
-          { background: true },
-        );
-        if (!ownerCurrent()) return;
-        const resolvedId = created?.sessionId || created?.id;
-        if (resolvedId !== sessionId) throw new Error('create_failed');
-        const resolvedTitle = (created?.title || cmd.title || 'New session').slice(0, 160);
-        let firstMessageError: string | undefined;
-        const clientId = 'watch-init-' + cmd.clientRequestId;
-        if (cmd.initialMessage) {
+        const create = async (): Promise<WatchSessionSummary> => {
+          const readDefaults = (agentKind: HostTaskAgent) => latestLink.current.invoke<HostTaskDefaults>(
+            targetDeviceId, 'maker:get-new-maker-defaults', [agentKind], { background: true, noResultCache: true },
+          );
+          const defaults = await readDefaults('claude-code');
+          if (!active()) throw new Error('dispatch_cancelled');
+          const agentKind = defaults?.selectedAgentKind ?? 'claude-code';
+          if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+            throw new Error('model_unavailable');
+          }
+          const route = agentKind === 'claude-code' ? defaults : await readDefaults(agentKind);
+          if (!active()) throw new Error('dispatch_cancelled');
+          if (!reachable || typeof route?.model !== 'string' || !route.model.trim() ||
+            (route.selectedAgentKind && route.selectedAgentKind !== agentKind)) throw new Error('model_unavailable');
+          const sessionId = stable ? clientRequestId : 'watch-' + randomUUID();
+          const created = await latestLink.current.invoke<{ id?: string; sessionId?: string; title?: string }>(
+            targetDeviceId,
+            'maker:create-session',
+            [
+              {
+                id: sessionId,
+                workspaceKind: 'dialogue',
+                agentKind,
+                model: route.model,
+                ...(route.providerId ? { providerId: route.providerId } : {}),
+                ...(route.effort ? { effort: route.effort } : {}),
+                ...(route.fastMode === undefined ? {} : { fastMode: route.fastMode }),
+                ...(cmd.title ? { title: cmd.title } : {}),
+              },
+            ],
+            { background: true },
+          );
+          if (!active()) throw new Error('dispatch_cancelled');
+          const resolvedId = created?.sessionId || created?.id;
+          if (resolvedId !== sessionId) throw new Error('create_failed');
+          const resolvedTitle = (created?.title || cmd.title || 'New session').slice(0, 160);
+          const hostName = hostMetaForDevice(targetDeviceId)?.name;
+          return {
+            id: resolvedId, deviceId: targetDeviceId, ...(hostName ? { hostName } : {}),
+            title: resolvedTitle, preview: '', status: 'idle', updatedAtMs: Date.now(), pendingApprovalCount: 0,
+          };
+        };
+        const session = previous?.receipt?.session ?? await create();
+        if (!active()) return;
+        const clientId = 'watch-init-' + clientRequestId;
+        let accepted = false;
+        if (initialMessage) {
           try {
-            await enqueueWatchText(targetDeviceId, resolvedId, cmd.initialMessage, clientId);
-          } catch (error) {
-            firstMessageError = error instanceof Error ? error.message.slice(0, 160) || 'send_failed' : 'send_failed';
+            await enqueueWatchText(targetDeviceId, session.id, initialMessage, clientId, active);
+            accepted = true;
+          } catch {
+            if (!active()) return;
+            warnDispatch('enqueue');
           }
         }
-        if (!ownerCurrent()) return;
-        const messageAccepted = Boolean(cmd.initialMessage && !firstMessageError);
-        const hostName = hostMetaForDevice(targetDeviceId)?.name;
-        const summary: WatchSessionSummary = {
-          id: resolvedId,
-          deviceId: targetDeviceId,
-          ...(hostName ? { hostName } : {}),
-          title: resolvedTitle,
-          preview: messageAccepted ? cmd.initialMessage?.slice(0, 240) ?? '' : '',
-          status: messageAccepted ? 'running' : 'idle',
-          updatedAtMs: Date.now(),
-          pendingApprovalCount: 0,
+        if (!active()) return;
+        const rejected = !accepted && !!initialMessage;
+        const receipt: DispatchReceipt = {
+          type: 'session_created', clientRequestId, ok: !rejected,
+          session: accepted ? {
+            ...session, preview: initialMessage?.slice(0, 240) ?? '', status: 'running', updatedAtMs: Date.now(),
+          } : session,
+          ...(rejected ? { error: 'send_failed' } : {}),
         };
-        await sendEvent({
-          type: 'session_created',
-          clientRequestId: cmd.clientRequestId,
-          ok: true,
-          session: summary,
-        });
-        if (firstMessageError && ownerCurrent()) {
-          void sendEvent({ type: 'session_message_result', clientId, sessionId: resolvedId, ok: false, error: firstMessageError });
+        entry.receipt = receipt;
+        if (rejected && !stable) {
+          await sendEvent({ type: 'session_created', clientRequestId, ok: true, session });
+          if (active()) void sendEvent({
+            type: 'session_message_result', clientId, sessionId: session.id, ok: false, error: 'send_failed',
+          });
+        } else {
+          await sendEvent(receipt);
         }
-      } catch (err) {
-        createdSessionRequests.delete(cmd.clientRequestId);
-        if (!ownerCurrent()) return;
-        void sendEvent({
-          type: 'session_created',
-          clientRequestId: cmd.clientRequestId,
-          ok: false,
-          error: err instanceof Error ? err.message.slice(0, 160) : 'create_failed',
-        });
+      } catch {
+        if (!active()) return;
+        warnDispatch('create');
+        entry.receipt = { type: 'session_created', clientRequestId, ok: false, error: 'create_failed' };
+        void sendEvent(entry.receipt);
       } finally {
         releaseConn?.();
       }
@@ -1465,6 +1515,7 @@ export function WatchVoiceBridge({
       }, 150);
     });
     authSyncRef.current = () => {
+      syncDispatchScope();
       void syncStandaloneAuth(false);
     };
     const commandSub = watchNative.addListener('command', (raw) => {
@@ -1582,6 +1633,12 @@ export function WatchVoiceBridge({
             serverNowMs: Date.now(),
           });
           return;
+        case 'check_dispatch': {
+          if (!ownerCurrent() || !reachable || syncDispatchScope() === null) return;
+          const entry = createdSessionRequests.get(cmd.clientRequestId);
+          if (entry?.deviceId === cmd.deviceId && entry.receipt) void sendEvent(entry.receipt);
+          return;
+        }
         case 'create_session':
           void handleCreateSessionFromWatch(cmd);
           return;

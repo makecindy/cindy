@@ -17,6 +17,44 @@ struct CindyWatchSendAttempt: Equatable {
   }
 }
 
+struct CindyWatchDispatch {
+  private(set) var attempt: CindyWatchSendAttempt?
+  private(set) var waitingForPhone = false
+  private(set) var round: UUID?
+
+  mutating func start(deviceId: String, text: String, viaPhone: Bool) -> CindyWatchSendAttempt {
+    let next = CindyWatchSendAttempt.prepare(deviceId: deviceId, sessionId: nil, text: text, retry: attempt)
+    attempt = next
+    waitingForPhone = viaPhone
+    round = UUID()
+    return next
+  }
+
+  var statusQuery: [String: String]? {
+    guard waitingForPhone, let attempt else { return nil }
+    return ["type": "check_dispatch", "clientRequestId": attempt.sessionId, "deviceId": attempt.deviceId]
+  }
+
+  mutating func timeout(_ expected: UUID) -> Bool {
+    guard waitingForPhone, round == expected else { return false }
+    round = nil
+    return true
+  }
+
+  mutating func finish(accepted: Bool) {
+    round = nil
+    waitingForPhone = false
+    if accepted { attempt = nil }
+  }
+
+  mutating func receive(requestId: String, deviceId: String?, accepted: Bool) -> Bool {
+    guard waitingForPhone || (accepted && round == nil), let attempt, attempt.sessionId == requestId,
+          deviceId == nil || deviceId == attempt.deviceId else { return false }
+    finish(accepted: accepted)
+    return true
+  }
+}
+
 enum CindyWatchHostContract {
   static let wakeChannel = "device-link:wol:wake:v1"
   static let createAndEnqueueChannel = "maker:session:create-and-enqueue"

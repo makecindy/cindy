@@ -83,3 +83,9 @@ Desktop hosts optionally advertise 'submitRetainedText: true' in the call start 
 - The phone decides which approvals the watch may allow. It answers `failed` to any non-deny decision for a request marked `requiresPhone`, so an older watch that still offers the button cannot approve it. A reject operation still requires a matching, current request.
 - No Device-Link channel is added. Standalone mode now sends the complete `maker:input:enqueue` message, reads the host's default model before `maker:create-session`, reads `maker:list-active` for running state, and uses the existing `device-link:subscribe` topic `sessions` to refresh. It closes the relay connection when the watch app goes to the background, unless a call is live.
 - HealthKit data is read on the watch for the morning briefing. It is not part of any message to the phone, host, or relay.
+
+### Apple Watch dispatch receipts
+
+- A confirmed Watch draft uses the same `watch-<UUIDv4>` task ID and `watch-init-<task ID>` first-message ID on both routes. A new draft or a change of computer starts a new dispatch. An explicit retry keeps both IDs.
+- On timeout, foreground return or reconnection, the Watch can send the version 2 command `check_dispatch` with `clientRequestId` and `deviceId`. The phone only replays the matching `session_created` result from its per-account, in-memory cache (up to 64 entries). It performs no Host writes. Missing or in-flight results stay unconfirmed. Only an explicit retry can resume a rejected first message.
+- An older phone ignores the query. It may assign its own task ID and report an idle task before a separate first-message failure. The Watch treats that idle receipt as unsent. Older watches retain their existing two-event response on partial failure. Update the paired apps together for cross-route retry protection.
