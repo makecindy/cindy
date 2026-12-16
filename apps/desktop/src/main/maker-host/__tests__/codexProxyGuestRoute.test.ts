@@ -1052,4 +1052,101 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
       { model: 'deepseek-chat', inputTokens: 140, outputTokens: 45, cacheReadTokens: 60, cacheCreateTokens: 0 },
     ]);
   });
+
+  it('forwards an authorized pooled guest compaction through the granted connection and refuses every other route', async () => {
+    const forwarded: Array<{ method?: string; url?: string; authorization?: string; model?: unknown }> = [];
+    const upstream = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        forwarded.push({
+          method: req.method,
+          url: req.url,
+          authorization: req.headers.authorization,
+          model: JSON.parse(Buffer.concat(chunks).toString('utf8')).model,
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ output: [] }));
+      });
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    cleanups.push(async () => {
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    });
+    const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+    setCustomProviders([buildUserProvider({
+      id: 'official-key',
+      name: 'Official key',
+      runtimes: { codex: { baseUrl: `${upstreamUrl}/v1`, wireProtocol: 'openai-responses', models: [
+        { id: 'pool-model', name: 'Pool model' },
+        { id: 'foreign-model', name: 'Foreign model' },
+      ] } },
+    })]);
+    setCustomProviderKeyReader(() => 'fixture-pool-key');
+    cleanups.push(() => setCustomProviderKeyReader(() => null));
+
+    let modelGranted = true;
+    let connectionCurrent = true;
+    const guest = registerGuestProviderRoute('pooled-guest', 'openai', async (model) => modelGranted && model === 'pool-model', () => true);
+    cleanups.push(() => guest.release());
+    const releasePool = bindPoolExecutionRoute('pooled-guest', {
+      providerId: 'openai',
+      connectionId: 'official-key',
+      captureTurnRejection: () => undefined,
+      assertCurrent() { if (!connectionCurrent) throw new Error('retired credential'); },
+    });
+    cleanups.push(() => releasePool());
+
+    const host = createLiveCodexHost({ upstreamUrl: 'http://127.0.0.1:2' });
+    host.registerComposed('pooled-guest', 'pooled-thread', 'prompt');
+    host.registerComposed('other-session', 'other-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('pooled-scope', 'env-key', [], 'official-key', 'pooled-guest');
+    const endpoint = host.getCodexCustomContextProxyEndpoint('pooled-scope');
+
+    const send = (path: string, { model = 'pool-model', thread = 'pooled-thread', method = 'POST' } = {}) =>
+      fetch(`${endpoint}${path}`, {
+        method,
+        headers: { 'content-type': 'application/json', ...(thread ? { 'thread-id': thread } : {}) },
+        body: JSON.stringify({ model, input: [{ type: 'message', role: 'user', content: 'summarize' }] }),
+      });
+    const forwardedRequest = (url: string) => ({ method: 'POST', url, authorization: 'Bearer fixture-pool-key', model: 'pool-model' });
+
+    const sampled = await send('/v1/responses');
+    expect(sampled.status).toBe(200);
+    await sampled.text();
+    expect(forwarded).toEqual([forwardedRequest('/v1/responses')]);
+
+    const compacted = await send('/v1/responses/compact');
+    expect(compacted.status).toBe(200);
+    expect(await compacted.json()).toEqual({ output: [] });
+    expect(forwarded).toEqual([forwardedRequest('/v1/responses'), forwardedRequest('/v1/responses/compact')]);
+
+    const refusals: Array<[string, Parameters<typeof send>]> = [
+      ['compaction path inside a query', ['/v1/models?next=/responses/compact']],
+      ['path below compaction', ['/v1/responses/compact/items']],
+      ['trailing slash after responses', ['/v1/responses/']],
+      ['trailing slash after compaction', ['/v1/responses/compact/']],
+      ['unrelated path', ['/v1/embeddings']],
+      ['non-POST compaction', ['/v1/responses/compact', { method: 'PUT' }]],
+      ['compaction without a task identity', ['/v1/responses/compact', { thread: '' }]],
+      ['compaction from another session', ['/v1/responses/compact', { thread: 'other-thread' }]],
+      ['compaction for an ungranted model', ['/v1/responses/compact', { model: 'foreign-model' }]],
+    ];
+    for (const [label, args] of refusals) {
+      const response = await send(...args);
+      const body = await response.json() as { error?: { code?: string } };
+      expect({ label, status: response.status, code: body.error?.code })
+        .toEqual({ label, status: 403, code: 'shared_provider_only' });
+    }
+
+    modelGranted = false;
+    expect((await send('/v1/responses/compact')).status).toBe(403);
+    modelGranted = true;
+    connectionCurrent = false;
+    expect((await send('/v1/responses/compact')).status).toBe(403);
+    expect(forwarded).toHaveLength(2);
+  });
 });

@@ -3311,8 +3311,9 @@ function codexGuestRouteRefusal(sessionId?: string | null, model = '', kind: 'sc
     if (!await guestProviderModelAllowed(providerId, reviewerModel ?? requestModel, sessionId)) return codexGuestRouteRefusal(sessionId, reviewerModel ?? requestModel, 'model');
     if (customPath.kind !== 'not-custom-provider-route') return undefined;
     if (grantProviderId !== providerId) {
-      if (sessionId && requestSessionId === sessionId && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses'))
-        return undefined;
+      const path = ctx.url.split('?', 1)[0] ?? '';
+      if (sessionId && requestSessionId === sessionId && ctx.method === 'POST'
+        && (path.endsWith('/responses') || path.endsWith('/responses/compact'))) return undefined;
       return codexGuestRouteRefusal();
     }
     if (ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
