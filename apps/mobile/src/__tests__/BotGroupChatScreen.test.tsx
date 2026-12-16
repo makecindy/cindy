@@ -20,6 +20,8 @@ const testThemeContext = createContext('light');
 
 const h = vi.hoisted(() => ({
   window: { width: 390, height: 844, fontScale: 1, scale: 3 },
+  screen: null as null | { width: number; height: number },
+  settingsPane: null as null | { width: number; height: number },
   processRead: vi.fn(),
   processSubscribe: vi.fn(async () => {}),
   processUnsubscribe: vi.fn(async () => {}),
@@ -228,7 +230,7 @@ vi.mock('react-native', () => {
     ActionSheetIOS: { showActionSheetWithOptions: h.actionSheet },
     Linking: { openURL: h.linkingOpenURL },
     useWindowDimensions: () => h.window,
-    Dimensions: { get: () => h.window, addEventListener: () => ({ remove() {} }) },
+    Dimensions: { get: (which: string) => which === 'screen' && h.screen ? h.screen : h.window, addEventListener: () => ({ remove() {} }) },
     AppState: { get currentState() { return h.appState; }, addEventListener: (_event: string, listener: (state: string) => void) => {
       h.appStateListeners.add(listener); return { remove: () => h.appStateListeners.delete(listener) };
     } },
@@ -323,8 +325,9 @@ vi.mock('@/platform/chrome/NativePullDownMenu', () => ({
 }));
 vi.mock('@/components/AppText', () => ({
   MAX_FONT_SIZE_MULTIPLIER: 1.5,
-  Text: ({ children, testID, onPress, onLongPress, onTouchStart, style, accessibilityRole, accessibilityLabel }: any) => el('span', {
+  Text: ({ children, testID, onPress, onLongPress, onTouchStart, style, accessibilityRole, accessibilityLabel, numberOfLines }: any) => el('span', {
     'aria-label': accessibilityLabel,
+    'data-number-of-lines': numberOfLines,
     'data-testid': testID,
     role: accessibilityRole,
     onClick: onPress,
@@ -351,14 +354,15 @@ vi.mock('@/session/HomeHeaderGlassButton', () => ({
 }));
 vi.mock('@/session/CompanionSheet', () => ({
   CompanionSheet: ({ visible, children, footer, preventDismiss, onClose, onClosed, onBack, trailingAction, testID }: any) => {
-    if (testID === 'botGroup.settings') h.closeSettings = onClose;
+    const groupSettings = testID === 'botGroup.settings';
+    if (groupSettings) h.closeSettings = onClose;
     const was = useRef(visible);
     useEffect(() => { if (was.current && !visible) onClosed?.(); was.current = visible; }, [visible]);
     return visible ? el('div', { 'data-testid': testID, 'data-prevent-dismiss': String(!!preventDismiss) },
       el('button', { 'data-testid': `${testID}.close`, onClick: onClose }, 'Close'),
       onBack ? el('button', { 'data-testid': `${testID}.back`, onClick: onBack }) : null,
       trailingAction ? el('button', { 'data-testid': trailingAction.testID, disabled: trailingAction.disabled || trailingAction.busy, onClick: trailingAction.onPress }, trailingAction.label) : null,
-      children, footer) : null;
+      groupSettings && h.settingsPane ? el(PaneViewportProvider, { value: h.settingsPane }, children) : children, footer) : null;
   },
 }));
 vi.mock('@/session/BotGroupMentionPopover', () => ({
@@ -532,7 +536,7 @@ import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
-import { GeometryContext } from '@/platform/AdaptiveWindowContext';
+import { GeometryContext, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { HEADER_BLUR_FADE_OUTSIDE } from '@/session/edgeBlurMask';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
 
@@ -617,6 +621,7 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 
 beforeEach(() => {
   h.holdInformationalAlert = false;
+  h.screen = null; h.settingsPane = null;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
   h.retainListCells = false;
@@ -3201,6 +3206,72 @@ describe('group settings', () => {
     expect(byId('botGroup.mention.original')?.textContent).toContain('Original was edited');
   });
 
+
+  const memberDisplayName = 'Sophie Laurent Delaunay';
+  function groupWithReviewedMember() {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true });
+    data.members[0] = { ...data.members[0], actorKind: 'human', isSelf: true, role: 'admin', external: true,
+      name: memberDisplayName, departmentPath: 'Northwind / Platform / Support' };
+    return data;
+  }
+
+  function memberDisplay(data: BotGroupRemoteChatData) {
+    const row = byId(`botGroup.settings.member.${data.members[0].botId}`)!;
+    const badge = row.querySelector('[data-testid="botGroup.externalBadge"]')!;
+    const name = [...row.querySelectorAll('span')].find(value => value.textContent === memberDisplayName)!;
+    return { row, badge, name };
+  }
+
+  it.each([238, 284])('keeps a name distinct from its external and self badges in a %sdp Android tablet sheet', async width => {
+    h.platform.OS = 'android';
+    h.screen = { width: 1240, height: 876 };
+    h.settingsPane = { width: 520, height: 580 };
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'fr' });
+    const data = groupWithReviewedMember();
+    const focusHost = node;
+    document.body.append(focusHost);
+    onTestFinished(() => focusHost.remove());
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText('Laurent'));
+    const search = node.querySelector<HTMLInputElement>('[data-testid="botGroup.settings.memberSearch"]')!;
+    search.focus();
+    expect(memberDisplay(data).name.getAttribute('data-number-of-lines')).toBe('1');
+
+    h.settingsPane = { width, height: 246 };
+    await render(data);
+    const { row, name, badge } = memberDisplay(data);
+    expect(name.getAttribute('data-number-of-lines')).toBe('2');
+    expect(name.parentElement).not.toBe(badge.parentElement);
+    expect(badge.parentElement?.textContent).toBe('ExterneVous');
+    expect(row.getAttribute('aria-label')).toBe(`${memberDisplayName}, Externe, Administrateur · Northwind / Platform / Support`);
+    expect(search.value).toBe('Laurent');
+    expect(document.activeElement).toBe(search);
+    expect(h.chat.act).not.toHaveBeenCalled();
+
+    h.settingsPane = { width: 520, height: 580 };
+    await render(data);
+    const wide = memberDisplay(data);
+    expect(wide.name.getAttribute('data-number-of-lines')).toBe('1');
+    expect(wide.name.parentElement).toBe(wide.badge.parentElement);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it.each([
+    { os: 'android', screen: { width: 390, height: 844 }, pane: { width: 300, height: 460 } },
+    { os: 'ios', screen: { width: 1024, height: 768 }, pane: { width: 238, height: 460 } },
+  ])('retains the inline member details on $os outside Android tablet mode', async ({ os, screen, pane }) => {
+    h.platform.OS = os;
+    h.screen = screen;
+    h.settingsPane = pane;
+    const data = groupWithReviewedMember();
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    const { row, name, badge } = memberDisplay(data);
+    expect(name.getAttribute('data-number-of-lines')).toBe('1');
+    expect(name.parentElement).toBe(badge.parentElement);
+    expect(row.getAttribute('aria-label')).toContain(memberDisplayName);
+  });
   it('searches original names by pinyin and shows the group nickname in the mobile members tab', async () => {
     const data = group({ serverBacked: true });
     data.members[0] = { ...data.members[0], actorKind: 'human', name: '小周', displayName: '周雨旎', isSelf: true };

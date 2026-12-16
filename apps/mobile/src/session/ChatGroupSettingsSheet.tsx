@@ -1,6 +1,6 @@
-import { useEffect, useRef, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useMemo, useState, type ReactNode } from 'react';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
@@ -17,6 +17,7 @@ import { chatMemberAvatar } from '@/chat/chatServerClient';
 import { useChatClient } from '@/chat/useChatServer';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import type { RemoteResourceHostTarget } from '@/device-link/remoteResources';
+import { GeometryContext, usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { showConfirm } from '@/platform/chrome';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
@@ -45,6 +46,7 @@ const ACCESS_LABEL = { none: 'accessNone', chat: 'accessChat', tools: 'accessToo
 const ACCESS_TITLE = { none: 'accessNoneTitle', chat: 'accessChatTitle', tools: 'accessToolsTitle' } as const;
 const ACCESS_HINT = { none: 'accessNoneHint', chat: 'accessChatHint', tools: 'accessToolsHint' } as const;
 const AVATAR_LARGE = 72;
+const MEMBER_DETAILS_COMPACT_WIDTH = 320;
 
 type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' | 'transferLeave' } | { kind: 'companion'; actorId: string };
 type Act = (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
@@ -440,6 +442,11 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const { width } = usePaneViewport();
+  const geometry = useContext(GeometryContext);
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const compactDetails = width > 0 && width < MEMBER_DETAILS_COMPACT_WIDTH && screen !== null
+    && (Math.min(screen.width, screen.height) >= 600 || geometry?.regions.some(region => region.kind === 'division'));
   const [query, setQuery] = useState('');
   const orderedMembers = useMemo(() => sortBotGroupMembers(group.members), [group.members]);
   const searchMembers = useMemo(() => createBotGroupMemberSearch(orderedMembers, botGroupMentionDisplayName), [orderedMembers]);
@@ -450,6 +457,10 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
     {shown.length ? <View style={styles.card} testID="botGroup.settings.members">
       {shown.map((member, index) => {
         const displayName = botGroupMentionDisplayName(member);
+        const memberBadges = member.external || member.isSelf ? <>
+          {member.external === true ? <BotGroupExternalBadge /> : null}
+          {member.isSelf ? <Text style={styles.tag}>{k('you')}</Text> : null}
+        </> : null;
         const bot = member.actorKind === 'bot';
         const mine = bot && member.isOwned === true && member.assistant !== true && !!member.actorId;
         const manageable = manager && member.assistant !== true && !member.isSelf && !!member.actorId && (owner || member.role !== 'owner');
@@ -471,10 +482,9 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           testID={`botGroup.settings.member.${member.botId}`}>
           <View style={paused ? styles.inactive : undefined}>{avatar(identityOf(member))}</View>
           <View style={styles.flex}>
-            <View style={styles.nameLine}>
-              <Text numberOfLines={1} style={styles.rowTitle}>{displayName}</Text>
-              {member.external === true ? <BotGroupExternalBadge /> : null}
-              {member.isSelf ? <Text style={styles.tag}>{k('you')}</Text> : null}
+            <View style={[styles.nameLine, compactDetails && styles.memberNameStack]}>
+              <Text numberOfLines={compactDetails ? 2 : 1} style={styles.rowTitle}>{displayName}</Text>
+              {compactDetails && memberBadges ? <View style={styles.memberBadges}>{memberBadges}</View> : memberBadges}
             </View>
             <Text numberOfLines={1} style={styles.rowMeta}>{meta}</Text>
           </View>
@@ -814,6 +824,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   memberDivider: { position: 'absolute', left: spacing.lg + BOT_GROUP_ROW_AVATAR_SIZE + spacing.md, right: 0, bottom: 0,
     height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   nameLine: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm, minWidth: 0 },
+  memberNameStack: { flexDirection: 'column', alignItems: 'stretch', gap: spacing.xs },
+  memberBadges: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs },
   rowTitle: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
   tag: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   rowMeta: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
