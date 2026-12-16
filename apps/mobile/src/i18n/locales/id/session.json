@@ -771,6 +771,8 @@
     "acpExecutorStepInterrupted": "Mesin Plugin mengalami kesalahan status eksekusi internal sehingga balasan ini terputus. Coba lagi atau lanjutkan di tugas ini untuk memulai proses mesin yang baru.",
     "companionModelRequired": "Tidak ada model yang tersedia untuk rekan ini di komputer utamanya. Di komputer tersebut, pilih model yang aktif di Pengaturan → Penyedia Model → Perutean Cerdas → Model Rekan, lalu coba kirim lagi pesan awal.",
     "replyFailed": "Balasan belum selesai",
+    "geminiSwitchSuggestion": "Penyedia menyarankan beralih ke Gemini. Pilih model, lalu kirim ulang pesan.",
+    "thirdPartyUsageLimit": "Batas penggunaan model pihak ketiga tercapai",
     "usageLimitReached": "Akun model ini sudah mencapai batas pemakaian",
     "showErrorDetails": "Detail error",
     "hideErrorDetails": "Sembunyikan detail",

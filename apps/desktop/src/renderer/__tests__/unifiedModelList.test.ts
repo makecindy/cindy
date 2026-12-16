@@ -68,12 +68,14 @@ describe('buildUnionRows', () => {
     const ids = [
       'bge-m3', 'qwen3.7-text-embedding', 'qwen3.7-text-embedding-flash',
       'jina-embeddings-v3', 'google/embeddinggemma-300m',
+      'textembedding-gecko', 'textembedding-gecko-multilingual', 'multimodalembedding@001',
     ];
     const discovered = parseModelsListResponse({ data: [
       ...ids.map(id => ({ id })), { id: 'local-chat', name: 'bge-m3' },
       { id: 'BAAI/bge-m3', mode: 'chat' }, { id: 'bge-reranker-v2-m3', mode: 'rerank' },
       { id: 'other/bge-m3', group: 'image' }, { id: 'embeddings/chat' },
       { id: 'embeddinggemma-300m', mode: 'chat' },
+      { id: 'textembedding-gecko@003', mode: 'responses' },
     ] })!;
     const models = mergeDiscoveredRuntimeModels([], discovered);
     const projected = buildUserProvider({ id: 'demo', name: 'Demo', runtimes: {
@@ -99,6 +101,7 @@ describe('buildUnionRows', () => {
     });
     expect(sections.flatMap(section => section.models.map(m => m.id))).toEqual([
       'local-chat', 'BAAI/bge-m3', 'embeddings/chat', 'embeddinggemma-300m',
+      'textembedding-gecko@003',
     ]);
   });
 

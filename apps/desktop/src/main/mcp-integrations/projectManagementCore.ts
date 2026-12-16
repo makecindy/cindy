@@ -5,6 +5,10 @@ import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-sh
 import { eq } from 'drizzle-orm';
 import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { ownerScopedPath } from '../dataOwnerPath.js';
+import { getUserDataDir } from '../userDataPath.js';
+import { assertBotHome, captureWorkspaceResources } from '../workspace-migration/service.js';
+import { createLogger } from '../logger.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { listRecentWorkdirs, listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
 import { listProjectAliases, upsertProjectAlias } from '../localDb/ipc/projectAliasesCore.js';
@@ -25,6 +29,22 @@ import { withLocalProjectContext, type LocalProjectContext } from './localProjec
 
 const identity = (directory: string) =>
   projectKeyComparisonKey(`local:${directory}`, process.platform);
+const log = createLogger('mcp/projects');
+let nextWorkspaceWarning = 0;
+
+function unavailableWorkspace(stage: 'capture' | 'recheck' | 'validate') {
+  const now = Date.now();
+  if (now >= nextWorkspaceWarning) {
+    nextWorkspaceWarning = now + 60_000;
+    log.warn('Buddy project lookup failed', { stage, code: 'WORKSPACE_UNAVAILABLE' });
+  }
+  return null;
+}
+
+interface BuddyWorkspace {
+  botId: string;
+  directory: string;
+}
 
 async function readSessionPlacement(sessionId: string) {
   const client = tryGetDbClient();
@@ -41,13 +61,13 @@ async function readSessionPlacement(sessionId: string) {
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
-  let buddyProject: string | null = null;
+  let buddyProject: BuddyWorkspace | null = null;
   const folder = teammateFolderOfProjectPath(row?.workingDir);
-  if (row?.source === 'bot' && row.workspaceKind === 'dialogue' && folder) {
+  if (row?.source === 'bot' && row.workspaceKind === 'dialogue' && !row.remoteHostId && row.workingDir && folder) {
     const [link] = await client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
       .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
     if (link && link.role !== 'group' && teammateFolderName(link.botId) === folder)
-      buddyProject = row.workingDir;
+      buddyProject = { botId: link.botId, directory: row.workingDir };
   }
   const current = getActiveDataOwnerPushStamp();
   if (
@@ -84,13 +104,17 @@ export function listVisibleRegisteredProjectPaths() {
   });
 }
 
+function registeredProjectRows(context: LocalProjectContext) {
+  return context.client.drizzle
+    .select({ path: recentWorkdirs.path })
+    .from(recentWorkdirs);
+}
+
 async function requireRegisteredProject(
   context: LocalProjectContext,
   directory: string,
 ): Promise<string> {
-  const rows = await context.client.drizzle
-    .select({ path: recentWorkdirs.path })
-    .from(recentWorkdirs);
+  const rows = await registeredProjectRows(context);
   context.assertCurrent();
   const match = rows.find((row) => identity(row.path) === identity(directory));
   if (!match)
@@ -108,9 +132,7 @@ async function nearestVisibleProject(
 ): Promise<string | null> {
   if (!path.isAbsolute(workingDir) || workingDir.includes('\0')) return null;
   if (process.platform !== 'win32' && workingDir.includes('\\')) return null;
-  const rows = await context.client.drizzle
-    .select({ path: recentWorkdirs.path })
-    .from(recentWorkdirs);
+  const rows = await registeredProjectRows(context);
   context.assertCurrent();
   const keys = readHiddenKeys();
   const hidden = keys && new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
@@ -128,6 +150,47 @@ async function nearestVisibleProject(
     if (parent === directory) return null;
     directory = parent;
   }
+}
+
+async function visibleBuddyProject(context: LocalProjectContext, { botId, directory }: BuddyWorkspace) {
+  if (!path.isAbsolute(directory) || directory.includes('\0')) return null;
+  if (process.platform !== 'win32' && directory.includes('\\')) return null;
+  const rows = await registeredProjectRows(context);
+  context.assertCurrent();
+  if (!rows.length) return null;
+  const direct = rows.find(row => workingDirEquals(row.path, directory));
+  if (direct) {
+    if (loadSidebarSettingsSnapshot().hiddenProjectKeys.some(
+      key => projectKeyComparisonKey(key, process.platform) === identity(direct.path),
+    )) return null;
+    const checked = await validateExistingLocalProjectDirectory(direct.path).catch(() => unavailableWorkspace('validate'));
+    context.assertCurrent();
+    return checked?.ok ? direct.path : null;
+  }
+  if (!context.owner.dataOwnerId) return null;
+  const profile = getUserDataDir();
+  const owner = ownerScopedPath(profile, context.owner.dataOwnerId);
+  if (!workingDirEquals(directory, path.join(owner, 'bots', teammateFolderName(botId), 'workspace'))) return null;
+  const workspace = await captureWorkspaceResources(owner, botId).catch(() => unavailableWorkspace('capture'));
+  context.assertCurrent();
+  if (!workspace?.completedRedirect) return null;
+  const matches = rows.filter(row => workingDirEquals(row.path, workspace.directory));
+  if (matches.length !== 1) return null;
+  const project = matches[0].path;
+  const checked = await validateExistingLocalProjectDirectory(project).catch(() => unavailableWorkspace('validate'));
+  context.assertCurrent();
+  if (!checked?.ok || !workingDirEquals(checked.workingDir, workspace.directory)) return null;
+  try {
+    await assertBotHome(owner, botId);
+    workspace.assertCurrent();
+  } catch {
+    return unavailableWorkspace('recheck');
+  }
+  context.assertCurrent();
+  const keys = inspectSidebarHiddenProjectKeys(profile);
+  if (!keys) return null;
+  const hidden = new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
+  return hidden.has(identity(directory)) || hidden.has(identity(project)) ? null : project;
 }
 
 export async function readNewTaskWorkspaceKind(workingDir: string) {
@@ -160,11 +223,8 @@ export async function resolveSessionProject(params: {
             projectDir: containing,
             projectFromWorkingDir: true as const,
           };
-        if (!params.workingDir && source.buddyProject) {
-          const home = await nearestVisibleProject(context, source.buddyProject);
-          if (home && workingDirEquals(home, source.buddyProject))
-            return { ok: true as const, projectDir: home };
-        }
+        if (params.workingDir === undefined && source.buddyProject)
+          return { ok: true as const, projectDir: await visibleBuddyProject(context, source.buddyProject) };
         selected = null;
       } else if (source.workspaceKind === 'project' && source.projectDir)
         selected = source.projectDir;
