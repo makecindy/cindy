@@ -881,4 +881,89 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     auth.revoke('user-1');
     expect(await client.connect()).toBe(false);
   });
+
+  it('rejects create_session with oversized or invalid initialMessage instead of dropping text', () => {
+    expect(parseWatchToPhoneCommand({
+      type: 'create_session',
+      clientRequestId: 'wreq-empty',
+    })).toEqual({
+      type: 'create_session',
+      clientRequestId: 'wreq-empty',
+    });
+
+    const maxText = 'a'.repeat(2_000);
+    expect(parseWatchToPhoneCommand({
+      type: 'create_session',
+      clientRequestId: 'wreq-max',
+      deviceId: 'pc-1',
+      title: 'Task',
+      initialMessage: maxText,
+    })).toEqual({
+      type: 'create_session',
+      clientRequestId: 'wreq-max',
+      deviceId: 'pc-1',
+      title: 'Task',
+      initialMessage: maxText,
+    });
+
+    expect(parseWatchToPhoneCommand({
+      type: 'create_session',
+      clientRequestId: 'wreq-too-long',
+      initialMessage: 'a'.repeat(2_001),
+    })).toBeNull();
+
+    expect(parseWatchToPhoneCommand({
+      type: 'create_session',
+      clientRequestId: 'wreq-surrogate',
+      initialMessage: '😀'.repeat(1_001),
+    })).toBeNull();
+
+    expect(parseWatchToPhoneCommand({
+      type: 'create_session',
+      clientRequestId: 'wreq-blank',
+      initialMessage: '   ',
+    })).toBeNull();
+
+    expect(parseWatchToPhoneCommand({
+      type: 'create_session',
+      clientRequestId: 'wreq-non-string',
+      initialMessage: 42,
+    })).toBeNull();
+
+    expect(parseWatchToPhoneCommand({
+      type: 'create_session',
+      clientRequestId: 'wreq-bad-device',
+      deviceId: 'x'.repeat(129),
+    })).toBeNull();
+
+    expect(parsePhoneToWatchEvent({
+      type: 'session_created',
+      clientRequestId: 'wreq-partial',
+      ok: false,
+      error: 'Host refused the input',
+      session: {
+        id: 'watch-1',
+        deviceId: 'pc-1',
+        title: 'Task',
+        preview: '',
+        status: 'idle',
+        updatedAtMs: 1_000,
+        pendingApprovalCount: 0,
+      },
+    })).toEqual({
+      type: 'session_created',
+      clientRequestId: 'wreq-partial',
+      ok: false,
+      error: 'Host refused the input',
+      session: {
+        id: 'watch-1',
+        deviceId: 'pc-1',
+        title: 'Task',
+        preview: '',
+        status: 'idle',
+        updatedAtMs: 1_000,
+        pendingApprovalCount: 0,
+      },
+    });
+  });
 });

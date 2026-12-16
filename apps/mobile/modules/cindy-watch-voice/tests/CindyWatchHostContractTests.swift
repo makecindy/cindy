@@ -61,4 +61,20 @@ final class CindyWatchHostContractTests: XCTestCase {
     XCTAssertEqual(CindyWatchHostContract.updatedAtMs(["updatedAt": "1970-01-01T00:00:02Z"]), 2_000)
     XCTAssertEqual(CindyWatchHostContract.updatedAtMs([:]), 0)
   }
+
+  func testMessageTextValidatesUTF16LengthAndRejectsOversizedQueuedMessages() {
+    let exactMax = String(repeating: "a", count: CindyWatchMessageText.maxUTF16Length)
+    XCTAssertEqual(CindyWatchMessageText.validated(" \(exactMax) "), exactMax)
+    XCTAssertNil(CindyWatchMessageText.validated("   \n\t "))
+    XCTAssertNil(CindyWatchMessageText.validated(String(repeating: "a", count: CindyWatchMessageText.maxUTF16Length + 1)))
+    XCTAssertNil(CindyWatchMessageText.validated(String(repeating: "😀", count: 1_001)))
+    XCTAssertEqual(CindyWatchMessageText.validated(String(repeating: "😀", count: 1_000))?.utf16.count, 2_000)
+    XCTAssertNil(CindyWatchHostContract.queuedMessage(
+      text: String(repeating: "😀", count: 1_001),
+      clientId: "c1",
+      session: ["agentKind": "cc", "model": "m1"],
+      now: Date(),
+      language: "en"
+    ))
+  }
 }

@@ -860,19 +860,25 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       ),
     ).toHaveLength(1);
 
+    const observeCreated = vi.fn();
     const observeMessageResult = vi.fn();
     const unsubscribe = bus.onWatchEvent((event) => {
+      if (event.type === 'session_created' && event.clientRequestId === 'cr-rejected') observeCreated(event);
       if (event.type === 'session_message_result') observeMessageResult(event);
     });
     await act(async () => {
       watch.createSession({ clientRequestId: 'cr-rejected', title: 'Unsent Note', initialMessage: 'Not accepted' });
     });
-    await vi.waitFor(() => expect(observeMessageResult).toHaveBeenCalledWith(expect.objectContaining({
-      clientId: 'watch-init-cr-rejected', ok: false,
+    await vi.waitFor(() => expect(observeCreated).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'session_created',
+      clientRequestId: 'cr-rejected',
+      ok: false,
+      error: 'Host refused the input',
+      session: expect.objectContaining({
+        title: 'Unsent Note', preview: '', status: 'idle',
+      }),
     })));
-    expect(watch.getState().sessions).toContainEqual(expect.objectContaining({
-      title: 'Unsent Note', preview: '', status: 'idle',
-    }));
+    expect(observeMessageResult).not.toHaveBeenCalled();
     unsubscribe();
 
     await act(async () => {
@@ -1080,5 +1086,208 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       pathname: '/sessions/[sessionId]', params: { sessionId: 'sess-ask', deviceId: 'pc' },
     });
     h.devices = devices;
+  });
+
+  it('replays session_created on retry, resumes failed initial enqueue without duplicate sessions, rejects oversized requests, and clears cache on account switch', async () => {
+    const createdIds: string[] = [];
+    const enqueued: Array<{ sessionId: string; clientId: string; text: string }> = [];
+    let failNextEnqueue = false;
+    let holdCreate: Promise<void> | undefined;
+
+    h.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:get-new-maker-defaults') {
+        return { selectedAgentKind: 'claude-code', model: 'claude-sonnet' };
+      }
+      if (channel === 'maker:create-session') {
+        if (holdCreate) await holdCreate;
+        const id = (args?.[0] as { id: string }).id;
+        createdIds.push(id);
+        return { id, title: (args?.[0] as { title?: string }).title || 'New session' };
+      }
+      if (channel === 'local-db:sessions:get') {
+        return {
+          id: args?.[0],
+          workingDir: '/repo',
+          model: 'claude-sonnet',
+          agentKind: 'cc',
+        };
+      }
+      if (channel === 'maker:input:enqueue') {
+        const sessionId = args?.[0] as string;
+        const payload = args?.[1] as { clientId: string; text: string };
+        enqueued.push({ sessionId, clientId: payload.clientId, text: payload.text });
+        if (failNextEnqueue) {
+          failNextEnqueue = false;
+          throw new Error('temporary_enqueue_error');
+        }
+        return { ok: true };
+      }
+      return {};
+    });
+
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    let rawCommandListener: ((raw: Record<string, unknown>) => void) | undefined;
+    const phoneNativeModule = {
+      ...bus.phoneNativeModule,
+      addListener: ((event: string, listener: (payload: any) => void) => {
+        if (event === 'command') rawCommandListener = listener;
+        return bus.phoneNativeModule.addListener(event as never, listener as never);
+      }) as typeof bus.phoneNativeModule.addListener,
+    };
+    const createdEvents: Array<Extract<PhoneToWatchEvent, { type: 'session_created' }>> = [];
+    const msgEvents: Array<Extract<PhoneToWatchEvent, { type: 'session_message_result' }>> = [];
+    let sawSnapshot = false;
+    bus.onWatchEvent((event) => {
+      if (event.type === 'snapshot') sawSnapshot = true;
+      if (event.type === 'session_created') createdEvents.push(event);
+      if (event.type === 'session_message_result') msgEvents.push(event);
+    });
+    const view = render(<WatchVoiceBridge nativeModule={phoneNativeModule} />);
+    await vi.waitFor(() => expect(sawSnapshot).toBe(true));
+
+    const watchUuidReq = 'watch-11111111-2222-4333-8444-555555555555';
+    const gate = Promise.withResolvers<void>();
+    holdCreate = gate.promise;
+    await act(async () => {
+      bus.sendCommandFromWatch({
+        type: 'create_session',
+        clientRequestId: watchUuidReq,
+        deviceId: 'pc',
+        initialMessage: 'Ship the fix',
+      });
+      bus.sendCommandFromWatch({
+        type: 'create_session',
+        clientRequestId: watchUuidReq,
+        deviceId: 'pc',
+        initialMessage: 'Ship the fix',
+      });
+    });
+    holdCreate = undefined;
+    gate.resolve();
+    await vi.waitFor(() => expect(createdEvents.filter((e) => e.clientRequestId === watchUuidReq)).toHaveLength(1));
+    expect(createdIds).toEqual([watchUuidReq]);
+    expect(enqueued).toEqual([{
+      sessionId: watchUuidReq,
+      clientId: `watch-init-${watchUuidReq}`,
+      text: 'Ship the fix',
+    }]);
+    expect(createdEvents.at(-1)).toMatchObject({
+      clientRequestId: watchUuidReq,
+      ok: true,
+      session: expect.objectContaining({ id: watchUuidReq, status: 'running', preview: 'Ship the fix' }),
+    });
+
+    await act(async () => {
+      bus.sendCommandFromWatch({
+        type: 'create_session',
+        clientRequestId: watchUuidReq,
+        deviceId: 'pc',
+        initialMessage: 'Ship the fix',
+      });
+    });
+    await vi.waitFor(() => expect(createdEvents.filter((e) => e.clientRequestId === watchUuidReq)).toHaveLength(2));
+    expect(createdIds).toHaveLength(1);
+    expect(enqueued).toHaveLength(1);
+    expect(createdEvents.filter((e) => e.clientRequestId === watchUuidReq)[1]).toEqual(
+      createdEvents.filter((e) => e.clientRequestId === watchUuidReq)[0],
+    );
+
+    const watchPartialUuidReq = 'watch-22222222-3333-4444-8555-666666666666';
+    failNextEnqueue = true;
+    await act(async () => {
+      bus.sendCommandFromWatch({
+        type: 'create_session',
+        clientRequestId: watchPartialUuidReq,
+        deviceId: 'pc',
+        initialMessage: 'Retry initial text',
+      });
+    });
+    await vi.waitFor(() => expect(createdEvents.filter((e) => e.clientRequestId === watchPartialUuidReq)).toHaveLength(1));
+    expect(createdIds).toHaveLength(2);
+    expect(msgEvents).toHaveLength(0);
+    expect(createdEvents.filter((e) => e.clientRequestId === watchPartialUuidReq)[0]).toMatchObject({
+      clientRequestId: watchPartialUuidReq,
+      ok: false,
+      error: 'temporary_enqueue_error',
+      session: expect.objectContaining({ id: watchPartialUuidReq, status: 'idle', preview: '' }),
+    });
+
+    await act(async () => {
+      bus.sendCommandFromWatch({
+        type: 'create_session',
+        clientRequestId: watchPartialUuidReq,
+        deviceId: 'pc',
+        initialMessage: 'Retry initial text',
+      });
+    });
+    await vi.waitFor(() => expect(createdEvents.filter((e) => e.clientRequestId === watchPartialUuidReq)).toHaveLength(2));
+    expect(createdIds).toHaveLength(2);
+    expect(enqueued.filter((e) => e.clientId === `watch-init-${watchPartialUuidReq}`)).toHaveLength(2);
+    expect(enqueued.filter((e) => e.clientId === `watch-init-${watchPartialUuidReq}`)[1]?.sessionId).toBe(watchPartialUuidReq);
+    expect(createdEvents.filter((e) => e.clientRequestId === watchPartialUuidReq)[1]).toMatchObject({
+      clientRequestId: watchPartialUuidReq,
+      ok: true,
+      session: expect.objectContaining({ id: watchPartialUuidReq, status: 'running', preview: 'Retry initial text' }),
+    });
+
+    failNextEnqueue = true;
+    await act(async () => {
+      bus.sendCommandFromWatch({
+        type: 'create_session',
+        clientRequestId: 'wreq-legacy-partial',
+        deviceId: 'pc',
+        initialMessage: 'Legacy watch text',
+      });
+    });
+    await vi.waitFor(() => expect(msgEvents.filter((e) => e.clientId === 'watch-init-wreq-legacy-partial')).toHaveLength(1));
+    expect(createdEvents.filter((e) => e.clientRequestId === 'wreq-legacy-partial')[0]).toMatchObject({
+      clientRequestId: 'wreq-legacy-partial',
+      ok: true,
+      session: expect.objectContaining({ status: 'idle', preview: '' }),
+    });
+    expect(msgEvents.filter((e) => e.clientId === 'watch-init-wreq-legacy-partial')[0]).toMatchObject({
+      clientId: 'watch-init-wreq-legacy-partial',
+      ok: false,
+      error: 'temporary_enqueue_error',
+    });
+
+    expect(bus.sendCommandFromWatch({
+      type: 'create_session',
+      clientRequestId: 'wreq-oversized',
+      deviceId: 'pc',
+      initialMessage: 'x'.repeat(2_001),
+    })).toBe(false);
+    await act(async () => {
+      rawCommandListener?.({
+        type: 'create_session',
+        clientRequestId: 'wreq-oversized',
+        deviceId: 'pc',
+        initialMessage: 'x'.repeat(2_001),
+      });
+    });
+    await vi.waitFor(() => expect(createdEvents.filter((e) => e.clientRequestId === 'wreq-oversized')).toHaveLength(1));
+    expect(createdIds).toHaveLength(3);
+    expect(createdEvents.filter((e) => e.clientRequestId === 'wreq-oversized')[0]).toEqual({
+      type: 'session_created',
+      clientRequestId: 'wreq-oversized',
+      ok: false,
+      error: 'invalid_request',
+    });
+
+    h.auth.user = { id: 'second-user' };
+    h.auth.accountGeneration += 1;
+    view.rerender(<WatchVoiceBridge nativeModule={phoneNativeModule} />);
+    await act(async () => {
+      bus.sendCommandFromWatch({
+        type: 'create_session',
+        clientRequestId: watchUuidReq,
+        deviceId: 'pc',
+        initialMessage: 'Ship the fix',
+      });
+    });
+    await vi.waitFor(() => expect(createdIds).toHaveLength(4));
+
+    view.unmount();
+    h.auth.user = { id: 'owner' };
   });
 });

@@ -439,6 +439,7 @@ export class SimulatedAppleWatchVoiceClient {
           supportsSessions: true,
           supportsStandaloneDirect: true,
           supportsVoiceSettings: true,
+          supportsCombinedCreateResult: true,
         },
         wristState: this.machine.getState().wristState,
         route: this.machine.getState().route,

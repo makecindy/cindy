@@ -4,14 +4,28 @@ struct CindyWatchSendAttempt: Equatable {
   let deviceId: String
   let sessionId: String
   let text: String
+  let title: String?
   let clientId: String
+  var requestId: String { sessionId }
 
-  static func prepare(deviceId: String, sessionId: String?, text: String, retry: Self?) -> Self {
-    if let retry, retry.deviceId == deviceId, retry.text == text,
+  static func prepare(
+    deviceId: String,
+    sessionId: String?,
+    text: String,
+    title: String? = nil,
+    retry: Self?
+  ) -> Self {
+    if let retry,
+       retry.deviceId == deviceId,
+       retry.text == text,
+       retry.title == title,
        sessionId == nil || sessionId == retry.sessionId { return retry }
     let id = sessionId ?? "watch-\(UUID().uuidString.lowercased())"
     return Self(
-      deviceId: deviceId, sessionId: id, text: text,
+      deviceId: deviceId,
+      sessionId: id,
+      text: text,
+      title: title,
       clientId: sessionId == nil ? "watch-init-\(id)" : "wmsg-\(UUID().uuidString)"
     )
   }
@@ -59,8 +73,7 @@ enum CindyWatchHostContract {
   }
 
   static func queuedMessage(text: String, clientId: String, session: [String: Any], now: Date, language: String) -> [String: Any]? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !clientId.isEmpty,
+    guard let trimmed = CindyWatchMessageText.validated(text), !clientId.isEmpty,
           let model = nonEmpty(session["model"]),
           let agentKind = messageAgentKind(session["agentKind"]),
           let content = try? JSONSerialization.data(

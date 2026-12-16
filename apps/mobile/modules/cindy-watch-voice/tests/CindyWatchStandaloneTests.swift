@@ -175,6 +175,37 @@ final class CindyWatchStandaloneTests: XCTestCase {
     XCTAssertFalse(CindyWatchHostContract.wakeSent(wake, target: "d", proxy: "x"))
     XCTAssertFalse(CindyWatchHostContract.wakeSent(wake, target: "x", proxy: "p"))
   }
+
+  func testSendAttemptPreservesRequestIdentityAcrossUnchangedRetries() {
+    let first = CindyWatchSendAttempt.prepare(
+      deviceId: "pc-1", sessionId: nil, text: "Run checks", title: "CI", retry: nil
+    )
+    XCTAssertTrue(first.requestId.hasPrefix("watch-"))
+    XCTAssertEqual(first.requestId, first.sessionId)
+    XCTAssertEqual(first.clientId, "watch-init-\(first.requestId)")
+    XCTAssertLessThanOrEqual(first.clientId.utf16.count, 128)
+
+    let retried = CindyWatchSendAttempt.prepare(
+      deviceId: "pc-1", sessionId: nil, text: "Run checks", title: "CI", retry: first
+    )
+    XCTAssertEqual(retried, first)
+
+    let changedText = CindyWatchSendAttempt.prepare(
+      deviceId: "pc-1", sessionId: nil, text: "Run different checks", title: "CI", retry: first
+    )
+    XCTAssertNotEqual(changedText.requestId, first.requestId)
+    XCTAssertNotEqual(changedText.sessionId, first.sessionId)
+
+    let changedTitle = CindyWatchSendAttempt.prepare(
+      deviceId: "pc-1", sessionId: nil, text: "Run checks", title: "Other", retry: first
+    )
+    XCTAssertNotEqual(changedTitle.requestId, first.requestId)
+
+    let changedDevice = CindyWatchSendAttempt.prepare(
+      deviceId: "pc-2", sessionId: nil, text: "Run checks", title: "CI", retry: first
+    )
+    XCTAssertNotEqual(changedDevice.requestId, first.requestId)
+  }
 }
 
 private final class LockedStore: CindyWatchCredentialStorage {

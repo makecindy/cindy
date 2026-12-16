@@ -263,6 +263,7 @@ export type WatchCapabilities = {
   supportsSessions?: boolean;
   supportsStandaloneDirect?: boolean;
   supportsVoiceSettings?: boolean;
+  supportsCombinedCreateResult?: boolean;
 };
 
 export type WatchToPhoneCommand =
@@ -616,6 +617,11 @@ function optionalBoundedString(value: unknown, maxLen: number): string | undefin
   return boundedString(value, maxLen) ?? undefined;
 }
 
+function strictOptionalBoundedString(value: unknown, maxLen: number): string | undefined | null {
+  if (value === undefined || value === null) return undefined;
+  return boundedString(value, maxLen);
+}
+
 function nonNegativeSafeInt(value: unknown, max = 0xffffffff): number | null {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > max) {
     return null;
@@ -940,6 +946,7 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
           ...(raw.capabilities.supportsSessions === true ? { supportsSessions: true } : {}),
           ...(raw.capabilities.supportsStandaloneDirect === true ? { supportsStandaloneDirect: true } : {}),
           ...(raw.capabilities.supportsVoiceSettings === true ? { supportsVoiceSettings: true } : {}),
+          ...(raw.capabilities.supportsCombinedCreateResult === true ? { supportsCombinedCreateResult: true } : {}),
         },
         wristState,
         route,
@@ -1097,9 +1104,11 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
     case 'create_session': {
       const clientRequestId = boundedString(raw.clientRequestId, 128);
       if (!clientRequestId) return null;
-      const deviceId = optionalBoundedString(raw.deviceId, 128);
+      const deviceId = strictOptionalBoundedString(raw.deviceId, 128);
+      if (deviceId === null) return null;
       const title = optionalBoundedString(raw.title, 160);
-      const initialMessage = optionalBoundedString(raw.initialMessage, 2_000);
+      const initialMessage = strictOptionalBoundedString(raw.initialMessage, 2_000);
+      if (initialMessage === null) return null;
       return {
         type: 'create_session',
         clientRequestId,
