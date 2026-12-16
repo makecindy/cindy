@@ -10,21 +10,30 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { collectPersonalConfig } from '../controller/projectFiles';
 import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
-import { hostedStartOptions } from '../host/service';
+import { hostedStartOptions } from '../host/hostedStartOptions';
 import { exerciseConnectionPool } from './poolHarness';
 
 const REPO = path.resolve(__dirname, '../../../../../..');
 const ARCH = `${process.platform}-${process.arch}`;
 const CODEX = path.join(REPO, 'apps', 'codex-package-bin', ARCH, 'bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
 const RG = path.join(REPO, 'apps', 'ripgrep-bin', ARCH, process.platform === 'win32' ? 'rg.exe' : 'rg');
-const available = fs.existsSync(CODEX) && fs.existsSync(RG) && process.platform !== 'win32';
+const available = fs.existsSync(CODEX) && fs.existsSync(RG);
 
 const noopLogger: Logger = {
   trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {},
   child: () => noopLogger,
 };
 
-type Step = { kind: 'exec'; cmd: string | (() => string) } | { kind: 'patch'; patch: string };
+function requestText(body: string): string {
+  const parts: string[] = [];
+  JSON.parse(body, (_key, value: unknown) => {
+    if (typeof value === 'string') parts.push(value);
+    return value;
+  });
+  return parts.join('\n');
+}
+
+type Step = { kind: 'exec'; cmd: string | (() => string); requestEscalation?: boolean } | { kind: 'patch'; patch: string };
 
 describe.skipIf(!available)('remote agent with a real Codex', () => {
   let server: Server;
@@ -54,7 +63,10 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
         const step = steps[done];
         const id = `resp_${bodies.length}`;
         const item = step?.kind === 'exec'
-          ? { type: 'function_call', id: `fc_${done}`, call_id: `call_${done}`, name: 'exec_command', arguments: JSON.stringify({ cmd: typeof step.cmd === 'function' ? step.cmd() : step.cmd }), status: 'completed' }
+          ? { type: 'function_call', id: `fc_${done}`, call_id: `call_${done}`, name: 'exec_command', arguments: JSON.stringify({
+            cmd: typeof step.cmd === 'function' ? step.cmd() : step.cmd,
+            ...(step.requestEscalation ? { sandbox_permissions: 'require_escalated', justification: 'Remove the test directory outside the workspace.' } : {}),
+          }), status: 'completed' }
           : step?.kind === 'patch'
             ? { type: 'custom_tool_call', id: `ctc_${done}`, call_id: `call_${done}`, name: 'apply_patch', input: step.patch, status: 'completed' }
             : { type: 'message', id: `msg_${done}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'DONE', annotations: [] }] };
@@ -167,13 +179,14 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     bodies.length = 0;
     const { project, hostRoot } = await run('bypassPermissions');
     expect(fs.readFileSync(path.join(project, 'made-by-codex.txt'), 'utf8')).toBe('hello codex\n');
-    const last = bodies.at(-1)!;
+    const last = requestText(bodies.at(-1)!);
     expect(last).not.toContain(project);
     expect(last).toContain(hostRoot);
     expect(last).toContain('hello.txt');
-    expect(bodies[0]).not.toContain(project);
-    expect(bodies[0]).toContain(hostRoot);
-    expect(bodies[0]).toContain('Keep answers short.');
+    const first = requestText(bodies[0]);
+    expect(first).not.toContain(project);
+    expect(first).toContain(hostRoot);
+    expect(first).toContain('Keep answers short.');
     const hostFiles = fs.readdirSync(hostRoot, { recursive: true }).map(String);
     expect(hostFiles.some((file) => file.endsWith('made-by-codex.txt'))).toBe(false);
   });
@@ -208,14 +221,16 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     const runnerPr = skill(path.join(root, 'runner-plugins', 'github', 'pr'), 'pr', 'RUNNER-PR');
     const runnerHome = path.join(root, `codex-home-managed-skills-${layout}`);
     fs.mkdirSync(path.join(runnerHome, 'skills'), { recursive: true });
-    fs.symlinkSync(runnerPr, path.join(runnerHome, 'skills', 'cindy-cindy-plugin-cindy-github%3Apr'));
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(runnerPr, path.join(runnerHome, 'skills', 'cindy-cindy-plugin-cindy-github%3Apr'), linkType);
     const project = path.join(root, `project-managed-skills-${layout}`);
     const hostRoot = path.join(root, `host-managed-skills-${layout}`);
     const projectSkillRoot = layout === 'symlink' ? '.claude' : '.agents';
     skill(path.join(project, projectSkillRoot, 'skills', 'release-notes'), 'release-notes', 'PROJECT-SKILL');
     if (layout === 'symlink') {
       fs.mkdirSync(path.join(project, '.agents'));
-      fs.symlinkSync('../.claude/skills', path.join(project, '.agents', 'skills'), 'dir');
+      const target = process.platform === 'win32' ? path.join(project, '.claude', 'skills') : '../.claude/skills';
+      fs.symlinkSync(target, path.join(project, '.agents', 'skills'), linkType);
     }
     const deps = codexDeps(runnerHome);
     deps.getManagedSkills = async () => [{
@@ -240,10 +255,12 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     steps = expectedSkills.map(([name, description]) => ({
       kind: 'exec',
       cmd: () => {
-        const first = bodies[0];
+        const first = requestText(bodies[0]);
         const listed = new RegExp(`- ${name}: (?:${description} )?\\(file: (r\\d+)/([\\w-]+/SKILL\\.md)\\)`).exec(skillList(first));
         const dir = [...first.matchAll(/- `(r\d+)` = `([^`]+)`/g)].find((match) => match[1] === listed?.[1])?.[2];
-        if (!listed || !dir?.startsWith(hostRoot + '/') || !dir.endsWith('/.agents/skills')) return 'false';
+        if (!listed || !dir || !path.normalize(dir).startsWith(hostRoot + path.sep)
+          || !path.normalize(dir).endsWith(path.join('.agents', 'skills'))) return 'false';
+        if (process.platform === 'win32') return `Get-Content -Raw -LiteralPath '${path.join(dir, listed[2]).replaceAll("'", "''")}'`;
         return `cat '${dir.replaceAll("'", "'\\''")}/${listed[2]}'`;
       },
     }));
@@ -282,19 +299,19 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     agent.dispose?.();
     host.dispose();
 
-    const first = bodies[0];
+    const first = requestText(bodies[0]);
     const listed = skillList(first);
     const last = JSON.parse(bodies.at(-1)!) as { input: Array<{ type: string; output?: string }> };
     const reads = last.input.filter(item => item.type === 'function_call_output');
     expect(reads).toHaveLength(expectedSkills.length);
     for (const [index, [name, description]] of expectedSkills.entries()) {
       expect(listed.match(new RegExp(`- ${name}: `, 'g'))).toHaveLength(1);
-      expect(reads[index].output).toContain(`name: ${name}\ndescription: ${description}\n---\n\n${description}-BODY`);
+      expect(reads[index].output?.replaceAll('\r\n', '\n')).toContain(`name: ${name}\ndescription: ${description}\n---\n\n${description}-BODY`);
     }
     expect(first).not.toContain('RUNNER-PR');
     expect(bodies.at(-1)).not.toContain('RUNNER-PR');
-    const managedRoot = /- `r\d+` = `([^`]+\/\.agents\/skills)`/.exec(first)?.[1] ?? '';
-    expect(managedRoot.startsWith(hostRoot) || managedRoot.startsWith(fs.realpathSync(hostRoot))).toBe(true);
+    const managedRoot = /- `r\d+` = `([^`]+[\\/]\.agents[\\/]skills)`/.exec(first)?.[1] ?? '';
+    expect(path.normalize(managedRoot).startsWith(hostRoot + path.sep), managedRoot).toBe(true);
     expect(asked).toEqual([]);
   });
 
@@ -303,18 +320,22 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     const deniedVictim = path.join(root, 'victim-denied');
     fs.mkdirSync(approvedVictim);
     fs.mkdirSync(deniedVictim);
-    steps = [
-      { kind: 'exec', cmd: `rm -rf ${approvedVictim}` },
-      { kind: 'exec', cmd: `rm -rf ${deniedVictim}` },
-    ];
+    const remove = (dir: string) => process.platform === 'win32'
+      ? `Remove-Item -LiteralPath '../${path.basename(dir)}' -Recurse -Force`
+      : `rm -rf ${dir}`;
+    steps = [approvedVictim, deniedVictim].map(dir => ({
+      kind: 'exec', cmd: remove(dir), requestEscalation: process.platform === 'win32',
+    }));
     bodies.length = 0;
     const { asked } = await run('default', (request) =>
       !(request.kind === 'permission' && String(request.input.command ?? '').includes('victim-denied')));
     const commands = asked
       .filter((request): request is Extract<InteractionRequest, { kind: 'permission' }> => request.kind === 'permission')
       .map((request) => String(request.input.command));
-    expect(commands.some((command) => command.includes(`rm -rf ${approvedVictim}`))).toBe(true);
-    expect(commands.some((command) => command.includes(`rm -rf ${deniedVictim}`))).toBe(true);
+    expect(commands).toEqual(expect.arrayContaining([
+      expect.stringContaining(remove(approvedVictim)),
+      expect.stringContaining(remove(deniedVictim)),
+    ]));
     expect(fs.existsSync(approvedVictim)).toBe(false);
     expect(fs.existsSync(deniedVictim)).toBe(true);
   });
