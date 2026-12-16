@@ -10,7 +10,9 @@ import {
   type MobileLocalAttachmentUploadCandidate,
   type MobileLocalAttachmentUploadDeps,
   type PendingLocalAttachmentUpload,
+  removeReplacedAttachmentsFromSnapshot,
 } from '@/session/mobileLocalAttachmentUpload';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteSerializedAttachment } from '@/session/types';
 
 beforeAll(async () => {
@@ -102,6 +104,50 @@ describe('isCameraUnavailableOnSimulator', () => {
 });
 
 describe('createMobileLocalAttachmentUploadController', () => {
+  it('omits a replaced original from both the picker preview and the durable upload slots', async () => {
+    const original = attachmentFor('photo.jpg');
+    const other = { ...attachmentFor('other.jpg'), name: original.name };
+    const ready = [original, other];
+    const replacement = { ...candidate('marked.jpg'), replacesAttachmentId: original.id };
+    const gate = gatedUpload();
+    const { deps } = makeDeps({ upload: gate.upload });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([replacement, candidate('photo.jpg')], { token: 'current' });
+    const handoff = controller.beginHandoff();
+    try {
+      const preview = controller.claimableTasks();
+      expect(preview[0]?.replacesAttachmentId).toBe(original.id);
+      const pending = await handoff.prepare();
+      const readyAttachments = [...ready];
+      const previewAttachments = [...ready];
+      expect(removeReplacedAttachmentsFromSnapshot(previewAttachments, preview)).toEqual([original.id]);
+      const sources = pending.map(({ source }) => source);
+      expect(removeReplacedAttachmentsFromSnapshot(readyAttachments, sources)).toEqual([original.id]);
+      expect(readyAttachments).toEqual([other]);
+      expect(previewAttachments).toEqual(readyAttachments);
+      const item = buildOutboxItem({
+        sessionId: 'task', clientId: 'send', text: '', permissionModeAtSend: 'ask',
+        readyAttachments,
+        claimedUploads: pending.map(({ localId, source }) => ({
+          localId, kind: source.kind, previewUri: source.uri, failed: false,
+        })),
+      });
+      expect(item.attachmentSlots).toEqual([other, null, null]);
+      expect(item.slotByLocalId[preview[0]!.localId]).toBe(1);
+      expect(item.slotByLocalId[preview[1]!.localId]).toBe(2);
+      handoff.release(false);
+      expect(ready).toEqual([original, other]);
+      controller.remove(preview[0]!.localId);
+      const retry = [...ready];
+      expect(removeReplacedAttachmentsFromSnapshot(retry, controller.claimableTasks())).toEqual([]);
+      expect(retry).toEqual(ready);
+    } finally {
+      handoff.release(false);
+      controller.dispose();
+      gate.release('marked.jpg');
+      gate.release('photo.jpg');
+    }
+  });
   it('bounds a durable handoff whose local preparation never settles, then cleans a late result', async () => {
     vi.useFakeTimers();
     try {

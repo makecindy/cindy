@@ -59,7 +59,7 @@ import { noteLocalSend } from '@/session/localSendMotion';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
-import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
+import { incomingShareSlotOrder, removeReplacedAttachmentsFromSnapshot } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
 import {
@@ -5173,6 +5173,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const sendAttachments = [...attachmentsRef.current];
       const uploadPreview = getUploadPreview();
       const legacyPlan = effectiveDraft.permissionMode === 'plan';
+      removeReplacedAttachmentsFromSnapshot(sendAttachments, uploadPreview);
       const validation = validateNewSessionDraft(effectiveDraft, {
         attachmentCount: sendAttachments.length + uploadPreview.length,
         failedAttachmentName: uploadPreview.find(upload => upload.failed && !upload.retryableFailure)?.name,
@@ -5322,6 +5323,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           async (pendingSources) => {
             if (!isCurrentOwner() || !ensureDeviceAlive()) throw new Error('OUTBOX_OWNER_CHANGED');
             const latestReady = [...attachmentsRef.current];
+            const replacedIds = removeReplacedAttachmentsFromSnapshot(latestReady, pendingSources.map(({ source }) => source));
             const ids = [...latestReady.map((a) => a.id), ...pendingSources.map((u) => u.localId)];
             const ordered = [
               ...sendAttachments.map((a) => a.id),
@@ -5394,6 +5396,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               clientId: saved.item.clientId,
             };
             if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
+            for (const id of replacedIds) removeAttachment(id);
             releaseUploadedSources(latestReady.map((a) => a.id));
             return saved;
           },
@@ -5910,6 +5913,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     input.pendingSources = sources;
                     if (!active() || !ensureDeviceAlive()) throw new Error('OUTBOX_OWNER_CHANGED');
                     input.sendAttachments = [...attachmentsRef.current];
+                    const replacedIds = removeReplacedAttachmentsFromSnapshot(input.sendAttachments, sources.map(({ source }) => source));
                     const ids = [...input.sendAttachments.map(a => a.id), ...input.pendingSources.map(u => u.localId)];
                     const ordered = [...sendAttachments.map(a => a.id),
                       ...uploadPreview.map(u => getUploadedAttachmentId(u.localId) ?? u.localId)];
@@ -5920,6 +5924,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     }
                     const reserved = await reserveNewSessionCreation(input);
                     if (!reserved || !active() || !ensureDeviceAlive()) throw new Error(t('session.screen.createFailedDefault'));
+                    for (const id of replacedIds) removeAttachment(id);
                     return reserved;
                   }, legacyPlan ? finishPickerUpload : undefined, (reserved) => {
                     if (legacyPlan || !reserved) return undefined;
@@ -6076,6 +6081,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     finishVoiceRecording,
     flushRecoveredDraft,
     beginOutboxAttachmentHandoff, getUploadPreview, getUploadedAttachmentId, retryPendingUpload, waitForPastePlaceholdersSettled, auth.getAccessToken,
+    removeAttachment,
     leaveForeignOutboxRecovery,
     getConnectionEpoch,
     getPresenceAvailability,

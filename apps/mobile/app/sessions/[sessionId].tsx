@@ -37,7 +37,7 @@ import { SessionQuickSendProvider } from '@/session/SessionQuickSendContext';
 import { SessionPluginCallProvider } from '@/session/SessionPluginCallContext';
 import { SessionGestureLockProvider } from '@/session/SessionGestureLockContext';
 import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCaller, type RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
-import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
+import { incomingShareSlotOrder, removeReplacedAttachmentsFromSnapshot } from '@/session/mobileLocalAttachmentUpload';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
 import { useSessionHistorySearch } from '@/session/useSessionHistorySearch';
@@ -7662,6 +7662,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const pendingSources = handoff ? await handoff.prepare() : [];
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           const readyAttachments = independent ? [] : [...attachmentsRef.current];
+          const replacedIds = removeReplacedAttachmentsFromSnapshot(readyAttachments, pendingSources.map(({ source }) => source));
           const readyPreviews = readyAttachments.map((attachment) => attachmentPreviews[attachment.id] ?? null);
           const permissionModeAtSend = permissionModeOrAsk(currentSession.permissionMode);
           const item = buildOutboxItem({
@@ -7774,6 +7775,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             const slot = item.attachmentSlots.findIndex((entry) => entry?.id === attachment.id);
             return slot >= 0 ? `${item.clientId}-slot-${slot}` : undefined;
           });
+          for (const id of replacedIds) removeRemoteFileAttachment(id);
           releaseUploadedSources(readyAttachments.map((a) => a.id));
         const sentAttachmentIds = new Set(readyAttachments.map((attachment) => attachment.id));
         setMediaAssetAttachments((current) => Object.fromEntries(
