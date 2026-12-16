@@ -169,6 +169,7 @@ function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
 export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
+  onCatalogId?: (id: string) => void,
 ): DiscoveredModel[] | null {
   if (sourceUrl && isOpenHubsModelsUrl(sourceUrl)) {
     if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
@@ -228,6 +229,7 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    onCatalogId?.(id);
     if (sourceUrl && isOpenRouterModelsUrl(sourceUrl) && item && typeof item === 'object') {
       const endpoints = (item as { endpoints?: unknown }).endpoints;
       if (Array.isArray(endpoints) && endpoints.length > 0 &&

@@ -3,6 +3,7 @@ import { buildRemoteDaemonPaths } from '../paths.js';
 
 export const WINDOWS_LAUNCHER = 'cindy-remote-launcher.exe';
 export const WINDOWS_TASK_LAUNCHER = 'cindy-remote-launcher-v2.exe';
+export const WINDOWS_TASK_RETRY_EXIT_CODE = 75;
 
 export interface PlatformServiceSpec {
   platform: NodeJS.Platform;
@@ -149,13 +150,19 @@ WantedBy=default.target
 $ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')} -Argument ${psSingleQuote(launcherArgs, 'launcherArgs')}
 if ($MigrateOnly) {
-  $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction SilentlyContinue
-  if (!$task -or @($task.Actions).Count -ne 1) { return }
-  $current = $task.Actions[0]
-  $directNode = $current.Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
-  $previousLauncher = $current.Execute -eq ${psSingleQuote(previousLauncher, 'previousLauncher')} -and $current.Arguments -eq $action.Arguments
-  if ($directNode -or $previousLauncher) {
-    Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+  try {
+    $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
+    if (!$task -or @($task.Actions).Count -ne 1) { return }
+    $current = $task.Actions[0]
+    $directNode = $current.Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
+    $previousLauncher = $current.Execute -eq ${psSingleQuote(previousLauncher, 'previousLauncher')} -and $current.Arguments -eq $action.Arguments
+    if ($directNode -or $previousLauncher) {
+      Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+    }
+  } catch {
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*,Get-ScheduledTask') { return }
+    if ($_.CategoryInfo.Category -in 'PermissionDenied', 'SecurityError', 'ObjectNotFound') { throw }
+    exit ${WINDOWS_TASK_RETRY_EXIT_CODE}
   }
   return
 }

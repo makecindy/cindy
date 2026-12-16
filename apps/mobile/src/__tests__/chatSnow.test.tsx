@@ -28,6 +28,11 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+vi.mock('react-native-reanimated', async () => {
+  const { View } = await import('react-native');
+  return { default: { View }, useAnimatedStyle: (style: () => object) => style() };
+});
+
 vi.mock('expo-router', () => ({
   useIsFocused: () => h.focused,
 }));

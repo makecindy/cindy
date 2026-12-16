@@ -1458,6 +1458,7 @@
     "privacyScreenHint": "Menutup layar komputer ini selama kontrol jarak jauh. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
+    "privacyPermissionRequired": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat. Jika komputer yang dikendalikan adalah Mac, periksa izin kontrol untuk aplikasi Cindy yang sedang berjalan di Mac tersebut.",
     "hostMute": "Bisukan komputer yang dikendalikan",
     "hostMuteHint": "Bisukan komputer yang dikendalikan selama terhubung",
     "hostMuteFailed": "Status bisukan komputer yang dikendalikan tidak bisa diubah",
@@ -2526,6 +2527,22 @@
       "deviceUnavailable": "Tidak tersedia"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Warna balon pesanmu",
+        "presets": "Warna",
+        "default": "Default",
+        "peach": "Draf pertama",
+        "yellow": "Fajar",
+        "sage": "Inspirasi",
+        "blue": "Alam mimpi",
+        "lavender": "Kucing malam",
+        "red": "Kalung merah",
+        "custom": "Warna khusus",
+        "preview": "Pratinjau pesan",
+        "sampleUser": "Bantu rapikan inspirasi hari ini.",
+        "sampleAssistant": "Baik, ayo susun idenya bersama.",
+        "hint": "Menyesuaikan terang-gelap untuk mode terang dan gelap agar teks tetap jelas. Hanya disimpan di perangkat ini."
+      },
       "chatLayout": {
         "label": "Tata letak obrolan",
         "standard": "Standar",
@@ -18967,6 +18984,13 @@
       "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "switchModelAndRetry": "Ganti model & coba lagi",
       "switchModelAndRetryTitle": "Pilih model lain lalu coba lagi giliran ini",
+      "claudeSessionOwnerSwitchBack": "Kembali ke {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Kembali ke komputer ini",
+      "claudeSessionOwnerSwitchBackFailed": "Tidak dapat kembali ke komputer semula. Pastikan komputer itu online, lalu coba lagi.",
+      "claudeSessionOwnerContinueInCopy": "Lanjutkan di salinan dengan akun ini",
+      "claudeSessionOwnerCopyConfirmTitle": "Lanjutkan di salinan dengan akun Claude saat ini?",
+      "claudeSessionOwnerCopyConfirmDescription": "Salinan mengirim percakapan hingga titik ini ke Claude dengan akun yang sedang masuk. Tugas asli tetap disimpan. Pesan yang belum terkirim ditempatkan di kotak input salinan agar kamu bisa memeriksa lalu mengirimnya.",
+      "claudeSessionOwnerCopyConfirm": "Buat salinan",
       "silentStopContinue": "Lanjutkan",
       "silentStopContinueTitle": "Lanjutkan tugas saat ini",
       "piTransportClosed": "Koneksi Pi jarak jauh terputus (kanal SSH ditutup). Tugas jarak jauh masih berjalan; sambungkan ulang untuk melanjutkan.",
@@ -20708,7 +20732,8 @@
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
         "teammates": "Tugas rekan",
-        "im": "Tugas IM"
+        "im": "Tugas IM",
+        "emptyProjects": "Proyek kosong"
       },
       "filterCreatorsNone": "Sembunyikan semua",
       "filterSelectedCreators": "{{count}} dipilih",
@@ -24443,6 +24468,7 @@
       "appendMembers_other": "Tambahkan {{count}} anggota",
       "localComputerDescription": "Lokal · Komputer ini",
       "leadAssignsWork": "Lead menetapkan semua pekerjaan",
+      "unassignedByLead": "Lead membagikan pekerjaan kepada anggota yang belum punya tugas",
       "anotherComputerHint": "Pilih komputer untuk menambah anggota",
       "onlyThisComputer": "Hanya ada satu komputer yang tersedia. Semua anggota berjalan di komputer itu.",
       "emptyTeam": "Belum ada anggota",
@@ -24566,15 +24592,18 @@
       "templateLabel": "Apa yang dilakukan Worker",
       "templates": {
         "developer": {
-          "name": "Kembangkan"
+          "name": "Kembangkan",
+          "example": "Misalnya, buat fitur masuk"
         },
         "reviewer": {
           "name": "Tinjau",
-          "task": "Tinjau pekerjaan Lead dan beri saran."
+          "task": "Tinjau pekerjaan Lead dan beri saran.",
+          "example": "Misalnya, periksa apakah ada yang terlewat dalam perubahan ini"
         },
         "tester": {
           "name": "Tes",
-          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya."
+          "task": "Uji hasil kerja Lead saat ini dan laporkan bagian yang gagal beserta langkah reproduksinya.",
+          "example": "Misalnya, tambahkan pengujian untuk fitur baru"
         }
       },
       "removePreset": "Hapus {{role}}",
@@ -24638,6 +24667,9 @@
         "error": "Galat"
       },
       "worker": "Worker",
+      "reorderWorker": "Ubah urutan {{name}}",
+      "reorderListHint": "Seret untuk mengurutkan.",
+      "reorderHint": "Seret untuk mengurutkan. Urutan disimpan di komputer ini.",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} berjalan",
       "workerCountSummary_other": "{{totalCount}} Worker · {{activeCount}} berjalan",

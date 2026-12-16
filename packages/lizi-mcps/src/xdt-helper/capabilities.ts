@@ -225,7 +225,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【典型用法】"帮我总结这周和 agent 的讨论, 写成 memory 条目" → list_sessions({from: 周一 ISO, time_field: "activity"}) 拿 sessionId 列表 → get_chat_history({session_ids: [...]}) 拿对话 → LLM 提炼成 memory。"我之前聊过 X / 上次怎么解决那个 bug"(只记得内容、不知道在哪) → search_chat_history({query}) 直接语义召回。"我在 xxx 项目里都聊过啥" → list_sessions({workdir}) → get_chat_history。',
       '【伙伴跨渠道】get_teammate_state 返回本机连接；list_sessions / search_chat_history 使用 teammate_id=profile.id 匹配已保存的归属，含归档、旧历史和话题。按话题搜索不默认限制 workdir 或创建时间。旧 IM 未关联记录仍可在原有账号权限内按内容查询，结果 companion=null 不代表属于当前伙伴；当前连接、目录或名字都不能补造归属。source 是原始任务来源，伙伴渠道看 companion.channel 和消息来源。',
       '【跨设备】list_history_devices 发现设备；list_sessions / search_chat_history 传 device="all" 查询本机与在线已授权电脑，或 device=<设备 ID> 指定电脑。结果按设备分组，每组独立翻页，partial 表示有设备未查到。远程任务 ID 带 deviceId:: 前缀，可直接传给 get_chat_history；不读取离线缓存，旧端不支持会明确报告。默认 device="local" 保持原本机查询。',
-      '【云端伙伴对话】主力电脑在别处的伙伴，它和用户的对话存在云端。search_chat_history 默认 device="local" 时首页也带 cloud_hits，那台电脑离线也能查；cloud_failed 是没查到的伙伴，cloud_incomplete 表示可能还有更多，cloud_continue_to 可作为 to 续读。云端只做关键词子串匹配。伙伴受限身份和共享任务访客不查云端。',
+      '【云端伙伴对话】伙伴和用户的对话存在云端。伙伴用 search_chat_history / get_chat_history 查自己的历史时会自动覆盖本机与自己云端房间并去重（换机不丢）；有全局历史权限时 search_chat_history 默认 device="local" 首页还会带主力电脑在别处的伙伴的 cloud_hits（那台电脑离线也能查）。cloud_failed 是没查到的伙伴，cloud_incomplete 表示可能还有更多，cloud_continue_to 可作为 to 续读。云端搜索只做关键词子串匹配。受限伙伴只能查自己的云端房间，不能跨查其它伙伴；共享任务访客与非本人渠道轮次不查云端。',
       '【向量是增益不是依赖】search_chat_history 在用户没开 embedding / sqlite-vec 不可用时静默退化为纯 FTS, 搜索照常工作; 响应里 vector_used 标明向量是否生效。',
       '【分页】任务列表与聊天读取可用 hasMore + nextCursor 持续翻页；跨设备时每台电脑独立翻页。搜索受候选池上限约束，pool_capped=true 时应缩小查询范围，不能声称已经穷尽全部匹配。',
       '【权限】遵循宿主授予的账号历史权限与设备授权；仅有归属范围权限的调用方不能扩大范围，远程查询保留任务可见性限制。',

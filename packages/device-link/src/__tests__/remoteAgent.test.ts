@@ -517,6 +517,9 @@ it('negotiates native-history transfer without making mutations retryable on old
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryTransfer: true }).nativeHistoryBackup).toBeUndefined();
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryBackup: true }).nativeHistoryBackup).toBe(true);
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryBackup: 'yes' }).nativeHistoryBackup).toBeUndefined();
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryTransfer: true }).nativeHistoryClaudeAccountCheck).toBeUndefined();
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryClaudeAccountCheck: true }).nativeHistoryClaudeAccountCheck).toBe(true);
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryClaudeAccountCheck: 'yes' }).nativeHistoryClaudeAccountCheck).toBeUndefined();
   const request = { op: 'native-history', sessionId: 'task', command: { action: 'export', kind: 'codex', nativeId: runId } };
   expect(parseRemoteAgentRequest({ ...request, workingDir: '/owner' })).toEqual(request);
   expect(() => parseRemoteAgentRequest({ ...request, sessionId: '../task' })).toThrow('REMOTE_AGENT_INVALID');
