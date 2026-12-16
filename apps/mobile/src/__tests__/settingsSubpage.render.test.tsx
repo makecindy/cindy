@@ -78,7 +78,7 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-import { SettingsPaneHeader, SettingsPaneProvider, SettingsSubpage } from '@/settings/SettingsSubpage';
+import { SettingsPaneBackProvider, SettingsPaneHeader, SettingsPaneProvider, SettingsSubpage } from '@/settings/SettingsSubpage';
 
 let root: Root;
 let host: HTMLDivElement;
@@ -183,6 +183,18 @@ describe('SettingsSubpage', () => {
     expect(h.nativeHeaders).toEqual([{ title: 'Voice', hasBack: true, hasRight: true }]);
     expect(byTestID('settings.voice.screen')).not.toBeNull();
     expect(byTestID('wallpaper')).not.toBeNull();
+    expect(byTestID('settings.voice.scroll')?.querySelector('[data-testid="body"]')).not.toBeNull();
+  });
+
+  it('uses the embedded detail return action without invoking a native stack header', () => {
+    const back = vi.fn();
+    act(() => root.render(<SettingsPaneProvider value>
+      <SettingsPaneBackProvider value={back}>{page}</SettingsPaneBackProvider>
+    </SettingsPaneProvider>));
+    expect(h.nativeHeaders).toEqual([]);
+    const backButton = byTestID('settings.voice.backButton') as HTMLButtonElement;
+    act(() => backButton.click());
+    expect(back).toHaveBeenCalledOnce();
     expect(byTestID('settings.voice.scroll')?.querySelector('[data-testid="body"]')).not.toBeNull();
   });
 

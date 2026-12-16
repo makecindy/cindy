@@ -1,10 +1,11 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   Alert,
+  BackHandler,
   Platform,
   Pressable,
   ScrollView,
@@ -47,7 +48,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
-import { SETTINGS_CONTENT_MAX_WIDTH, SettingsPaneHeader, SettingsPaneProvider } from '@/settings/SettingsSubpage';
+import { SETTINGS_CONTENT_MAX_WIDTH, SettingsPaneBackProvider, SettingsPaneHeader, SettingsPaneProvider } from '@/settings/SettingsSubpage';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { isPushSupported } from '@/notifications/pushNotifications';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
@@ -261,11 +262,6 @@ export default function SettingsScreen() {
     router.push('/account-deletion');
   }, [router]);
 
-  const openVoiceSettings = useCallback(() => {
-    if (split) setSelectedCategory('voice');
-    else push('/settings/voice');
-  }, [push, split]);
-
   const handheldSupported = isHandheldModeSupported();
   const handheld = useHandheldSettings();
   const openHandheldSettings = useCallback(() => {
@@ -278,9 +274,24 @@ export default function SettingsScreen() {
   const [selectedCategory, setSelectedCategory] = useState<SettingsCategory>(
     notificationsAvailable ? 'notifications' : 'appearance',
   );
+  const [retainCompactDetail, setRetainCompactDetail] = useState(false);
+  const compactDetail = Platform.OS === 'android' && !split && retainCompactDetail;
+  const closeCompactDetail = useCallback(() => setRetainCompactDetail(false), []);
+  useFocusEffect(useCallback(() => {
+    if (!compactDetail) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      closeCompactDetail();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [closeCompactDetail, compactDetail]));
   const openCategory = useCallback((category: SettingsCategory) => {
-    if (split) setSelectedCategory(category);
-    else push(`/settings/${category}`);
+    if (split) {
+      setSelectedCategory(category);
+      if (Platform.OS === 'android') setRetainCompactDetail(true);
+    } else {
+      push(`/settings/${category}`);
+    }
   }, [push, split]);
   const categoryRow = (category: SettingsCategory) => (
     split ? { chevron: false, selected: selectedCategory === category } : {}
@@ -328,7 +339,7 @@ export default function SettingsScreen() {
           <ActionInfoRow
             accessibilityLabel={t('settings.voice.openAccessibility')}
             label={t('settings.voice.sectionTitle')}
-            onPress={openVoiceSettings}
+            onPress={() => openCategory('voice')}
             testID="settings.voice.row"
             {...categoryRow('voice')}
           />
@@ -542,7 +553,7 @@ export default function SettingsScreen() {
     </>
   );
 
-  if (split) {
+  if (split || compactDetail) {
     const sideEdges = simpleScrollScreenSafeAreaEdges();
     return (
       <SafeAreaView edges={sideEdges ? ['top', ...sideEdges] : undefined} style={styles.safeArea} testID="settings.screen">
@@ -550,7 +561,7 @@ export default function SettingsScreen() {
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
           <View style={[styles.split, floatingVoiceTopInset > 0 && { paddingTop: floatingVoiceTopInset }]}>
-            <View style={{ width: paneLayout.sidebarWidth }} testID="settings.sidebar">
+            {split ? <View style={{ width: paneLayout.sidebarWidth }} testID="settings.sidebar">
               <SettingsPaneHeader
                 backTestID="settings.backButton"
                 onBack={() => goBackGuarded(router)}
@@ -560,11 +571,13 @@ export default function SettingsScreen() {
               <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.scroll">
                 {homeContent}
               </ScrollView>
-            </View>
-            <View style={paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider} />
+            </View> : null}
+            {split ? <View style={paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider} /> : null}
             <View style={styles.detail} testID="settings.detail">
               <SettingsPaneProvider value>
-                <CategoryPage category={selectedCategory} key={selectedCategory} />
+                <SettingsPaneBackProvider value={compactDetail ? closeCompactDetail : undefined}>
+                  <CategoryPage category={selectedCategory} key={selectedCategory} />
+                </SettingsPaneBackProvider>
               </SettingsPaneProvider>
             </View>
           </View>
