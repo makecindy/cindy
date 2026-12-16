@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { resolvePnpmInvocation, resolveWindowsPnpmThroughCmd } from "./shared/pnpm-invocation.mjs";
 
 export const EXIT_ISOLATION_STOP = 78;
+export const EXIT_CLEANUP_INCOMPLETE = 79;
 export const HEAVY_DIR_NAMES = new Set(["node_modules", "offline-deps"]);
 export const HEAVY_FILE_NAMES = new Set(["deps.tar"]);
 export const STRIPPED_ENV_KEYS = new Set([
@@ -186,6 +187,18 @@ function removeNoFollow(targetPath) {
   }
 }
 
+function readDirectoryRestoringAccess(dirPath) {
+  try {
+    return fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code !== "EACCES" && err?.code !== "EPERM") throw err;
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) throw err;
+    fs.chmodSync(dirPath, st.mode | 0o700);
+    return fs.readdirSync(dirPath, { withFileTypes: true });
+  }
+}
+
 export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
   const root = path.resolve(sandboxRoot);
   const rootStat = fs.lstatSync(root);
@@ -193,14 +206,16 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
     throw new Error(`sandbox root must be a physical directory: ${root}`);
   }
   const removed = [];
+  const failed = [];
   const stack = [root];
 
   while (stack.length > 0) {
     const current = stack.pop();
     let entries;
     try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
+      entries = readDirectoryRestoringAccess(current);
+    } catch (err) {
+      failed.push({ path: current, code: err?.code ?? "UNKNOWN" });
       continue;
     }
     for (const entry of entries) {
@@ -222,7 +237,8 @@ export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
   }
 
   removed.sort((a, b) => a.path.localeCompare(b.path));
-  return { root, dryRun, removed };
+  failed.sort((a, b) => a.path.localeCompare(b.path));
+  return { root, dryRun, removed, failed };
 }
 
 export function cloneDirectoryCow(sourceDir, destDir, { platform = process.platform } = {}) {
@@ -268,7 +284,7 @@ export function resolveSpawnInvocation(
   {
     platform = process.platform,
     env = process.env,
-    npmExecPath = process.env.npm_execpath,
+    npmExecPath,
     cwd = process.cwd(),
     exists = fs.existsSync,
   } = {},
@@ -398,6 +414,9 @@ Options:
   --extra-path <dir>      Prepend directory to PATH (repeatable)
   --env KEY=VALUE         Pass extra environment variable (repeatable; GIT_* and isolation keys such as HOME/TMPDIR/XDG_*/NODE_COMPILE_CACHE/TSX_DISABLE_CACHE are rejected)
   --receipt <file>        Write JSON execution and cleanup summary
+
+Exit codes: the command's own code; 78 on isolation violation; 79 when the command passed but slim
+cleanup could not read some directories (reported on stderr and in the receipt)
 `;
 
 export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.env) {
@@ -467,6 +486,19 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
     cleanupSummary = { mode: "slim", ...slimSandboxDirectory(sandboxRoot) };
   }
 
+  const cleanupIncomplete = (cleanupSummary.failed?.length ?? 0) > 0;
+  if (cleanupIncomplete) {
+    const sample = cleanupSummary.failed
+      .slice(0, 5)
+      .map((item) => `${item.path} (${item.code})`)
+      .join(", ");
+    process.stderr.write(
+      `ISOLATION CLEANUP INCOMPLETE ${cleanupSummary.failed.length} unreadable director${
+        cleanupSummary.failed.length === 1 ? "y" : "ies"
+      } skipped: ${sample}\n`,
+    );
+  }
+
   if (options.receipt) {
     const receiptPath = path.resolve(options.receipt);
     fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
@@ -479,6 +511,7 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
           exitCode,
           durationMs,
           tsxDisableCache: built.env.TSX_DISABLE_CACHE,
+          cleanupIncomplete,
           cleanup: cleanupSummary,
         },
         null,
@@ -488,6 +521,7 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
     );
   }
 
+  if (cleanupIncomplete && exitCode === 0) return EXIT_CLEANUP_INCOMPLETE;
   return exitCode;
 }
 

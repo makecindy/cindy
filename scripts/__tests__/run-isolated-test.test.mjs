@@ -301,3 +301,25 @@ test("resolveSpawnInvocation passes commands through on POSIX and wraps Windows 
   assert.equal(exe.command.toLowerCase(), "c:\\nodejs\\node.exe");
   assert.deepEqual(exe.args, ["-v"]);
 });
+
+test("slimSandboxDirectory restores access to unreadable directories and reports unrecoverable ones", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  const sandbox = makeTempDir("cindy-iso-eacces-");
+  try {
+    const hidden = path.join(sandbox, "locked");
+    fs.mkdirSync(path.join(hidden, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(hidden, "node_modules", "pkg", "a.js"), "1", "utf8");
+    fs.writeFileSync(path.join(hidden, "keep.log"), "log", "utf8");
+    fs.chmodSync(hidden, 0o100);
+
+    const result = slimSandboxDirectory(sandbox);
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.removed.length, 1);
+    assert.equal(fs.existsSync(path.join(hidden, "node_modules")), false);
+    assert.equal(fs.readFileSync(path.join(hidden, "keep.log"), "utf8"), "log");
+  } finally {
+    try {
+      fs.chmodSync(path.join(sandbox, "locked"), 0o700);
+    } catch {}
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
