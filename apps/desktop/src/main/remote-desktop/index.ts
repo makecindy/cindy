@@ -374,7 +374,8 @@ export function isLinuxAwayCoverUp(): boolean {
 }
 
 export function isRemoteDesktopSessionActive(): boolean {
-  return Boolean(remoteDesktop.state || getActiveRemoteDaemonBridge()?.currentRemoteDesktop);
+  const bridge = getActiveRemoteDaemonBridge();
+  return Boolean(remoteDesktop.state || (bridge?.isConnected && bridge.currentRemoteDesktop));
 }
 
 function supportsNativePrivacyScreen(): boolean {
