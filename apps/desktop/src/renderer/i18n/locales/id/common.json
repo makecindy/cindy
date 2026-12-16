@@ -17860,6 +17860,11 @@
       "cancel": "Batal"
     },
     "pendingQueue": {
+      "steerWaiting": "Menunggu konfirmasi…",
+      "steerDelivered": "Pesan disisipkan ke giliran saat ini",
+      "steerTurn": "Pesan dikirim sebagai giliran baru",
+      "steerQueued": "Pesan masih dalam antrean. Penyisipan belum dikonfirmasi. Tidak perlu mengirim ulang.",
+      "steerUnconfirmed": "Penyisipan pesan belum dikonfirmasi. Periksa status pesan.",
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",
@@ -18981,6 +18986,7 @@
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
+      "imageOmitted": "Gambar “{{name}}” dilewati karena rusak. Teks Anda tetap disertakan. Kirim gambar lain jika perlu.",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",

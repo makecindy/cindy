@@ -17876,6 +17876,11 @@
       "cancel": "Cancel"
     },
     "pendingQueue": {
+      "steerWaiting": "Waiting for confirmation…",
+      "steerDelivered": "Message added to the current turn",
+      "steerTurn": "Message sent as a new turn",
+      "steerQueued": "Still queued. No need to send again.",
+      "steerUnconfirmed": "Could not confirm delivery. Check the message status.",
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",
@@ -18997,6 +19002,7 @@
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
+      "imageOmitted": "Skipped “{{name}}” because the image is damaged. Your text was kept. Send a replacement image if needed.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",

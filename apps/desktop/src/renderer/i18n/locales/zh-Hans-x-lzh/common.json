@@ -17792,6 +17792,11 @@
       "cancel": "罢"
     },
     "pendingQueue": {
+      "steerWaiting": "待回音…",
+      "steerDelivered": "已插言",
+      "steerTurn": "已另启一轮",
+      "steerQueued": "尚在队中，毋须重发。",
+      "steerUnconfirmed": "插言未明，请察消息。",
       "waitingForDevice": "尚未发，俟彼机复通乃发",
       "stopping": "方止",
       "queued": "方候",
@@ -18888,6 +18893,7 @@
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
       "turnPolicyUnsupported": "此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。",
       "chooseAnotherModel": "另择模型",
+      "imageOmitted": "图「{{name}}」损，故略之。文已存，若需可另传图。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
       "retryTitle": "再遣末一讯",

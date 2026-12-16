@@ -18039,6 +18039,11 @@
       "cancel": "Cancelar"
     },
     "pendingQueue": {
+      "steerWaiting": "A aguardar confirmação…",
+      "steerDelivered": "Mensagem adicionada ao turno atual",
+      "steerTurn": "Mensagem enviada num novo turno",
+      "steerQueued": "Ainda em fila. Não precisa de reenviar.",
+      "steerUnconfirmed": "Envio não confirmado. Verifique o estado da mensagem.",
       "waitingForDevice": "Por enviar · Será enviada quando o outro computador voltar a ligar-se",
       "stopping": "A parar",
       "queued": "Em fila",
@@ -19149,6 +19154,7 @@
       "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado ao iniciar.",
       "turnPolicyUnsupported": "Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.",
       "chooseAnotherModel": "Escolher outro modelo",
+      "imageOmitted": "A imagem «{{name}}» foi ignorada por estar danificada. O texto foi mantido. Envie outra imagem se necessário.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "A tua mensagem não foi enviada. Seleciona «Tentar novamente» para a enviar sem alterações. Se enviares uma nova mensagem, esta substitui a anterior.",
       "retryTitle": "Reenviar a última mensagem",
