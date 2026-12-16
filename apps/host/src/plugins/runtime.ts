@@ -1,5 +1,6 @@
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
+import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -685,7 +686,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         const spawned = await runtime.spawn(item); return { state: spawned.ok ? spawned.state : runtime.stateOf(id) }; },
       ghostAppContextProvider: options.appContext,
       ghostModelsHandler: input => handleGhostModelsRequest({ ...input, needs: () => getGhost(input.ghostId)?.manifest.models ?? null,
-        store: models, onChanged: () => publish('ghosts:changed', { ghosts: options.manager.list() }) }),
+        store: models, onChanged: () => publish('ghosts:changed', { ghosts: projectGhostRoster(options.manager.list()) }) }),
       ghostHarnessesHandler: input => handleGhostHarnessesRequest({
         ...input,
         declared: () => { const item = getGhost(input.ghostId); return item ? item.manifest.harnesses : null; },
@@ -1095,7 +1096,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         for (const ghost of ghosts) {
           if (known.get(installedGhostStoragePart(ghost)) === revision(ghost)) startResident(ghost);
         }
-        publish('ghosts:changed', { ghosts });
+        publish('ghosts:changed', { ghosts: projectGhostRoster(ghosts) });
         refreshRuntimePluginDefaults();
         publish('ghosts:runtime-changed', { states: runtime.listStates() });
         return true;

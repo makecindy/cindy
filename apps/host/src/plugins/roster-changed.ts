@@ -1,4 +1,22 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { readGhostActivityTimestampsById } from '../../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
+import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+
+export function projectGhostRoster(ghosts: InstalledGhost[]): InstalledGhost[] {
+  if (!ghosts.length) return ghosts;
+  const activity = readGhostActivityTimestampsById(ghosts);
+  return ghosts.map(ghost => {
+    const timestamps = activity.get(installedGhostStoragePart(ghost));
+    return timestamps ? { ...ghost, ...timestamps } : ghost;
+  });
+}
+
+export async function listGhostRoster(runtime: { current(): boolean; list(): Promise<InstalledGhost[]> } | null) {
+  if (!runtime?.current()) return [];
+  const ghosts = await runtime.list();
+  return runtime.current() ? projectGhostRoster(ghosts) : [];
+}
 
 interface RosterRuntime<T> {
   reconcileRoster(admitted: () => boolean): Promise<T | undefined>;
