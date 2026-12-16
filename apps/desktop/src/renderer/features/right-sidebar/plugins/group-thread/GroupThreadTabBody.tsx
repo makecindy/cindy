@@ -188,10 +188,7 @@ export function GroupThreadTabBody({
                 botId: speaker.botId,
               }
             : undefined);
-        const name = botGroupMemberDisplayName(member);
-        const displayName = speaker.requesterName
-          ? t('bots.groupChat.assistant.actingFor', { name, person: speaker.requesterName })
-          : name;
+        const displayName = botGroupMemberDisplayName(member);
         return [
           {
             ...speaker,
@@ -211,7 +208,7 @@ export function GroupThreadTabBody({
           },
         ];
       });
-  }, [group, memberById, remoteDevices, state.rootId, t, workTargets]);
+  }, [group, memberById, remoteDevices, state.rootId, workTargets]);
 
   const sharedReplies = useMemo<BotGroupSharedReplies>(() => {
     const map = new Map<string, { messageId: string; bySelf: boolean }>();
