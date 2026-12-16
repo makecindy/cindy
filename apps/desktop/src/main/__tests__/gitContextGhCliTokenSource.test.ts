@@ -241,6 +241,25 @@ describe('createGhCliTokenSource', () => {
     expect(ghLogWarn).toHaveBeenCalledTimes(2);
   });
 
+  it('账号列表读取失败记录受控诊断并节流，不泄露原始错误', async () => {
+    ghLogWarn.mockClear();
+    let now = 0;
+    const execFileFn = execMock((_f, cb) =>
+      cb(Object.assign(new Error('secret-list-error'), { killed: true, signal: 'SIGTERM' }), '', 'secret-stderr'),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+    expect(await src.listLogins()).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    expect(ghLogWarn.mock.calls[0][0]).toBe('gh auth account list failed');
+    expect(ghLogWarn.mock.calls[0][1]).toEqual({ stage: 'exec', reason: 'gh-timeout' });
+    expect(JSON.stringify(ghLogWarn.mock.calls[0])).not.toContain('secret');
+    expect(await src.listLogins()).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    now = 61_000;
+    expect(await src.listLogins()).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(2);
+  });
+
   it('账号列表读准后丢掉已登出账号的 token 缓存', async () => {
     let now = 0;
     let hosts = [

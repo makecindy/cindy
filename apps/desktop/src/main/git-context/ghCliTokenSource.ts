@@ -131,13 +131,25 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
   const loginTokens = new Map<string, { token: string; expiresAt: number }>();
   const loginTokenInFlight = new Map<string, Promise<string | null>>();
   let lastTokenFailureLoggedAt = -Infinity;
+  let lastLoginListFailureLoggedAt = -Infinity;
+
+  function noteLoginFailure(operation: string, stage: 'exec' | 'spawn', err: unknown): void {
+    const reason = err instanceof Error ? classifyExecError(err) : 'gh-exec-failed';
+    log.warn(operation, { stage, reason });
+  }
 
   function noteLoginTokenFailure(stage: 'exec' | 'spawn', err: unknown): void {
     const at = now();
     if (at - lastTokenFailureLoggedAt < 60_000) return;
     lastTokenFailureLoggedAt = at;
-    const reason = err instanceof Error ? classifyExecError(err) : 'gh-exec-failed';
-    log.warn('gh auth token read failed', { stage, reason });
+    noteLoginFailure('gh auth token read failed', stage, err);
+  }
+
+  function noteLoginListFailure(stage: 'exec' | 'spawn', err: unknown): void {
+    const at = now();
+    if (at - lastLoginListFailureLoggedAt < 60_000) return;
+    lastLoginListFailureLoggedAt = at;
+    noteLoginFailure('gh auth account list failed', stage, err);
   }
 
   function resolveGhBinary(): string {
@@ -197,11 +209,17 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
           bin,
           ['auth', 'status', '--json', 'hosts', '--hostname', 'github.com'],
           { timeout: GH_PROBE_TIMEOUT_MS, env: ghAccountEnv(), windowsHide: true },
-          (err, stdout) => resolve(err
-            ? (classifyExecError(err) === 'gh-missing' ? { logins: [], complete: true } : null)
-            : parseLogins(stdout)),
+          (err, stdout) => {
+            if (err) {
+              noteLoginListFailure('exec', err);
+              resolve(classifyExecError(err) === 'gh-missing' ? { logins: [], complete: true } : null);
+              return;
+            }
+            resolve(parseLogins(stdout));
+          },
         );
-      } catch {
+      } catch (err) {
+        noteLoginListFailure('spawn', err);
         resolve(null);
       }
     });
