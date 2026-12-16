@@ -15,6 +15,7 @@ import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
 import type { RemoteSerializedAttachment } from "./types";
 import { reconcileCommittedComposerDraft } from './composerDraftStore';
+import { composerDocumentProjectedText } from './composerDocument';
 import { isRewindAttachmentId } from './rewindAttachmentSource';
 import { readSyncedComposerDraft, removeCachedRewindAttachments, retireDraftUploads } from './syncedComposerDraftStore';
 import { withAsyncStorageFullRecovery } from './asyncStorageFull';
@@ -34,12 +35,18 @@ export const mobileDurableOutbox = createDurableOutbox(outboxStorage, async (rec
   await reconcileCommittedComposerDraft(record.item.sessionId, record.draftHandoff, check);
   const ids = outboxItemAttachments(record.item).map(file => file.id).filter(isRewindAttachmentId);
   const replacementIds = Array.isArray(record.draftHandoff.replacementIds)
-    ? record.draftHandoff.replacementIds.filter(id => typeof id === 'string') : [];
-  if (ids.length || replacementIds.length) {
+    ? record.draftHandoff.replacementIds.filter(id => typeof id === 'string') : undefined;
+  if (ids.length || replacementIds) {
     check();
     await readSyncedComposerDraft(record.deviceId, record.item.sessionId);
     check();
-    if (replacementIds.length) retireDraftUploads(record.deviceId, record.item.sessionId, replacementIds);
+    if (replacementIds) {
+      const { before, after, replacementTextAt } = record.draftHandoff;
+      const sent = replacementTextAt !== undefined && !composerDocumentProjectedText(after)
+        ? { text: composerDocumentProjectedText(before), updatedAt: replacementTextAt, sentAt: record.createdAt }
+        : undefined;
+      retireDraftUploads(record.deviceId, record.item.sessionId, replacementIds, sent);
+    }
     removeCachedRewindAttachments(record.deviceId, record.item.sessionId, ids);
   }
 });

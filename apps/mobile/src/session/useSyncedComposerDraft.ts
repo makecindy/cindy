@@ -375,6 +375,13 @@ function stageDraftText(scope: LocalDraftScope, text: string, revision: number) 
   return scope.textEdit;
 }
 
+function pendingTextFromCache(scope: LocalDraftScope, entry: SyncedComposerDraftCacheEntry) {
+  if (entry.skippedHostAttachmentIds?.length && !entry.text && scope.textEdit?.text && scope.textEdit.updatedAt <= entry.updatedAt) {
+    delete scope.textEdit;
+  }
+  return scope.textEdit ??= { text: entry.text, updatedAt: entry.updatedAt, observedRevision: entry.revision };
+}
+
 export function updateStashedRewindText(
   deviceId: string, sessionKey: string, stash: string, files: readonly RemoteSerializedAttachment[], text: string,
 ) {
@@ -540,7 +547,7 @@ export function useSyncedComposerDraft(
   const restorePendingText = useCallback((cached: SyncedComposerDraftCacheEntry) => {
     if (activeRewindAttachments(cached)?.length === 0) return;
     const scope = getOrCreateLocalDraftScope(localDraftScopeKey(cached.deviceId, cached.sessionKey));
-    pendingTextRef.current = scope.textEdit ??= { text: cached.text, updatedAt: cached.updatedAt, observedRevision: cached.revision };
+    pendingTextRef.current = pendingTextFromCache(scope, cached);
   }, [activeRewindAttachments]);
 
   const observeAttachmentReceipt = useCallback((
@@ -725,6 +732,7 @@ export function useSyncedComposerDraft(
     if (!scope || scope.submittedEdit !== submitted) return false;
     delete scope.submittedEdit;
     const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+    if (current?.dirtyText && scope.textEdit === submitted) pendingTextFromCache(scope, current);
     const latestRemote = scope.latestRemote;
     const observed = latestRemote?.record;
     const clearRevision = scope.clearRevision ?? 0;
@@ -2221,10 +2229,16 @@ export function useSyncedComposerDraft(
         skipped.revision = revisionRef.current;
         cachedHostAttachmentsRef.current = [];
         inFlightAddIdsRef.current.clear();
+        if (entry?.skippedHostAttachmentIds?.length && (entry.text || entry.dirtyText)) {
+          const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
+          pendingTextRef.current = stageDraftText(scope, '', revisionRef.current);
+        }
         writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
           deviceId: targetDeviceId, sessionKey: targetSessionKey, text: '', attachments: [],
           revision: revisionRef.current, updatedAt: clearedAt, skippedHostAttachmentIds: [...skipped.hostIds],
+          dirtyText: pendingTextRef.current ? true : undefined,
         }, { immediate: true });
+        if (pendingTextRef.current) flushPendingText();
         return;
       }
       cachedHostAttachmentsRef.current = [];
@@ -2256,7 +2270,7 @@ export function useSyncedComposerDraft(
         );
       }
     },
-    [flushPendingClearOnHost, getPendingClearFlight, notifyLocalComposerClear],
+    [flushPendingClearOnHost, flushPendingText, getPendingClearFlight, notifyLocalComposerClear],
   );
 
   return {

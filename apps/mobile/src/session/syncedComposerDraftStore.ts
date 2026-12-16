@@ -414,11 +414,23 @@ export function settleDraftUpload(deviceId: string, sessionKey: string, id: stri
   }, { immediate: true });
 }
 
-export function retireDraftUploads(deviceId: string, sessionKey: string, ids: readonly string[]) {
+export function captureReplacementDraft(deviceId: string, sessionKey: string, files: readonly RemoteSerializedAttachment[]) {
+  const draft = readSyncedComposerDraftSync(deviceId, sessionKey);
+  if (!draft?.skippedHostAttachmentIds?.length) return;
+  return { replacementIds: files.map(file => file.id), replacementTextAt: draft.text ? draft.updatedAt : undefined };
+}
+
+export function retireDraftUploads(
+  deviceId: string, sessionKey: string, ids: readonly string[],
+  sent?: { text: string; updatedAt: number; sentAt: number },
+) {
   const entry = memoryCache.get(makeCacheKey(currentAccountKey(), deviceId, sessionKey));
-  if (!entry?.skippedHostAttachmentIds?.length || !ids.length) return;
+  if (!entry?.skippedHostAttachmentIds?.length) return;
+  const clearText = sent && sent.text && entry.text === sent.text && entry.updatedAt === sent.updatedAt;
+  if (!ids.length && !clearText) return;
   writeSyncedComposerDraft(deviceId, sessionKey, {
     ...entry, localUploads: entry.localUploads?.filter(item => !ids.includes(item.id)),
+    ...(clearText ? { text: '', updatedAt: Math.max(entry.updatedAt, sent.sentAt), dirtyText: true } : {}),
     skippedHostAttachmentIds: [...new Set([...entry.skippedHostAttachmentIds, ...ids])],
   }, { immediate: true });
 }
@@ -436,6 +448,7 @@ export function writeSyncedComposerDraft(
   const prior = memoryCache.get(cKey);
   const previous = prior?.localUploads;
   if (entry?.skippedHostAttachmentIds?.length) {
+    const updatedAt = prior?.skippedHostAttachmentIds?.length && prior.text === entry.text ? prior.updatedAt : entry.updatedAt;
     const { localUploads = [], attachments } = entry;
     const uploads = localUploads.filter(upload => !attachments.some(file => confirmsDraftUpload(upload, file)));
     const host = attachments.filter(file => !uploads.some(upload => upload.id === file.id));
@@ -446,7 +459,7 @@ export function writeSyncedComposerDraft(
       if ('addedAt' in file) confirmed.push(file);
       else local.push({ ...file, position });
     });
-    entry = { ...entry, localUploads: local.length ? local : undefined, attachments: confirmed };
+    entry = { ...entry, updatedAt, localUploads: local.length ? local : undefined, attachments: confirmed };
   }
   const released = previous?.filter(upload => !entry?.localUploads?.some(
     kept => kept.id === upload.id && kept.expiresAt === upload.expiresAt,

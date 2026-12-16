@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DURABLE_OUTBOX_PREFIX, isLoadableOutboxRecord, type DurableOutboxRecord, type DurableUpload } from "./durableOutbox";
 import type { RemoteSerializedAttachment } from './types';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { localDraftAttachment, readSyncedComposerDraftSync } from './syncedComposerDraftStore';
+import { localDraftAttachment } from './syncedComposerDraftStore';
 import type { MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
 import { isAttachmentOssRef } from './attachmentOssRef';
 import { isPeerAttachmentRef } from '@cindy/device-link';
@@ -78,13 +78,9 @@ export async function retainComposerUploads(
   getSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined,
   missing: () => Error,
 ) {
-  const { deviceId, item, accountId, draftHandoff } = record;
+  const { deviceId, item, accountId } = record;
   const { sessionId, attachmentSlots } = item;
   if (getMobileAuthOwner().accountKey !== accountId) throw missing();
-  const draft = readSyncedComposerDraftSync(deviceId, sessionId);
-  if (draftHandoff && draft?.skippedHostAttachmentIds?.length) {
-    draftHandoff.replacementIds = attachmentSlots.flatMap(file => file ? [file.id] : []);
-  }
   const slots = [...attachmentSlots];
   const slotMeta = [...item.slotMeta];
   for (const [slot, file] of attachmentSlots.entries()) {

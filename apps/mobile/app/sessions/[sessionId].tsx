@@ -115,7 +115,7 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { hasStashedRewindAttachments, localDraftAttachment, removeCachedRewindAttachments, retireDraftUploads } from '@/session/syncedComposerDraftStore';
+import { captureReplacementDraft, hasStashedRewindAttachments, localDraftAttachment, removeCachedRewindAttachments, retireDraftUploads } from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -7724,7 +7724,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId) && threadRootSessionId && threadRootClientId
               ? { thread: { rootSessionId: threadRootSessionId, rootClientId: threadRootClientId } }
               : {}),
-            ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
+            ...(!independent ? { draftHandoff: {
+              before: documentBeforeSend, after: documentAfterOptimisticClear,
+              ...captureReplacementDraft(deviceId, sessionId, readyAttachments),
+            } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
           if (readyAttachments.length) await retainComposerUploads(record, getUploadedSource,

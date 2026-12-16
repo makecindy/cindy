@@ -12,7 +12,7 @@ import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { mergeMessageEditDraft } from '@/session/messageEdit';
 import {
   hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest, readSyncedComposerDraft, readSyncedComposerDraftSync,
-  hasStashedRewindAttachments, localDraftAttachment, retireDraftUploads,
+  captureReplacementDraft, hasStashedRewindAttachments, localDraftAttachment, retireDraftUploads,
 } from '@/session/syncedComposerDraftStore';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { DURABLE_OUTBOX_PREFIX, persistDurableUploadResult, type DurableOutboxRecord } from '@/session/durableOutbox';
@@ -621,16 +621,20 @@ describe('reopening a rewound draft', () => {
     expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
   });
 
-  async function prepareDelivery(files: RemoteSerializedAttachment[]) {
+  async function prepareDelivery(files: RemoteSerializedAttachment[], text?: string) {
     const item = buildOutboxItem({
-      sessionId: 's1', clientId: 'delivery', text: 'review', permissionModeAtSend: 'ask',
+      sessionId: 's1', clientId: 'delivery', text: text ?? 'review', permissionModeAtSend: 'ask',
       readyAttachments: files, claimedUploads: [],
     });
     const record: DurableOutboxRecord = {
       accountId: getMobileAuthOwner().accountKey, deviceId: 'host', createdAt: Date.now(), version: 1,
-      state: 'queued', item, uploads: [], draftHandoff: { before: emptyComposerDocument(), after: emptyComposerDocument() },
+      state: 'queued', item, uploads: [],
+      draftHandoff: {
+        before: text ? textComposerDocument(text) : emptyComposerDocument(), after: emptyComposerDocument(),
+        ...captureReplacementDraft('host', 's1', files),
+      },
     };
-    await retainComposerUploads(record, () => undefined, () => new Error('unreadable'));
+    if (files.length) await retainComposerUploads(record, () => undefined, () => new Error('unreadable'));
     expect(JSON.stringify(record)).not.toContain('file:///docs/rewind-draft-uploads');
     return record;
   }
@@ -652,6 +656,94 @@ describe('reopening a rewound draft', () => {
     expect(JSON.stringify(sent)).not.toContain('file://');
     return sent.files!.map(item => item.name);
   }
+
+  it.each(['online', 'offline', 'unmount', 'failed write', 'offscreen', 'text only', 'offscreen text only', 'new text', 'retyped'] as const)(
+    'settles only the sent replacement text across a restart (%s)', async mode => {
+      const { next, snapshot, old, pick, writes } = await startReplacement(19);
+      const text = 'already sent';
+      next.applyComposerDocument(textComposerDocument(text));
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(snapshot.text).toBe(text);
+      if (!mode.endsWith('text only')) {
+        await pick('a.png');
+        const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
+        act(() => push('host', { ...snapshot, op: 'addAttachment', draft: snapshot }));
+      }
+      if (mode === 'offline') await next.render({ connected: false });
+      const record = await prepareDelivery(next.b.attachmentsRef.current, text);
+      await mobileDurableOutbox.activate(record.accountId);
+      next.b.sendInFlightRef.current = true;
+      await mobileDurableOutbox.add(record);
+      if (!mode.startsWith('offscreen')) {
+        if (mode === 'failed write') invoke.mockRejectedValueOnce(new Error('disconnected'));
+        retireDraftUploads('host', 's1', record.draftHandoff!.replacementIds!);
+        next.applyComposerDocument(emptyComposerDocument());
+        next.b.sendInFlightRef.current = false;
+        if (mode === 'new text') next.applyComposerDocument(textComposerDocument('next'));
+        if (mode === 'unmount') unmount();
+        await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+        if (mode === 'retyped') {
+          next.applyComposerDocument(textComposerDocument(text));
+          await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+        }
+        if (mode === 'failed write') {
+          expect(readSyncedComposerDraftSync('host', 's1')).toMatchObject({ text: '', dirtyText: true });
+          await next.render({ connected: false });
+        }
+      }
+      const expected = mode === 'new text' ? 'next' : mode === 'retyped' ? text : '';
+      leave();
+      await mobileDurableOutbox.activate('');
+      await mobileDurableOutbox.activate(record.accountId);
+      await mobileDurableOutbox.reconcileDrafts('s1');
+      const back = await open();
+      expect(back.b.draftRef.current).toBe(expected);
+      await back.render({ connected: true });
+      expect(back.b.draftRef.current).toBe(expected);
+      expect(back.b.attachmentsRef.current).toEqual([]);
+      expect(snapshot.text).toBe(expected);
+      expect(snapshot.attachments.slice(0, 19)).toEqual(old);
+      expect(writes.filter(op => op !== 'addAttachment')).toEqual(Array(mode === 'retyped' ? 3 : 2).fill('setText'));
+      expect(mobileDurableOutbox.getSnapshot().map(row => row.item.text)).toEqual([text]);
+      leave();
+      const online = await open('host', 's1', true);
+      expect(online.b.draftRef.current).toBe(expected);
+      expect(online.b.attachmentsRef.current).toEqual([]);
+      expect(readSyncedComposerDraftSync('host', 's1')?.dirtyText).toBeFalsy();
+    },
+  );
+
+  it.each(['before', 'after', 'offline'])('clears sent replacement text after input flush and offscreen handoff (%s)', async order => {
+    const { next, snapshot, old, writes } = await startReplacement(19);
+    const clickedAt = Date.now();
+    const write = invoke.getMockImplementation()!;
+    let finish!: () => void;
+    const blocked = new Promise<void>(resolve => { finish = resolve; });
+    if (order === 'offline') await next.render({ connected: false });
+    else invoke.mockImplementationOnce(async (...args) => {
+      const response = await write(...args);
+      await blocked;
+      return response;
+    });
+    await vi.advanceTimersByTimeAsync(35);
+    next.applyComposerDocument(textComposerDocument('sent'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(snapshot.text).toBe(order === 'offline' ? '' : 'sent');
+    const record = await prepareDelivery([], 'sent');
+    record.createdAt = clickedAt;
+    await mobileDurableOutbox.activate(record.accountId);
+    await mobileDurableOutbox.add(record);
+    unmount();
+    const settle = () => act(async () => { finish(); await vi.advanceTimersByTimeAsync(500); });
+    if (order === 'before') await settle();
+    await mobileDurableOutbox.reconcileDrafts('s1');
+    if (order !== 'before') await settle();
+    const back = await open('host', 's1', true);
+    expect(back.b.draftRef.current).toBe('');
+    expect(snapshot.text).toBe('');
+    expect(snapshot.attachments).toEqual(old);
+    expect(writes).toEqual(order === 'offline' ? ['setText'] : ['setText', 'setText']);
+  });
 
   it.each([18, 19, 20])('keeps sent uploads out of concurrent edits with %i hidden uploads', async hidden => {
     const { next, a, b, snapshot, old, pick } = await fillDraft(hidden, 'png');
