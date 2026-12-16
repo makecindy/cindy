@@ -267,6 +267,43 @@ it.each(['snapshot', 'change', 'negative-snapshot'] as const)('resolves a late d
   await expect(pendingRead).resolves.toEqual(latest);
 });
 
+it.each(['', 'B latest'])('confirms a timed-out detach from a fresh capture and preserves %j', async (text) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A');
+  const current = textComposerDocument(text);
+  const captureDraftForSend = vi.fn((requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+    document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }));
+  const detachDraftAfterEdits = vi.fn((_requestId: number) => {});
+  Object.assign(page, { captureDraftForSend, detachDraftAfterEdits, reconcileDraftDetach: () => {} });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const order: string[] = [];
+  const onLateDetach = vi.fn(() => {
+    expect(onChangeDocument).toHaveBeenLastCalledWith(current);
+    order.push('confirmed');
+  });
+  const outcome = captured.detachWithOutcome!(onLateDetach);
+  await vi.advanceTimersByTimeAsync(6000);
+  await expect(outcome).resolves.toBe('unknown');
+  const [detachedRequestId] = detachDraftAfterEdits.mock.lastCall!;
+  captureDraftForSend.mockImplementation(() => {});
+  const next = ref.current!.captureDraftForSend!(Date.now(), () => true).then(value => {
+    order.push('captured');
+    return value;
+  });
+  const [requestId] = captureDraftForSend.mock.lastCall!;
+  const snapshot = { type: 'snapshot', requestId, documentId: page.id, document: current, editRevision: 3,
+    sendDocument: current, sendRevision: 3, pendingPaste: false, detachedRequestId };
+  send({ ...snapshot, requestId: requestId + 100 });
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send(snapshot);
+  send(snapshot);
+  await expect(next).resolves.toMatchObject({ document: current });
+  expect(onLateDetach).toHaveBeenCalledExactlyOnceWith('detached');
+  expect(order).toEqual(['confirmed', 'captured']);
+});
+
 it.each([false, true])('reports an actual WebView rebuild for a detach, after both timers=%s', async (timedOut) => {
   vi.useFakeTimers();
   const { ref, page, send } = mount();

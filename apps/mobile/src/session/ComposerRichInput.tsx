@@ -582,11 +582,21 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           if (!captured) { rejectSnapshot(); return; }
           send = { document: captured, revision: message.sendRevision };
         }
+        const freshDetachProof = timedOut && pending && message.type === 'snapshot' && message.editRevision !== undefined
+          && timedOut.generation === generation && message.documentId === timedOut.documentId
+          && message.detachedRequestId === timedOut.requestId && parseStoredComposerDocument(message.document)
+          ? timedOut : undefined;
+        const confirmFreshDetach = () => {
+          if (!freshDetachProof || timedOutDetachRef.current !== freshDetachProof) return;
+          timedOutDetachRef.current = null;
+          freshDetachProof.resolve('detached');
+        };
         if ('editRevision' in message && message.editRevision !== undefined) {
           if (message.editRevision < editRevisionRef.current) {
             if (pending) {
               pendingSnapshotRef.current = null;
               clearTimeout(pending.timer);
+              confirmFreshDetach();
               pending.resolve({ document: webDocumentRef.current.document, send });
             }
             lateProof?.('detached');
@@ -605,6 +615,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         webDocumentRef.current = { document: normalized, draft: composerDocumentProjectedText(normalized), id: webDocumentRef.current.id };
         localDocumentsRef.current.add(normalized);
         onChangeDocument(normalized);
+        confirmFreshDetach();
         pending?.resolve({ document: normalized, send });
         lateProof?.('detached');
         return;

@@ -584,6 +584,7 @@ describe('mobile composer rich input HTML', () => {
       const composer = (window as unknown as { cindyComposer: {
         detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number, expiresAt: number): void;
         reconcileDraftDetach(id: number, documentId: number): void;
+        captureDraftForSend(id: number, clickedAt: number): void;
       } }).cindyComposer;
       if (state === 'expired') now = 200;
       if (state === 'cancelled') {
@@ -604,6 +605,11 @@ describe('mobile composer rich input HTML', () => {
         composer.detachDraftAfterEdits(21, first, 0, 0, 100, 200);
         expect(messages.at(-1)).toMatchObject({ requestId: 21, document: first, pendingPaste: true });
       }
+      composer.captureDraftForSend(22, ++now);
+      const capture = messages.at(-1);
+      expect(capture).toMatchObject({ type: 'snapshot', requestId: 22, document: state === 'detached' ? latest : first });
+      if (state === 'detached') expect(capture).toHaveProperty('detachedRequestId', 21);
+      else expect(capture).not.toHaveProperty('detachedRequestId');
     } finally {
       frame.remove();
     }

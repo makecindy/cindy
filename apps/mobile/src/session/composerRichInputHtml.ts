@@ -693,7 +693,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       // A read barrier, not a blur/DOM replacement: Send must await this reply,
       // even if the last input/change event is still crossing the native bridge.
       const pendingPaste = hasPendingPaste();
-      post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste, editRevision });
+      post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste, editRevision,
+        ...(detachedDraftId ? { detachedRequestId: detachedDraftId } : {}) });
     },
     captureDraftForSend(requestId, clickedAt) {
       const captureDocumentId = documentId;
@@ -719,7 +720,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         post({ type: 'snapshot', requestId, documentId, document: currentDocument, editRevision,
           pendingPaste: hasPendingPaste() || !sendDocument || truncated
             || (settleComposition && composing && compositionStartedAt === compositionAtCapture),
-          sendDocument, sendRevision });
+          sendDocument, sendRevision, ...(detachedDraftId ? { detachedRequestId: detachedDraftId } : {}) });
         restoreFocus();
       };
       pendingSendCapture = finish;
