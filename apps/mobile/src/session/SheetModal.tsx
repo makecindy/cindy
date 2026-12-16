@@ -24,6 +24,7 @@ import { motionDuration } from '@/theme/tokens';
 
 export interface SheetModalProps {
   nativePresentation?: boolean;
+  retainAndroidHostOnClose?: boolean;
   visible: boolean;
   onRequestClose: () => void;
   onBackdropPress: () => void;
@@ -38,7 +39,14 @@ export interface SheetModalProps {
 export function SheetModal(props: SheetModalProps) {
   const geometry = useAdaptiveWindow();
   const { floating } = modalLayout(geometry, 0);
-  if (Platform.OS === 'android' && props.nativePresentation && !floating && geometry.regions.length === 0) {
+  const native = Platform.OS === 'android' && props.nativePresentation === true && !floating && geometry.regions.length === 0;
+  const lastVisibleNative = useRef(native);
+  useLayoutEffect(() => {
+    if (props.visible) lastVisibleNative.current = native;
+  }, [native, props.visible]);
+  const closingWithCallback = Platform.OS === 'android' && !props.visible
+    && props.retainAndroidHostOnClose === true && !!props.onClosed;
+  if (closingWithCallback ? lastVisibleNative.current : native) {
     return <NativeBottomSheet visible={props.visible} onClose={props.onBackdropPress} onClosed={props.onClosed}>{props.children}</NativeBottomSheet>;
   }
   return <CompatibleSheetModal {...props} />;
