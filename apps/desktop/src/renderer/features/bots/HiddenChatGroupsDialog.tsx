@@ -30,8 +30,17 @@ export function HiddenChatGroupsDialog({ onClose, initialGroup, onRestored }: {
     if (!current()) return;
     setGroups(initialGroup ? response.groups.filter(row => row.id === initialGroup.id && !row.dissolvedAt) : response.groups);
     if (verifyId) {
+      const missing = !response.groups.some(row => row.id === verifyId);
+      if (missing && onRestored) {
+        const listed = await window.electronAPI.maker.listBotGroups();
+        if (!current() || !listed.ok) return;
+        if (!listed.groups.some(row => row.id === verifyId && !row.archived && !row.dissolvedAt)) return;
+      }
       setUnconfirmed(undefined);
-      if (!response.groups.some(row => row.id === verifyId)) refreshBotGroups();
+      if (missing) {
+        refreshBotGroups();
+        onRestored?.(verifyId);
+      }
     }
   };
   const run = async (group?: HiddenChatGroup) => {

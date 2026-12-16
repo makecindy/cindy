@@ -5,10 +5,11 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '../ChatInviteHost';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { HiddenChatGroupsDialog } from '../HiddenChatGroupsDialog';
 import { createIpcError } from '../../../../shared/ipc-errors';
 
 const api = vi.hoisted(() => ({ previewInvite: vi.fn(), acceptInvite: vi.fn(), status: vi.fn(), hiddenGroups: vi.fn() }));
-const store = vi.hoisted(() => ({ refreshBotGroups: vi.fn(), listed: [] as { id: string }[] }));
+const store = vi.hoisted(() => ({ listBotGroups: vi.fn(), refreshBotGroups: vi.fn(), listed: [] as { id: string }[] }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../botGroupStore', () => ({
   refreshBotGroups: store.refreshBotGroups,
@@ -32,7 +33,8 @@ beforeEach(() => {
   api.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
   api.hiddenGroups.mockResolvedValue({ ok: true, groups: [] });
   store.listed = [];
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { chatServer: api } } });
+  store.listBotGroups.mockReset();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { chatServer: api, listBotGroups: store.listBotGroups } } });
 });
 afterEach(async () => {
   cleanup();
@@ -308,6 +310,94 @@ it('stops offering a group that dissolved while the restore was pending', async 
   expect(store.refreshBotGroups).not.toHaveBeenCalled();
   expect(screen.getByTestId('location').textContent).toBe('/');
   cancelHidden();
+});
+
+async function restoreWithLostReply(recheck: unknown = { ok: true, groups: [{ id: 'other-room', name: 'Other hidden group', revision: 2 }] }) {
+  hideInvited();
+  requestChatInvite(token); mount();
+  const button = await unhide();
+  api.hiddenGroups.mockRejectedValueOnce(createIpcError('RESULT_UNKNOWN', 'The response was lost'));
+  if (recheck instanceof Error) api.hiddenGroups.mockRejectedValueOnce(recheck);
+  else api.hiddenGroups.mockResolvedValueOnce(recheck);
+  await act(async () => { fireEvent.click(button); });
+  await waitFor(() => expect(hiddenActions()).toEqual([
+    { type: 'list' }, { type: 'restore', id: hiddenRoom, revision: 7 }, { type: 'list' },
+  ]));
+}
+
+it('opens a restored group once a fresh visible listing confirms the lost reply', async () => {
+  store.listBotGroups.mockResolvedValueOnce({ ok: true, groups: [{ id: 'other-room' }, { id: hiddenRoom }] });
+  await restoreWithLostReply();
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/bots/groups/${hiddenRoom}`));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(store.listBotGroups).toHaveBeenCalledOnce();
+  expect(store.refreshBotGroups).toHaveBeenCalledOnce();
+  expect(hiddenActions()).toEqual([{ type: 'list' }, { type: 'restore', id: hiddenRoom, revision: 7 }, { type: 'list' }]);
+  expect(api.acceptInvite).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['left', { ok: true, groups: [{ id: 'other-room' }] }],
+  ['dissolved', { ok: true, groups: [{ id: hiddenRoom, dissolvedAt: '2026-12-13T12:00:00Z' }] }],
+  ['archived', { ok: true, groups: [{ id: hiddenRoom, archived: true }] }],
+  ['unavailable', { ok: false, errorCode: 'PERMISSION_DENIED' }],
+])('does not trust cached membership after a lost restore reply when the group is %s', async (_state, result) => {
+  store.listBotGroups.mockImplementationOnce(async () => {
+    store.listed = [{ id: hiddenRoom }];
+    return result;
+  });
+  await restoreWithLostReply();
+  expect((await screen.findByRole('alert')).textContent).toBe('bots.groupChat.lifecycle.restoreUnverified');
+  expect(store.listBotGroups).toHaveBeenCalledOnce();
+  expect(screen.getByTestId('location').textContent).toBe('/');
+  expect(api.acceptInvite).not.toHaveBeenCalled();
+  expect(hiddenActions()).toEqual([{ type: 'list' }, { type: 'restore', id: hiddenRoom, revision: 7 }, { type: 'list' }]);
+  cancelHidden();
+  expect(screen.getByTestId('location').textContent).toBe('/');
+});
+
+it.each(['hidden', 'visible'])('retries only reads when the %s listing failed after a lost reply', async phase => {
+  const failure = createIpcError('DEVICE_LINK_TIMEOUT', 'Still offline');
+  if (phase === 'visible') store.listBotGroups.mockRejectedValueOnce(failure);
+  await restoreWithLostReply(phase === 'hidden' ? failure : undefined);
+  expect((await screen.findByRole('alert')).textContent).toBe('bots.groupChat.lifecycle.restoreUnverified');
+  expect(screen.getByTestId('location').textContent).toBe('/');
+  expect(store.refreshBotGroups).not.toHaveBeenCalled();
+  api.hiddenGroups.mockResolvedValueOnce({ ok: true, groups: [] });
+  store.listBotGroups.mockResolvedValueOnce({ ok: true, groups: [{ id: hiddenRoom }] });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })); });
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/bots/groups/${hiddenRoom}`));
+  expect(hiddenActions()).toEqual([
+    { type: 'list' }, { type: 'restore', id: hiddenRoom, revision: 7 }, { type: 'list' }, { type: 'list' },
+  ]);
+  expect(store.refreshBotGroups).toHaveBeenCalledOnce();
+  expect(api.acceptInvite).not.toHaveBeenCalled();
+});
+
+it.each(['account change', 'close'])('ignores late confirmation after %s', async event => {
+  let finish!: (result: unknown) => void;
+  store.listBotGroups.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await restoreWithLostReply();
+  await waitFor(() => expect(store.listBotGroups).toHaveBeenCalledOnce());
+  if (event === 'account change') setDataOwnerGeneration('owner-b');
+  else cancelHidden();
+  await act(async () => finish({ ok: true, groups: [{ id: hiddenRoom }] }));
+  expect(screen.getByTestId('location').textContent).toBe('/');
+  expect(store.refreshBotGroups).not.toHaveBeenCalled();
+  if (event === 'account change') cancelHidden();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps the ordinary hidden groups dialog free of extra reads after a lost restore', async () => {
+  api.hiddenGroups.mockResolvedValueOnce({ ok: true, groups: [{ id: hiddenRoom, name: 'Invited group', revision: 7 }] })
+    .mockRejectedValueOnce(createIpcError('RESULT_UNKNOWN', 'The response was lost'))
+    .mockResolvedValueOnce({ ok: true, groups: [] });
+  render(<HiddenChatGroupsDialog onClose={vi.fn()} />);
+  fireEvent.click(await unhide());
+  await screen.findByText('bots.groupChat.lifecycle.hiddenGroupsEmpty');
+  expect(hiddenActions()).toEqual([{ type: 'list' }, { type: 'restore', id: hiddenRoom, revision: 7 }, { type: 'list' }]);
+  expect(store.refreshBotGroups).toHaveBeenCalledOnce();
+  expect(store.listBotGroups).not.toHaveBeenCalled();
 });
 
 it('reports a malformed clicked link once, without contacting the service', async () => {
