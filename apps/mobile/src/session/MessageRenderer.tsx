@@ -4038,6 +4038,7 @@ const RenderItemView = memo(function RenderItemView({
                 selectable pinContentWidth={false}
                 allowIosUITextView={!longMessage || actions.companion === true}
                 boundTextRuns={longMessage && actions.companion === true}
+                onOpenSessionLink={actions.onOpenSessionLink}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
             resolveRemoteMedia={actions.onResolveRemoteMedia}
