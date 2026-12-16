@@ -1224,8 +1224,10 @@ describe('Home list sync wiring', () => {
     expect(revokedEnd).toBeGreaterThan(revokedStart);
     const publishBlock = source.slice(publishStart, revokedStart);
     expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('remoteSessionStore.batch(() => {');
     expect(publishBlock).toContain('if (policy.publishIdentity)');
     expect(publishBlock).toContain('if (policy.publishDirectory)');
+    expect(publishBlock).toContain('setConversationSearchDeviceModels(deviceModels)');
     const presenceStart = publishBlock.indexOf('useDeviceLinkPresenceBatchEffect(');
     expect(presenceStart).toBeGreaterThan(-1);
     const presenceEffect = publishBlock.slice(presenceStart);
