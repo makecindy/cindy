@@ -404,6 +404,57 @@ describe('createContextOverflowRollover', () => {
     };
   }
 
+  it('keeps ordinary ACP image history on the same native session', async () => {
+    const source = [msg('user', { text: 'describe', images: [{ path: '/fixture/valid.png' }] }, 'first'),
+      msg('assistant', 'description', 'answer')];
+    const deps = makeDeps(source, 'acp');
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: deps.getLiveSession });
+    expect(await rollover.prepareUnhealthySession('s', 'next')).toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
+  const acpMediaError = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each([true, false])('recovers ACP corrupt media once before manual retry or fresh text: %s', async retry => {
+    const source = [
+      msg('user', 'FIRST_REQUEST', 'first', 1),
+      msg('assistant', 'STEP_DONE', 'step', 2),
+      msg('tool_result', [{ type: 'image', data: 'BROKEN_BYTES' }], 'tool', 3),
+      msg('error', { reason: 'acp-request-failed', message: acpMediaError }, 'err', 4),
+    ];
+    if (!retry) source.push(msg('user', 'NEXT_REQUEST', 'next', 5));
+    const original = JSON.stringify(source);
+    const deps = makeDeps(source, 'acp');
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: () => retry ? deps.getLiveSession() : undefined });
+    expect(await rollover.prepareUnhealthySession('s', retry ? undefined : 'next', retry)).toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff.match(/FIRST_REQUEST/g)).toHaveLength(1);
+    expect(handoff).toContain('STEP_DONE');
+    expect(handoff).not.toMatch(/NEXT_REQUEST|BROKEN_BYTES/);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s', handoff, expect.objectContaining({
+      reason: 'native-session-recovery', sourceAgentKind: 'acp', expectedSdkSessionId: '/tmp/dead.jsonl',
+    }), expect.any(AbortSignal));
+    expect(JSON.stringify(source)).toBe(original);
+    deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 6, rowid: 6, reason: 'native-session-recovery' });
+    expect(await rollover.prepareUnhealthySession('s', 'later')).toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(1);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [acpMediaError, false],
+    ['ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): invalid tool arguments', true],
+    [acpMediaError.replace('session/prompt', 'session/load'), true],
+    [acpMediaError.replace('400', '429'), true],
+  ] as const)('preserves ACP sessions outside manual media recovery: %s / %s', async (message, manual) => {
+    const deps = makeDeps([msg('user', 'keep', 'first'), msg('error', { message }, 'err')], 'acp');
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: deps.getLiveSession });
+    expect(await rollover.prepareUnhealthySession('s', undefined, manual)).toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+  });
+
   it.each(['cc', 'pi', 'acp', 'codex'])('limits invalid-image history recovery to Claude: %s', async agentKind => {
     const source: OverflowSourceMessage[] = [
       { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT keep this request' },

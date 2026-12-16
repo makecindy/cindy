@@ -7599,6 +7599,28 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onUiRetry).toHaveBeenCalledWith(sid, expect.any(String), 'manual', undefined);
   });
 
+  it('continues ACP corrupt media without duplicating the original request or changing permissions', async () => {
+    const harness = createHarness();
+    const sid = 'retry-acp-media';
+    harness.setAgentKind('acp');
+    harness.setHasAssistantProgressAfter(async () => false);
+    const item = makeItem('first', 'FIRST_REQUEST');
+    item.createOpts = { ...item.createOpts, agentKind: 'acp', planMode: true, permissionMode: 'bypassPermissions' };
+    harness.coordinator.enqueue(sid, item);
+    await flush();
+    harness.setRunning(false);
+    harness.coordinator.onTurnEvent(sid, 'error', 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.', {
+      reason: 'acp-request-failed',
+    });
+    await flush();
+    await harness.coordinator.retryLastError(sid);
+    await flush();
+    expect(harness.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(harness.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT });
+    expect(harness.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ planMode: true, permissionMode: 'bypassPermissions' });
+    expect(harness.sendToAgent.mock.calls[1]?.[3]).toMatchObject({ userInitiatedRecovery: true });
+  });
+
   it.each([
     { progress: false, planMode: true },
     { progress: false, planMode: false },
