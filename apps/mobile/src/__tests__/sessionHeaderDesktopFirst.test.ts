@@ -216,7 +216,8 @@ describe('mobile session header desktop-first surface', () => {
     const immediateScopeStart = source.indexOf('function readImmediateComposerDraftScope(');
     const immediateScopeEnd = source.indexOf('function composerDraftScopeKey(', immediateScopeStart);
     const immediateScope = source.slice(immediateScopeStart, immediateScopeEnd);
-    expect(immediateScope).toContain('readComposerDraftSync(sessionId) ?? routeDraft ??');
+    expect(immediateScope).toContain('const useRouteDraft = !!routeDraft && storedDocument?.nodes.length === 0;');
+    expect(immediateScope).toContain('(useRouteDraft ? routeDraft : readComposerDraftSync(sessionId)) || routeDraft');
     expect(immediateScope).toContain('readComposerDocumentDraftSync(sessionId);');
     expect(immediateScope).toContain('const quotes = getQuotes(sessionId);');
     expect(immediateScope).toContain('resolveOrderedQuoteDraft(sessionId, visibleText, quotes);');
