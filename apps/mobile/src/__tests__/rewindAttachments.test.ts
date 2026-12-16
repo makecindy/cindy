@@ -13,7 +13,7 @@ import { buildMobileUploadedAttachment } from '@/session/attachments';
 import { mergeMessageEditDraft } from '@/session/messageEdit';
 import {
   hasSyncedComposerDraft, resetSyncedComposerDraftStoreForTest, readSyncedComposerDraft, readSyncedComposerDraftSync,
-  captureReplacementDraft, hasStashedRewindAttachments, localDraftAttachment, retireDraftUploads,
+  captureReplacementDraft, hasStashedRewindAttachments, localDraftAttachment, removeCachedRewindAttachments, retireDraftUploads,
 } from '@/session/syncedComposerDraftStore';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { DURABLE_OUTBOX_PREFIX, persistDurableUploadResult, type DurableOutboxRecord } from '@/session/durableOutbox';
@@ -36,7 +36,7 @@ import * as rewind from '@/session/rewindPreview';
 import * as rewindSource from '@/session/rewindAttachmentSource';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
-const { resetUseSyncedComposerDraftForTest, useRemoteDraftImagePreviews, useSyncedComposerDraft } = syncedDraft;
+const { resetUseSyncedComposerDraftForTest, retirePendingComposerDraft, useRemoteDraftImagePreviews, useSyncedComposerDraft } = syncedDraft;
 const bytes = vi.hoisted(() => new Map<string, string>());
 vi.mock('expo-file-system', () => {
   class File {
@@ -121,7 +121,7 @@ const bubble = callbacks('src/session/MessageRenderer.tsx', ['selectControlActio
 const page = callbacks('app/sessions/[sessionId].tsx', [
   'previewRewindAtMessage', 'confirmRewind', 'cancelRewind', 'applyComposerDocument',
   'composerAttachmentPreviews', 'composerGalleryImages', 'restoreMessageEditStash', 'exitQueueEdit', 'syncedComposerDraft',
-  'persistMessageEditDraft', 'getLocalDraftAttachment',
+  'persistMessageEditDraft', 'getLocalDraftAttachment', 'readRouteParam', 'send',
 ]);
 const createdAt = '2026-01-01T00:00:00Z';
 const session: RemoteSession = {
@@ -989,6 +989,241 @@ describe('reopening a rewound draft', () => {
     };
     return { ...replacement, current, finishRead };
   }
+
+  function runPageSend(
+    current: Awaited<ReturnType<typeof open>>,
+    overrides: Record<string, unknown> = {},
+  ) {
+    const { b } = current;
+    const noop = vi.fn();
+    const currentSession = { ...session, id: 's1', workingDir: '/repo' };
+    const bindings: Record<string, unknown> = {
+      readRouteParam: page('readRouteParam', {}),
+      setError: b.setError, setGoalError: noop, t: (key: string) => key,
+      isRemoteSessionMissing: () => false, readSessionRowNow: () => currentSession, goalBusy: false, setGoalBusy: noop,
+      executeMobileGoalCommand: noop, unarchiveSessionAfterSend: noop, sessionId: 's1', deviceId: 'host', deviceIdRef: b.deviceIdRef,
+      taskAutoArchive: { cancelPending: noop }, params: {}, outboxSessionAliveRef: b.outboxSessionAliveRef,
+      getMobileAuthOwner, isMobileAuthOwnerCurrent, maker: b.maker,
+      remoteSessionStore: {
+        setGoalStatus: noop, acquireSessionMessageWork: () => ({ release: noop }), getSessionDeviceId: () => 'host',
+        getInputProjection: () => ({ pendingQueue: [], steeringQueueClientIds: [], queueAbortPending: false }),
+        isSessionRunning: () => false, getPendingInteractions: () => [], isCurrentReplyStreaming: () => false,
+      },
+      setContextSheetView: noop, setContextSheetOpen: noop,
+      getCurrentMobileOutboxRecords: () => mobileDurableOutbox.getSnapshot(), isDurableOutboxHandedOff: () => false,
+      sideChatBoundary: null, messageHandoffActive: false, captureOutboxTimelineAnchor: () => undefined,
+      latestMessagesRef: { current: [] }, historyView: { view: { getSnapshot: () => null } },
+      setGoalRestore: noop, router: { setParams: noop }, composerDocumentRef: b.composerDocumentRef,
+      composerInputRef: { current: { blur: noop } }, setComposerVoiceHoldArmed: noop, Keyboard: { dismiss: noop },
+      composerDocumentsEqual, applyComposerDocument: current.applyComposerDocument, normalizeComposerDocument,
+      humanizeRemoteError: String, voiceDictationMarks: { has: () => false, mark: noop, noteDraft: noop }, voiceDictationScope: () => 's1',
+      boundByokNeedsReselection: false, composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] },
+      queueEditingRef: { current: null }, messageEditingRef: b.messageEditingRef, messageEditSubmittingRef: { current: false },
+      composerDocumentProjectedText, composerDocumentHasContent, serializeComposerDocument, emptyComposerDocument,
+      reconcileComposerProjectedText: (_doc: unknown, text: string) => textComposerDocument(text),
+      canUseComposer: true, canConfigureSessionModel: false, attachments: b.attachmentsRef.current, attachmentsRef: b.attachmentsRef,
+      pendingUploads: [], sendInFlightRef: b.sendInFlightRef, sending: false, setSending: noop, currentSession,
+      beginSendHandoff: () => () => false, invalidateHistoryRecoveryNavigation: noop, outboxConnectionBlockedNow: () => false,
+      getPendingUploadCount: () => 0, outboxRef: { current: [] }, remoteSessionRunning: false, currentTurnStreaming: false,
+      offerMobileSessionRebalance: async () => {}, askMobileSessionRebalance: noop, invoke,
+      parseMobileLocalSystemCommand: () => null, parseMobileDesktopCommand: () => null, pendingSkillSelectionRef: { current: null },
+      blockedSessionModelAtSend: () => null, remoteRetainedCatalog: undefined, remotePendingCatalog: undefined,
+      composerDeviceProviders: { retainedCatalog: undefined, pendingCatalog: undefined },
+      setModelSheetAgentKind: noop, setModelSheetOpen: noop, commandNeedsRemoteSession: () => false,
+      extractMobileSessionReferences: () => [], selectMobileSessionRefsForHydration: () => [], outboxDispatchBlockedNow: () => false,
+      runtimeOptions: { planModeSupported: true }, permissionModeOrAsk: (mode: string) => mode, dismissPromptRecommendation: noop,
+      hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc, resolvePastedSessionLinkLabel: noop,
+      requestMessageListFollowLatest: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
+      beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
+      captureReplacementDraft, retireDraftUploads, removeCachedRewindAttachments, retirePendingComposerDraft,
+      syncedComposerDraftRef: b.syncedComposerDraftRef,
+      getUploadedOrder: () => undefined,
+      getUploadedSource: (id: string) => {
+        const uri = staged.get(id);
+        const file = b.attachmentsRef.current.find(item => item.id === id);
+        return uri && file ? { uri, name: file.name, mimeType: file.mimeType, size: file.size, kind: file.category === 'image' ? 'image' : 'file' } : undefined;
+      },
+      retainComposerUploads, durableOutboxUploadUri,
+      removeOutboxFiles: async () => {},
+      readComposerDocumentDraftSync: () => b.composerDocumentRef.current,
+      saveComposerDraft: b.saveComposerDraft, saveComposerDocumentDraft: b.saveComposerDocumentDraft, clearQuotes: b.clearQuotes,
+      attachmentPreviews: {}, incomingShareSlotOrder: () => undefined, buildOutboxItem, createOutboxClientId: () => 'cold-send',
+      status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
+      isPendingPlainText: () => false, hasOutboxBackgroundSend: () => false, beginOutboxBackgroundSend: () => noop, mobileDebugLog: noop,
+      mobileDurableOutbox, rememberSentAttachmentPreviews: noop,
+      releaseUploadedSources: (ids: string[]) => {
+        for (const id of ids) {
+          const uri = staged.get(id);
+          if (uri) { bytes.delete(uri); staged.delete(id); }
+        }
+      },
+      setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
+      setAttachments: (next: RemoteSerializedAttachment[]) => { b.attachmentsRef.current = next; },
+      setAttachmentError: b.setAttachmentError, voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
+      pendingReplyScope: 'scope', getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
+      waitForPendingUploads: async () => ({ failedCount: 0 }),
+      buildQueuedMessageForEngine: async (_maker: unknown, _session: unknown, text: string, _date: Date, _clientId: string | undefined, opts: Record<string, unknown>) => ({
+        clientId: 'direct-send', text, ...opts,
+      }),
+      prepareMobileQueuedSessionReferences: async (draft: unknown) => draft,
+      markQueueItemSending: noop, clearQueueItemSending: noop,
+      readAuthoritativeEnqueueAcceptance: async () => false,
+      prePlanPermissionModeRef: { current: 'ask' },
+      connectionEpoch: 1,
+      ...overrides,
+    };
+    return (page('send', bindings) as (opts?: Record<string, unknown>) => Promise<boolean | undefined>);
+  }
+
+  it.each([
+    'edit then leave',
+    'edit then leave last slot',
+    'edit with new upload then leave',
+    'edit then stay',
+    'leave during save',
+    'edit then leave during save',
+    'leave and reopen typing during save',
+    'read completes during save while editing',
+    'read completes during save after leaving',
+    'read completes during save then crash reconcile',
+    'direct send attachment only then leave',
+    'save fails keeps queued upload',
+    'message edit resend keeps cold upload',
+  ] as const)(
+    'retires sent uploads from pending cold-read hydration without losing newer input (%s)', async mode => {
+      const hidden = mode === 'edit then leave last slot' ? 19 : 18;
+      const { current, snapshot, old, writes, finishRead } = await openColdReplacement(hidden);
+      const { b } = current;
+      const initialText = mode === 'leave during save' || mode === 'read completes during save after leaving' ? 'first' : '';
+      if (initialText) current.applyComposerDocument(textComposerDocument(initialText));
+      const sentFile = await pickFor(current, 'a.png');
+      let newerFile: RemoteSerializedAttachment | undefined;
+      let reopenedDuringSave: Awaited<ReturnType<typeof open>> | undefined;
+      await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+      let releaseAdd!: () => void;
+      const addPaused = new Promise<void>(resolve => { releaseAdd = resolve; });
+      const addSpy = vi.spyOn(mobileDurableOutbox, 'add').mockImplementationOnce(async record => {
+        if (mode === 'save fails keeps queued upload') throw new Error('save failed');
+        if (mode === 'edit then leave' || mode === 'edit then leave last slot' || mode === 'edit then stay'
+          || mode === 'edit with new upload then leave' || mode === 'read completes during save while editing') {
+          current.applyComposerDocument(textComposerDocument('next'));
+        }
+        if (mode === 'edit with new upload then leave') {
+          newerFile = await pickFor(current, 'c.png');
+        }
+        if (mode === 'edit then leave during save') {
+          current.applyComposerDocument(textComposerDocument('next'));
+        }
+        if (mode === 'leave during save' || mode === 'edit then leave during save'
+          || mode === 'leave and reopen typing during save' || mode === 'read completes during save after leaving') {
+          b.outboxSessionAliveRef.current = 'other';
+          unmount();
+        }
+        if (mode === 'leave and reopen typing during save') {
+          reopenedDuringSave = await open('host', 's1', true);
+          reopenedDuringSave.applyComposerDocument(textComposerDocument('fresh'));
+        }
+        if (mode === 'read completes during save while editing' || mode === 'read completes during save after leaving') {
+          await finishRead();
+        }
+        if (mode === 'read completes during save then crash reconcile') {
+          current.applyComposerDocument(textComposerDocument('next'));
+          await finishRead();
+        }
+        await addPaused;
+        addSpy.mockRestore();
+        await mobileDurableOutbox.add(record);
+        if (mode === 'read completes during save then crash reconcile') {
+          setMobileAuthOwner('crashed');
+        }
+      });
+      const storedBeforeLeave = () => {
+        if (mode === 'leave during save' || mode === 'read completes during save after leaving') return textComposerDocument('first');
+        return b.composerDocumentRef.current;
+      };
+      const directSendOverrides = mode === 'direct send attachment only then leave' ? {
+        currentSession: { ...session, id: 's1', workingDir: '/repo', permissionMode: 'plan' },
+        readSessionRowNow: () => ({ ...session, id: 's1', workingDir: '/repo', permissionMode: 'plan' }),
+        runtimeOptions: { planModeSupported: false, permissionOptions: [{ id: 'ask' }] },
+        maker: {
+          ...b.maker,
+          input: { enqueue: vi.fn(async () => ({ sessionId: 's1', pendingQueue: [] })) },
+          setPermissionMode: vi.fn(async () => {}),
+        },
+        remoteSessionStore: {
+          setGoalStatus: vi.fn(), acquireSessionMessageWork: () => ({ release: vi.fn() }), getSessionDeviceId: () => 'host',
+          getSessions: () => [{ ...session, id: 's1', workingDir: '/repo', permissionMode: 'plan' }],
+          getInputProjection: () => ({ sessionId: 's1', pendingQueue: [], steeringQueueClientIds: [], queueAbortPending: false }),
+          captureInputProjectionRemoteEpoch: () => 1, captureInputProjectionAuthorityEpoch: () => 1,
+          setInputProjectionOptimistically: vi.fn(), setInputProjectionIfCurrent: vi.fn(),
+          isSessionRunning: () => false, getPendingInteractions: () => [], isCurrentReplyStreaming: () => false,
+        },
+      } : {};
+      const sendFn = runPageSend(current, {
+        readComposerDocumentDraftSync: storedBeforeLeave,
+        ...directSendOverrides,
+      });
+      let accepted: boolean | undefined;
+      try {
+        const sendPromise = mode === 'message edit resend keeps cold upload'
+          ? sendFn({ documentOverride: textComposerDocument('edited'), messageEditResend: true })
+          : sendFn();
+        releaseAdd();
+        accepted = await sendPromise;
+      } finally {
+        addSpy.mockRestore();
+      }
+      if (mode === 'save fails keeps queued upload') {
+        expect(accepted).toBe(false);
+        unmount();
+        await finishRead();
+        leave();
+        const back = await open('host', 's1', true);
+        expect(back.b.attachmentsRef.current.map(f => f.name)).toEqual(['a.png']);
+        expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+        return;
+      }
+      expect(accepted).toBe(true);
+      if (mode === 'read completes during save then crash reconcile') {
+        setMobileAuthOwner('account');
+        leave();
+        await mobileDurableOutbox.activate('');
+        await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+        await mobileDurableOutbox.reconcileDrafts();
+        const back = await open('host', 's1', true);
+        expect(back.b.draftRef.current).toBe('next');
+        expect(back.b.attachmentsRef.current).toEqual([]);
+        expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+        return;
+      }
+      if (mode !== 'edit then stay' && mode !== 'leave during save' && mode !== 'edit then leave during save'
+        && mode !== 'leave and reopen typing during save'
+        && mode !== 'read completes during save after leaving' && mode !== 'read completes during save while editing') {
+        unmount();
+      }
+      if (mode !== 'read completes during save while editing' && mode !== 'read completes during save after leaving') {
+        await finishRead();
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+      if (mode === 'message edit resend keeps cold upload') {
+        leave();
+        const back = await open('host', 's1', true);
+        expect(back.b.attachmentsRef.current.map(f => f.name)).toEqual([sentFile.name]);
+        return;
+      }
+      const expectedNames = newerFile ? [newerFile.name] : [];
+      const expectedText = mode === 'leave and reopen typing during save' ? 'fresh' : mode.includes('edit') ? 'next' : '';
+      if (mode !== 'read completes during save while editing' && mode !== 'read completes during save after leaving') {
+        expect(writes.filter(op => op === 'addAttachment')).toHaveLength(expectedNames.length);
+      }
+      leave();
+      const back = await open('host', 's1', true);
+      expect(back.b.draftRef.current).toBe(expectedText);
+      expect(back.b.attachmentsRef.current.map(f => f.name)).toEqual(expectedNames);
+      expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+    },
+  );
 
   it.each(['upload only', 'with text', 'last slot', 'removed', 'sent', 'paused', 'account changed', 'reversed reads',
     'reopened', 'reopened full', 'next upload'])(

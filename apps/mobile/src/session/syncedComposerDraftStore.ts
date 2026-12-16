@@ -428,11 +428,12 @@ export function captureReplacementDraft(deviceId: string, sessionKey: string, fi
 
 export function retireDraftUploads(
   deviceId: string, sessionKey: string, ids: readonly string[],
-  sent?: { text: string; updatedAt: number; sentAt: number },
+  sent?: { text: string; updatedAt: number; sentAt: number; maxUpdatedAt?: boolean },
 ) {
   const entry = memoryCache.get(makeCacheKey(currentAccountKey(), deviceId, sessionKey));
   if (!entry?.skippedHostAttachmentIds?.length) return;
-  const clearText = sent && sent.text && entry.text === sent.text && entry.updatedAt === sent.updatedAt;
+  const clearText = sent && sent.text && entry.text === sent.text
+    && (sent.maxUpdatedAt ? entry.updatedAt <= sent.updatedAt : entry.updatedAt === sent.updatedAt);
   if (!ids.length && !clearText) return;
   writeSyncedComposerDraft(deviceId, sessionKey, {
     ...entry, ...retiredUploadFields(entry, ids),

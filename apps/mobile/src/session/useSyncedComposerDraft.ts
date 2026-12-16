@@ -179,6 +179,7 @@ interface LocalDraftHydration {
 
 interface LocalDraftScope {
   pendingRead?: LocalDraftHydration;
+  activeReads?: Set<LocalDraftHydration>;
   pending?: PendingClearFlight;
   textEdit?: PendingDraftText;
   handoffEdit?: PendingDraftText;
@@ -289,8 +290,54 @@ function getOrCreateLocalDraftScope(key: string): LocalDraftScope {
 }
 
 function releaseIdleDraftScope(key: string, scope: LocalDraftScope): void {
-  if (localDraftScopes.get(key) === scope && !scope.pendingRead && !scope.pending && !scope.textEdit && !scope.handoffEdit && !scope.submittedEdit && !scope.failedEdit && !scope.outstanding && scope.submittedText === undefined) {
+  if (localDraftScopes.get(key) === scope && !scope.pendingRead && !scope.activeReads?.size && !scope.pending && !scope.textEdit && !scope.handoffEdit && !scope.submittedEdit && !scope.failedEdit && !scope.outstanding && scope.submittedText === undefined) {
     localDraftScopes.delete(key);
+  }
+}
+
+function detachActiveHydration(scopeKey: string, hydration: LocalDraftHydration): void {
+  const scope = localDraftScopes.get(scopeKey);
+  scope?.activeReads?.delete(hydration);
+  if (scope && !scope.activeReads?.size) {
+    delete scope.activeReads;
+    releaseIdleDraftScope(scopeKey, scope);
+  }
+}
+
+function retireHydrationAttachments(hydration: LocalDraftHydration, ids: ReadonlySet<string>): void {
+  if (!ids.size) return;
+  for (const id of ids) hydration.uploads?.delete(id);
+  if (hydration.selection) hydration.selection = hydration.selection.filter(file => !ids.has(file.id));
+  if (hydration.rewind) hydration.rewind = hydration.rewind.filter(file => !ids.has(file.id));
+}
+
+export function retirePendingComposerDraft(
+  deviceId: string,
+  sessionKey: string,
+  attachmentIds: readonly string[],
+  clearSentText?: string,
+): void {
+  if (!deviceId || !sessionKey) return;
+  const scope = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey));
+  if (!scope) return;
+  const ids = new Set(attachmentIds);
+  const pending = scope.pendingRead;
+  if (pending) {
+    retireHydrationAttachments(pending, ids);
+    if (
+      clearSentText !== undefined
+      && pending.edit === scope.textEdit
+      && (!pending.edit || pending.edit.text === clearSentText)
+      && (pending.edit || pending.uploads || pending.rewind)
+    ) {
+      pending.clear ??= () => {};
+      pending.edit = stageDraftText(scope, '', 0);
+    }
+  }
+  if (scope.activeReads && ids.size) {
+    for (const hydration of scope.activeReads) {
+      retireHydrationAttachments(hydration, ids);
+    }
   }
 }
 
@@ -1839,7 +1886,7 @@ export function useSyncedComposerDraft(
         if (edit || rewind || skipped?.size || cached?.rewindAttachments?.length) {
           writeSyncedComposerDraft(deviceId, sessionKey, {
             ...cached, deviceId, sessionKey, text: edit?.text ?? '', revision, updatedAt,
-            dirtyText, attachments: [], rewindAttachments: rewind, localUploads: undefined,
+            dirtyText, attachments: [], rewindAttachments: rewind?.length ? rewind : undefined, localUploads: undefined,
             skippedHostAttachmentIds: skipped?.size ? [...skipped] : undefined,
           }, { immediate: true });
         }
@@ -1851,13 +1898,19 @@ export function useSyncedComposerDraft(
         }
         hydration.receipts = active.map(async file => {
           const res = await addDraftUpload(deviceId, sessionKey, file, revision, updatedAt, invoke);
-          if (res?.applied && authOwnerGeneration.isMobileAuthOwnerCurrent(owner)) {
-            settleDraftUpload(deviceId, sessionKey, file, res, active);
+          if (!res?.applied || !authOwnerGeneration.isMobileAuthOwnerCurrent(owner)) return;
+          if (!hydration.uploads?.has(file.id)) {
+            if (!readSyncedComposerDraftSync(deviceId, sessionKey)?.skippedHostAttachmentIds?.length) {
+              recordPendingRemoteDraftAttachmentRemoval(deviceId, sessionKey, file.id);
+            }
+            return;
           }
+          settleDraftUpload(deviceId, sessionKey, file, res, active.filter(item => hydration.uploads?.has(item.id)));
         });
         if (!retain) hydration.ready = hydration.settled;
         return;
       }
+      detachActiveHydration(scopeKey, hydration);
       if (hydrationRef.current !== hydration || scopeEpochRef.current !== epoch) return;
       hydrationRef.current = undefined;
       if (cached) restoreLocal(cached, !!(edit || clear || uploads || rewind));
@@ -1875,22 +1928,31 @@ export function useSyncedComposerDraft(
     const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
     if (cached && !prior) restoreLocal(cached, false);
     else {
+      const scope = getOrCreateLocalDraftScope(scopeKey);
       const read = prior ? prior.read.then(() => prior.ready) : readLocalDraft(deviceId, sessionKey, optionsRef.current.connected);
       const hydration: LocalDraftHydration = { read: read.then(() => hydrateLocal(hydration)) };
+      (scope.activeReads ??= new Set()).add(hydration);
       hydrationRef.current = hydration;
     }
 
     return () => {
       cancelled = true;
       const hydration = hydrationRef.current;
-      if (hydration && (hydration.edit || hydration.uploads || hydration.rewind)) {
-        const scope = getOrCreateLocalDraftScope(scopeKey);
-        hydration.leftAt = Date.now();
-        scope.pendingRead = hydration;
-        void hydration.read.then(() => hydration.ready).finally(() => {
-          if (scope.pendingRead === hydration) delete scope.pendingRead;
+      if (hydration) {
+        const scope = localDraftScopes.get(scopeKey);
+        scope?.activeReads?.delete(hydration);
+        if (scope && !scope.activeReads?.size) delete scope.activeReads;
+        if (authOwnerGeneration.isMobileAuthOwnerCurrent(owner) && (hydration.edit || hydration.uploads || hydration.rewind)) {
+          const targetScope = scope ?? getOrCreateLocalDraftScope(scopeKey);
+          hydration.leftAt = Date.now();
+          targetScope.pendingRead = hydration;
+          void hydration.read.then(() => hydration.ready).finally(() => {
+            if (targetScope.pendingRead === hydration) delete targetScope.pendingRead;
+            releaseIdleDraftScope(scopeKey, targetScope);
+          });
+        } else if (scope) {
           releaseIdleDraftScope(scopeKey, scope);
-        });
+        }
       }
       hydrationRef.current = undefined;
       unsubscribeUploads();
@@ -2245,8 +2307,7 @@ export function useSyncedComposerDraft(
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
       if (hydrationRef.current) {
-        hydrationRef.current.uploads?.delete(attachmentId);
-        hydrationRef.current.rewind = hydrationRef.current.rewind?.filter(file => file.id !== attachmentId);
+        retireHydrationAttachments(hydrationRef.current, new Set([attachmentId]));
         return;
       }
       if (removeCachedRewindAttachments(targetDeviceId, targetSessionKey, [attachmentId])) return;
@@ -2292,6 +2353,9 @@ export function useSyncedComposerDraft(
         hydration.uploads = undefined;
         hydration.rewind = undefined;
         return;
+      }
+      if (hydration) {
+        detachActiveHydration(localDraftScopeKey(targetDeviceId, targetSessionKey), hydration);
       }
       hydrationRef.current = undefined;
       if (textTimerRef.current) {

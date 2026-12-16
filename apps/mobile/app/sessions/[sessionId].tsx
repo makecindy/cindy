@@ -110,6 +110,7 @@ import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cance
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import {
+  retirePendingComposerDraft,
   updateStashedRewindText,
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
@@ -7772,14 +7773,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
-          if (record.draftHandoff?.replacementIds) retireDraftUploads(deviceId, sessionId, record.draftHandoff.replacementIds);
-          if (sendsComposerDraft && readyAttachments.length) removeCachedRewindAttachments(deviceId, sessionId, readyAttachments.map(file => file.id));
+          const sentDraftAttachmentIds = sendsComposerDraft ? readyAttachments.map(file => file.id) : [];
+          const replacementIds = record.draftHandoff?.replacementIds ?? (sentDraftAttachmentIds.length ? sentDraftAttachmentIds : undefined);
+          if (replacementIds) retireDraftUploads(deviceId, sessionId, replacementIds);
+          if (sentDraftAttachmentIds.length) {
+            removeCachedRewindAttachments(deviceId, sessionId, sentDraftAttachmentIds);
+            retirePendingComposerDraft(deviceId, sessionId, sentDraftAttachmentIds);
+          }
           if (!sendScopeStillAlive()) {
             const stored = sendsComposerDraft && readComposerDocumentDraftSync(sessionId);
-            if (stored && composerDocumentsEqual(stored, documentBeforeSend)) {
+            const clearStored = Boolean(stored && composerDocumentsEqual(stored, documentBeforeSend));
+            if (clearStored) {
               saveComposerDraft(sessionId, '');
               saveComposerDocumentDraft(sessionId, emptyComposerDocument());
               clearQuotes(sessionId);
+            }
+            if (sendsComposerDraft && !composerDocumentProjectedText(documentAfterOptimisticClear)
+              && (clearStored || (!stored && !composerDocumentHasContent(documentBeforeSend)))) {
+              const sentText = composerDocumentProjectedText(documentBeforeSend);
+              retirePendingComposerDraft(deviceId, sessionId, sentDraftAttachmentIds, sentText);
+              if (sentText) {
+                const replacementTextAt = record.draftHandoff?.replacementTextAt;
+                retireDraftUploads(deviceId, sessionId, [], replacementTextAt !== undefined
+                  ? { text: sentText, updatedAt: replacementTextAt, sentAt: record.createdAt }
+                  : { text: sentText, updatedAt: record.createdAt, sentAt: record.createdAt, maxUpdatedAt: true });
+              }
             }
             return messageAccepted;
           }
@@ -8152,7 +8170,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       messageAccepted = enqueueAccepted;
       if (enqueueAccepted && sendsComposerDraft && sendAttachments.length && isMobileAuthOwnerCurrent(ownerAtSend)) {
-        removeCachedRewindAttachments(deviceId, sessionId, sendAttachments.map(file => file.id));
+        const sentIds = sendAttachments.map(file => file.id);
+        retireDraftUploads(deviceId, sessionId, sentIds);
+        removeCachedRewindAttachments(deviceId, sessionId, sentIds);
+        retirePendingComposerDraft(deviceId, sessionId, sentIds);
       }
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
