@@ -390,11 +390,6 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
     for (const server of httpServers) {
       patchServer(server, (body) => {
         const directives = parse('body', body);
-        if (directives.some((d) => redirectsPlainHttp(d, files, main))) {
-          throw new Error(
-            'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
-          );
-        }
         const oldChallenges = directives.filter((d) => d.name === 'location' && d.args.includes(CHALLENGE));
         if (oldChallenges.length > 1) throw new Error('Ambiguous Nginx ACME locations');
         let fallback = 'try_files $uri =404;';
@@ -406,8 +401,17 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
           fallback = body.slice(old.open, old.end - 1);
           body = body.slice(0, old.start) + body.slice(old.end);
         }
-        for (const d of [...parse('body', body)].reverse()) body = exemptRedirect(body, d, CHALLENGE_PATTERN);
-        return `${body}\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        body += `\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        for (const directive of parse('body', body).reverse()) {
+          const rewritten = exemptRedirect(body, directive, CHALLENGE_PATTERN);
+          if (rewritten === body && redirectsPlainHttp(directive, files, main)) {
+            throw new Error(
+              'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
+            );
+          }
+          body = rewritten;
+        }
+        return body;
       });
     }
     httpServer =
