@@ -1567,7 +1567,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "Die SSH-Konfiguration wurde gespeichert, aber Cindy konnte sie nicht aktualisieren. Lade die SSH-Konfiguration neu.",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy kann diese SSH-Konfiguration nicht sicher verwalten. Lade sie neu und prüfe dann die Cindy-Eigentumsmarkierung sowie die Eindeutigkeit des Host-Alias.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy kann einige SSH-Konfigurationsregeln für diesen Host nicht sicher nachbilden. SSH im Terminal funktioniert möglicherweise weiterhin. Überprüfe Match, bedingte Include-Regeln, IdentityAgent, IdentitiesOnly und die Einstellungen für öffentliche Schlüssel.",
-    "SSH_AGENT_UNAVAILABLE": "Der lokale SSH-Schlüsselagent (ssh-agent) ist nicht verfügbar. Prüfe, ob er läuft und ob ssh-add -l den benötigten Schlüssel auflistet. Hinweise findest du unter Schlüssel verwalten.",
+    "SSH_AGENT_UNAVAILABLE": "Der lokale SSH-Schlüsselagent (ssh-agent) ist nicht verfügbar. Prüfe, ob er läuft und ob ssh-add -l den benötigten Schlüssel auflistet. Hinweise findest du unter Schlüssel verwalten. Für eine unverschlüsselte IdentityFile kannst du außerdem in der SSH-Konfigurationsdatei, die diesen Alias zuerst deklariert (~/.ssh/config oder eine Include-Datei wie ~/.ssh/cindy.conf), die direkte Schlüsselauthentifizierung ausdrücklich aktivieren und „~/.ssh/config neu laden“ wählen.",
     "SSH_HOST_PREFS_WRITE_FAILED": "Der Host ist weiterhin gespeichert, aber sein Anzeigename oder seine Agent-Proxy-Einstellungen konnten nicht gespeichert werden. Prüfe die lokalen Speicherberechtigungen und versuch es erneut.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "Diese Aufgabe hat ihr Tab-Limit erreicht. Schließe zuerst einige Tabs",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "Tab-Inhalt ist zu groß zum Hinzufügen",
@@ -2246,7 +2246,8 @@
       "agentError": {
         "environmentUnset": "Die von IdentityAgent referenzierte Umgebungsvariable ist für Cindy nicht gesetzt. Setze sie oder korrigiere IdentityAgent in deiner SSH-Konfiguration.",
         "endpointEmpty": "IdentityAgent ergibt einen leeren Endpunkt. Korrigiere IdentityAgent in deiner SSH-Konfiguration.",
-        "endpointUnavailable": "Der durch IdentityAgent konfigurierte SSH-Schlüsselagent-Endpunkt ist nicht verfügbar. Prüfe diesen Endpunkt und seinen Agenten; der Standard-ssh-agent verwendet möglicherweise einen anderen Endpunkt."
+        "endpointUnavailable": "Der durch IdentityAgent konfigurierte SSH-Schlüsselagent-Endpunkt ist nicht verfügbar. Prüfe diesen Endpunkt und seinen Agenten; der Standard-ssh-agent verwendet möglicherweise einen anderen Endpunkt.",
+        "defaultUnavailable": "Der lokale SSH-Schlüsselagent (ssh-agent) ist nicht verfügbar. Prüfe, ob er läuft und ob ssh-add -l den benötigten Schlüssel auflistet. Hinweise findest du unter Schlüssel verwalten. Wenn Cindy einen unverschlüsselten privaten Schlüssel zum Signieren in den Prozessspeicher laden darf, bearbeite die tatsächliche SSH-Konfigurationsdatei, die diesen Alias zuerst deklariert (~/.ssh/config oder eine Include-Datei wie ~/.ssh/cindy.conf; hänge keinen doppelten Host-Block nach Include an): Ersetze eine vorhandene Authentifizierungsmarkierung (z. B. {{agentMarker}}) durch {{marker}} – oder füge {{marker}} als eigene Zeile hinzu, falls keine vorhanden ist – in diesem ersten Eintrag (IdentityFile beibehalten) und klicke auf „~/.ssh/config neu laden“. Der direkte Schlüsselmodus unterstützt nur unverschlüsselte private Schlüssel."
       },
       "configWarning": "Cindy kann einige SSH-Konfigurationsregeln nicht auswerten. Die Hostliste bzw. Verbindungsdetails können von SSH im Terminal abweichen.",
       "configDiagnostic": {
@@ -27832,7 +27833,9 @@
       "cancel": "Abbrechen",
       "undo": "Angleichung rückgängig",
       "close": "Schließen",
-      "moveList": "Zu verschiebende Aufgaben",
+      "ratioMoves": "Nach Verhältnis verschieben · {{count}}",
+      "disabledMoves": "Von deaktivierten Quellen verschieben · {{count}}",
+      "rangeSources": "Quellen im gewählten Zeitraum",
       "pendingList": "Aufgaben mit ausstehendem Wechsel",
       "waiting": "Wartet auf die nächste Nachricht",
       "taskCount_one": "{{count}} Aufgabe",

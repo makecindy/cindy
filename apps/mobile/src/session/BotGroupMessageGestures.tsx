@@ -9,6 +9,7 @@ import type { BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { ChatReplyIcon } from '@/components/ChatReplyIcon';
 import { getCachedReduceMotionEnabled, useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import { playHaptic } from '@/platform/haptics';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -287,7 +288,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const quickReactions = useQuickGroupReactions();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const pane = usePaneViewport();
 
   const [renderedTarget, setRenderedTarget] = useState<BotGroupMessageOverlayTarget | null>(target);
   const presentation = useNativeSheetPresentation({ kind: 'sheet-modal', name: 'group-message-menu', visible: !!renderedTarget, awaitDismiss: Platform.OS === 'ios' });
@@ -420,6 +422,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           justifyContent: anchoredTop !== null ? 'flex-start' : 'center',
           paddingTop: anchoredTop ?? Math.max(insets.top, spacing.xl),
           paddingBottom: Math.max(insets.bottom, spacing.xl),
+          paddingLeft: Math.max(0, pane.x) + spacing.lg,
+          paddingRight: Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg,
           alignItems: alignRight ? 'flex-end' : 'flex-start',
         }]}>
           <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
@@ -529,7 +533,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   swipeBadgeArmed: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.botUnread, alignItems: 'center', justifyContent: 'center' },
   overlayRoot: { flex: 1 },
   airyScrim: { backgroundColor: colors.overlay },
-  overlayBackdrop: { flex: 1, paddingHorizontal: spacing.lg },
+  overlayBackdrop: { flex: 1 },
   overlayStack: { alignItems: 'flex-start', gap: spacing.sm, maxWidth: '100%' },
   overlayStackRight: { alignItems: 'flex-end' },
   pillRadius: { borderRadius: radius.pill },

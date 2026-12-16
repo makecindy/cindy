@@ -1520,7 +1520,7 @@ import {
   restoreManualInterrupt,
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
-import { registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
+import { buildCreateSessionLogFields, registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
 import { receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
 import { createSessionStartTimer, logSessionStartTiming, type SessionStartOutcome } from './sessionStartTiming.js';
 import {
@@ -12751,6 +12751,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     notifyPluginSessionCreated,
     broadcastSessionCreated,
+    isModelGroupBound: (sessionId) => Boolean(readModelGroupSessionBinding(sessionId, { repair: false })),
     logCreateSession: (fields) => log.info('create-session invoked', fields),
     warnStderr: (agentKind, line) => log.warn(`[${agentKind}/stderr] ${line}`),
   });
@@ -12852,6 +12853,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             notifyPluginSessionCreated,
           });
           assertOwnerCurrent();
+          log.info(
+            'create-session invoked',
+            buildCreateSessionLogFields(o, {
+              workDir: row.workingDir!,
+              providedId: true,
+              usedOrcaInstructions: false,
+              usedProjectContext: false,
+              deferredRuntimeStart: true,
+              modelGroupBound: Boolean(readModelGroupSessionBinding(row.id, { repair: false })),
+            }),
+          );
           markKnownNonOrcaIfApplicable(row.id, o);
           broadcastSessionCreated(row.id);
           if (o.workspaceKind !== 'dialogue' && (o.projectDir ?? o.workingDir)) {
