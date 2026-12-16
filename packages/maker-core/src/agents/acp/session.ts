@@ -1,3 +1,4 @@
+import { CONTEXT_OVERFLOW_REASON } from '../shared/context-overflow-error.js';
 import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
@@ -2649,6 +2650,10 @@ export class AcpSession {
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
       };
+    }
+    if (error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /\binput token count exceeds the maximum number of tokens allowed \([1-9]\d*\)/i.test(error.peerMessage ?? '')) {
+      return { error: error.message, reason: CONTEXT_OVERFLOW_REASON };
     }
     if (error instanceof AcpRpcError && error.method === 'session/prompt'
       && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
