@@ -450,7 +450,7 @@ test('cancel marks the move cancelled through the local buddy check and keeps th
   assert.equal(fs.readFileSync(path.join(move.source, 'keep.txt'), 'utf8'), 'original\n');
   assert.equal(fs.lstatSync(move.source).isSymbolicLink(), false);
   assert.equal(fs.existsSync(move.target), false);
-  assert.deepEqual(Object.keys(maintenance).sort(), ['cancel', 'cleanupIdle', 'lastResult', 'status']);
+  assert.deepEqual(Object.keys(maintenance).sort(), ['cancel', 'cleanupIdle', 'lastResult', 'recycleControl', 'recycleList', 'status']);
 });
 
 test('after the cancel commits a same-account hold still delivers while account or writer loss refuses', async t => {

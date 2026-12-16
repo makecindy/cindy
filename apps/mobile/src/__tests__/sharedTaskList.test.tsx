@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NavigationContext, NavigationProvider, NavigationRouteContext, useFocusEffect, useIsFocused, useRoute } from 'expo-router/react-navigation';
 import { SharedTaskListProvider, SharedTaskListContent } from '@/session/SharedTaskList';
 import { SessionDrawerNavigationContext } from '@/session/SessionDrawerNavigationContext';
+import { useRemoteSessionStoreVisibility } from '@/session/remoteSessionStore';
 const state = vi.hoisted(() => ({ segments: ['companions', 'groups', '[groupId]'], persistent: true, mounts: 0, unmounts: 0 }));
 vi.mock('react-native', () => ({ View: ({ children, pointerEvents }: any) => <div data-input={pointerEvents}>{children}</div>, StyleSheet: { hairlineWidth: 1 } }));
 vi.mock('expo-router', () => ({ useSegments: () => state.segments }));
@@ -210,4 +211,37 @@ it('scopes real IsFocusedContext and useFocusEffect for inactive drawers and blu
   expect(events).toEqual(['focus', 'blur', 'focus', 'blur']);
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
+});
+
+it('pauses RemoteSessionStoreSubscriptionGate while the shared task list is inactive', () => {
+  const readActive: { current: (() => boolean) | null } = { current: null };
+  const resumes = vi.fn();
+  function StoreGateProbe() {
+    const { isActive, onResume } = useRemoteSessionStoreVisibility();
+    readActive.current = isActive;
+    useEffect(() => onResume(resumes), [onResume]);
+    return <div data-store-active={String(isActive())} />;
+  }
+  const renderList = (active: boolean) => act(() => root.render(
+    <RootHost>
+      <NavigationContext.Provider value={taskNav}>
+        <NavigationRouteContext.Provider value={{ key: 'task-gate', name: 'sessions/[sessionId]' }}>
+          <SharedTaskListContent width={400} height={669} active={active}>
+            <StoreGateProbe />
+          </SharedTaskListContent>
+        </NavigationRouteContext.Provider>
+      </NavigationContext.Provider>
+    </RootHost>,
+  ));
+
+  renderList(false);
+  expect(readActive.current?.()).toBe(false);
+  expect(resumes).not.toHaveBeenCalled();
+
+  renderList(true);
+  expect(readActive.current?.()).toBe(true);
+  expect(resumes).toHaveBeenCalledTimes(1);
+
+  renderList(false);
+  expect(readActive.current?.()).toBe(false);
 });

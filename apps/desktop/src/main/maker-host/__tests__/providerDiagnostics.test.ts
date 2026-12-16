@@ -480,6 +480,26 @@ function fakeResponse(status: number, body = ''): Response {
   return new Response(body, { status });
 }
 
+it.each([
+  ['https://open.bigmodel.cn/api/anthropic', '1113', 'QUOTA_EXCEEDED'],
+  ['https://open.bigmodel.cn/api/anthropic', 1113, 'QUOTA_EXCEEDED'],
+  ['https://open.bigmodel.cn/api/anthropic', '1302', 'RATE_LIMITED'],
+  ['https://open.bigmodel.cn.example.org/api/anthropic', '1113', 'RATE_LIMITED'],
+] as const)('classifies HTTP 429 from %s with business code %s', async (baseUrl, code, expected) => {
+  const response = fakeResponse(429, JSON.stringify({ error: { code, message: 'fixture' } }));
+  response.headers.set('retry-after', '30');
+  const result = await runProviderProbe({
+    agent: 'claude-code', baseUrl, modelId: 'glm-5.4', wireProtocol: 'anthropic-messages',
+  }, async () => response);
+  expect(result).toMatchObject({ ok: false, status: 429, code: expected });
+  if (expected === 'QUOTA_EXCEEDED') {
+    expect(result).toMatchObject({ detail: 'Zhipu 1113' });
+    expect(result).not.toHaveProperty('retryAt');
+  } else {
+    expect(result).toHaveProperty('retryAt');
+  }
+});
+
 function fakeOpenAiList(ids: string[]): Response {
   return fakeResponse(200, JSON.stringify({ object: 'list', data: ids.map(id => ({ object: 'model', id })) }));
 }

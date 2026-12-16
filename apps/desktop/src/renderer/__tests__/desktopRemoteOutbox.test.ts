@@ -385,6 +385,51 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(hasPendingRemoteCreation('sess-restart-1')).toBe(false);
   });
 
+  it.each([false, true])('restores the first send ahead of follow-ups after creation is removed (reloaded: %s)', async (reload) => {
+    const deviceId = 'mac-mini';
+    const sessionId = 'sess-first-order';
+    const createdAt = '2026-12-09T00:00:00.000Z';
+    const firstMessage = { clientId: 'first', content: 'first', createdAt };
+    const creation = await recordPendingRemoteCreation({
+      deviceId, deviceName: 'Mac mini', sessionId, clientId: firstMessage.clientId, title: 'Restart test',
+      createArgs: { id: sessionId, agentKind: 'codex', workingDir: '/repo' },
+      firstMessage,
+    });
+    const persist = (clientId: string) => persistRemoteOutboxMessage({
+      deviceId, sessionId, clientId, deliveryMode: 'queue', queued: { clientId, content: clientId, createdAt },
+    });
+    expect(await persist('second')).toBe(true);
+    if (reload) {
+      resetDesktopRemoteOutboxForTest();
+      await hydrateDesktopRemoteOutbox('owner-1');
+    }
+    expect(await persist('third')).toBe(true);
+    expect(await persist('first')).toBe(true);
+    completePendingRemoteCreation(sessionId);
+    expect(storedRecords.map(row => row.kind)).toEqual(['message', 'message', 'message']);
+
+    resetDesktopRemoteOutboxForTest();
+    const restored: string[] = [];
+    registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: row => restored.push(row.clientId) });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(restored).toEqual(['first', 'second', 'third']);
+    expect(storedRecords.find(row => row.clientId === 'first')?.localSeq).toBe(creation.localSeq);
+  });
+
+  it('does not reuse a pending creation sequence for a message on a different device', async () => {
+    const sessionId = 'sess-other-device';
+    const firstMessage = { clientId: 'first', content: 'first', createdAt: '2026-12-09T00:00:00.000Z' };
+    const creation = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId, clientId: firstMessage.clientId, title: 'Restart test',
+      createArgs: { id: sessionId, agentKind: 'codex', workingDir: '/repo' },
+      firstMessage,
+    });
+    expect(await persistRemoteOutboxMessage({
+      deviceId: 'other', sessionId, clientId: firstMessage.clientId, deliveryMode: 'queue', queued: firstMessage,
+    })).toBe(true);
+    expect(storedRecords.find(row => row.kind === 'message')?.localSeq).toBeGreaterThan(creation.localSeq);
+  });
+
   it('retains recoverable creation preview with editAfterFailure when resumed creation fails deterministically', async () => {
     setComposerDraftOwner('owner-1');
     const invoke = vi.fn(async () => {
@@ -456,6 +501,93 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(remoteProjectsStore.getCreationPreview('sess-recover-1')).toBeUndefined();
     expect(hasPendingRemoteCreation('sess-recover-1')).toBe(false);
     expect(onNavigate).toHaveBeenCalledWith('sess-recover-1');
+  });
+
+  async function seedRestartedCreation(id: string) {
+    await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: `${id}-input`,
+      title: 'Restarted task',
+      createArgs: { id, agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: `${id}-input`, content: 'deliver once after restart', createdAt: '2026-12-15T05:06:18.000Z', workingDir: '/repo' },
+    });
+    resetDesktopRemoteOutboxForTest();
+    let resumed: Promise<void> | undefined;
+    const dispatched: string[] = [];
+    registerDesktopRemoteOutboxHandlers({ onRehydrateCreation: (record) => {
+      resumed = resumePersistedRemoteCreation(record, async ({ firstMessage }) => {
+        dispatched.push(firstMessage.clientId);
+        return true;
+      });
+    } });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    return { resumed: () => resumed!, dispatched };
+  }
+
+  const STANDBY_ERROR = '[DEVICE_LINK_STANDBY] device-link is owned by another instance on this machine; use that instance for remote control';
+
+  it('keeps a restarted creation until local device-link ownership settles and creates it once', async () => {
+    const id = 'sess-restart-ownership-pending';
+    let ownershipReady = false;
+    const getState = vi.fn(async () => ({ standby: false }));
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (!ownershipReady) throw new Error(STANDBY_ERROR);
+      if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] not created yet');
+      return { sessionId: id, workDir: '/repo' };
+    });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke, getState } });
+
+    const { resumed, dispatched } = await seedRestartedCreation(id);
+    await vi.waitFor(() => expect(getState).toHaveBeenCalled());
+    await vi.waitFor(() => expect(getPendingRemoteCreation(id)?.hostCreateStarted).toBe(true));
+    expect(remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBeUndefined();
+    expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+    expect(dispatched).toEqual([]);
+
+    ownershipReady = true;
+    notifyRemoteOutboxReconnect('mac-mini');
+    await resumed();
+
+    expect(invoke.mock.calls.filter((call) => call[1] === 'maker:create-session')).toHaveLength(2);
+    expect(dispatched).toEqual([`${id}-input`]);
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
+  });
+
+  it.each(['account-switch', 'cancel'] as const)('stops waiting for ownership after %s', async (action) => {
+    const id = `sess-restart-ownership-${action}`;
+    const getState = vi.fn(async () => ({ standby: false }));
+    const invoke = vi.fn(async () => { throw new Error(STANDBY_ERROR); });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke, getState } });
+    const { resumed, dispatched } = await seedRestartedCreation(id);
+    await vi.waitFor(() => expect(getPendingRemoteCreation(id)?.hostCreateStarted).toBe(true));
+    const attempts = invoke.mock.calls.length;
+    if (action === 'cancel') completePendingRemoteCreation(id);
+    else {
+      setDataOwnerGeneration('owner-2');
+      clearDesktopRemoteOutboxRuntimeState();
+    }
+    notifyRemoteOutboxReconnect('mac-mini');
+    await resumed();
+    expect(invoke).toHaveBeenCalledTimes(attempts);
+    expect(dispatched).toEqual([]);
+    if (action === 'account-switch') {
+      expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+    }
+  });
+
+  it('does not retry a restarted creation while another local instance really owns device-link', async () => {
+    const id = 'sess-restart-real-standby';
+    const getState = vi.fn(async () => ({ standby: true }));
+    const invoke = vi.fn(async () => { throw new Error(STANDBY_ERROR); });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke, getState } });
+
+    const { resumed, dispatched } = await seedRestartedCreation(id);
+    await resumed();
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(getState).toHaveBeenCalledTimes(1);
+    expect(dispatched).toEqual([]);
+    expect(typeof remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBe('function');
   });
 
   it('persists worktree intent and precreated path and never silently creates a worktree task in the base repo on resume', async () => {

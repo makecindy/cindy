@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:bot-group:plan-edit",
+  "row": "| `maker:bot-group:plan-edit` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

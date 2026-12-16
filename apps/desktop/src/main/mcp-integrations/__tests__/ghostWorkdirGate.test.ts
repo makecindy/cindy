@@ -322,7 +322,7 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
   getPreparedContribution: (...args: unknown[]) => communityPreparedMock(...args),
 }));
 
-const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider } = await import('../ghost.desktop');
+const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider, isAgentPluginToolAvailableByInstance } = await import('../ghost.desktop');
 const { publishTargetsFromPort } = await import('../ghost');
 const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
   await import('../hostMcpPresentationStore');
@@ -2309,6 +2309,23 @@ describe('花名册 / ghost_list 过滤', () => {
   });
 });
 
+describe('exact-instance readback availability', () => {
+  it('requires the installed instance, model-visible tool, workspace permission, and ready setup', () => {
+    const ghost = manualOnlyGhost();
+    ghost.manifest.tools = [{ name: 'read_original', description: 'Read archived output', parameters: { type: 'object', properties: {} } }];
+    listMock.mockReturnValue([ghost]);
+    const instance = installedGhostStoragePart(ghost);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(true);
+    expect(isAgentPluginToolAvailableByInstance('wrong-instance', 'read_original', WORKDIR)).toBe(false);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'other_tool', WORKDIR)).toBe(false);
+    setGhostDisabledForWorkdir(WORKDIR, instance, true);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(false);
+    setGhostDisabledForWorkdir(WORKDIR, instance, false);
+    setupAssessmentMock.mockReturnValue({ state: 'required', revision: 0, groups: [] });
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(false);
+  });
+});
+
 describe('Retired plugin discovery', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('%s hides retired plugins and rejects stale calls without spawning', async (agentKind) => {
     const ghost = manualOnlyGhost();
@@ -2955,6 +2972,7 @@ describe('session-context 宿主铸造', () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       expect.objectContaining({
         ghostId: namespace === null ? 'art' : '_ns__acme__art',
+        agentCall: true,
         args: {
           session_context: {
             session_id: 's1',
@@ -4588,6 +4606,7 @@ describe('plugin page audience and shared tool execution', () => {
     expect(await callPage(ghost)).toMatchObject({ ok: true, result: 'done' });
     expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
       ghostId: installedGhostStoragePart(ghost), tool: 'run',
+      agentCall: false,
       args: expect.objectContaining({ session_context: expect.objectContaining({ session_id: 's1' }) }),
     }));
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();

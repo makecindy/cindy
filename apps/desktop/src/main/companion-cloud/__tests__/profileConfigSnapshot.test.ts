@@ -163,4 +163,169 @@ describe('buildCompanionProfileConfigSnapshot', () => {
     });
     expect(result).toEqual({ ok: false, code: 'CINDY_IDENTITY_BLOCKED' });
   });
+
+  it('ignores null deletion tombstones and prefers displayName from frontmatter', async () => {
+    const result = await buildCompanionProfileConfigSnapshot({
+      actor,
+      restoreAvatar: vi.fn(async () => ({ portable: '' })),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Writer',
+            description: '',
+            soul: 'Direct.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}active-skill`,
+          value: {
+            slug: 'active-skill',
+            content: '---\nname: "active-skill"\nmetadata:\n  displayName: "Active Display"\ndescription: "Summary"\n---\n\nRun checks.\n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}deleted-skill`,
+          value: {
+            slug: 'deleted-skill',
+            content: '---\nname: "Deleted"\n---\n\nOld body.\n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}deleted-skill`,
+          value: null,
+        },
+        {
+          key: COMPANION_SKILL_PREFIX,
+          value: null,
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected ok');
+    expect(result.snapshot.skills).toEqual([
+      {
+        slug: 'active-skill',
+        name: 'Active Display',
+        description: 'Summary',
+        body: 'Run checks.',
+        enabled: true,
+      },
+    ]);
+  });
+
+  it('preserves blank-body markers for frontmatter-only, blank, malformed, and empty-slug skill rows', async () => {
+    const result = await buildCompanionProfileConfigSnapshot({
+      actor,
+      restoreAvatar: vi.fn(async () => ({ portable: '' })),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Writer',
+            description: '',
+            soul: 'Direct.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}good-skill`,
+          value: {
+            slug: 'good-skill',
+            content: '---\nname: "Good Skill"\ndescription: "Valid"\n---\n\nValid body.\n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}repaired-skill`,
+          value: 'corrupt-first',
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}repaired-skill`,
+          value: {
+            slug: 'repaired-skill',
+            content: '---\nname: "Repaired"\ndescription: "Recovered"\n---\n\nRecovered body.\n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}frontmatter-only`,
+          value: {
+            slug: 'frontmatter-only',
+            content: '---\nname: "frontmatter-only"\nmetadata:\n  displayName: "Frontmatter Title"\n---\n   \n',
+            enabled: false,
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}blank-content`,
+          value: {
+            slug: 'blank-content',
+            name: 'Blank Content',
+            content: '   \n',
+          },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}corrupt-value`,
+          value: 'not-an-object',
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}deleted-object`,
+          value: { deleted: true },
+        },
+        {
+          key: COMPANION_SKILL_PREFIX,
+          value: { content: 'invalid empty slug' },
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected ok');
+    expect(result.snapshot.skills.filter((skill) => skill.body.trim()).map((skill) => skill.slug)).toEqual([
+      'good-skill',
+      'repaired-skill',
+    ]);
+    expect(result.snapshot.skills.filter((skill) => !skill.body.trim())).toEqual([
+      { slug: '', name: '', description: '', body: '', enabled: false },
+      { slug: 'blank-content', name: 'Blank Content', description: '', body: '', enabled: true },
+      { slug: 'corrupt-value', name: 'corrupt-value', description: '', body: '', enabled: false },
+      { slug: 'deleted-object', name: 'deleted-object', description: '', body: '', enabled: true },
+      { slug: 'frontmatter-only', name: 'Frontmatter Title', description: '', body: '', enabled: false },
+    ]);
+  });
+
+  it('emits a single slugless blank-body marker when empty or whitespace-only slug skill rows exist', async () => {
+    const result = await buildCompanionProfileConfigSnapshot({
+      actor,
+      restoreAvatar: vi.fn(async () => ({ portable: '' })),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: {
+            name: 'Writer',
+            description: '',
+            soul: 'Direct.',
+            user: '',
+            systemPrompt: '',
+          },
+        },
+        {
+          key: COMPANION_SKILL_PREFIX,
+          value: { content: 'orphan' },
+        },
+        {
+          key: `${COMPANION_SKILL_PREFIX}   `,
+          value: { content: 'ignored' },
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected ok');
+    expect(result.snapshot.skills).toEqual([
+      { slug: '', name: '', description: '', body: '', enabled: false },
+    ]);
+  });
 });

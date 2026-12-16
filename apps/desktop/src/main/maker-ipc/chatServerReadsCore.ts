@@ -126,6 +126,7 @@ export function projectThreadRows(rows: readonly ServerThreadRow[], members: Mem
     ]);
     projected.push({
       rootId: root.id,
+      ...(root.locked ? { locked: true } : {}),
       rootAuthorName: rootView.authorName,
       rootAuthorBotId: rootView.authorBotId,
       rootText: rootPlainText || rootFallback?.text || '',

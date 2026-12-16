@@ -45,6 +45,18 @@ function ask(clientId: string, extra: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe('answered question navigation', () => {
+  it('keeps a standalone IM guest card out of personal navigation without hiding legacy answers', () => {
+    const entries = deriveNavRailEntries([
+      ask('guest', { askUserAnsweredBy: { kind: 'im_guest' } }),
+      ask('self', { askUserAnsweredBy: { kind: 'owner' } }),
+      ask('legacy'),
+    ]);
+    expect(entries.map(entry => [entry.id, entry.preview, entry.isOwn])).toEqual([
+      ['guest', 'Blue', false], ['self', 'Blue', true], ['legacy', 'Blue', true],
+    ]);
+    expect(entries.filter(entry => entry.isOwn).map(entry => entry.id)).toEqual(['self', 'legacy']);
+  });
+
   it('shows answers in question order and attaches the assistant excerpt to the synchronous card', () => {
     const entries = deriveNavRailEntries([
       msg({ clientId: 'prompt', role: 'user', content: 'Start' }),

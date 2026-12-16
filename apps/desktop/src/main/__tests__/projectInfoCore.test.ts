@@ -3,7 +3,7 @@ vi.mock('../projectCreation.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../projectCreation.js')>();
   return {
     ...actual,
-    projectCreationRoot: async () => '/Projects',
+    projectCreationRoot: async () => '/Projects', projectCreationRootDetails: async () => ({ path: '/Projects', source: 'default' }),
     prepareNewProject: vi.fn(async () => ({ directory: '/Projects/Created', cleanup: vi.fn() })),
     reserveNewProject: vi.fn(async () => ({
       directory: '/Projects/Created',
@@ -593,13 +593,15 @@ it('toggles notificationsMuted directly and rolls back profile mute changes if a
   ]);
 });
 
-it('reauthorizes failed local async import with explicit folder on retry without fresh picker grants', async () => {
+it.each(['explicit folder', 'one-time parent'])('reauthorizes the %s on retry without fresh picker grants', async (mode) => {
   const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-info-retry-')));
   const chosenDir = path.join(tmpRoot, 'chosen');
   const extraDir = path.join(tmpRoot, 'extra');
   await fs.mkdir(chosenDir);
   await fs.mkdir(extraDir);
   try {
+    const oneTime = mode === 'one-time parent';
+    const projectKey = oneTime ? 'local:' : `local:${chosenDir}`;
     resetProjectImportsForTests();
     const confirm = vi.fn();
     const initialAuth = projectRendererAuthorization(7, 'create-form', h.stamp, confirm, () => {});
@@ -618,8 +620,9 @@ it('reauthorizes failed local async import with explicit folder on retry without
       directory: extraDir,
     });
 
-    vi.mocked(reserveNewProject).mockImplementation(async ({ directory, confirmImport, repositoryUrl }) => {
-      const target = directory || chosenDir;
+    vi.mocked(reserveNewProject).mockImplementation(async ({ directory, importParent, confirmImport, repositoryUrl }) => {
+      expect(importParent).toBe(oneTime ? chosenDir : undefined);
+      const target = directory || path.join(importParent || tmpRoot, 'Demo');
       await confirmImport?.('https://gitlab.com/team/demo.git', target);
       return {
         directory: target,
@@ -646,7 +649,8 @@ it('reauthorizes failed local async import with explicit folder on retry without
         ...h.stamp,
         create: true,
         asyncImport: true,
-        projectKey: `local:${chosenDir}`,
+        projectKey,
+        ...(oneTime ? { importParent: chosenDir } : {}),
         repositoryUrl: 'https://gitlab.com/team/demo',
         field: 'profile',
         value: {
@@ -657,29 +661,30 @@ it('reauthorizes failed local async import with explicit folder on retry without
       initialAuth,
     );
     expect(first.importJob?.id).toBeTruthy();
+    expect(first.importJob).not.toHaveProperty('importParent');
     await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
     expect(confirm).toHaveBeenCalledTimes(1);
 
-    const retried = await updateProjectInfo(
-      {
-        ...h.stamp,
-        create: true,
-        asyncImport: true,
-        replaceImportId: first.importJob!.id,
-        projectKey: `local:${chosenDir}`,
-        repositoryUrl: 'https://gitlab.com/team/demo.git',
-        field: 'profile',
-        value: {
-          name: 'Demo',
-          directories: [{ path: extraDir, access: 'write' }],
-        },
+    const retryRequest = {
+      ...h.stamp,
+      create: true,
+      asyncImport: true,
+      replaceImportId: first.importJob!.id,
+      projectKey,
+      repositoryUrl: 'https://gitlab.com/team/demo.git',
+      field: 'profile',
+      value: {
+        name: 'Demo',
+        directories: [{ path: extraDir, access: 'write' }],
       },
-      retryAuth,
-    );
+    };
+    const retried = await updateProjectInfo(retryRequest, retryAuth);
     expect(retried.importJob?.id).toBeTruthy();
     expect(retried.importJob?.id).not.toBe(first.importJob!.id);
     expect(confirm).toHaveBeenCalledTimes(2);
     await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('completed'));
+    await expect(updateProjectInfo(retryRequest, retryAuth)).rejects.toThrow(/no longer available/);
+    expect(confirm).toHaveBeenCalledTimes(2);
   } finally {
     await abortAllProjectImports();
     resetProjectImportsForTests();

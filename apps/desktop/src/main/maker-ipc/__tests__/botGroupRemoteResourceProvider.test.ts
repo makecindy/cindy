@@ -20,6 +20,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 
 import { remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
+import { createBotGroupRemoteResourceProvider, createSingleFlightMap } from '../botGroupRemoteResourceCore.js';
 import {
   botGroupMembersVisibleRemotely,
   botGroupRemoteChatData,
@@ -146,6 +147,62 @@ describe('bot group remote resources', () => {
     await expect(remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
       actionId: 'stop', resourceRef: ref('g1'), input: { scope: 'all' } })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'ROLE_REQUIRED' });
     expect(service.stopRound).not.toHaveBeenCalled();
+  });
+
+  describe('topic lock through the phone', () => {
+    const lockInvoke = (input: Record<string, unknown>, provider = remoteResourceRegistry) => provider.invoke(context, {
+      client: client([BOT_GROUP_CHAT_PRIMITIVE]), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'lockTopic', resourceRef: ref('g1'), input });
+    const topicGroup = (overrides: Partial<BotGroupDetail> = {}) => detail({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, supportsTopicLock: true,
+      messages: [{ ...detail().messages[0]!, id: 'root', title: '待锁定的话题', canLock: true }], ...overrides });
+
+    it('declares topic lock management only for server groups that support topic lock', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      const declared = await remoteResourceRegistry.get(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+      expect(declared.blocks?.[0]).toMatchObject({ data: { supportsTopicLock: true, supportsTopicLockManagement: true, messages: [{ id: 'root', canLock: true }] } });
+      for (const group of [topicGroup({ supportsTopicLock: undefined }), topicGroup({ serverBacked: false })]) {
+        service.getGroup.mockResolvedValue({ ok: true, group });
+        const resource = await remoteResourceRegistry.get(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+        expect((resource.blocks?.[0]?.data as Record<string, unknown>).supportsTopicLockManagement).toBeUndefined();
+      }
+    });
+
+    it('forwards the direct lockTopic action and returns a refresh receipt', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      await expect(lockInvoke({ messageId: 'root', locked: true })).resolves.toEqual({ effects: [{ kind: 'refresh-resource', ref: ref('g1') }] });
+      expect(service.chatServer.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'lockTopic', messageId: 'root', locked: true } });
+    });
+
+    it('passes the server refusal back to the phone', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      service.chatServer.manage.mockResolvedValueOnce({ ok: false, errorCode: 'TOPIC_LOCK_FORBIDDEN' });
+      await expect(lockInvoke({ messageId: 'root', locked: true })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_LOCK_FORBIDDEN' });
+    });
+
+    it.each([
+      ['a group without topic lock', () => topicGroup({ supportsTopicLock: undefined }), { messageId: 'root', locked: true }, 'UNSUPPORTED_OPERATION'],
+      ['a local group', () => topicGroup({ serverBacked: false }), { messageId: 'root', locked: true }, 'UNSUPPORTED_OPERATION'],
+      ['a missing message id', () => topicGroup(), { locked: true }, 'INVALID_PARAMS'],
+      ['a non-boolean lock state', () => topicGroup(), { messageId: 'root', locked: 'true' }, 'INVALID_PARAMS'],
+    ])('refuses %s before reaching the server', async (_case, group, input, message) => {
+      service.getGroup.mockResolvedValue({ ok: true, group: group() });
+      await expect(lockInvoke(input)).rejects.toMatchObject({ code: 'INVALID_PARAMS', message });
+      expect(service.chatServer.manage).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for a provider that does not declare topic lock management', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      const provider = createBotGroupRemoteResourceProvider(() => service as unknown as BotGroupChatService, {
+        captureScope: () => () => true,
+        remoteVisibility: async botIds => new Map(botIds.map(botId => [botId, true])),
+      });
+      const resource = await provider.get!(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+      const data = resource.blocks?.[0]?.data as Record<string, unknown>;
+      expect(data).toMatchObject({ supportsTopicLock: true });
+      expect(data.supportsTopicLockManagement).toBeUndefined();
+      await expect(provider.invoke!(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+        actionId: 'lockTopic', resourceRef: ref('g1'), input: { messageId: 'root', locked: true } })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'UNSUPPORTED_OPERATION' });
+      expect(service.chatServer.manage).not.toHaveBeenCalled();
+    });
   });
 
   it('omits archived groups from phone lists while keeping authorized history readable', async () => {
@@ -762,6 +819,77 @@ describe('bot group remote resources', () => {
     const changed = botGroupRemoteItem(summary({ assistantSessionIds: [...sessionIds.slice(0, 199), 'replaced'] }));
     expect(busy.revision.length).toBeLessThanOrEqual(1_024);
     expect(changed.revision).not.toBe(busy.revision);
+  });
+
+  it('coalesces concurrent remote list requests into one listGroups fetch while applying per-request filters', async () => {
+    let release!: (value: { ok: true; groups: BotGroupSummary[] }) => void;
+    service.listGroups.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+
+    const first = remoteResourceRegistry.list(context, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      query: '官网',
+      client: client(),
+    });
+    const second = remoteResourceRegistry.list({ controllerDeviceId: 'tablet-2' }, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      query: '产品',
+      client: client(),
+    });
+    const third = remoteResourceRegistry.list({ controllerDeviceId: 'mac-3' }, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      limit: 1,
+      client: client(),
+    });
+
+    expect(service.listGroups).toHaveBeenCalledTimes(1);
+    release({
+      ok: true,
+      groups: [
+        summary({ id: 'g1', name: '官网介绍页' }),
+        summary({ id: 'g2', name: '产品评审' }),
+      ],
+    });
+
+    const [r1, r2, r3] = await Promise.all([first, second, third]);
+    expect(r1.items.map(item => item.ref.id)).toEqual(['g1']);
+    expect(r2.items.map(item => item.ref.id)).toEqual(['g2']);
+    expect(r3.items.map(item => item.ref.id)).toEqual(['g1']);
+
+    service.listGroups.mockResolvedValueOnce({ ok: true, groups: [summary({ id: 'g3', name: '新群' })] });
+    const after = await remoteResourceRegistry.list(context, {
+      collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      client: client(),
+    });
+    expect(service.listGroups).toHaveBeenCalledTimes(2);
+    expect(after.items.map(item => item.ref.id)).toEqual(['g3']);
+    expect(after.revision).toMatch(/^[0-9a-f]{32}$/);
+    expect(after.revision).not.toBe(r1.revision);
+  });
+
+  it('releases single-flight slots on rejection and invalidation without clobbering newer requests', async () => {
+    const flight = createSingleFlightMap<string, string>();
+    let rejectFirst!: (error: Error) => void;
+    let resolveSecond!: (value: string) => void;
+    const loader = vi.fn<() => Promise<string>>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+
+    const p1 = flight.run('k', loader);
+    const p1Joined = flight.run('k', loader);
+    expect(p1Joined).toBe(p1);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    flight.delete('k');
+    const p2 = flight.run('k', loader);
+    expect(p2).not.toBe(p1);
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    rejectFirst(new Error('boom'));
+    await expect(p1).rejects.toThrow('boom');
+    expect(flight.run('k', loader)).toBe(p2);
+
+    resolveSecond('ok');
+    await expect(p2).resolves.toBe('ok');
   });
 
 });

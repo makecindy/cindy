@@ -15,6 +15,9 @@ export const BOT_GROUP_MIN_MEMBERS = 1;
 export const BOT_GROUP_MAX_MEMBERS = 6;
 export const BOT_GROUP_NAME_MAX_CHARS = 40;
 export const BOT_GROUP_TOPIC_TITLE_MAX_CHARS = 80;
+export const BOT_GROUP_SLOWMODE_MAX_SECONDS = 86_400;
+export const BOT_GROUP_SLOWMODE_PRESET_SECONDS = [0, 10, 30, 60, 300, 900, 3600] as const;
+export const BOT_GROUP_CHAT_MODE_CHANGE_NAMESPACE = 'cindy.chat-mode-changed';
 export const BOT_GROUP_MESSAGE_MAX_CHARS = 8_000;
 export const BOT_GROUP_PAGE_SIZE = 100;
 export const BOT_GROUP_PLAN_MAX_STEPS = 6;
@@ -28,6 +31,11 @@ export type BotGroupReplyMode = 'all' | 'mentioned';
 export type BotGroupSpeakingMode = 'auto' | 'sequential';
 export type BotGroupChatMode = 'standard' | 'topic';
 export type BotGroupTopicPostPermission = 'all' | 'managers';
+export type BotGroupSlowmodeScope = 'topic_post' | 'message';
+export interface BotGroupChatModeChangeEvent {
+  chatMode: BotGroupChatMode;
+  actorName?: string | null;
+}
 export type BotGroupMemberRole = 'owner' | 'admin' | 'member' | 'guest';
 export type BotGroupAuthorKind = 'user' | 'bot' | 'system';
 export type BotGroupMessageKind = 'message' | 'round-end' | 'notice' | 'plan' | 'plan-end';
@@ -284,6 +292,12 @@ export interface BotGroupMessageView {
   revision?: number;
   edited?: boolean;
   canDelete?: boolean;
+  locked?: boolean;
+  lockedAt?: number | null;
+  lockedBy?: string | null;
+  canLock?: boolean;
+  entryMode?: BotGroupChatMode;
+  chatModeChange?: BotGroupChatModeChangeEvent;
   isSelf?: boolean;
   threadRootId?: string | null;
   title?: string | null;
@@ -353,6 +367,7 @@ export type BotGroupThreadRootKind = 'task' | 'image' | 'video' | 'audio' | 'fil
 export interface BotGroupThreadSummary {
   rootId: string;
   rootDeleted?: true;
+  locked?: boolean;
   rootAuthorName: string;
   rootAuthorBotId: string | null;
   rootText: string;
@@ -741,6 +756,7 @@ export function mergeBotGroupLiveThreadOverlay(
       ...item,
       ...(live.rootText ? { rootText: live.rootText } : {}),
       ...(live.rootKind ? { rootKind: live.rootKind } : {}),
+      ...(live.locked !== undefined ? { locked: live.locked } : {}),
       unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
       ...(effectiveFollowing !== undefined ? { following: effectiveFollowing } : {}),
       replyCount: Math.max(item.replyCount, live.replyCount),
@@ -998,8 +1014,13 @@ export interface BotGroupSummary {
   supportsBotReplyInThread?: boolean;
   supportsTopicMode?: boolean;
   supportsMessageDelete?: boolean;
+  supportsSlowmode?: boolean;
+  supportsTopicLock?: boolean;
   chatMode?: BotGroupChatMode;
   topicPostPermission?: BotGroupTopicPostPermission;
+  chatModeChangedSeq?: string | null;
+  slowmodeSeconds?: number;
+  topicPostSlowmodeSeconds?: number;
   teammateActivity?: { phase: string };
   conversationKind?: 'direct' | 'group';
   serverBacked?: boolean;
@@ -1121,12 +1142,18 @@ export type BotGroupErrorCode =
   | 'THREAD_SHARE_FORBIDDEN'
   | 'TOPIC_ROOT_DELETED'
   | 'MESSAGE_DELETE_FORBIDDEN'
+  | 'SLOWMODE_LIMITED'
+  | 'TOPIC_LOCKED'
+  | 'TOPIC_LOCK_FORBIDDEN'
   | 'INTERNAL';
 
 export interface BotGroupFailure {
   ok: false;
   errorCode: BotGroupErrorCode;
   message: string;
+  retryAfterMs?: number;
+  retryAt?: number;
+  slowmodeScope?: BotGroupSlowmodeScope;
 }
 
 export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | (BotGroupFailure & { retryAt?: number });
@@ -1150,6 +1177,8 @@ export interface BotGroupUpdateInput {
   allowMentionAllBots?: boolean;
   chatMode?: BotGroupChatMode;
   topicPostPermission?: BotGroupTopicPostPermission;
+  slowmodeSeconds?: number;
+  topicPostSlowmodeSeconds?: number;
   groupId: string;
   expectedRevision?: number;
   name?: string;
@@ -1307,6 +1336,7 @@ export type BotGroupRemoteActionId =
   | 'remove-member'
   | 'delete'
   | 'deleteMessage'
+  | 'lockTopic'
   | 'dissolve'
   | 'leave'
   | 'hide'
@@ -1327,6 +1357,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsMemberRemoval?: boolean;
   supportsSettingsManagement?: boolean;
   supportsAssistantManagement?: boolean;
+  supportsTopicLockManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -1381,6 +1412,11 @@ export function createBotLanePermissionPolicy() {
     role: string,
     routeKey: string | null | undefined,
   ): T | 'ask' | 'auto' {
+    if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
+      const pluginLane = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(routeKey);
+      if (pluginLane?.[1] === 'guest' || pluginLane?.[2] === 'ask') return 'ask';
+      if (pluginLane?.[2] === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+    }
     const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
     if (policy === 'ro') return 'ask';
     if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
@@ -1444,7 +1480,7 @@ export function parseBotGroupPlanRouteKey(routeKey: string | null | undefined): 
 }
 
 
-export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string; retryAt?: number };
+export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string; retryAt?: number; retryAfterMs?: number; slowmodeScope?: BotGroupSlowmodeScope };
 export interface ChatMaskIdentity { id: string; name: string; avatarUrl: string | null }
 export interface ChatMaskSettings {
   access?: 'chat' | 'tools';
@@ -1488,8 +1524,9 @@ export type ChatGroupAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission }
+  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number }
   | { type: 'deleteMessage'; messageId: string }
+  | { type: 'lockTopic'; messageId: string; locked: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'groupAvatar'; avatar: { type: 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
@@ -1708,4 +1745,153 @@ export function canDeleteBotGroupMessage(input: {
 
 export function botGroupMessageHeadline(message: { title?: string | null; content: string }): string {
   return normalizeBotGroupTopicTitle(message.title) ?? message.content;
+}
+
+export function normalizeBotGroupSlowmodeSeconds(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(BOT_GROUP_SLOWMODE_MAX_SECONDS, Math.floor(raw));
+}
+
+export function isBotGroupSlowmodeExempt(
+  role?: BotGroupMemberRole | null,
+  actorKind?: 'human' | 'bot' | 'integration' | null,
+): boolean {
+  if (actorKind === 'bot' || actorKind === 'integration') return true;
+  return role === 'owner' || role === 'admin';
+}
+
+export function resolveBotGroupSlowmodeScope(input: {
+  chatMode?: BotGroupChatMode | null;
+  threadRootId?: string | null;
+}): BotGroupSlowmodeScope {
+  return input.chatMode === 'topic' && !input.threadRootId ? 'topic_post' : 'message';
+}
+
+export function activeBotGroupSlowmodeSeconds(input: {
+  supportsSlowmode?: boolean;
+  chatMode?: BotGroupChatMode | null;
+  threadRootId?: string | null;
+  slowmodeSeconds?: number | null;
+  topicPostSlowmodeSeconds?: number | null;
+  viewerRole?: BotGroupMemberRole | null;
+  viewerActorKind?: 'human' | 'bot' | 'integration' | null;
+}): number {
+  if (!input.supportsSlowmode || isBotGroupSlowmodeExempt(input.viewerRole, input.viewerActorKind)) return 0;
+  const scope = resolveBotGroupSlowmodeScope({ chatMode: input.chatMode, threadRootId: input.threadRootId });
+  return scope === 'topic_post'
+    ? normalizeBotGroupSlowmodeSeconds(input.topicPostSlowmodeSeconds)
+    : normalizeBotGroupSlowmodeSeconds(input.slowmodeSeconds);
+}
+
+export function computeBotGroupSlowmodeCooldownMs(input: {
+  intervalSeconds: number;
+  lastSentAt?: number | null;
+  serverRetryAt?: number | null;
+  now?: number;
+}): number {
+  const interval = normalizeBotGroupSlowmodeSeconds(input.intervalSeconds);
+  if (interval <= 0) return 0;
+  const now = input.now ?? Date.now();
+  const localUntil = typeof input.lastSentAt === 'number' && Number.isFinite(input.lastSentAt)
+    ? input.lastSentAt + interval * 1_000
+    : 0;
+  const serverUntil = typeof input.serverRetryAt === 'number' && Number.isFinite(input.serverRetryAt)
+    ? input.serverRetryAt
+    : 0;
+  const until = Math.max(localUntil, serverUntil);
+  return until > now ? until - now : 0;
+}
+
+export function canLockBotGroupTopic(input: {
+  supportsTopicLock?: boolean;
+  chatMode?: BotGroupChatMode | null;
+  viewerRole?: BotGroupMemberRole | null;
+  threadRootId?: string | null;
+  messageAuthorKind?: 'human' | 'bot' | 'integration' | 'system' | null;
+  messageOrigin?: string | null;
+  deleted?: boolean;
+  locked?: boolean;
+}): boolean {
+  if (
+    !input.supportsTopicLock
+    || input.deleted
+    || input.threadRootId
+    || input.messageOrigin === 'system'
+    || input.messageAuthorKind === 'system'
+  ) {
+    return false;
+  }
+  if (input.viewerRole !== 'owner' && input.viewerRole !== 'admin') return false;
+  return input.chatMode === 'topic' || input.locked === true;
+}
+
+export function readBotGroupChatModeChangeEvent(message: {
+  deleted?: unknown;
+  origin?: unknown;
+  content: readonly { type?: unknown; namespace?: unknown; schemaRevision?: unknown; data?: unknown }[];
+}): BotGroupChatModeChangeEvent | null {
+  if (message.deleted === true) return null;
+  const card = message.content.find(
+    block => block.type === 'card'
+      && block.namespace === BOT_GROUP_CHAT_MODE_CHANGE_NAMESPACE
+      && block.schemaRevision === 1,
+  );
+  if (!card?.data || typeof card.data !== 'object' || Array.isArray(card.data)) return null;
+  const data = card.data as Record<string, unknown>;
+  if (data.chatMode !== 'standard' && data.chatMode !== 'topic') return null;
+  const actorName = typeof data.actorName === 'string' && data.actorName.trim() ? data.actorName.trim() : null;
+  return { chatMode: data.chatMode, ...(actorName ? { actorName } : {}) };
+}
+
+export function buildBotGroupChatModeChangeCard(
+  chatMode: BotGroupChatMode,
+  fallback: string,
+  actorName?: string | null,
+) {
+  return {
+    type: 'card' as const,
+    namespace: BOT_GROUP_CHAT_MODE_CHANGE_NAMESPACE,
+    schemaRevision: 1,
+    fallback,
+    data: { chatMode, ...(actorName?.trim() ? { actorName: actorName.trim() } : {}) },
+  };
+}
+
+export function resolveBotGroupTimelineEntryModes(
+  messages: readonly Pick<BotGroupMessageView, 'id' | 'threadRootId' | 'serverSequence' | 'entryMode' | 'chatModeChange'>[],
+  options: { roomChatMode?: BotGroupChatMode | null; chatModeChangedSeq?: string | null },
+): ReadonlyMap<string, BotGroupChatMode> {
+  const result = new Map<string, BotGroupChatMode>();
+  const roomMode: BotGroupChatMode = options.roomChatMode === 'topic' ? 'topic' : 'standard';
+  const firstEvent = messages.find(message => !message.threadRootId && message.chatModeChange);
+  const changedSeq = options.chatModeChangedSeq && DECIMAL_SEQ.test(options.chatModeChangedSeq)
+    ? BigInt(options.chatModeChangedSeq)
+    : null;
+  let runningMode: BotGroupChatMode | null = firstEvent?.chatModeChange
+    ? (firstEvent.chatModeChange.chatMode === 'topic' ? 'standard' : 'topic')
+    : null;
+
+  for (const message of messages) {
+    if (message.threadRootId) continue;
+    if (message.chatModeChange) {
+      runningMode = message.chatModeChange.chatMode;
+      result.set(message.id, runningMode);
+      continue;
+    }
+    if (message.entryMode === 'standard' || message.entryMode === 'topic') {
+      result.set(message.id, message.entryMode);
+      continue;
+    }
+    if (runningMode !== null) {
+      result.set(message.id, runningMode);
+      continue;
+    }
+    if (changedSeq !== null && message.serverSequence && DECIMAL_SEQ.test(message.serverSequence)) {
+      const seq = BigInt(message.serverSequence);
+      result.set(message.id, seq >= changedSeq ? roomMode : 'standard');
+      continue;
+    }
+    result.set(message.id, roomMode);
+  }
+  return result;
 }

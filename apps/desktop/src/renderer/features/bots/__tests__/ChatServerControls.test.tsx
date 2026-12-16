@@ -37,7 +37,7 @@ vi.mock('../useBotGroupVoiceInput', () => {
 }) }; });
 
 const mocks = vi.hoisted(() => ({
-  status: vi.fn(), react: vi.fn(), reactors: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(),
+  status: vi.fn(), react: vi.fn(), reactors: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(), manage: vi.fn(),
   mask: vi.fn(), mentions: vi.fn(), refresh: vi.fn(), shareToMain: vi.fn(), ownerCurrent: true,
   owner: { dataOwnerId: 'account-a' as string | null, generation: 1 },
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
@@ -82,6 +82,7 @@ beforeEach(() => {
   mocks.createInvite.mockResolvedValue({ ok: true, link: 'cindy://chat-invite/test', expiresAt: '' });
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
   mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
+  mocks.manage.mockResolvedValue({ ok: true });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
@@ -471,7 +472,7 @@ describe('chat interaction controls', () => {
   it.each([true, false])('joins directly while personal replies are paused, even with host capability %s', async supported => {
     mocks.status.mockResolvedValue({ enabled: true, connected: true, ...(supported ? { personalMask: true } : {}) });
     const joined = vi.fn();
-    render(<ChatInviteDialog initialLink="cindy://chat-invite/test" onClose={vi.fn()} onJoined={joined} />);
+    render(<ChatInviteDialog initialLink={`cindy://chat-invite/${'a'.repeat(43)}`} onClose={vi.fn()} onJoined={joined} />);
     await screen.findByText('Invited group');
     const toggle = screen.queryByRole('checkbox', { name: 'bots.groupChat.mask.joinSetup' });
     expect(toggle).toBeNull();
@@ -1540,7 +1541,7 @@ describe('chat interaction controls', () => {
     const joined = vi.fn();
     render(<StrictMode><ChatInviteDialog onClose={vi.fn()} onJoined={joined} /></StrictMode>);
     expect(mocks.previewInvite).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: 'cindy://chat-invite/test' } });
+    fireEvent.change(screen.getByRole('textbox', { name: k('inviteLink') }), { target: { value: `cindy://chat-invite/${'a'.repeat(43)}` } });
     fireEvent.click(screen.getByRole('button', { name: k('previewInvite') }));
     await screen.findByText('Invited group');
     expect(mocks.acceptInvite).not.toHaveBeenCalled();
@@ -2154,6 +2155,20 @@ describe('chat interaction controls', () => {
       expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
       expect(screen.getByText('bots.groupChat.errors.topicRootDeleted')).toBeTruthy();
     });
+    it('renders locked topic read-only banner with one-click admin unlock in ChatThreadPanel', async () => {
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Locked thread reply' };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, locked: true, canLock: true }, replies: [replyMsg], hasMore: false });
+      const onToggleLockTopic = vi.fn(async () => undefined);
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true, supportsTopicLock: true };
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} onToggleLockTopic={onToggleLockTopic} />);
+      await screen.findByText('Locked thread reply');
+      expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
+      expect(screen.getByText('bots.groupChat.errors.topicLocked')).toBeTruthy();
+      const unlockButtons = screen.getAllByRole('button', { name: 'bots.groupChat.timeline.unlockTopic' });
+      fireEvent.click(unlockButtons[unlockButtons.length - 1]!);
+      await waitFor(() => expect(onToggleLockTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root', locked: true })));
+    });
+
     it('renders the root message immediately from loaded group messages while replies are still loading', async () => {
       let resolveThread!: (value: unknown) => void;
       mocks.thread.mockReturnValue(new Promise(resolve => { resolveThread = resolve; }));

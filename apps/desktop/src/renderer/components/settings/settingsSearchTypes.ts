@@ -10,6 +10,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
   supportsBetaUpdateChannel?: boolean;
   hostClientMode?: boolean;
   linuxTrayCardAvailable?: boolean;
+  officialWecomVisible?: boolean;
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;
   voiceGlobalShortcutSupported?: boolean;
@@ -17,6 +18,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
     isWayland: boolean;
     portalAvailable: boolean;
     unavailableReason?: WaylandPortalUnavailableReason;
+    isHyprland?: boolean;
   };
   speakerFilter?: { supported: boolean; enrolled: boolean };
   agentIsland?: {

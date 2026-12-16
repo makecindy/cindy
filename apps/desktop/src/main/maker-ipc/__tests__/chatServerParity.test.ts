@@ -17,7 +17,7 @@ vi.mock('../chatServerWorkspaces.js', async importOriginal => {
   };
 });
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../chatSendJournal.js')>();
   return {
@@ -838,8 +838,8 @@ describe('server group feature parity', () => {
       : base(route, method, data));
     expect((await send({ text: 'Do this one', division: true, quote: { messageId: quotedId } })).ok).toBe(true); await flush();
     expect(deps.decidePlan).toHaveBeenCalledWith(expect.objectContaining({ mode: 'forced', request: 'Do this one',
-      requestQuote: { from: 'Peer (Me)', text: 'Landing page: hero, pricing, FAQ', attachments: 1, attachmentName: 'wireframe.png' } }), expect.any(AbortSignal));
-    expect(planPosts()[0]?.[2]).toMatchObject({ request: 'Do this one\n\n> Peer (Me): Landing page: hero, pricing, FAQ 📎 wireframe.png' });
+      requestQuote: { from: 'Peer', text: 'Landing page: hero, pricing, FAQ', attachments: 1, attachmentName: 'wireframe.png' } }), expect.any(AbortSignal));
+    expect(planPosts()[0]?.[2]).toMatchObject({ request: 'Do this one\n\n> Peer: Landing page: hero, pricing, FAQ 📎 wireframe.png' });
   });
 
   it('tells the organizer which recent message re-posts a thread reply', async () => {
@@ -1572,6 +1572,41 @@ describe('server group feature parity', () => {
     });
     await vi.advanceTimersByTimeAsync(2500);
     expect(dispatchAttempts).toBeGreaterThanOrEqual(2);
+  });
+
+  it('coalesces concurrent listGroups requests per authority while isolating read-only and writable calls', async () => {
+    arrange();
+    let releaseRooms: (() => void) | null = null;
+    let roomListCalls = 0;
+    let snapshotCalls = 0;
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/conversations' || route.startsWith('/conversations?')) {
+        roomListCalls += 1;
+        if (roomListCalls === 1) {
+          return new Promise((resolve) => {
+            releaseRooms = () => resolve({ body: [room(roomId)] });
+          }) as unknown as { status?: number; body?: unknown };
+        }
+        return { body: [room(roomId)] };
+      }
+      if (route.endsWith('/snapshot')) snapshotCalls += 1;
+      return base(route, method, body);
+    });
+
+    const readOnlyAuthority = { assertReadable() {}, assertWritable() { throw new Error('write held'); } };
+    const first = service.listGroups();
+    const second = service.listGroups();
+    const readOnly = withChatRoomAuthority(readOnlyAuthority, undefined, () => service.listGroups());
+
+    await vi.waitFor(() => expect(releaseRooms).not.toBeNull());
+    releaseRooms!();
+    const [r1, r2, r3] = await Promise.all([first, second, readOnly]);
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(r3.ok).toBe(true);
+    expect(roomListCalls).toBe(2);
+    expect(snapshotCalls).toBe(2);
   });
 
 });

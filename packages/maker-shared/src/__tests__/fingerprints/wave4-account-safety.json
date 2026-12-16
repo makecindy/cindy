@@ -1,4 +1,16 @@
 {
+  "auth:account-deletion:clear-receipt": "27a92b809da5e40a",
+  "auth:account-deletion:confirm": "941182b48ad7d638",
   "auth:account-deletion:get-availability": "8dddc3a8c4c8f8f9",
-  "auth:contact-change:get-availability": "ef4f951409dcb325"
+  "auth:account-deletion:get-status": "a504652ff8b275a8",
+  "auth:account-deletion:request-challenge": "b781151ffb3c441c",
+  "auth:contact-change:cancel": "58d4bc7939f0018d",
+  "auth:contact-change:confirm": "a8a5ceb187a02c39",
+  "auth:contact-change:get-availability": "ef4f951409dcb325",
+  "auth:contact-change:request-current-code": "ed61546bb35bc634",
+  "auth:contact-change:request-new-code": "90a79eb065d60b4b",
+  "auth:contact-change:verify-current-code": "84972c68bfc63737",
+  "auth:qr-handoff:create": "056a74f3061396e1",
+  "auth:qr-handoff:decide": "a6e7f6d85ec5b007",
+  "auth:qr-handoff:state": "864d79d1ab50b44e"
 }

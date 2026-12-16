@@ -4,6 +4,7 @@ import ts from 'typescript';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import {
@@ -88,10 +89,10 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
   const compile = (listQueryScope: typeof firstScope) => {
     const bindings = {
       deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef,
-      getMobileAuthOwner, isMobileAuthOwnerCurrent, readTeammateTasks,
+      getMobileAuthOwner, isMobileAuthOwnerCurrent, readHomeSessionList, readTeammateTasks,
       requestedListFilter: listQueryScope.filter, automationScopeKey: null, includeScheduleHistory: false, statusFilter: listQueryScope.filter,
       remoteListStatusFilter: (filter: string) => filter,
-      LIST_LIMIT: 200, invoke, subscribe: async () => undefined,
+      LIST_LIMIT: 200, invoke, subscribe: async () => undefined, getSubscriptionIdentity: () => 1,
       withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
       remoteSessionStore: {
         getHomeSessions: () => [],
@@ -114,6 +115,7 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
   };
   const oldRun = compile(firstScope)();
   await Promise.resolve();
+  expect(invoke).toHaveBeenCalledWith('mac', 'local-db:sessions:list', expect.any(Array));
   listQueryScopeRef.current = { deviceId: 'mac', filter: 'archived' };
   listQueryScopeRef.current = { ...firstScope };
   if (outcome === 'resolve') finish([]); else fail(new Error('old failure'));

@@ -41,7 +41,7 @@ export function MainListScopeHeader({
   } | null;
 }): ReactNode {
   const { mode } = useTaskListMode();
-  const showReminder = mode === 'inbox' && sidebarContentFilterCount(filter) > 0;
+  const showReminder = mode === 'inbox' && sidebarContentFilterCount(filter, mode) > 0;
   const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
   const multipleDevices = useMachineSwitcher().devices.length > 0;
   const showDeviceChips = useSidebarDeviceView() === 'devices' && multipleDevices;

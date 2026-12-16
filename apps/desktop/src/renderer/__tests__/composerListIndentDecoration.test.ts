@@ -174,7 +174,12 @@ describe('buildListIndentDecorations', () => {
     expect(editor.view.dom.querySelector('p.composer-list-fallback-container')?.textContent).toBe(
       '- /foo abcdefghijklmnop',
     );
-    expect(editor.view.dom.querySelector('span.slash-cmd-pill')?.textContent).toBe('/foo');
+    expect(
+      Array.from(
+        editor.view.dom.querySelectorAll('p.composer-list-fallback-container span.slash-cmd-pill'),
+        (node) => node.textContent,
+      ).join(''),
+    ).toBe('/foo');
     expect(editor.view.dom.querySelector('span.composer-list-long-run-body')).toBeNull();
   });
 
@@ -828,7 +833,12 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     );
     expect(editor.view.dom.querySelector('p.composer-list-fallback-container')).not.toBeNull();
     expect(editor.view.dom.querySelector('br.composer-list-fallback-break')).not.toBeNull();
-    expect(editor.view.dom.querySelector('span.slash-cmd-pill')?.textContent).toBe('/foo');
+    expect(
+      Array.from(
+        editor.view.dom.querySelectorAll('p.composer-list-fallback-container span.slash-cmd-pill'),
+        (node) => node.textContent,
+      ).join(''),
+    ).toBe('/foo');
     expect(editor.view.dom.querySelector('p.composer-list-fallback-container')?.textContent).toBe(
       '- /foo details2. plain',
     );

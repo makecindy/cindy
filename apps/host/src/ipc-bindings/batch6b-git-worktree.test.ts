@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -16,6 +17,7 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/m
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { worktreeProbeQueue } from '../../../desktop/src/main/worktree/worktreeProbeQueue.ts';
+import { worktreeProbeMetrics } from '../../../desktop/src/main/worktree/worktreeProbeDemand.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
 import { holdError } from '../agent/profile-hold.ts';
@@ -41,6 +43,21 @@ function fingerprint(root: string, observeMtimes = false) {
 async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   context.mock.method(os, 'loadavg', () => [0, 0, 0]);
   const t = lifoCleanup(context);
+  const priorityCommands: string[] = [];
+  const launchAtNormalPriority = (run: typeof childProcess.spawn | typeof childProcess.execFile) =>
+    (file: string, args: unknown, ...rest: unknown[]) => {
+      if (file === '/usr/sbin/taskpolicy' && Array.isArray(args) && args[0] === '-b') {
+        priorityCommands.push(args[1]);
+        return Reflect.apply(run, childProcess, [args[1], args.slice(2), ...rest]);
+      }
+      return Reflect.apply(run, childProcess, [file, args, ...rest]);
+    };
+  if (process.platform === 'darwin') {
+    const spawn = context.mock.method(childProcess, 'spawn', launchAtNormalPriority(childProcess.spawn));
+    const exec = context.mock.method(childProcess, 'execFile', launchAtNormalPriority(childProcess.execFile));
+    syncBuiltinESMExports();
+    t.after(() => { spawn.mock.restore(); exec.mock.restore(); syncBuiltinESMExports(); });
+  }
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-nav-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
@@ -138,11 +155,11 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const baseUrl = 'http://127.0.0.1:' + address.port;
-  async function invoke(channel: string, args: unknown[]) {
+  async function invoke(channel: string, args: unknown[], signal?: AbortSignal) {
     const entry = findHostIpcEntry(channel);
     assert.ok(entry);
     const response = await fetch(baseUrl + hostIpcPath(channel), {
-      method: 'POST',
+      method: 'POST', signal,
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json',
         'x-cindy-host-instance': instanceId, 'x-cindy-ipc-contract': hostIpcFingerprint(entry) },
       body: JSON.stringify({ owner, args }),
@@ -156,14 +173,11 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
       return body.result;
     };
     if (channel !== 'cleanup-candidates' && channel !== 'storage-overview') return request(channel, args);
-    const v2 = channel + ':v2';
-    const refresh = channel === 'cleanup-candidates' ? [{ ...(args[0] as object), refreshSizes: true }] : [true];
-    const snapshot = channel === 'cleanup-candidates' ? args : [false];
-    await request(v2, refresh);
-    await worktreeProbeQueue.enqueue(async () => {});
-    return request(v2, snapshot);
+    return request(channel + ':v3', channel === 'cleanup-candidates'
+      ? [{ ...(args[0] as object), viewId: 'test-candidates', forceRefresh: true }]
+      : [true, false, 'test-overview', repo, { forceRefresh: true }]);
   };
-  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
+  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read, priorityCommands,
     switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
   };
 }
@@ -180,6 +194,226 @@ test('Host browses a registered local project before its first task, but not an 
   assert.equal((await invoke('worktree:cleanup-candidates', [{ baseRepo: otherRepo }])).status, 403);
   assert.equal((await invoke('worktree:detect-cwd', [{ cwd: outside }])).status, 403);
   assert.deepEqual(db.prepare('SELECT total_changes() AS count').get(), before);
+});
+
+test('Host volume, obsolete follow-up and cancellation never spawn a probe process', { timeout: 15_000 }, async t => {
+  const { repo, outside, foreign, invoke, git } = await fixture(t);
+  git('switch', '-c', 'local-feature');
+  worktreeProbeMetrics.reset();
+  const volume = await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: repo, cacheOnly: true }]);
+  assert.equal(volume.status, 200);
+  assert.ok(volume.body.result.diskTotalBytes > 0);
+  assert.equal(volume.body.result.mainBranch, 'local-feature');
+  assert.equal(volume.body.result.defaultBranch, 'main');
+  assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: outside, cacheOnly: true }])).status, 403);
+  assert.equal((await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: foreign, cacheOnly: true }])).status, 403);
+  const stopped = await invoke('worktree:storage-overview:v3', [false, true, 'closed-view']);
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.body.result.repos, []);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+test('Host scoped overview probes only a small sample of the selected repository', { timeout: 25_000 }, async t => {
+  const { repo, git, invoke, otherRepo, db } = await fixture(t);
+  await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
+  for (const index of [1, 2, 3]) {
+    git('worktree', 'add', '-b', `cindy/sample-${index}`, path.join(repo, '.cindy-worktrees', `sample-${index}`), 'main');
+  }
+  worktreeProbeMetrics.reset();
+  const response = await invoke('worktree:storage-overview:v3', [false, false, 'selected-view', repo]);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.deepEqual(response.body.result.repos.map((row: { baseRepo: string }) => row.baseRepo), [repo]);
+  const counters = worktreeProbeMetrics.snapshot();
+  assert.equal(counters.find(metric => metric.key === 'overview:status')?.count, 3);
+  assert.equal(counters.find(metric => metric.key === 'overview:worktree list')?.count, 1);
+  assert.ok(counters.some(metric => metric.key === 'overview:rev-parse'));
+  assert.ok(counters.every(metric => metric.elapsedMs >= 0));
+});
+
+test('Host measures only the registered local session worktree and shares the size cache', { timeout: 15_000 }, async t => {
+  const { db, foreign, invoke, priorityCommands } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const request = (sessionId: string, viewId: string) =>
+    invoke('worktree:current-size:v1', [{ sessionId, viewId }]);
+  for (const sessionId of ['session-b', 'missing', 'session-idle']) {
+    const result = await request(sessionId, 'unauthorized-size');
+    assert.equal(result.status, 200);
+    assert.equal(result.body.result, null);
+  }
+  const responses = await Promise.all([request('session-a', 'own-size-one'), request('session-a', 'own-size-two')]);
+  for (const result of responses) {
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.ok(result.body.result.bytes > 0);
+  }
+  assert.deepEqual(responses[0].body.result, responses[1].body.result);
+  assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
+  assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
+    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+  if (process.platform === 'darwin') assert.deepEqual(priorityCommands, ['du']);
+  db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
+  assert.equal((await request('session-a', 'remote-size')).body.result, null);
+  assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
+});
+
+test('current size measures a registered local checkout without a project directory', { timeout: 15_000 }, async t => {
+  const { db, invoke } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const measure = (viewId: string) => invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId }]);
+  const response = await measure('no-project-directory');
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.ok(response.body.result.bytes > 0);
+  assert.deepEqual((await measure('no-project-directory-cached')).body.result, response.body.result);
+  assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
+    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+});
+
+test('current size rejects mismatched checkout metadata without a project directory', { timeout: 15_000 }, async t => {
+  const { db, git, repo, linked, idle, invoke } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const rejectMeasurement = async (viewId: string) => {
+    const response = await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId }]);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.result, null);
+    assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  };
+
+  const setCheckout = db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-a'");
+  setCheckout.run(idle);
+  await rejectMeasurement('wrong-checkout-path');
+  setCheckout.run(linked);
+
+  const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
+  const backlink = path.join(gitDir, 'gitdir');
+  const originalBacklink = fs.readFileSync(backlink);
+  fs.writeFileSync(backlink, path.join(idle, '.git') + '\n');
+  await rejectMeasurement('wrong-backlink');
+  fs.writeFileSync(backlink, originalBacklink);
+
+  fs.writeFileSync(path.join(gitDir, 'commondir'), path.join(repo, '.git', 'worktrees') + '\n');
+  await rejectMeasurement('wrong-common-directory');
+});
+
+test('current size rechecks the session before starting an admitted scan', { timeout: 15_000 }, async t => {
+  const { db, invoke, lifecycle } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
+    original(sessionId, input, signal, async meta => {
+      ready.resolve();
+      await release.promise;
+      return admit(meta);
+    });
+  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'before-spawn' }]);
+  await ready.promise;
+  db.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'").run();
+  release.resolve();
+  const result = await read;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.result, null);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+test('current size does not start measuring a checkout replaced during session admission', { timeout: 15_000 }, async t => {
+  const { db, invoke, lifecycle, linked } = await fixture(t);
+  db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+  worktreeProbeMetrics.reset();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
+    original(sessionId, input, signal, async meta => {
+      ready.resolve();
+      await release.promise;
+      return admit(meta);
+    });
+  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'replace-during-admission' }]);
+  await ready.promise;
+  const originalDirectory = linked + '-original';
+  fs.renameSync(linked, originalDirectory);
+  fs.mkdirSync(linked);
+  fs.copyFileSync(path.join(originalDirectory, '.git'), path.join(linked, '.git'));
+  release.resolve();
+  const response = await read;
+  assert.equal(response.status, 200);
+  assert.equal(response.body.result, null);
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+});
+
+for (const change of ['commondir', 'registration'] as const) {
+  test(`current size rechecks ${change} changed while queued`, { timeout: 15_000 }, async t => {
+    const { db, invoke, git, profile, repo, linked } = await fixture(t);
+    db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
+    const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
+    worktreeProbeMetrics.reset();
+    const release = Promise.withResolvers<void>();
+    const blocker = worktreeProbeQueue.enqueue(() => release.promise);
+    t.after(() => release.resolve());
+    const queued = Promise.withResolvers<void>();
+    const enqueue = worktreeProbeQueue.enqueue.bind(worktreeProbeQueue);
+    t.mock.method(worktreeProbeQueue, 'enqueue', (probe: () => Promise<unknown>, signal?: AbortSignal) => {
+      const result = enqueue(probe, signal);
+      queued.resolve();
+      return result;
+    });
+    const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'changed-while-queued' }]);
+    await queued.promise;
+    if (change === 'commondir') fs.writeFileSync(path.join(gitDir, 'commondir'), path.join(repo, '.git', 'worktrees') + '\n');
+    else fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: {} }));
+    release.resolve();
+    await blocker;
+    const response = await read;
+    assert.equal(response.status, 200);
+    assert.equal(response.body.result, null);
+    assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  });
+}
+
+test('closing the IPC request aborts the current size subscriber', { timeout: 15_000 }, async t => {
+  const { invoke, lifecycle } = await fixture(t);
+  const ready = Promise.withResolvers<AbortSignal>();
+  const cancelled = Promise.withResolvers<void>();
+  const original = lifecycle.browse.currentSize;
+  lifecycle.browse.currentSize = async (_sessionId, _input, signal) => {
+    signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+    ready.resolve(signal);
+    await cancelled.promise;
+    return null;
+  };
+  t.after(() => { cancelled.resolve(); lifecycle.browse.currentSize = original; });
+  const controller = new AbortController();
+  const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'ipc-close' }], controller.signal);
+  const signal = await ready.promise;
+  controller.abort();
+  await assert.rejects(read, { name: 'AbortError' });
+  await cancelled.promise;
+  assert.equal(signal.aborted, true);
+});
+
+test('Host scope hides foreign registrations and the passive summary never browses checkouts', { timeout: 25_000 }, async t => {
+  const { repo, idle, outside, foreign, invoke } = await fixture(t);
+  const response = await invoke('worktree:cleanup-candidates:v3', [{ baseRepo: repo, viewId: 'scoped-clearance', currentPath: foreign }]);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const candidates = response.body.result;
+  assert.equal(candidates.candidateCount, candidates.items.length);
+  assert.ok(candidates.items.some((item: { path: string }) => item.path === idle));
+  assert.ok(candidates.items.every((item: { path: string }) => item.path !== foreign && item.path !== outside));
+  const legacy = await invoke('worktree:cleanup-candidates:v2', [{ baseRepo: repo }]);
+  assert.equal(legacy.status, 200, JSON.stringify(legacy.body));
+  assert.ok(legacy.body.result.items.some((item: { path: string }) => item.path === idle));
+  assert.ok(!legacy.body.result.items.some((item: { path: string }) => [foreign, outside].includes(item.path)));
+  assert.equal(legacy.body.result.candidateCount, undefined);
+  worktreeProbeMetrics.reset();
+  const clutter = await invoke('worktree:workspace-clutter-summary:v3', [{ baseRepo: repo }]);
+  assert.equal(clutter.status, 200);
+  assert.equal(clutter.body.result.countsPartial, true);
+  assert.ok(!clutter.body.result.protectedWorktreePaths.includes(foreign));
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
 });
 
 test('Host Git navigation reads under hold without changing the profile, SQLite or Git', { timeout: 30_000 }, async t => {
@@ -201,15 +435,26 @@ test('Host Git navigation reads under hold without changing the profile, SQLite 
   assert.equal(clutter.worktreeCount, 2);
   assert.deepEqual(clutter.protectedWorktreePaths, [linked]);
   assert.equal(clutter.idleWorktreeCount, 1);
-  const clutterV2 = await read('workspace-clutter-summary:v2', { baseRepo: repo });
-  assert.equal(clutterV2.idleWorktreeCount, 1);
-  assert.ok(clutterV2.sizeMeasuredAt === undefined || Number.isFinite(clutterV2.sizeMeasuredAt));
+  const clutterV3 = await read('workspace-clutter-summary:v3', { baseRepo: repo });
+  assert.equal(clutterV3.countsPartial, true);
+  assert.ok(clutterV3.sizeMeasuredAt === undefined || Number.isFinite(clutterV3.sizeMeasuredAt));
   const storage = await read('storage-overview');
   assert.deepEqual(storage.repos.map((item: { baseRepo: string; idleCount: number; safePaths: string[] }) =>
     [item.baseRepo, item.idleCount, item.safePaths]), [[repo, 1, [idle]]]);
   assert.equal((await read('detect-cwd', { cwd: linked })).isInsideWorktree, true);
   assert.equal((await read('detect-cwd', { cwd: repo })).supportsCheckout, false);
-  assert.equal(findHostIpcEntry('worktree:get-auto-cleanup-policy'), undefined, 'keep GET with its desktop writer');
+  const policyRead = findHostIpcEntry('worktree:get-auto-cleanup-policy');
+  const policyWrite = findHostIpcEntry('worktree:set-auto-cleanup-policy');
+  assert.ok(policyRead && policyWrite, 'auto-cleanup policy GET and SET move together');
+  for (const entry of [policyRead, policyWrite]) {
+    assert.deepEqual([entry.audience, entry.sender, entry.nativeOnly, entry.documentScope],
+      [['local'], 'trusted-app-renderer', true, 'connection'], entry.channel);
+  }
+  assert.deepEqual([policyRead.access, policyRead.awaitsAcceptedWork, policyRead.params],
+    ['read', undefined, []]);
+  assert.deepEqual([policyWrite.access, policyWrite.awaitsAcceptedWork, policyWrite.params.length],
+    ['write', true, 1]);
+  assert.deepEqual(policyWrite.result, policyRead.result);
   const provisioning = await read('provisioning:list');
   assert.deepEqual(provisioning.map((item: { sessionId: string; interruptedOnRestart?: boolean }) =>
     [item.sessionId, item.interruptedOnRestart]), [['session-a', true]]);
@@ -242,13 +487,13 @@ test('Host distinguishes unverified checkouts from missing managed Git registrat
   assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: false, dirty: false });
   assert.deepEqual(await read('removal-preview', 'session-b'), { hasWorktree: false, dirty: false });
   const candidates = await read('cleanup-candidates', { baseRepo: repo });
-  assert.deepEqual(candidates.items.map((item: { path: string; category: string; protectedReason?: string; sizeBytes: number }) =>
-    [item.path, item.category, item.protectedReason, item.sizeBytes]), [
-    [idle, 'safe', undefined, 0], [linked, 'protected', 'running-session', 0],
+  assert.deepEqual(candidates.items.map((item: { path: string; category: string; protectedReason?: string; unchecked?: boolean }) =>
+    [item.path, item.category, item.protectedReason, item.unchecked]), [
+    [idle, 'caution', undefined, true], [linked, 'protected', 'running-session', undefined],
   ]);
   const storage = await read('storage-overview');
   assert.deepEqual(storage.repos.map((item: { baseRepo: string; safePaths: string[] }) =>
-    [item.baseRepo, item.safePaths]), [[repo, [idle]]]);
+    [item.baseRepo, item.safePaths]), [[repo, []]]);
   assert.deepEqual(fingerprint(root), before);
 });
 
@@ -591,7 +836,7 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
   const { root, db, git, repo, linked, idle, lifecycle, read } = await fixture(t);
   db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
   const extraIdle: string[] = [];
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 3; i += 1) {
     const wt = path.join(repo, '.cindy-worktrees', `idle-extra-${i}`);
     git('worktree', 'add', '-b', `cindy/idle-extra-${i}`, wt, 'main');
     extraIdle.push(wt);
@@ -654,8 +899,8 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       const wrapped: T = {
         ...input,
         backgroundGitBudget: () => wrappedBudget,
-        resolveCheckout: async (candidate: string) => {
-          const checkout = await input.resolveCheckout(candidate);
+        resolveCheckout: async (candidate: string, signal?: AbortSignal) => {
+          const checkout = await input.resolveCheckout(candidate, signal);
           if (checkout) {
             resolvedOwned += 1;
             if (resolvedOwned >= allOwned.length) {
@@ -713,9 +958,16 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       }
     };
     try {
+      const cooled = await read('storage-overview');
+      assert.equal(cooled.unavailableCount, 1);
+      assert.deepEqual(cooled.repos, []);
+      assert.equal(overviewDeadlineCounters.reduce((sum, count) => sum + count(), 0), 0);
+      const realNow = Date.now;
+      t.mock.method(Date, 'now', () => realNow() + 60_000);
       const overview = await read('storage-overview');
       assert.equal(overview.unavailableCount, allOwned.length);
-      assert.equal(overview.repos.length, 0);
+      assert.equal(overview.repos[0].candidateCount, allOwned.length);
+      assert.deepEqual(overview.repos[0].safePaths, []);
       const overviewStatusDeadlineReads = overviewDeadlineCounters.reduce((sum, readCount) => sum + readCount(), 0);
       assert.ok(overviewStatusDeadlineReads > 0);
       assert.ok(overviewStatusDeadlineReads < allOwned.length * 2);

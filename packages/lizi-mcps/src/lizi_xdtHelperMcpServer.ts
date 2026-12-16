@@ -4,6 +4,10 @@ import { taskModelOptions } from './xdt-helper/taskModelOptions.js';
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { registerListAvailableModelsTool, type ListAvailableModelsDeps } from './xdt-helper/list_available_models.js';
 import { registerPiRuntimeTools, type PiRuntimeCallbacks } from './xdt-helper/pi_runtime.js';
+import {
+  registerAiVirtualDisplayTools,
+  type AiVirtualDisplayToolCallbacks,
+} from './xdt-helper/ai_virtual_display.js';
 import { registerSessionToolCatalogTools, type SessionToolCatalogCallbacks } from './xdt-helper/session_tool_catalog.js';
 import { registerTerminalTools, type TerminalToolCallbacks } from './xdt-helper/terminal.js';
 import { registerFileTools, type FileToolCallbacks } from './xdt-helper/files.js';
@@ -32,7 +36,7 @@ import { registerReadSessionAttachmentTool } from './xdt-helper/read_session_att
 import { registerDeleteSessionTool, type DeleteSessionCallback } from './xdt-helper/delete_session.js';
 import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-helper/session_history_control.js';
 import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
-import { sessionDeliveryScope } from './xdt-helper/send_to_session.js';
+import { parseQualifiedSessionId, sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import type { SendToSessionCreateDeduplicator } from './xdt-helper/sendToSessionCreateIdempotency.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -578,6 +582,7 @@ export interface XdtHelperMcpDeps {
   teammateHome?: TeammateHomeCallbacks;
   workspaceMigration?: WorkspaceMigrationCallbacks;
   machines?: ListMachinesCallbacks;
+  aiVirtualDisplay?: AiVirtualDisplayToolCallbacks;
   githubIssue?: SubmitGithubIssueDeps['submit'];
   mcpSetup?: McpSetupCallback;
   sharedTask?: SharedTaskToolCallback;
@@ -966,6 +971,12 @@ function createXdtHelperCore(
   if (deps.providerSharing) registerProviderSharingTools(registry, deps.providerSharing, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.providerSettings) registerProviderSettingsTools(registry, deps.providerSettings, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.piRuntime) registerPiRuntimeTools(registry, deps.piRuntime, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.aiVirtualDisplay) {
+    registerAiVirtualDisplayTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.aiVirtualDisplay,
+    });
+  }
   if (deps.sessionToolCatalog) registerSessionToolCatalogTools(registry, deps.sessionToolCatalog, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.appSettings) registerAppSettingsTools(registry, deps.appSettings, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.themePackages) registerThemePackageTool(registry, deps.themePackages, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -1003,8 +1014,16 @@ function createXdtHelperCore(
     getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
     ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
   }, allowedSurface);
-  const invoke: typeof call = (name, args, signal) => name === 'send_to_session' && deps.withInputAttempt
-    ? deps.withInputAttempt(() => call(name, args, signal)) : call(name, args, signal);
+  const invoke: typeof call = (name, args, signal) => {
+    if (name !== 'send_to_session') return call(name, args, signal);
+    const target = args?.target_session_id;
+    const qualified = typeof target === 'string' ? parseQualifiedSessionId(target) : null;
+    const normalizedArgs = qualified && qualified.deviceId !== 'local' && deps.isLocalTaskDevice?.(qualified.deviceId)
+      ? { ...args, target_session_id: `local::${qualified.sessionId}` }
+      : args;
+    const send = () => call(name, normalizedArgs, signal);
+    return deps.withInputAttempt ? deps.withInputAttempt(send) : send();
+  };
   return { registry, allowedSurface, discoverySurface, taskOptions, call: invoke };
 }
 

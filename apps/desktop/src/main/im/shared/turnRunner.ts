@@ -1,3 +1,5 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
@@ -121,9 +123,11 @@ import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.j
 import {
   cancelPending,
   registerPending,
-  registerPendingExternal,
   rejectAllPending,
 } from './pendingInteractions';
+import { publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
+import { resolveMigratedTextInteraction } from './textInteractionSettlement';
+import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
 import {
   SharedMemoryScrubBlockedError,
@@ -174,6 +178,7 @@ import {
   isRemoteAgentFailure,
   openAiSubscriptionReconnectNotice,
   subscriptionAccountErrorNotice,
+  actionRequiredNotice,
   countsAsInTurnOverloadRetry,
   remoteAgentFailureLogReason,
   terminalErrorNotice,
@@ -337,6 +342,14 @@ interface QueuedSend {
 }
 
 type DetachDrainOutcome = 'rewire' | 'cancelled';
+
+function readAcpStartupActionRequired(error: unknown) {
+  const cause = error instanceof AgentStartupStoppedError || error instanceof AgentStartupCleanupPendingError
+    ? error.cause : error;
+  if (!(cause instanceof AcpActionRequiredError)) return null;
+  const { userMessage, action, userMessages } = cause.actionRequired;
+  return { reason: ACP_ACTION_REQUIRED_REASON, message: userMessage, actionRequired: { action, userMessages } };
+}
 
 function readLocalSignInEngine(route: {
   providerId?: string | null;
@@ -2695,6 +2708,9 @@ export function createTurnRunner(
       return null;
     }
     const capability = state.makerSession.capabilities.turnPermissionPolicy;
+    if (capability?.supported?.supported === false) {
+      return `${error.code}:agent:${error.permissionMode}`;
+    }
     const modeConflict = capability?.supported?.supported === true
       || capability?.unsupportedPermissionModes?.includes(error.permissionMode)
       || error.permissionMode === 'bypassPermissions'
@@ -3281,7 +3297,7 @@ export function createTurnRunner(
       sharedPermission?: SharedPermission;
       requestId: string;
       request: InteractionRequest;
-      resolve: (decision: InteractionDecision) => void;
+      resolve: MigratedDecisionResolver;
     },
     userId: string,
     localSessionId: string,
@@ -3300,23 +3316,15 @@ export function createTurnRunner(
     if (!richIm) {
       try {
         if (adapter.handleTextInteraction) {
-          resolve(await adapter.handleTextInteraction(userId, req));
+          await resolveMigratedTextInteraction(adapter.handleTextInteraction, userId, req, resolve);
         } else {
           const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: 'rich_output_not_supported' },
-          );
+          resolveMigratedFailure(kind, 'rich_output_not_supported', resolve);
         }
       } catch (err) {
         const kind = req.kind as InteractionDecision['kind'];
         const msg = err instanceof Error ? err.message : String(err);
-        resolve(
-          kind === 'ask_user_question'
-            ? { kind, answers: {} }
-            : { kind, behavior: 'deny', reason: `text interaction failed: ${msg}` },
-        );
+        resolveMigratedFailure(kind, `text interaction failed: ${msg}`, resolve);
       }
       return;
     }
@@ -3340,84 +3348,35 @@ export function createTurnRunner(
     }
     if (!spec) {
       const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: 'no_card' },
-      );
+      resolveMigratedFailure(kind, 'no_card', resolve);
       return;
     }
 
     const migratedSourceMessageId =
       sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
-    let messageId: string;
-    try {
-      const result = await richIm.sendInteractiveCard(userId, spec, {
-        threadTs: scopeKey,
-        ...(req.kind === 'permission'
-          ? groupApprovalOwnerDmOptions(migratedSourceMessageId)
-          : {}),
-      });
-      messageId = result.messageId;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated sendInteractiveCard failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `card send failed: ${msg}` },
-      );
-      return;
-    }
-
-    try {
-      if (
-        req.kind === 'permission' &&
-        userId.startsWith('g/') &&
-        adapter.ui.cards.permission.dmRoutedNotice
-      ) {
-        try {
-          const notice = adapter.ui.cards.permission.dmRoutedNotice;
-          const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-          await im.sendText(userId, text, {
-            threadTs: scopeKey,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+    await publishMigratedCard(req.requestId, req.kind, resolve,
+      () => richIm.sendInteractiveCard(userId, spec, { threadTs: scopeKey,
+        ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
+      { owner: pendingOwner, ...(req.kind === 'permission'
+        ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } } : askMultiExtras(req)) },
+      message => log.error(message), async () => {
+        if (
+          req.kind === 'permission' &&
+          userId.startsWith('g/') &&
+          adapter.ui.cards.permission.dmRoutedNotice
+        ) {
+          try {
+            const notice = adapter.ui.cards.permission.dmRoutedNotice;
+            const text = typeof notice === 'function' ? notice(req.toolName) : notice;
+            await im.sendText(userId, text, {
+              threadTs: scopeKey,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+          }
         }
-      }
-      registerPendingExternal(
-        req.requestId,
-        req.kind as InteractionDecision['kind'],
-        messageId,
-        resolve,
-        (err) => {
-          const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: err.message },
-          );
-        },
-        {
-          owner: pendingOwner,
-          ...(req.kind === 'permission'
-            ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
-            : askMultiExtras(req)),
-        },
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated registerPendingExternal failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `register failed: ${msg}` },
-      );
-    }
+      });
   }
 
   async function composeOrGenerateTitle(
@@ -4127,7 +4086,7 @@ export function createTurnRunner(
         return void finalizeTranspond(state, null, event);
       case 'error':
         if (isTerminalAgentErrorEvent(event)) {
-          return void finalizeTranspond(state, terminalErrorText(event.data));
+          return void finalizeTranspond(state, actionRequiredNotice(event.data, readLocalSignInEngineForSession(state)) ?? terminalErrorText(event.data));
         }
         {
           const notice = turnRetryNotice(event.data, { channel });
@@ -4536,6 +4495,7 @@ export function createTurnRunner(
         const fixAgentKind = state.makerSession.agentKind;
         if (
           policyUnsupported &&
+          unsupportedKind === 'mode' &&
           fixAgentKind !== 'acp' &&
           adapter.ui.cards.permissionModeFix &&
           output.kind === 'rich-card' &&
@@ -4628,7 +4588,7 @@ export function createTurnRunner(
       const remoteCode = extractRemoteAgentErrorCode(error);
       const policyNotice = reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:')
         ? adapter.ui.error?.agentUnsupported : undefined;
-      const message = policyNotice ?? terminalErrorNotice(remoteCode ? `[${remoteCode}]` : error, {
+      const message = policyNotice ?? terminalErrorNotice(readAcpStartupActionRequired(error) ?? (remoteCode ? `[${remoteCode}]` : error), {
         surface: 'personal', supportsModelCommand: richIm !== null,
       }) ?? dispatchFailureNotice(reason);
       if (recordTopicError) return recordTopicError(message, { source, reason });
@@ -4643,6 +4603,15 @@ export function createTurnRunner(
     normalized: { source: string; reason: string; error: SanitizedSendOutcomeError },
     engine?: ReturnType<typeof readLocalSignInEngine>,
   ): { reason: string; text: string; localizedError?: string } {
+    const actionRequired = readAcpStartupActionRequired(err);
+    if (actionRequired) {
+      const localizedError = actionRequiredNotice(actionRequired, engine) ?? actionRequired.message;
+      return {
+        reason: ACP_ACTION_REQUIRED_REASON,
+        text: imText('imBot.text.shared.turn.error', { message: localizedError }),
+        localizedError,
+      };
+    }
     const localizedError = subscriptionAccountErrorNotice(err, engine);
     if (localizedError) {
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
@@ -4666,7 +4635,7 @@ export function createTurnRunner(
     err: unknown,
     opts: { hasImages: boolean; allowAccountSwitch: boolean; isCurrent?: () => boolean },
   ): Promise<'switched' | 'account-switched' | 'none'> {
-    if (opts.isCurrent?.() === false || !isPreDispatchFallbackCandidateError(err)) return 'none';
+    if (opts.isCurrent?.() === false || readAcpStartupActionRequired(err) || !isPreDispatchFallbackCandidateError(err)) return 'none';
     const allowPoolSwitch = opts.allowAccountSwitch && isPreDispatchAccountSwitchError(err);
     const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
       deps.canUseModelGroupOverloadFallback
@@ -5085,6 +5054,7 @@ export function createTurnRunner(
       cause?: ModelGroupSwitchCause;
       fallbackReason?: string;
       allowBotFallback?: boolean;
+      turnPolicyUnsupported?: true;
       requireAccountSwitch?: boolean;
       acpTransientRebuild?: boolean;
       failingSession?: MakerSession;
@@ -5129,6 +5099,7 @@ export function createTurnRunner(
                 ...(plan.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
                 ...(plan.locationUnavailable ? { locationUnavailable: true } : {}),
                 ...(plan.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+                ...(plan.turnPolicyUnsupported ? { turnPolicyUnsupported: true } : {}),
                 ...(plan.fallbackReason
                   ? { fallbackReason: plan.fallbackReason }
                   : plan.cause && plan.cause !== 'overload'
@@ -5152,7 +5123,9 @@ export function createTurnRunner(
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause));
+        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
+          plan.turnPolicyUnsupported ? undefined : sourceSwitch, plan.cause,
+        ));
         if (deps.acquirePendingAgentSwitch) {
           const suppression = { expectedSession: state.makerSession };
           expectedSessionCloses.set(rowId, suppression);
@@ -5425,6 +5398,55 @@ export function createTurnRunner(
       log.warn(
         `[${channel}/turn] overload retry dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(err, item, state);
+      if (turnPolicyFailureReason) {
+        const unsupportedEngine = turnPolicyFailureReason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:');
+        if (
+          unsupportedEngine
+          && Boolean(deps.tryModelGroupOverloadFallback)
+          && isStillCurrent()
+          && !turn.hadOutput
+          && !turn.forceContinuationOnRetry
+          && !state.disposalIntent
+          && turn.overloadRetryCount < CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS
+        ) {
+          turn.overloadRetryPending = true;
+          const canSwitch = await deps.canUseModelGroupOverloadFallback?.(rowId).catch(() => false);
+          if (
+            canSwitch
+            && isStillCurrent()
+            && !turn.hadOutput
+            && !turn.forceContinuationOnRetry
+            && !state.disposalIntent
+          ) {
+            releaseAgentSwitchLock();
+            releaseAgentSwitchLock = (): void => {};
+            releaseTurnInteractionRoute(turn, 'overload_retry');
+            turn.releaseHeadlessSetupTurn?.();
+            turn.releaseHeadlessSetupTurn = null;
+            turn.overloadRetryCount += 1;
+            turn.overloadRetryGeneration += 1;
+            void executeOverloadRetryAsync(state, userId, turn, errData, turn.overloadRetryGeneration, {
+              mode: 'switch-model-group',
+              maxAttempts: CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
+              accountUnavailable: false,
+              cause: 'unavailable',
+              allowBotFallback: false,
+              turnPolicyUnsupported: true,
+            });
+            return;
+          }
+          if (turn.overloadRetryGeneration === generation) {
+            turn.overloadRetryPending = false;
+          }
+          if (!isStillCurrent() || state.disposalIntent) return;
+        }
+        if (isStillCurrent() && !state.disposalIntent) {
+          turn.overloadRetryPending = false;
+          await handleTurnErrorAsync(state, userId, errData);
+        }
+        return;
+      }
       if (sessionStates.get(rowId) === state && state.queue[0] === turn && !turn.done && !turn.stopRequested) {
         if (isChannelFallbackCandidateError(err)) {
           releaseAgentSwitchLock();
@@ -5582,7 +5604,9 @@ export function createTurnRunner(
     if (!turn) return;
     userId = turn.userId;
     const failedSession = state.makerSession;
-    const reconnect = !failedSession.remoteHostId && !failedSession.agentDeviceId
+    const engine = readLocalSignInEngineForSession(state, failedSession);
+    const actionRequired = actionRequiredNotice(errData, engine);
+    const reconnect = actionRequired === null && !failedSession.remoteHostId && !failedSession.agentDeviceId
       ? openAiSubscriptionReconnectNotice(errData, getSessionProvider(failedSession.id)) : null;
     if (reconnect && deps.acquirePendingAgentSwitch) {
       state.waitingForAuthRetry = true;
@@ -5593,7 +5617,7 @@ export function createTurnRunner(
       errData && typeof errData === 'object' && 'message' in errData
         ? String((errData as { message: unknown }).message)
         : String(errData);
-    log.error(`turn error: ${rawMsg}`);
+    if (actionRequired === null) log.error(`turn error: ${rawMsg}`);
     if (turn) clearOverloadRetryTimer(turn);
     if (turn) clearSilentStopSettleWait(turn);
     if (turn) clearPendingInteractionNotices(turn);
@@ -5611,8 +5635,7 @@ export function createTurnRunner(
       } catch {
       }
     }
-    const engine = readLocalSignInEngineForSession(state, failedSession);
-    const msg = reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
+    const msg = actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),
