@@ -28103,6 +28103,7 @@
       "ownTitleWithRest_one": "Buddies with their own model · {{count}} other uses the default",
       "ownTitleWithRest_other": "Buddies with their own model · {{count}} others use the default",
       "addOwn": "Give a buddy its own model",
+      "addOwnNeedsDefault": "This buddy needs a copy of the default model to start. There’s no default model yet.",
       "allFollow": "All buddies use the default model.",
       "otherComputers": "Buddies on other computers",
       "deviceBuddies_one": "{{count}} buddy",

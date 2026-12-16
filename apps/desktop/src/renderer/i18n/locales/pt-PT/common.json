@@ -28446,6 +28446,7 @@
       "ownTitleWithRest_one": "Amigos com modelo próprio · {{count}} outro usa o predefinido",
       "ownTitleWithRest_other": "Amigos com modelo próprio · {{count}} outros usam o predefinido",
       "addOwn": "Dar a um amigo um modelo próprio",
+      "addOwnNeedsDefault": "A configuração individual começa com uma cópia do modelo predefinido. Ainda não há um modelo predefinido.",
       "allFollow": "Todos os amigos usam o modelo predefinido.",
       "otherComputers": "Amigos noutros computadores",
       "deviceBuddies_many": "{{count}} amigos",

@@ -27934,6 +27934,7 @@
       "ownTitle": "單設之同伴",
       "ownTitleWithRest_other": "單設之同伴 · 餘 {{count}} 位用預設",
       "addOwn": "為一同伴單設",
+      "addOwnNeedsDefault": "單設須先複製預設模型，今尚無之。",
       "allFollow": "今同伴皆用預設模型。",
       "otherComputers": "他機之同伴",
       "deviceBuddies_other": "同伴 {{count}} 位",

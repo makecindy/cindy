@@ -28446,6 +28446,7 @@
       "ownTitleWithRest_one": "Amis avec leur propre modèle · {{count}} autre utilise le défaut",
       "ownTitleWithRest_other": "Amis avec leur propre modèle · {{count}} autres utilisent le défaut",
       "addOwn": "Donner à un ami son propre modèle",
+      "addOwnNeedsDefault": "Le réglage individuel part d’une copie du modèle par défaut. Aucun modèle par défaut n’est défini pour le moment.",
       "allFollow": "Tous les amis utilisent le modèle par défaut.",
       "otherComputers": "Amis sur d’autres ordinateurs",
       "deviceBuddies_many": "{{count}} amis",

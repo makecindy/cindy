@@ -27932,6 +27932,7 @@
       "ownTitle": "单独设置的伙伴",
       "ownTitleWithRest_other": "单独设置的伙伴 · 其余 {{count}} 位用默认",
       "addOwn": "为一位伙伴单独设置",
+      "addOwnNeedsDefault": "单独设置会先复制默认模型，目前还没有默认模型。",
       "allFollow": "现在所有伙伴都用默认模型。",
       "otherComputers": "其他电脑上的伙伴",
       "deviceBuddies_other": "{{count}} 位伙伴",

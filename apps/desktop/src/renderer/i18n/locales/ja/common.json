@@ -27934,6 +27934,7 @@
       "ownTitle": "個別に設定した仲間",
       "ownTitleWithRest_other": "個別に設定した仲間 · ほか {{count}} 人はデフォルト",
       "addOwn": "仲間に個別のモデルを設定",
+      "addOwnNeedsDefault": "個別設定には既定のモデルをコピーします。現在、既定のモデルがありません。",
       "allFollow": "すべての仲間がデフォルトモデルを使っています。",
       "otherComputers": "ほかのコンピューターの仲間",
       "deviceBuddies_other": "仲間 {{count}} 人",

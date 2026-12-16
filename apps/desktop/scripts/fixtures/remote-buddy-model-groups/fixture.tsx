@@ -63,16 +63,19 @@ const initial = [
   { ...asConcrete(B, 'b-original'), modelGroup: 'B-original' },
   asConcrete(B, 'b-plain'),
 ];
+const followsDefault = ctx.case === 'needs-default';
 let profile = {
   id: buddy.id, name: buddy.name, avatar: buddy.avatar, avatarColor: buddy.avatarColor, currentVersion: 1,
   capabilities: {
-    ...initial[0], modelChain: initial, modelChainOverride: initial, modelOverride: initial[0],
+    ...initial[0], modelChain: initial, modelChainOverride: followsDefault ? null : initial,
+    modelOverride: followsDefault ? null : initial[0],
   },
 };
 const ok = (value: unknown) => ({ result: { ok: true, value }, effects: [] });
 const calls: Array<{ deviceId: string; op: string; buddyId?: string; chain?: BotModelRoute[] }> = [];
 const fixture = {
   calls, catalogs, emptyCatalog, buddy,
+  defaultAvailable: !followsDefault,
   cloud: { enabled: false, selfDeviceId: A, actors: [], demotedBotIds: [] },
   saved: () => profile.capabilities.modelChain,
 };
@@ -146,7 +149,9 @@ void mountPage({
         const chain = input.args?.patch.capabilities.modelChain;
         calls.push({ deviceId, op: input.op, ...(resourceRef && { buddyId: resourceRef.id }), ...(chain && { chain }) });
         if (input.op === 'caps') return ok({ version: 1, ops: ['models.default', 'profile.get', 'profile.update'] });
-        if (input.op === 'models.default') return ok({ modelChain: [asConcrete(B, 'b-plain')], modelGroups: routes(B) });
+        if (input.op === 'models.default') return ok({
+          modelChain: fixture.defaultAvailable ? [asConcrete(B, 'b-plain')] : [], modelGroups: routes(B),
+        });
         if (resourceRef?.id !== buddy.id) throw new Error('Unexpected fixture buddy');
         if (input.op === 'profile.get') return ok({ profile });
         if (input.op === 'profile.update' && chain?.[0]) {

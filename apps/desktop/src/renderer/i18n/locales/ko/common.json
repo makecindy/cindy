@@ -27934,6 +27934,7 @@
       "ownTitle": "따로 설정한 동반자",
       "ownTitleWithRest_other": "따로 설정한 동반자 · 나머지 {{count}}명은 기본 모델 사용",
       "addOwn": "동반자에게 별도 모델 설정",
+      "addOwnNeedsDefault": "개별 설정은 기본 모델을 복사해 시작합니다. 아직 기본 모델이 없습니다.",
       "allFollow": "모든 동반자가 기본 모델을 사용합니다.",
       "otherComputers": "다른 컴퓨터의 동반자",
       "deviceBuddies_other": "동반자 {{count}}명",

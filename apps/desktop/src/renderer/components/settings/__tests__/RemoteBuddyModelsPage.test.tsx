@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Activity } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -72,6 +73,50 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it('requires a copyable default only when adding a buddy and waits for the saved chain', async () => {
+  const user = userEvent.setup();
+  const saved = Promise.withResolvers<unknown>();
+  const following = {
+    ...profile('B'), id: 'buddy-2', name: 'Following',
+    capabilities: { modelChain: [route('inherited')], modelChainOverride: null },
+  };
+  host.bots = [...initialBots, { deviceId: 'B', deviceName: 'B', id: following.id, name: following.name }];
+  const cleared = Promise.withResolvers<unknown>();
+  connect((_device, op) => op === 'models.default' ? ok({ ...defaults('B'), modelChain: [] })
+    : settingsCalls('models.setDefault').length === 1 ? saved.promise : cleared.promise,
+    (device, id) => ok({ profile: id === following.id ? following : profile(device) }));
+  render(<RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />);
+  const add = await screen.findByRole<HTMLButtonElement>('combobox', { name: 'modelGroups.buddies.addOwn' });
+  const hint = screen.getByText('modelGroups.buddies.addOwnNeedsDefault');
+  expect(add.getAttribute('aria-describedby')).toBe(hint.id);
+  expect(add.disabled).toBe(true);
+  const own = screen.getByRole<HTMLButtonElement>('button', { name: 'Buddy on B / B only' });
+  expect(own.disabled).toBe(false);
+  add.hasPointerCapture = () => false;
+  await user.click(add);
+  own.focus();
+  await user.tab();
+  expect(document.activeElement).not.toBe(add);
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(settingsCalls('profile.update')).toHaveLength(0);
+  expect(settingsCalls('models.setDefault')).toHaveLength(0);
+
+  const change = screen.getByRole('button', { name: 'modelGroups.buddies.defaultLabel / B only' });
+  await user.click(change);
+  expect(add.disabled).toBe(true);
+  await act(async () => saved.resolve(ok({ modelChain: [route('B-saved')] })));
+  const picker = () => screen.getByRole<HTMLButtonElement>('combobox', { name: 'modelGroups.buddies.addOwn' });
+  expect(picker().disabled).toBe(false);
+  expect(picker().hasAttribute('aria-describedby')).toBe(false);
+  expect(screen.queryByText('modelGroups.buddies.addOwnNeedsDefault')).toBeNull();
+  await user.click(change);
+  expect(picker().disabled).toBe(true);
+  await act(async () => cleared.resolve(ok({ modelChain: [] })));
+  expect(picker().disabled).toBe(true);
+  expect(screen.getByText('modelGroups.buddies.addOwnNeedsDefault').id).toBe(picker().getAttribute('aria-describedby'));
+  expect(settingsCalls('profile.update')).toHaveLength(0);
 });
 
 it.each(['B', 'C'] as const)('writes C’s buddy on C even when %s’s catalog arrives first', async (first) => {

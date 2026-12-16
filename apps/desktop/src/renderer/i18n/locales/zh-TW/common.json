@@ -27929,6 +27929,7 @@
       "ownTitle": "單獨設定的夥伴",
       "ownTitleWithRest_other": "單獨設定的夥伴 · 其餘 {{count}} 位用預設",
       "addOwn": "為一位夥伴單獨設定",
+      "addOwnNeedsDefault": "個別設定會先複製預設模型，目前還沒有預設模型。",
       "allFollow": "現在所有夥伴都用預設模型。",
       "otherComputers": "其他電腦上的夥伴",
       "deviceBuddies_other": "{{count}} 位夥伴",

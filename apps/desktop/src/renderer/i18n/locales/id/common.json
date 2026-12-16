@@ -28054,6 +28054,7 @@
       "ownTitleWithRest_one": "Sahabat dengan model sendiri · {{count}} lainnya menggunakan model bawaan",
       "ownTitleWithRest_other": "Rekan dengan model sendiri · {{count}} lainnya memakai default",
       "addOwn": "Beri rekan model sendiri",
+      "addOwnNeedsDefault": "Pengaturan terpisah dimulai dengan menyalin model default. Saat ini belum ada model default.",
       "allFollow": "Semua rekan memakai model default.",
       "otherComputers": "Rekan di komputer lain",
       "deviceBuddies_one": "{{count}} sahabat",
