@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import * as interactionCore from '../pluginInteractionCommandsCore.js';
-import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
+import { captureLibraryPickManagedRoots, confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
 import ts from 'typescript';
 import { createCardDelivery } from '../../../../../host/src/agent/wave4/plugin43/cardDelivery.js';
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
@@ -48,7 +48,7 @@ import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
   onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents,
-  ...interactionCore, confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock,
+  ...interactionCore, captureLibraryPickManagedRoots, confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock,
   inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,
   stopRuntimeForUpdate,
   trackUpdateRelease,
@@ -186,7 +186,7 @@ export function createGhostProductionCallbacks<Result>(options: {
             firstArgument.text !== channel)) continue;
         const callback = node.arguments[channel === undefined ? 0 : 1];
         if (!callback) throw new Error('Production callback missing: ' + name);
-        if (channel === 'ghosts:library-delete' || (ts.isCallExpression(callback) && callback.expression.getText(productionAst) === 'pluginCommand')) {
+        if (channel === 'ghosts:library-delete' || channel === 'ghosts:library-pick-location' || (ts.isCallExpression(callback) && callback.expression.getText(productionAst) === 'pluginCommand')) {
           guardedCallbacks.push(name);
         }
         const text = callback.getText(productionAst);
@@ -224,8 +224,13 @@ export function createGhostProductionCallbacks<Result>(options: {
     )(merged);
     for (const name of guardedCallbacks) {
       const handler = result[name];
-      result[name] = (event: { sender?: object } | undefined, ...args: unknown[]) =>
-        handler({ ...event, sender: Object.assign(Object.create(headlessSender), event?.sender) }, ...args);
+      result[name] = (event: { sender?: object } | undefined, ...args: unknown[]) => {
+        const sender = event?.sender as { on?: unknown; isDestroyed?: unknown } | undefined;
+        if (sender && typeof sender.on === 'function' && typeof sender.isDestroyed === 'function') {
+          return handler(event, ...args);
+        }
+        return handler({ ...event, sender: Object.assign(Object.create(headlessSender), event?.sender) }, ...args);
+      };
     }
     return result as Result;
   };

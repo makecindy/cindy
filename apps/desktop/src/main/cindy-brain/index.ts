@@ -214,7 +214,7 @@ import {
 } from 'electron';
 import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
 import { createPluginWindowReplies, resolvePluginWindowReply } from './pluginWindowRepliesCore.js';
-import { captureLibraryRelocationReceipt, confirmLibraryDelete, captureLibrarySelection, finishLibraryRelocation, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
+import { captureLibraryPickManagedRoots, captureLibraryRelocationReceipt, confirmLibraryDelete, captureLibrarySelection, finishLibraryRelocation, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { onAppSessionInvalidated } from '../appSessionState.js';
 import { GHOST_FORM_TIMEOUT_MS } from '../../shared/ghostForm.js';
@@ -12108,28 +12108,39 @@ export function registerGhostIpc(
   ipcMain.handle('ghosts:library-pick-location', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof id !== 'string' || !isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const picked = win
-      ? await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })
-      : await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
-    if (picked.canceled || picked.filePaths.length === 0) {
-      return { ok: false as const, cancelled: true as const };
-    }
-    const candidate = picked.filePaths[0];
-    const validation = await validateLibraryCandidateLocation({
-      candidate,
-      ghostId: id,
-      deps: {
-        assertCurrent: requireCurrentPluginInteraction,
-        getFile: () => ownerScopedUserDataPath('libraries-binding.json'),
-        getManagedRoots: () => [app.getPath('userData')],
-        getDefaultRoot: (gid) => ownerScopedUserDataPath('libraries', gid),
-      },
-      getDiskFreeBytes: (root) => statfsFreeBytes(root),
+    const interaction = captureInteraction(event.sender);
+    const managedRoots = captureLibraryPickManagedRoots(() => app.getPath('userData'));
+    const assertCurrent = () => {
+      assertTrustedAppRendererEvent(event);
+      interaction();
+      managedRoots.assertCurrent();
+    };
+    return runPluginInteraction(assertCurrent, async () => {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const picked = win
+        ? await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })
+        : await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+      assertCurrent();
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: false as const, cancelled: true as const };
+      }
+      const candidate = picked.filePaths[0];
+      const validation = await validateLibraryCandidateLocation({
+        candidate,
+        ghostId: id,
+        deps: {
+          assertCurrent: requireCurrentPluginInteraction,
+          getFile: () => ownerScopedUserDataPath('libraries-binding.json'),
+          getManagedRoots: managedRoots.getManagedRoots,
+          getDefaultRoot: (gid) => ownerScopedUserDataPath('libraries', gid),
+        },
+        getDiskFreeBytes: (root) => statfsFreeBytes(root),
+      });
+      assertCurrent();
+      if (!validation.ok)
+        return { ok: false as const, cancelled: false as const, message: toLibraryValidationMessage(validation, t) };
+      return { ok: true as const, candidate, warnings: validation.warnings };
     });
-    if (!validation.ok)
-      return { ok: false as const, cancelled: false as const, message: toLibraryValidationMessage(validation, t) };
-    return { ok: true as const, candidate, warnings: validation.warnings };
   });
   ipcMain.handle('ghosts:library-bind', async (event, id: unknown, candidate: unknown) => {
     assertTrustedAppRendererEvent(event);
