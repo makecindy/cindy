@@ -5208,6 +5208,7 @@ export class PiAgent extends BaseAgent {
         } : {}),
         PI_OFFLINE: '1',
         PI_CACHE_RETENTION: 'long',
+        JITI_FS_CACHE: '0',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
       };
@@ -5277,6 +5278,7 @@ export class PiAgent extends BaseAgent {
       onRuntimeStartAttempted();
       proc = new PiRpcProcess({
         transport,
+        localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
           if (event.type === 'extension_ui_request' && event.method === 'input'
