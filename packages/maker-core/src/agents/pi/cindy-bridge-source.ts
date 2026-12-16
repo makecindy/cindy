@@ -5639,7 +5639,11 @@ export default async function cindyBridge(piApi: any) {
     };
     const statusAliasVariants = (nativeId: string): string[] => {
       const variants = rejectedToolCallIdVariants(nativeId);
-      if (!nativeId.includes('|')) return variants;
+      if (!nativeId.includes('|')) {
+        const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        if (wire.length > 40) variants.push(wire.slice(0, 40));
+        return variants;
+      }
       const ownParts = new Set(nativeId.split('|'));
       return variants.filter((alias) => alias === nativeId || alias.includes('|') || !ownParts.has(alias));
     };
@@ -5651,31 +5655,34 @@ export default async function cindyBridge(piApi: any) {
         owners.add(nativeId);
       }
     }
-    const resolveStatusKey = (id: string): string | undefined => {
-      const owners = statusAliasOwners.get(id);
-      if (owners) return owners.size === 1 ? [...owners][0] : undefined;
-      return statuses!.has(id) ? id : undefined;
-    };
+    const statusPrefixOwners = new Map<string, string[]>();
+    for (const nativeId of statuses?.keys() ?? []) {
+      const key = comparableToolCallId(nativeId).slice(0, 24);
+      if (key.length < 24) continue;
+      let bucket = statusPrefixOwners.get(key);
+      if (!bucket) statusPrefixOwners.set(key, bucket = []);
+      bucket.push(nativeId);
+    }
     const statusOwnerCache = new Map<string, string | undefined>();
-    const truncationCollision = (owner: string, value: string): boolean => {
-      const wireComparable = comparableToolCallId(value);
-      for (const nativeId of statuses!.keys()) {
-        if (nativeId === owner) continue;
-        const nativeComparable = comparableToolCallId(nativeId);
-        if (wireComparable.length >= nativeComparable.length) continue;
-        if (sharesTruncatedComparableId(wireComparable, nativeComparable)) return true;
-      }
-      return false;
-    };
     const resolveStatusOwner = (id: string): string | undefined => {
-      const direct = resolveStatusKey(id);
-      if (direct !== undefined) return truncationCollision(direct, id) ? undefined : direct;
+      const directOwners = statusAliasOwners.get(id);
+      if (directOwners) return directOwners.size === 1 ? [...directOwners][0] : undefined;
+      if (statuses!.has(id)) return id;
       const head = id.slice(0, Math.max(0, id.indexOf('|')));
       if (head && head !== id) {
-        const headOwner = resolveStatusKey(head);
-        if (headOwner !== undefined) return truncationCollision(headOwner, head) ? undefined : headOwner;
+        const headOwners = statusAliasOwners.get(head);
+        if (headOwners) return headOwners.size === 1 ? [...headOwners][0] : undefined;
+        if (statuses!.has(head)) return head;
       }
-      const candidates = [...statuses!.keys()].filter((nativeId) => sharesTruncatedId(nativeId, id));
+      const wire = comparableToolCallId(id);
+      const bucket = wire.length >= 24 ? statusPrefixOwners.get(wire.slice(0, 24)) : undefined;
+      const candidates = bucket ? bucket.filter((nativeId) => {
+        const owner = comparableToolCallId(nativeId);
+        const shorter = wire.length <= owner.length ? wire : owner;
+        const longer = wire.length <= owner.length ? owner : wire;
+        if (longer.length <= shorter.length || !longer.startsWith(shorter)) return false;
+        return shorter.length === 40 || shorter.length === 64;
+      }) : [];
       return candidates.length === 1 ? candidates[0] : undefined;
     };
     const statusOwner = (id: string): string | undefined => {
@@ -5988,7 +5995,9 @@ export default async function cindyBridge(piApi: any) {
       rejectionResolvedByConversation = true;
     }
   });
-  pi.on('session_start', (_event: any, ctx: any) => replayRejectedToolCalls(ctx));
+  for (const eventName of ['session_start', 'session_switch', 'session_fork', 'session_tree']) {
+    pi.on(eventName, (_event: any, ctx: any) => replayRejectedToolCalls(ctx));
+  }
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
