@@ -426,6 +426,8 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c "cat \\"\\$(python3 -c 'print(\\"${localCopy}/marker.txt\\")')\\""`);
       expect(workspace.mapCommand(`bash -c 'printf %s "\${x:-"${SHADOW} copy"}"'`))
         .toBe(`bash -c 'printf %s "\${x:-"${localCopy}"}"'`);
+      expect(workspace.mapCommand(`bash -c 'unset dest; cat "\${dest:-${SHADOW}" copy"}/marker.txt"'`))
+        .toBe(`bash -c 'unset dest; cat "\${dest:-${localBackup}" copy"}/marker.txt"'`);
       expect(workspace.mapCommand(`bash -c 'echo "a\\\\" "${SHADOW} copy"'`))
         .toBe(`bash -c 'echo "a\\\\" "${localCopy}"'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))

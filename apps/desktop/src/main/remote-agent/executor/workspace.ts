@@ -920,6 +920,7 @@ export class ExecutorWorkspace {
       wordStart: number;
       escaped: boolean;
       shellPayload: boolean;
+      opaqueNested: boolean;
     };
 
     const stripCommandPrefixes = (text: string): string => {
@@ -992,7 +993,12 @@ export class ExecutorWorkspace {
         if (state.escaped) { state.escaped = false; continue; }
         if (dialect === 'bash' && char === '\\' && (state.quote === 'none'
           || (state.quote === 'double' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')))) {
-          if (state.quote !== 'none') state.shellPayload = false;
+          if (state.quote !== 'none') {
+            state.shellPayload = false;
+            if (command[i + 1] === '\x60' || (command[i + 1] === '$' && /[({'\x27]/.test(command[i + 2] ?? ''))) {
+              state.opaqueNested = true;
+            }
+          }
           state.escaped = true;
           continue;
         }
@@ -1003,34 +1009,44 @@ export class ExecutorWorkspace {
           state.quote = 'single';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.opaqueNested = false;
         } else if (state.quote === 'none' && char === '"') {
           state.quote = 'double';
           state.innerQuote = 'none';
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
+          state.opaqueNested = false;
         } else if (state.quote === 'single' && char === "'") {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.opaqueNested = false;
         } else if (state.quote === 'double' && char === '"') {
           state.quote = 'none';
           state.innerQuote = 'none';
           state.shellPayload = false;
+          state.opaqueNested = false;
         } else if (state.quote === 'single') {
           if (char === '\\' || char === '\x60') {
             state.shellPayload = false;
             if ((char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"'))
               || (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"'))) {
               state.escaped = true;
+            } else if (char === '\x60') {
+              state.opaqueNested = true;
             }
           } else if (char === '\n' || char === '\r' || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
             state.shellPayload = false;
+            state.opaqueNested = true;
           } else if (char === '"') {
             state.innerQuote = state.innerQuote === 'double' ? 'none' : 'double';
           }
         } else if (state.quote === 'double') {
-          if (char === '\\' || char === '\x60' || char === '\n' || char === '\r'
+          if (char === '\\') {
+            state.shellPayload = false;
+          } else if (char === '\x60' || char === '\n' || char === '\r'
             || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
             state.shellPayload = false;
+            state.opaqueNested = true;
           } else if (char === "'") {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
           }
@@ -1047,6 +1063,7 @@ export class ExecutorWorkspace {
       wordStart: 0,
       escaped: false,
       shellPayload: false,
+      opaqueNested: false,
     };
 
     const contextAt = (index: number, anchor?: ScannerState): ScannerState => {
@@ -1067,6 +1084,7 @@ export class ExecutorWorkspace {
         wordStart: 0,
         escaped: false,
         shellPayload: false,
+        opaqueNested: false,
       };
       advanceState(fresh, index);
       return fresh;
@@ -1099,7 +1117,7 @@ export class ExecutorWorkspace {
       stateAtStart: ScannerState,
       aliasTo: string,
     ): boolean => {
-      if (stateAtStart.quote === 'none') return false;
+      if (stateAtStart.quote === 'none' || stateAtStart.opaqueNested) return false;
       const char = text[index];
       const outerClose = stateAtStart.quote === 'single' ? "'" : '"';
       const isOuterBoundary = (nextIndex: number): boolean => {
