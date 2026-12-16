@@ -49,7 +49,7 @@ type NativeProps = ViewProps & {
   palette: Record<string, number | boolean>;
   onHoldStart(event: NativeEvent<Record<string, unknown>>): void;
   onOutcome(event: NativeEvent<unknown>): void;
-  onExternalAction?(event: NativeEvent<unknown>): void;
+  onExternalAction?(event: NativeEvent<NativeOverlayActionEvent>): void;
 };
 
 type NativeHoldToTalkBridge = {
@@ -165,6 +165,7 @@ export function useComposerHoldToTalk({
   hybridDriverRef.current = hybridDriver;
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
   const activeRunKindRef = useRef<'hold' | 'nativeTap' | 'fallbackTap' | null>(null);
+  const activeNativeSessionIdRef = useRef<string | undefined>(undefined);
   const externalRunSeqRef = useRef(0);
   const finishingSeqRef = useRef(-1);
   const activeTapSubscriptionRef = useRef<EventSubscription | null>(null);
@@ -316,7 +317,20 @@ export function useComposerHoldToTalk({
     });
   }, [deliverOutcome, endHold]);
 
+  const cleanupNativeHold = useCallback((seq: number) => {
+    if (externalRunSeqRef.current !== seq || activeRunKindRef.current !== 'hold') return;
+    const sessionId = activeNativeSessionIdRef.current;
+    externalRunSeqRef.current += 1;
+    activeRunKindRef.current = null;
+    activeNativeSessionIdRef.current = undefined;
+    activeDriverRef.current = null;
+    nativeModule?.dismissExternalOverlay?.(sessionId);
+  }, []);
+
   const handleHoldStart = useCallback((event: NativeEvent<Record<string, unknown>>) => {
+    const sessionId = typeof event.nativeEvent?.sessionId === 'string' ? event.nativeEvent.sessionId : undefined;
+    if (useExternalHybrid && activeRunKindRef.current === 'hold' && activeNativeSessionIdRef.current === sessionId
+      && (sessionId !== undefined || finishingSeqRef.current !== externalRunSeqRef.current)) return;
     const tapMode = event.nativeEvent?.tapMode === true;
     activeHold.current = onHoldActiveChangeRef.current;
     onHoldActiveChangeRef.current?.(true);
@@ -328,18 +342,8 @@ export function useComposerHoldToTalk({
     clearTapOverlaySubscription();
     const seq = ++externalRunSeqRef.current;
     activeRunKindRef.current = 'hold';
-    const cleanupHold = () => {
-      if (externalRunSeqRef.current === seq) {
-        externalRunSeqRef.current += 1;
-      }
-      if (activeRunKindRef.current === 'hold') {
-        activeRunKindRef.current = null;
-      }
-      if (activeDriverRef.current === driver) {
-        activeDriverRef.current = null;
-      }
-      nativeModule?.dismissExternalOverlay?.();
-    };
+    activeNativeSessionIdRef.current = sessionId;
+    const cleanupHold = () => cleanupNativeHold(seq);
     const overlaySink: HoldToTalkOverlaySink = {
       update: (input) => {
         if (externalRunSeqRef.current !== seq) return;
@@ -348,6 +352,7 @@ export function useComposerHoldToTalk({
           input.pending,
           Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0,
           input.phase,
+          sessionId,
         );
       },
       dismiss: () => {
@@ -356,7 +361,7 @@ export function useComposerHoldToTalk({
       },
     };
     startHybridDriverRun(seq, driver, overlaySink, cleanupHold);
-  }, [clearNotice, clearTapOverlaySubscription, startHybridDriverRun, useExternalHybrid]);
+  }, [cleanupNativeHold, clearNotice, clearTapOverlaySubscription, startHybridDriverRun, useExternalHybrid]);
 
   const handleOutcome = useCallback((event: NativeEvent<unknown>) => {
     const outcome = parseHoldToTalkOutcome(event.nativeEvent);
@@ -367,26 +372,18 @@ export function useComposerHoldToTalk({
     deliverOutcome(outcome);
   }, [deliverOutcome, endHold]);
 
-  const handleExternalAction = useCallback((event: NativeEvent<unknown>) => {
+  const handleExternalAction = useCallback((event: NativeEvent<NativeOverlayActionEvent>) => {
+    if (activeRunKindRef.current !== 'hold' || event.nativeEvent?.sessionId !== activeNativeSessionIdRef.current) return;
     const kind = parseHoldToTalkExternalAction(event.nativeEvent);
     const seq = externalRunSeqRef.current;
-    const cleanupHold = () => {
-      if (externalRunSeqRef.current === seq) {
-        externalRunSeqRef.current += 1;
-      }
-      if (activeRunKindRef.current === 'hold') {
-        activeRunKindRef.current = null;
-      }
-      activeDriverRef.current = null;
-      nativeModule?.dismissExternalOverlay?.();
-    };
+    const cleanupHold = () => cleanupNativeHold(seq);
     if (!kind) {
       cleanupHold();
       endHold();
       return;
     }
     finishHybridDriverRun(seq, kind, cleanupHold);
-  }, [endHold, finishHybridDriverRun]);
+  }, [cleanupNativeHold, endHold, finishHybridDriverRun]);
 
   const tapOverlayAvailable = Boolean(
     tapEnabled
@@ -407,6 +404,7 @@ export function useComposerHoldToTalk({
       const seq = ++externalRunSeqRef.current;
       const overlaySessionId = `ios-tap-${++nextTapOverlaySessionId}`;
       activeRunKindRef.current = 'nativeTap';
+      activeNativeSessionIdRef.current = overlaySessionId;
       activeHold.current = onHoldActiveChangeRef.current;
       onHoldActiveChangeRef.current?.(true);
       clearNotice();
@@ -434,6 +432,7 @@ export function useComposerHoldToTalk({
           externalRunSeqRef.current += 1;
         }
         if (activeRunKindRef.current === 'nativeTap') {
+          activeNativeSessionIdRef.current = undefined;
           activeRunKindRef.current = null;
         }
         if (activeDriverRef.current === driver) {
@@ -576,7 +575,8 @@ export function useComposerHoldToTalk({
     activeDriverRef.current = null;
     activeDriver?.cancel();
     if (hadNativeOverlay && externalOverlayCapable) {
-      nativeModule?.dismissExternalOverlay?.();
+      nativeModule?.dismissExternalOverlay?.(activeNativeSessionIdRef.current);
+      activeNativeSessionIdRef.current = undefined;
     }
     if (activeFallbackOverlayIdRef.current) {
       dismissMobileVoiceOverlay(activeFallbackOverlayIdRef.current);

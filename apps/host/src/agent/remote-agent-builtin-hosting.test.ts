@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { providerShareGuestPeer } from '@cindy/device-link';
+import type { ProviderView } from '@cindy/model-providers';
+import type { HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.js';
+import {
+  createHostBuiltinRemoteHosting,
+  type HostBuiltinRemoteHostingPorts,
+  type HostRemoteModelAccess,
+} from './remote-agent-builtin-hosting.js';
+
+const OWNER = 'owner-device-1';
+const GUEST = providerShareGuestPeer('share-1', 'member-1', 'guest-device-1');
+
+function view(id: string, models: Array<{ id: string; disabled?: boolean }>): ProviderView {
+  return {
+    id,
+    name: id,
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'apiKey' },
+    routing: { 'claude-code': { baseUrl: 'https://example.invalid' } },
+    connected: true,
+    models: { 'claude-code': models.map(model => ({ id: model.id, name: model.id, ...(model.disabled ? { disabled: true } : {}) })) },
+  } as unknown as ProviderView;
+}
+
+const OPEN_RULE = { models: null, providerModels: null, memberBudget: null };
+
+function modelAccess(overrides: Partial<HostRemoteModelAccess> = {}): HostRemoteModelAccess {
+  return { allows: () => true, read: () => OPEN_RULE, ...overrides };
+}
+
+function startInput(overrides: Partial<HostedStartInput> = {}): HostedStartInput {
+  return {
+    kind: 'claude-code',
+    hostSessionId: 'host-session-1',
+    shadowDir: '/shadow/host-session-1',
+    mirrorRoot: '/mirror',
+    options: { model: 'model-a', providerId: 'provider-a', contextWindowBudget: 200_000 },
+    workspace: { workingDir: '/controller/project', platform: 'darwin', extraDirs: [], writableDirs: [] },
+    tunnel: { url: 'http://127.0.0.1:9/tunnel', token: 'tunnel-token' },
+    mcpServers: [],
+    ...overrides,
+  } as unknown as HostedStartInput;
+}
+
+function harness(overrides: Partial<HostBuiltinRemoteHostingPorts> = {}) {
+  const starts: Array<{ kind: string; options: Record<string, unknown> }> = [];
+  const forks: Array<{ kind: string; options: unknown }> = [];
+  const purged: Array<[string, unknown, unknown?]> = [];
+  const policy = { isAllowed: () => true };
+  const policyCalls: Array<{ sessionId: string; provider: string | null | undefined; requireGroup?: boolean }> = [];
+  const maker = {
+    listAvailableAgents: () => ['claude-code', 'codex'] as const,
+    startHostedAgentSession: async (kind: string, options: Record<string, unknown>) => {
+      starts.push({ kind, options });
+      return { id: String(options.sessionId) };
+    },
+    forkSdkSession: async (kind: string, options: unknown) => {
+      forks.push({ kind, options });
+      return { newSdkSessionId: 'forked', uuidMap: new Map() };
+    },
+  };
+  const ports: HostBuiltinRemoteHostingPorts = {
+    getMaker: () => maker as never,
+    readProviders: async () => [
+      view('provider-a', [{ id: 'model-a' }, { id: 'model-b' }, { id: 'model-off', disabled: true }]),
+      view('provider-closed', [{ id: 'model-a' }]),
+    ],
+    isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-a',
+    modelAccess: () => modelAccess(),
+    piAgentHome: () => '/profile/pi-agent-home',
+    createFastModePolicy: (sessionId, provider, requireGroup) => {
+      policyCalls.push({ sessionId, provider: provider(), requireGroup });
+      return policy as never;
+    },
+    purge: {
+      claudeTranscripts: async ids => { purged.push(['claude-transcripts', ids]); },
+      claudeArtifacts: async ids => { purged.push(['claude-artifacts', ids]); },
+      piSubagentRuns: async (ids, home) => { purged.push(['pi-runs', ids, home]); },
+    },
+    ...overrides,
+  };
+  return { hosting: createHostBuiltinRemoteHosting(ports), starts, forks, purged, policy, policyCalls };
+}
+
+test('reports only the built-in engines the Host runtime has registered', () => {
+  const { hosting } = harness();
+  assert.equal(hosting.isAgentAvailable('claude-code'), true);
+  assert.equal(hosting.isAgentAvailable('codex'), true);
+  assert.equal(hosting.isAgentAvailable('pi'), false);
+  assert.equal(harness({ getMaker: () => null }).hosting.isAgentAvailable('claude-code'), false);
+  const throwing = harness({ getMaker: () => ({ listAvailableAgents: () => { throw new Error('stopped'); } }) as never });
+  assert.equal(throwing.hosting.isAgentAvailable('claude-code'), false);
+});
+
+test('starts a hosted built-in session with the requested engine, model, budget and fast policy', async () => {
+  const { hosting, starts, policy, policyCalls } = harness();
+  let startupChecks = 0;
+  const handle = await hosting.startHosted(startInput({ assertStartupCurrent: () => { startupChecks += 1; } }));
+  assert.deepEqual(handle, { id: 'host-session-1' });
+  assert.equal(startupChecks, 1);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0]!.kind, 'claude-code');
+  const options = starts[0]!.options;
+  assert.equal(options.sessionId, 'host-session-1');
+  assert.equal(options.model, 'model-a');
+  assert.equal(options.providerId, 'provider-a');
+  assert.equal(options.contextWindowBudget, 200_000);
+  assert.equal(options.workingDir, '/shadow/host-session-1');
+  assert.equal(options.fastModePolicy, policy);
+  assert.equal((options.deviceHosted as { guest?: boolean }).guest, undefined);
+  assert.deepEqual(policyCalls, [{ sessionId: 'host-session-1', provider: 'provider-a', requireGroup: undefined }]);
+});
+
+test('omits the fast policy when the Host has no subscription fast policy runtime', async () => {
+  const { hosting, starts } = harness({ createFastModePolicy: undefined });
+  await hosting.startHosted(startInput({ options: { model: 'model-a', providerId: 'provider-a' } as never }));
+  assert.equal('fastModePolicy' in starts[0]!.options, false);
+  assert.equal('contextWindowBudget' in starts[0]!.options, false);
+});
+
+test('refuses shared-provider guests and provider groups before touching the runtime', async () => {
+  const { hosting, starts } = harness();
+  await assert.rejects(hosting.startHosted(startInput({ guest: true })), /REMOTE_AGENT_UNSUPPORTED/);
+  await assert.rejects(hosting.startHosted(startInput({ groupProviderId: 'group-1' })), /REMOTE_AGENT_UNSUPPORTED/);
+  assert.equal(starts.length, 0);
+});
+
+test('reports the runtime as unavailable while the Host agent runtime is not ready', async () => {
+  const { hosting } = harness({ getMaker: () => null });
+  await assert.rejects(hosting.startHosted(startInput()), /REMOTE_AGENT_UNAVAILABLE/);
+  await assert.rejects(hosting.forkHosted('claude-code', { sourceSdkSessionId: 's', model: 'm', workingDir: '/w' } as never), /REMOTE_AGENT_UNAVAILABLE/);
+});
+
+test('forks through the Host runtime', async () => {
+  const { hosting, forks } = harness();
+  const result = await hosting.forkHosted('codex', { sourceSdkSessionId: 'sdk-1', model: 'model-a', workingDir: '/w' } as never);
+  assert.equal(result.newSdkSessionId, 'forked');
+  assert.equal(forks[0]!.kind, 'codex');
+});
+
+test('resolves providers for same-account computers only when remote use is turned on', async () => {
+  const { hosting } = harness();
+  const access = hosting.providerAccess;
+  assert.equal(await access.resolve('claude-code', 'model-a', 'provider-a', OWNER), 'provider-a');
+  assert.equal(await access.resolve('claude-code', 'model-a', 'provider-closed', OWNER), null);
+  assert.equal(await access.resolve('claude-code', 'model-a', 'provider-missing', OWNER), null);
+  assert.equal(await access.resolve('claude-code', 'model-a', 'provider-a', GUEST), null);
+});
+
+test('applies the remote model allow-list to resolution, checks and model lists', async () => {
+  const { hosting } = harness({
+    modelAccess: () => modelAccess({ allows: (_providerId, model) => model === 'model-b' }),
+  });
+  const access = hosting.providerAccess;
+  assert.equal(await access.resolve('claude-code', 'model-a', 'provider-a', OWNER), null);
+  assert.equal(await access.resolve('claude-code', 'model-b', 'provider-a', OWNER), 'provider-a');
+  assert.equal(access.isAllowed('provider-a', OWNER, 'model-a'), false);
+  assert.equal(access.isAllowed('provider-a', OWNER, 'model-b'), true);
+  assert.deepEqual(await access.models!('claude-code', 'provider-a', OWNER), ['model-b']);
+});
+
+test('lists enabled models of open providers and nothing for closed providers or guests', async () => {
+  const { hosting } = harness();
+  const access = hosting.providerAccess;
+  assert.deepEqual(await access.models!('claude-code', 'provider-a', OWNER), ['model-a', 'model-b']);
+  assert.deepEqual(await access.models!('claude-code', 'provider-closed', OWNER), []);
+  assert.deepEqual(await access.models!('claude-code', 'provider-a', GUEST), []);
+  assert.equal(access.isAllowed('provider-a', GUEST, 'model-a'), false);
+  assert.equal(access.isAllowed('provider-closed', OWNER, 'model-a'), false);
+});
+
+test('fails closed when remote model access cannot be read', async () => {
+  const missing = harness({ modelAccess: () => null }).hosting.providerAccess;
+  assert.equal(missing.isAllowed('provider-a', OWNER, 'model-a'), false);
+  assert.equal(await missing.resolve('claude-code', 'model-a', 'provider-a', OWNER), null);
+  assert.equal(missing.restricted!('provider-a', OWNER), true);
+  const throwing = harness({
+    modelAccess: () => modelAccess({
+      allows: () => { throw new Error('unreadable'); },
+      read: () => { throw new Error('unreadable'); },
+    }),
+  }).hosting.providerAccess;
+  assert.equal(throwing.isAllowed('provider-a', OWNER, 'model-a'), false);
+  assert.equal(throwing.restricted!('provider-a', OWNER), true);
+});
+
+test('marks a provider restricted when it has a model allow-list or budget rules', () => {
+  const restricted = (rule: ReturnType<HostRemoteModelAccess['read']>, controller = OWNER) =>
+    harness({ modelAccess: () => modelAccess({ read: () => rule }) }).hosting.providerAccess.restricted!('provider-a', controller);
+  assert.equal(restricted(OPEN_RULE), false);
+  assert.equal(restricted(OPEN_RULE, GUEST), true);
+  assert.equal(restricted({ ...OPEN_RULE, models: ['model-a'] }), true);
+  assert.equal(restricted({ ...OPEN_RULE, providerModels: [] }), true);
+  assert.equal(restricted({ ...OPEN_RULE, memberBudget: { enabled: true, rules: [{}] } }), true);
+  assert.equal(restricted({ ...OPEN_RULE, memberBudget: { enabled: true, rules: [] } }), false);
+});
+
+test('purges hosted Claude transcripts, Claude artifacts and Pi subagent runs', async () => {
+  const { hosting, purged } = harness();
+  await hosting.purgeHostedTranscripts(['host-session-1'], ['native-1']);
+  assert.deepEqual(purged, [
+    ['claude-transcripts', ['host-session-1']],
+    ['claude-artifacts', ['native-1']],
+    ['pi-runs', ['host-session-1'], '/profile/pi-agent-home'],
+  ]);
+});
+
+test('passes the configured context window settlement through unchanged', () => {
+  const settle = () => 123;
+  assert.equal(harness({ settleContextWindowBudget: settle }).hosting.settleContextWindowBudget, settle);
+  assert.equal('settleContextWindowBudget' in harness().hosting, false);
+});

@@ -1392,7 +1392,7 @@ import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaW
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -2146,7 +2146,7 @@ import {
   writeGhostErrandSessionId,
 } from '../cindy-brain/pluginTaskPrefsStore.js';
 import { isGhostPickedDir } from '../cindy-brain/pickGrantsStore.js';
-import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError } from './sessionExecutionSelection.js';
+import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionExecutionSelection } from './sessionExecutionSelection.js';
 import { createGhostAgentTurnRunner, createLocalGhostSessionAdmission } from './ghostAgentTurnRunner.js';
 import { createGhostErrandRunner } from './ghostErrandRunner.js';
 import {
@@ -12819,6 +12819,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
   });
 
+  const readLocalDraftDefault = (): SessionExecutionSelection | undefined => {
+    const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
+    return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
+      model: route.model, providerId: route.providerId, effort: (route.effort || undefined) as Effort | undefined,
+      fastMode: route.fastMode } : undefined;
+  };
+  const readVisibleOrcaWorkerRoutingContext = async (snapshotOnly?: boolean, assertCurrent?: () => void) => {
+    await waitForModelVisibilityMirror();
+    assertCurrent?.();
+    const discoveryDeps = {
+      providerService: getDesktopProviderService({ allowSideEffects: !snapshotOnly }),
+      getCatalog: getActiveCatalog,
+      discoveryVisibility: getModelVisibilityOverride,
+    };
+    return snapshotOnly
+      ? readOrcaWorkerProviderRoutingContextSnapshot(discoveryDeps)
+      : readOrcaWorkerProviderRoutingContext(discoveryDeps);
+  };
+  const readVisibleWorkerModels = async (agent: AgentKind, snapshotOnly: boolean, assertCurrent?: () => void) => {
+    const routing = await readVisibleOrcaWorkerRoutingContext(snapshotOnly, assertCurrent);
+    assertCurrent?.();
+    return localAvailableModels(maker.getCapabilities(agent).availableModels, routing.availability[agent] ?? [],
+      routing.resolveDefaultProviderIdForModel, agent);
+  };
   const writeOrcaRemoteLead = async (sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }) => {
     const [updated] = await getDbClient()
       .drizzle.update(sessions)
@@ -12911,6 +12935,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       openSession,
       modelGroupStart: modelGroupSessionStart,
       isSelfDeviceId: deviceId => deviceId === getSelfDeviceId(),
+      readLocalDraftDefault,
+      readVisibleLocalModels: agent => readVisibleWorkerModels(agent, true),
+      discoverVisibleLocalModels: (agent, assertCurrent) => readVisibleWorkerModels(agent, false, assertCurrent),
       resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
       linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
       unlinkBotCollabSession,
@@ -15316,12 +15343,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       createDefaults,
       inheritSourcePermissionMode,
     } = params;
+    const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
       ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId)),
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
+      ...(dispatchReceipt ? { dispatchReceipt } : {}),
     });
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
@@ -18204,12 +18233,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!profile || profile.pendingMutation) throw new Error('发起任务正在切换模型，请稍后重试');
       return { ...profile.effective, effort: profile.effective.effort ?? undefined };
     },
-    readDefault: () => {
-      const route = getSelectedNewMakerRoute(activeOwnerScopeKey());
-      return route && !route.agentDeviceId ? { agentKind: route.harness === 'claude' ? 'claude-code' : route.harness,
-        model: route.model, providerId: route.providerId, effort: (route.effort || undefined) as Effort | undefined,
-        fastMode: route.fastMode } : undefined;
-    },
+    readDefault: readLocalDraftDefault,
     availableAgents: () => maker.listAvailableAgents(),
     availableModels: agent => maker.getCapabilities(agent).availableModels,
     readProviderRouting: () => getProviderRoutingContext(),
@@ -22732,6 +22756,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           dispatcherSessionId: callerSessionId,
           ...(await readSenderIdentity(callerSessionId)),
           message,
+          dispatchReceipt: readTaskActionDispatchReceipt(targetSessionId, callerSessionId),
         }) : undefined,
       });
     },
@@ -23707,15 +23732,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(localRoutes.mergedProviderRoutes.length ? { mergedProviderRoutes: localRoutes.mergedProviderRoutes } : {}),
           };
         }
-        await waitForModelVisibilityMirror();
-        const discoveryDeps = {
-          providerService: getDesktopProviderService({ allowSideEffects: !snapshotOnly }),
-          getCatalog: getActiveCatalog,
-          discoveryVisibility: getModelVisibilityOverride,
-        };
-        const providerRouting = snapshotOnly
-          ? await readOrcaWorkerProviderRoutingContextSnapshot(discoveryDeps)
-          : await readOrcaWorkerProviderRoutingContext(discoveryDeps);
+        const providerRouting = await readVisibleOrcaWorkerRoutingContext(snapshotOnly);
         const result: Record<
           string,
           Array<{
