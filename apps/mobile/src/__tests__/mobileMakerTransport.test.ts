@@ -11,7 +11,7 @@ import {
   createMobileMakerTransport,
   MOBILE_MAKER_CHANNELS,
 } from "@/device-link/mobileMakerTransport";
-import type { RemoteInvoke } from "@/device-link/mobileMakerTransport";
+import type { MobileMakerTransportDeps, RemoteInvoke } from "@/device-link/mobileMakerTransport";
 import { installPeerFileDownload } from "@/device-link/peerFileRegistry";
 const fileCache = vi.hoisted(() => ({ readLatest: vi.fn(), readInline: vi.fn(), storeInline: vi.fn(), invalidate: vi.fn(), download: vi.fn() }));
 vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: async () => null }));
@@ -1365,6 +1365,28 @@ describe("mobile maker transport", () => {
     await maker.worktree.cancelPrecreated!(input);
     expect(calls.map((call) => [call.channel, call.args])).toEqual([
       ["worktree:cancel-precreated", [input]],
+    ]);
+  });
+
+  it("keeps a running confirmation scoped to its turn, including while the connection recovers", async () => {
+    const calls: unknown[] = [];
+    let current = true;
+    const invoke: MobileMakerTransportDeps['invoke'] = async (device, channel, args, options) => {
+      if (calls.length === 2) current = false;
+      options?.preSend?.();
+      calls.push([device, channel, args]);
+      return {} as never;
+    };
+    const maker = createMobileMakerTransport({ deviceId: 'd', invoke });
+    const options = { stopIfRunning: true, allowFileRestore: false } as const;
+    const confirmation = { runningTurn: 'a'.repeat(64), current: () => current };
+    await maker.rewindPreview('s', 'm', { runningConfirmation: 1 });
+    await expect(maker.rewindCommit('s', 'm', options)).rejects.toThrow();
+    await maker.rewindCommit('s', 'm', options, confirmation);
+    await expect(maker.rewindCommit('s', 'm', options, confirmation)).rejects.toThrow();
+    expect(calls).toEqual([
+      ['d', 'maker:rewind:preview', ['s', 'm', { runningConfirmation: 1 }]],
+      ['d', 'maker:rewind:commit', ['s', { clientId: 'm', runningTurn: confirmation.runningTurn }, options]],
     ]);
   });
 

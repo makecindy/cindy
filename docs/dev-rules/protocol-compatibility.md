@@ -359,3 +359,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ## 普通任务的跨电脑模型目录快照
 
 工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。
+
+## 手机确认停止当前轮并回退对话
+
+- 手机从消息菜单调用 `maker:rewind:preview` 时可在会话和消息 ID 后追加 `{ runningConfirmation: 1 }`。仅当预览明确拒绝为 `SESSION_RUNNING` 时，支持该行为的 Desktop 检查当前会话及已落库的用户消息，返回 `{ canRewind: false, code: 'SESSION_RUNNING', runningTurn }`。批次头与跟随行的 `runningTurn` 均为 null。普通消息返回绑定会话实例、轮次和目标消息的摘要，不充当授权。
+- 只有用户明确选择停止并回退时，手机才以 `[sessionId, { clientId, runningTurn }, { stopIfRunning: true, allowFileRestore: false }]` 调用原 `maker:rewind:commit`。宿主复核目标及轮次，停止时保留并暂停队列，停止完成后只回退对话。结果不明时重读历史，不重发写入。
+- 未协商、旧宿主及独立 Host 的预览拒绝不开放停止确认。若连接在预览后切到旧版，旧版要求消息 ID 为字符串，会拒绝新目标对象，即使该版本不认识文件保护选项。旧手机、编辑重发、桌面原有调用与空闲预览继续使用字符串目标。

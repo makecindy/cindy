@@ -10,7 +10,7 @@ import type { TFunction } from 'i18next';
 import { Text } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionGroup } from '@/components/MobilePrimitives';
-import type { RewindPreviewState } from '@/session/rewindPreview';
+import { isCommitReadyRewindState, type RewindPreviewState } from '@/session/rewindPreview';
 import { buildRewindPreviewLayout, rewindPreviewMaxHeight } from '@/session/rewindPreviewLayout';
 import { fontWeight, lineHeight, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing, typeScale } from '@/theme/tokens';
@@ -38,7 +38,8 @@ export function RewindPreviewPanel({
   const { height: screenHeight, width: screenWidth } = useWindowDimensions();
   if (state.kind === 'idle') return null;
 
-  const canConfirm = state.kind === 'default' || state.kind === 'empty';
+  const canConfirm = isCommitReadyRewindState(state);
+  const confirmLabel = state.kind === 'running' ? t('interaction.rewind.stopAndRewind') : t('interaction.rewind.confirm');
   const title = titleForState(state, t);
   const detail = detailForState(state, t);
   const fileCount = state.kind === 'default' ? state.filesChanged.length : 0;
@@ -120,13 +121,14 @@ export function RewindPreviewPanel({
             cancelAction={{
               accessibilityLabel: state.kind === 'error' ? t('interaction.rewind.gotIt') : t('interaction.rewind.cancelAccessibility'),
               label: state.kind === 'error' ? t('interaction.rewind.gotIt') : t('interaction.rewind.cancel'),
+              disabled: committing,
               onPress: onCancel,
               testID: state.kind === 'error' ? 'rewind.dismissButton' : 'rewind.cancelButton',
             }}
             primaryActions={canConfirm ? [{
-              accessibilityLabel: t('interaction.rewind.confirm'),
+              accessibilityLabel: confirmLabel,
               disabled: committing,
-              label: committing ? t('interaction.rewind.confirming') : t('interaction.rewind.confirm'),
+              label: committing ? t('interaction.rewind.confirming') : confirmLabel,
               onPress: onConfirm,
               testID: 'rewind.confirmButton',
               tone: 'primary',
@@ -140,6 +142,7 @@ export function RewindPreviewPanel({
 }
 
 function titleForState(state: RewindPreviewState, t: TFunction): string {
+  if (state.kind === 'running') return t('interaction.rewind.titleRunning');
   if (state.kind === 'loading') return t('interaction.rewind.titleLoading');
   if (state.kind === 'default') return t('interaction.rewind.titleDefault');
   if (state.kind === 'empty') return t('interaction.rewind.titleEmpty');
@@ -147,6 +150,7 @@ function titleForState(state: RewindPreviewState, t: TFunction): string {
 }
 
 function detailForState(state: RewindPreviewState, t: TFunction): string | null {
+  if (state.kind === 'running') return t('interaction.rewind.detailRunning');
   if (state.kind === 'loading') return t('interaction.rewind.detailLoading');
   if (state.kind === 'default') return t('interaction.rewind.detailDefault');
   if (state.kind === 'empty') {

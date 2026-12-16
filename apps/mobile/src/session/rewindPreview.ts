@@ -4,6 +4,8 @@ import type { ComposerDocument } from '@/session/composerDocument';
 
 export interface RewindPreviewPayload {
   canRewind: boolean;
+  code?: 'SESSION_RUNNING';
+  runningTurn?: string | null;
   queuedBatchMessages?: { clientId: string; content: string }[];
   conversationOnly?: boolean;
   gitSafetyDisabled?: boolean;
@@ -13,49 +15,29 @@ export interface RewindPreviewPayload {
   deletions?: number;
 }
 
+interface RewindDraft {
+  clientId: string;
+  draftText: string;
+  draftQuotes: readonly ChatQuote[];
+  draftOrderedBody?: string;
+  draftDocument?: ComposerDocument;
+}
+
 export type RewindPreviewState =
   | { kind: 'idle' }
-  | {
-      kind: 'loading';
-      clientId: string;
-      draftText: string;
-      draftQuotes: readonly ChatQuote[];
-      draftOrderedBody?: string;
-      draftDocument?: ComposerDocument;
-    }
-  | {
+  | (RewindDraft & { kind: 'loading' })
+  | (RewindDraft & {
       kind: 'default';
       queuedBatchMessages?: RewindPreviewPayload['queuedBatchMessages'];
-      clientId: string;
-      draftText: string;
-      draftQuotes: readonly ChatQuote[];
-      draftOrderedBody?: string;
-      draftDocument?: ComposerDocument;
       filesChanged: string[];
       insertions: number;
       deletions: number;
-    }
-  | {
-      kind: 'empty';
-      queuedBatchMessages?: RewindPreviewPayload['queuedBatchMessages'];
-      clientId: string;
-      draftText: string;
-      draftQuotes: readonly ChatQuote[];
-      draftOrderedBody?: string;
-      draftDocument?: ComposerDocument;
-      note?: string;
-    }
-  | {
-      kind: 'error';
-      clientId: string;
-      draftText: string;
-      draftQuotes: readonly ChatQuote[];
-      draftOrderedBody?: string;
-      draftDocument?: ComposerDocument;
-      errorText: string;
-    };
+    })
+  | (RewindDraft & { kind: 'empty'; queuedBatchMessages?: RewindPreviewPayload['queuedBatchMessages']; note?: string })
+  | (RewindDraft & { kind: 'running'; runningTurn: string; queuedBatchMessages?: never })
+  | (RewindDraft & { kind: 'error'; errorText: string });
 
-export type CommitReadyRewindState = Extract<RewindPreviewState, { kind: 'default' | 'empty' }>;
+export type CommitReadyRewindState = Extract<RewindPreviewState, { kind: 'default' | 'empty' | 'running' }>;
 
 export function buildRewindPreviewState(
   clientId: string,
@@ -64,9 +46,23 @@ export function buildRewindPreviewState(
   draftQuotes: readonly ChatQuote[] = [],
   draftOrderedBody?: string,
   draftDocument?: ComposerDocument,
+  confirmation?: { queuedBatch: boolean },
 ): RewindPreviewState {
   const orderedDraft = draftOrderedBody ? { draftOrderedBody } : {};
   const documentDraft = draftDocument ? { draftDocument } : {};
+  const record = readRecord(raw);
+  if (record && ('runningTurn' in record || 'code' in record)) {
+    const draft = { clientId, draftText, draftQuotes, ...orderedDraft, ...documentDraft };
+    if (record.code === 'SESSION_RUNNING' && record.canRewind === false && confirmation) {
+      if (confirmation.queuedBatch || record.runningTurn === null || record.queuedBatchMessages) {
+        return { ...draft, kind: 'error', errorText: i18n.t('interaction.rewind.batchRunning') };
+      }
+      if (typeof record.runningTurn === 'string' && /^[a-f0-9]{64}$/.test(record.runningTurn)) {
+        return { ...draft, kind: 'running', runningTurn: record.runningTurn };
+      }
+    }
+    return { ...draft, kind: 'error', errorText: i18n.t('interaction.rewind.readError') };
+  }
   const payload = normalizeRewindPreviewPayload(raw);
   if (!payload) {
     return {
@@ -129,12 +125,13 @@ export function buildRewindPreviewState(
 }
 
 export function isCommitReadyRewindState(state: RewindPreviewState): state is CommitReadyRewindState {
-  return state.kind === 'default' || state.kind === 'empty';
+  return state.kind === 'default' || state.kind === 'empty' || state.kind === 'running';
 }
 
 export function rewindCommitBindOpts(
   state: CommitReadyRewindState,
-): { allowFileRestore?: false; confirmedBatchClientIds?: readonly string[] } | undefined {
+): { stopIfRunning?: true; allowFileRestore?: false; confirmedBatchClientIds?: readonly string[] } | undefined {
+  if (state.kind === 'running') return { stopIfRunning: true, allowFileRestore: false };
   if (state.kind !== 'empty' && !state.queuedBatchMessages?.length) return undefined;
   return {
     ...(state.kind === 'empty' ? { allowFileRestore: false as const } : {}),

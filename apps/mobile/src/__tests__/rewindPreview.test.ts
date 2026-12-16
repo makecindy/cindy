@@ -87,3 +87,29 @@ describe('rewindPreview model', () => {
   });
 
 });
+
+describe('running rewind confirmation', () => {
+  const runningTurn = 'a'.repeat(64);
+  const preview = { canRewind: false, code: 'SESSION_RUNNING', runningTurn };
+  const confirm = (payload: unknown, queuedBatch = false) => buildRewindPreviewState(
+    'm2', 'retry', payload, [], 'original', undefined, { queuedBatch },
+  );
+
+  it('offers to stop only the identified turn and never restores unpreviewed files', () => {
+    const state = confirm(preview);
+    expect(state).toMatchObject({ kind: 'running', runningTurn, draftOrderedBody: 'original' });
+    if (!isCommitReadyRewindState(state)) throw new Error('missing confirmation');
+    expect(rewindCommitBindOpts(state)).toEqual({ stopIfRunning: true, allowFileRestore: false });
+  });
+
+  it('blocks batches, missing negotiation and malformed or unrelated errors', () => {
+    for (const state of [
+      confirm(preview, true), confirm({ ...preview, runningTurn: null }), confirm({ ...preview, queuedBatchMessages: [{}] }),
+      confirm({ ...preview, runningTurn: '' }), confirm({ ...preview, code: 'PERMISSION_DENIED' }),
+      confirm({ ...preview, canRewind: true }), buildRewindPreviewState('m2', 'retry', preview),
+    ]) {
+      expect(state.kind).toBe('error');
+      expect(isCommitReadyRewindState(state)).toBe(false);
+    }
+  });
+});
