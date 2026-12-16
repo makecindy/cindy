@@ -1529,6 +1529,7 @@ describe('startBotCanonicalRotationMaintenance', () => {
       ? {
           ...idleRestorePorts(),
           client,
+          closeSession: vi.fn(async () => {}),
           assertCurrent: () => {
             if (!active) throw new Error('Account changed');
           },
