@@ -6,6 +6,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as logger from '../../../logger.js';
 import { execServerActions } from '../../controller/execServerRelay';
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
@@ -908,6 +909,40 @@ describe.runIf(posix)('Claude Code style Bash', () => {
 });
 
 describe('raw operations for Pi', () => {
+  it.each([
+    ['EACCES', 'EACCES'],
+    ['ENOSPC', 'ENOSPC'],
+    ['EMFILE', 'EMFILE'],
+    ['private/path\nuntrusted', 'UNKNOWN'],
+  ])('logs only the safe output-open diagnostic %s and removes the command script', async (code, expected) => {
+    const tempDir = path.join(root, 'tmp');
+    const session = new ShellSession({ workingDir: project, tempDir, isAllowedCwd: cwd => cwd === project });
+    const warn = vi.fn();
+    const original = logger.createLogger;
+    const diagnostic = vi.spyOn(logger, 'createLogger').mockImplementation(scope => ({
+      ...original(scope), warn,
+    }));
+    const open = fs.openSync;
+    const probe = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (typeof file === 'string' && path.dirname(file) === tempDir && file.endsWith('.output')) {
+        throw Object.assign(new Error(`private output ${file}`), { code, path: file });
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      const result = await session.startBackground('echo private-command', project);
+      expect(result).toEqual({ text: 'Failed to open background command output.', isError: true });
+      expect(warn.mock.calls).toEqual([[
+        'Background command start failed', { stage: 'open-output', code: expected },
+      ]]);
+      expect(fs.readdirSync(tempDir)).toEqual([]);
+    } finally {
+      probe.mockRestore();
+      diagnostic.mockRestore();
+      await session.close();
+    }
+  });
+
   it.runIf(process.platform === 'win32' && !!findWindowsGitBash())('keeps existing output and removes the script when a background job name collides', async () => {
     const tempDir = path.join(root, 'tmp');
     const session = new ShellSession({ workingDir: project, tempDir, isAllowedCwd: cwd => cwd === project });
