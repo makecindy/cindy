@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Info } from 'lucide-react-native';
@@ -39,6 +39,7 @@ export function NoticeExplainSheet({
 }) {
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  const { t } = useTranslation();
 
   return (
     <SheetModal
@@ -75,6 +76,17 @@ export function NoticeExplainSheet({
             </View>
           </View>
         </ScrollView>
+        {Platform.OS === 'android' ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('shared.closePanel')}
+            onPress={onClose}
+            testID={`${testID}.close`}
+            style={({ pressed }) => [styles.actionToggle, pressed && mobileInteractionStyles.pressed]}
+          >
+            <Text style={styles.actionLabel}>{t('shared.closePanel')}</Text>
+          </Pressable>
+        ) : null}
       </View>
     </SheetModal>
   );
