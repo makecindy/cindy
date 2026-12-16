@@ -1653,6 +1653,64 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(0);
   });
 
+  it.each(['side-chat', 'outside-page', 'missing', 'deleted', 'failed', 'cleared', 'remote', 'owner-change'] as const)(
+    'checks local ownership outside the filtered cache: %s', async mode => {
+      const sessionKey = 'outside-cache';
+      const text = plainTextToComposerDocument('saved local');
+      expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
+      const row = {
+        id: sessionKey, title: sessionKey, workingDir: null, agentKind: 'cc', model: 'test',
+        source: mode === 'side-chat' ? 'side-chat' : 'cindy-make', status: mode === 'deleted' ? 'deleted' : 'active',
+        createdAt: '2026-09-12T00:00:00Z', updatedAt: '2026-09-12T00:00:00Z', _count: { messages: 1 },
+      };
+      if (mode === 'outside-page') {
+        expect(writePersistedRemoteComposerDraft(ownerPrefix + sessionKey, {
+          v: 1, sessionKey, deviceId: 'other-device', text: plainTextToComposerDocument('foreign'),
+          updatedAt: Date.now(), revision: 1, dirtyText: true,
+        })).toBe(true);
+      }
+      const result = Promise.withResolvers<typeof row[]>();
+      const requested = Promise.withResolvers<void>();
+      const getMany = vi.fn(() => {
+        requested.resolve();
+        return result.promise;
+      });
+      Object.assign(window.electronAPI!, { localDb: { sessions: { getMany } }, hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      let device: string | null = null;
+      const bridge = createBridge({ resolveRemoteSessionDeviceId: () => device, isKnownLocalSession: () => false });
+      const hydration = bridge.hydrateOwner(ownerId, ownerPrefix);
+      await Promise.race([hydration, requested.promise]);
+      expect(getMany).toHaveBeenCalledExactlyOnceWith([sessionKey]);
+      if (mode === 'cleared') await bridge.pushClear(sessionKey);
+      if (mode === 'remote') {
+        device = 'mac-mini';
+        bridge.resumeLegacyDrafts();
+      }
+      if (mode === 'owner-change') setDataOwnerGeneration(ownerId, 2);
+      if (mode === 'side-chat' || mode === 'outside-page') {
+        localList.mockResolvedValueOnce({ revision: 2, drafts: [{
+          sessionKey, text: 'saved local', attachments: [], revision: 2, updatedAt: Date.now(),
+        }] });
+      }
+      if (mode === 'failed') result.reject(new Error('offline'));
+      else result.resolve(mode === 'missing' ? [] : [row]);
+      await hydration;
+      bridge.resumeLegacyDrafts();
+      const imports = localMutate.mock.calls.filter(([mutation]) => mutation.op === 'importLegacy');
+      if (mode === 'side-chat' || mode === 'outside-page') {
+        expect(activeText.get(sessionKey)).toEqual(text);
+        expect(imports).toHaveLength(1);
+        expect(imports[0][0].entries).toMatchObject([{ sessionKey, text: 'saved local' }]);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      } else {
+        expect(imports).toEqual([]);
+        if (mode === 'remote') expect(activeText.get(sessionKey)).toEqual(text);
+        else expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(mode === 'cleared' ? 0 : 1);
+      }
+    },
+  );
+
   it('resumes local migration only after positive ownership and only once', async () => {
     let local = false;
     const key = 'late-local';

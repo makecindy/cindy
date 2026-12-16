@@ -47,6 +47,8 @@ import {
 } from '@/lib/composerListDocument';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
+import { readSessionBatch } from '@/lib/sessionBatchRead';
+import { SESSION_READ_BATCH_LIMIT } from '../../shared/sessionRead';
 import { isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
@@ -1256,25 +1258,44 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (hydratedOwners.has(prefix)) return;
     hydratedOwners.add(prefix);
     ensureSubscriptions();
+    const generation = ownerGeneration;
+    const localOwner = captureLocalDraftOwner(ownerId);
     await hydrateStoredDrafts(ownerId, prefix);
+    if (!pendingLegacySessions.size || !window.electronAPI?.localDb?.sessions) return;
+    if (usesDesktopDraftOwnerStamp() && !localOwner) return;
+    const current = () => isRequestOwnerCurrent(ownerId, generation, localOwner);
+    const ids = [...pendingLegacySessions];
+    const confirmed = new Set<string>();
+    for (let offset = 0; offset < ids.length; offset += SESSION_READ_BATCH_LIMIT) {
+      if (!current()) return;
+      const rows = await readSessionBatch(ids.slice(offset, offset + SESSION_READ_BATCH_LIMIT));
+      for (const { sessionId, value } of rows) {
+        if (value?.id === sessionId && !value.deviceLinkDeviceId && (value.status === 'active' || value.status === 'archived')) {
+          confirmed.add(sessionId);
+        }
+      }
+    }
+    if (current()) await resumeKnownLegacyDrafts(ownerId, confirmed);
+  }
+
+  function resumeKnownLegacyDrafts(ownerId: string, confirmed?: ReadonlySet<string>) {
+    const ready = new Set<string>();
+    for (const sessionId of pendingLegacySessions) {
+      if (confirmed?.has(sessionId) || adapter.resolveRemoteSessionDeviceId?.(sessionId) || adapter.isKnownLocalSession?.(sessionId)) {
+        ready.add(sessionId);
+        pendingLegacySessions.delete(sessionId);
+      }
+    }
+    if (ready.size) return hydrateStoredDrafts(ownerId, adapter.getOwnerPrefix(), ready);
   }
 
   function resumeLegacyDrafts(): void {
     if (!pendingLegacySessions.size) return;
     const ownerId = adapter.getActiveOwnerId();
     if (!ownerId) return;
-    const ready = new Set<string>();
-    for (const sessionId of pendingLegacySessions) {
-      if (adapter.resolveRemoteSessionDeviceId?.(sessionId) || adapter.isKnownLocalSession?.(sessionId)) {
-        ready.add(sessionId);
-        pendingLegacySessions.delete(sessionId);
-      }
-    }
-    if (ready.size) {
-      void hydrateStoredDrafts(ownerId, adapter.getOwnerPrefix(), ready).catch(err => {
-        log.warn('deferred composer draft hydration failed', err);
-      });
-    }
+    void resumeKnownLegacyDrafts(ownerId)?.catch(err => {
+      log.warn('deferred composer draft hydration failed', err);
+    });
   }
 
   async function hydrateStoredDrafts(ownerId: string, prefix: string, resumed?: Set<string>): Promise<void> {
@@ -1284,7 +1305,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     for (const item of readPersistedComposerDrafts(prefix)) {
       const sessionId = item.sessionId;
       if (resumed && !resumed.has(sessionId)) continue;
-      if (sessionId !== NEW_MAKER_DRAFT_KEY && !parseRemoteNewMakerDraftKey(sessionId) &&
+      if (!resumed && sessionId !== NEW_MAKER_DRAFT_KEY && !parseRemoteNewMakerDraftKey(sessionId) &&
           !adapter.resolveRemoteSessionDeviceId?.(sessionId) && adapter.isKnownLocalSession?.(sessionId) === false) {
         pendingLegacySessions.add(sessionId);
         continue;
@@ -1305,7 +1326,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const knownDevice = remoteNewDevice ?? adapter.resolveRemoteSessionDeviceId?.(localKey);
       if (snapshot.sessionKey !== (remoteNewDevice ? COMPOSER_DRAFT_NEW_SESSION_KEY : localKey) ||
           (knownDevice && snapshot.deviceId !== knownDevice) ||
-          (!knownDevice && adapter.isKnownLocalSession?.(localKey))) continue;
+          (!knownDevice && (resumed || adapter.isKnownLocalSession?.(localKey)))) continue;
       const key = `${prefix}${localKey}`;
       const revKey = hostRevisionKey(key, snapshot.deviceId);
       knownRemoteDeviceByKey.set(key, snapshot.deviceId);
