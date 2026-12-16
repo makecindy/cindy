@@ -8,6 +8,7 @@ import type { Readable, Writable } from 'node:stream';
 import type { AgentIslandDisplayState, AgentIslandSoundChoice } from '../../shared/agentIsland.js';
 import type { AgentIslandLayoutPreference } from './geometry.js';
 import { createLogger } from '../logger.js';
+import { encodeNativeJsonLine, stringifyWellFormedJson } from '../utils/nativeJson.js';
 
 const log = createLogger('agent-island:native');
 
@@ -246,7 +247,7 @@ export class MacAgentIslandNativeHost {
     this.starting = null;
     if (!child || child.killed) return;
     try {
-      child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
+      child.stdin.write(encodeNativeJsonLine({ type: 'shutdown' }));
     } catch {
     }
     child.kill();
@@ -527,7 +528,7 @@ export class MacAgentIslandNativeHost {
       const reply = (success: boolean): void => {
         if (this.child !== child || typeof requestId !== 'string') return;
         try {
-          child.stdin.write(`${JSON.stringify({ type: 'completion-action-result', requestId, success })}\n`);
+          child.stdin.write(encodeNativeJsonLine({ type: 'completion-action-result', requestId, success }));
         } catch (error) {
           log.warn('failed to send completion action result', { error });
         }
@@ -651,7 +652,7 @@ export class MacAgentIslandNativeHost {
     const dedupKey = buildNativeUpdateDedupKey(update);
     if (dedupKey === this.lastSentUpdateKey) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(update)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(update));
       this.lastSentUpdateKey = dedupKey;
       this.lastSentUrgentSignature = buildUrgentTransitionSignature(update);
       this.lastSentUpdateAt = Date.now();
@@ -676,7 +677,7 @@ export class MacAgentIslandNativeHost {
       ? { type: 'play-sound', soundPath: sound.path }
       : { type: 'play-sound', soundId: sound.id };
     try {
-      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(payload));
     } catch (error) {
       log.warn('failed to send native helper sound command', {
         sound: sound.type === 'custom' ? sound.path : sound.id,
@@ -776,7 +777,7 @@ function buildNativeUpdateDedupKey(update: NativeUpdate): string {
         ]),
       )
     : undefined;
-  return JSON.stringify({
+  return stringifyWellFormedJson({
     type: update.type,
     state: normalizeDisplayStateForDedup(update.state),
     frame: update.frame,

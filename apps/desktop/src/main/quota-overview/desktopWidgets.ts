@@ -10,6 +10,7 @@ import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, rawMainString } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { stringifyWellFormedJson } from '../utils/nativeJson.js';
 import type { QuotaOverviewBuild, QuotaOverviewService } from './service.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
@@ -149,7 +150,7 @@ export class DesktopWidgets {
   private publishSnapshot(snapshot: MobileUsageWidgetSnapshot | null): void {
     const now = this.deps.now();
     const store = buildDesktopWidgetStore(snapshot, this.deps.deviceName(), now);
-    const contents = JSON.stringify(store);
+    const contents = stringifyWellFormedJson(store);
     if (contents !== this.written) {
       try {
         this.deps.write(path.join(this.deps.dataDir, STORE_FILE), contents);

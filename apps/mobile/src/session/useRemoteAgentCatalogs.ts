@@ -453,9 +453,15 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       && keepOnly === true;
     prevKeepOnlyRef.current = { scope, value: keepOnly };
     let cancelled = false;
+    const capturedOwner = getMobileAuthOwner();
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
+    const capturedRosterKey = rosterCacheKey(accountGeneration);
+    const isCurrent = () => !cancelled
+      && isMobileAuthOwnerCurrent(capturedOwner)
+      && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration;
     const cleanups: (() => void)[] = [];
     const patch = (deviceId: string, next: CatalogState) => {
-      if (cancelled) return;
+      if (!isCurrent()) return;
       setCatalogs((current) => {
         const prev = current.get(deviceId);
         if (prev && prev.status === next.status && prev.payload === next.payload) return current;
@@ -464,19 +470,12 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
         return map;
       });
     };
-    const capturedOwner = getMobileAuthOwner();
-    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
-    const capturedRosterKey = rosterCacheKey(accountGeneration);
-    void withTransientRemoteRetry(() => readDeviceList(), {
+    void withTransientRemoteRetry(async () => isCurrent() ? readDeviceList() : null, {
       maxAttempts: 3,
-      shouldRetry: () => !cancelled,
+      shouldRetry: isCurrent,
     })
       .then((response) => {
-        if (
-          cancelled
-          || !isMobileAuthOwnerCurrent(capturedOwner)
-          || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
-        ) return;
+        if (!response || !isCurrent()) return;
         cachedDeviceRoster = { key: capturedRosterKey, devices: response.devices };
         const keepDeviceIds = keepKey ? keepKey.split('\n') : [];
         const keepSet = new Set(keepDeviceIds);
@@ -555,7 +554,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
         toFetch.sort((a, b) => fetchPriority(a) - fetchPriority(b));
         let cursor = 0;
         const worker = async () => {
-          while (!cancelled) {
+          while (isCurrent()) {
             const index = cursor++;
             if (index >= toFetch.length) return;
             const { device, cached } = toFetch[index]!;
@@ -569,27 +568,28 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
             const transport = createMobileMakerTransport({
               deviceId: device.deviceId,
               invoke,
-              isCurrent: () => !cancelled,
+              isCurrent,
             });
             const read = () => transport.listProviders();
             try {
               await withTransientRemoteRetry(async () => {
+                if (!isCurrent()) return;
                 if (openLink) await openLink(device.deviceId);
-                if (cancelled) return;
+                if (!isCurrent()) return;
                 await (cached
                   ? fetchDeviceProvidersFresh(device.deviceId, read)
                   : fetchDeviceProviders(device.deviceId, read));
               }, {
                 maxAttempts: 3,
-                shouldRetry: () => !cancelled && !unresponsiveDevicesStore.has(device.deviceId),
+                shouldRetry: () => isCurrent() && !unresponsiveDevicesStore.has(device.deviceId),
               });
-              if (cancelled) return;
+              if (!isCurrent()) return;
               recordRemoteRefresh(
                 remoteRefreshKey(accountGeneration, connectionEpoch, device.deviceId),
                 Date.now(),
               );
             } catch {
-              if (!cancelled && !getCachedDeviceProviders(device.deviceId)) {
+              if (isCurrent() && !getCachedDeviceProviders(device.deviceId)) {
                 patch(device.deviceId, { status: 'error' });
               }
             }

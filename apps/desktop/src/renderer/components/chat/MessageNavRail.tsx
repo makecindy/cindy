@@ -852,7 +852,7 @@ export const MessageNavRail = memo(function MessageNavRail({
                 <span
                   className={cn(
                     'h-[2px] w-[26px] origin-left rounded-full',
-                    'transition-[transform,background-color] duration-[var(--motion-base)]',
+                    'transition-transform duration-[var(--motion-base)]',
                     'ease-[var(--motion-ease-move)]',
                     tickWidthClass,
                     interactionDistance === 0 ||
