@@ -1,8 +1,10 @@
+import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import {
   tryMobilePeerFile,
+  peerStreamTransport,
   peerMediaUri,
   peerMediaPlayback,
   releasePeerMedia,
@@ -128,7 +130,7 @@ export type RemoteInvoke = <T = unknown>(
 
 export interface MobileMakerTransportDeps {
   deviceId: string;
-  invoke: RemoteInvoke;
+  invoke: DeviceLinkContextValue['invoke'];
   isCurrent?: () => boolean;
 }
 
@@ -527,6 +529,7 @@ export interface MobileMakerTransport {
   readHistoryView(
     sessionId: string,
     before?: string,
+    cancelWhileQueued?: AbortSignal,
   ): Promise<HistoryViewPage<RemoteMessage>>;
   readWorkDetails(
     sessionId: string,
@@ -989,10 +992,12 @@ export function createMobileMakerTransport({
     const { createPeerFileCache } = await import('./peerFileCache');
     return createPeerFileCache(fileCacheOwner);
   };
-  const call = <T>(channel: string, args: unknown[] = []): Promise<T> => {
+  const call = <T>(channel: string, args: unknown[] = [], cancelWhileQueued?: AbortSignal): Promise<T> => {
     if (!deviceId)
       return Promise.reject(new Error("remote device id is required"));
-    return invoke<T>(deviceId, channel, args);
+    return cancelWhileQueued
+      ? invoke<T>(deviceId, channel, args, { cancelWhileQueued })
+      : invoke<T>(deviceId, channel, args);
   };
   const fetchComposerPlugins = async (
     workingDir: string | undefined,
@@ -1066,21 +1071,26 @@ export function createMobileMakerTransport({
       : opts?.thumbnail
         ? { maxWidth: FILE_PEER_PREVIEW_DEFAULT_WIDTH, format: "webp" as const }
         : undefined;
-    const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail) => {
+    const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail, cacheValidation = false) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+      const mediaStart = prepareOnly && metadataOnly && !cacheValidation && !peerPreview && !thumbnail && !isScopedPeer(deviceId)
+        && peerStreamTransport(deviceId)
+        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache ? 'image' : undefined
+        : undefined;
       return call<MobileRemoteMediaFetchResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
         {
           url,
           prepareOnly,
           ...(metadataOnly && !isSharedTaskPeer(deviceId) ? { metadataOnly: true } : {}),
+          ...(mediaStart ? { mediaStart } : {}),
           ...(opts?.skipCache ? { skipCache: true } : {}),
           ...(thumbnail ? { thumbnail: true } : {}),
           ...(videoCompat ? { videoCompat } : {}),
           ...(reusable && !prepareOnly ? { reusable: true } : {}),
         },
-      ]);
+      ], mediaStart ? opts?.signal : undefined);
     };
     const withDownload = (result: MobileRemoteMediaFetchResult): MobileRemoteMediaFetchResult => {
       if (stream || opts?.thumbnail || peerPreview || !result.ossKey || !validFileVersion(result.version)) return result;
@@ -1098,6 +1108,7 @@ export function createMobileMakerTransport({
       } };
     };
     const trace = opts?.thumbnail ? 0 : nextFileTrace();
+    if (trace) opts?.onFileTrace?.(trace);
     const stage = <T>(
       name: string,
       run: () => Promise<T>,
@@ -1129,6 +1140,7 @@ export function createMobileMakerTransport({
       mime: result.mimeType,
       transferRequired: result.transferRequired === true,
       inline: typeof result.inlineBase64 === "string",
+      ...(result.playbackBase64 !== undefined ? { playbackPrefix: true } : {}),
     });
     if (trace)
       mobileDebugLog("debug", "files", "remote read start", {
@@ -1147,10 +1159,29 @@ export function createMobileMakerTransport({
           stream,
           peerStream: opts?.playback && !isSharedTaskPeer(deviceId) ? async metadata => {
             const { openPeerMediaStream } = await import("./peerMediaStream");
-            return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal, videoCompat);
+            if (metadata.playbackBase64 === undefined || isScopedPeer(deviceId))
+              return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal, videoCompat);
+            const { createPlaybackReader } = await import("./peerMediaRead");
+            const current = () => fileIsCurrent() && !opts.signal?.aborted;
+            const reader = createPlaybackReader(deviceId, metadata, trace, current, (playbackRange, signal) =>
+              invoke<DeviceFileResult>(deviceId, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{
+                url, prepareOnly: true, metadataOnly: true, playbackRange, ...(videoCompat ? { videoCompat } : {}),
+              }], {
+                cancelWhileQueued: signal, noResultCache: true,
+                preSend: () => { if (!current()) throw new Error('FILE_PEER_CANCELLED'); },
+              }));
+            const { playbackBase64: _data, playbackOffset: _offset, ...file } = metadata;
+            let opened = false;
+            try {
+              const result = await openPeerMediaStream(deviceId, url, file, fileIsCurrent, opts.signal, videoCompat, reader);
+              opened = !!result;
+              return result;
+            } finally {
+              if (!opened) reader?.close();
+            }
           } : undefined,
           inline: () => fetch(true),
-          revalidate: () => fetch(true, true, false),
+          revalidate: () => fetch(true, true, false, true),
           isFallbackPreview: opts?.thumbnail && !fallback ? (result) =>
             !result.ossKey && result.version === undefined && result.mimeType === 'image/webp' &&
             typeof result.inlineBase64 === 'string' : undefined,
@@ -1183,8 +1214,8 @@ export function createMobileMakerTransport({
               opts?.onDiscardOssKey?.(result.ossKey);
           },
           signal: opts?.signal,
-          prepare: () =>
-            stage("prepare", () => fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail), describeResult),
+          prepare: cacheValidation =>
+            stage("prepare", () => fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, cacheValidation), describeResult),
           peer: (metadata) =>
             !isSharedTaskPeer(deviceId) && metadata.size <= FILE_PEER_MAX_BYTES
               ? stage(
@@ -1217,11 +1248,13 @@ export function createMobileMakerTransport({
           },
         }),
       (result) => ({
-        route: peerMediaUri(result)
-          ? "direct"
-          : typeof result.inlineBase64 === "string"
-            ? "inline"
-            : "upload",
+        route: peerMediaPlayback(result)
+          ? "peer-stream"
+          : peerMediaUri(result)
+            ? "direct"
+            : typeof result.inlineBase64 === "string"
+              ? "inline"
+              : "upload",
         size: result.size,
       }),
     ).then(withDownload);
@@ -1326,8 +1359,8 @@ export function createMobileMakerTransport({
       call("maker:regenerate-title", [{ sessionId }]),
     listMessages: (sessionId, opts) =>
       call("local-db:messages:list", [sessionId, opts]),
-    readHistoryView: (sessionId, before) =>
-      call("local-db:messages:view", [sessionId, { before, lazyDetails: true, workLines: true }]),
+    readHistoryView: (sessionId, before, cancelWhileQueued) =>
+      call("local-db:messages:view", [sessionId, { before, lazyDetails: true, workLines: true }], cancelWhileQueued),
     readWorkDetails: (sessionId, ref, after) =>
       call("local-db:messages:work-details", [sessionId, ref, { after }]),
     setHistoryExpanded: (sessionId, refs) =>
