@@ -208,9 +208,13 @@ function parsePersistedOrganizationQuota(value: unknown): ClaudeAccountUsageSnap
   };
 }
 
+function stableOwnerIdentity(ownerKey: string): string {
+  return ownerKey.replace(/:\d+$/, '');
+}
+
 export function createOrganizationQuotaPersistence(canWrite: () => boolean = () => true) {
   const keyFor = (owner: OrganizationQuotaOwner) =>
-    usagePersistenceKey('org-quota', [owner.sourceKey ?? 'default']);
+    usagePersistenceKey('org-quota', [owner.sourceKey ?? 'default', stableOwnerIdentity(owner.ownerKey)]);
   return {
     async read(owner: OrganizationQuotaOwner): Promise<ClaudeAccountUsageSnapshot | null> {
       const persisted = await readPersistedUsageSnapshot<ClaudeAccountUsageSnapshot>(keyFor(owner), {

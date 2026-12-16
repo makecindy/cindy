@@ -2,7 +2,7 @@ import { captureScheduledBillingRecovery } from '../scheduler-host/billingHolds.
 import { addProviderSecretsClearedListener } from '../secrets/providerSecretStore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { subscriptionAccountKind } from '../maker-host/subscription-account-auth.js';
-import { getGrokAccessToken, hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
+import { getGrokAccessToken, grokAccountIdentity, hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
 import { createXaiSubscriptionUsageReader } from './xaiSubscriptionUsageRefresh.js';
@@ -36,14 +36,24 @@ export function setSubscriptionAccountUsageBroadcaster(
 
 const readers = new Map<string, ReturnType<typeof createReader>>();
 addProviderSecretsClearedListener(() => readers.clear());
+function isFiniteOrNullish(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));
+}
+
 function isPersistedXaiSnapshot(value: unknown): value is XaiSubscriptionUsageSnapshot {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return isFiniteOrNullish(row.creditUsagePercent)
+    && isFiniteOrNullish(row.resetsAt)
+    && isFiniteOrNullish(row.prepaidBalance)
+    && isFiniteOrNullish(row.updatedAt)
+    && (row.productUsage === undefined || Array.isArray(row.productUsage));
 }
 
 function createReader(providerId: string) {
   const scope = activeOwnerScopeKey();
   const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope;
-  const persistKey = usagePersistenceKey('xai-account', [providerId]);
+  const persistKey = () => usagePersistenceKey('xai-account', [providerId, grokAccountIdentity(providerId) ?? null]);
   let snapshot: Snapshot | null = null;
   let hydrated = false;
   let recordSeq = 0;
@@ -57,7 +67,7 @@ function createReader(providerId: string) {
     } else if (value === null) {
       clearXaiAccountCapacity(providerId);
     }
-    void writePersistedUsageSnapshot(persistKey, value, { isCurrent: current });
+    void writePersistedUsageSnapshot(persistKey(), value, { isCurrent: current });
     broadcast(providerId, value);
   };
   const common = {
@@ -85,8 +95,9 @@ function createReader(providerId: string) {
       if (!current()) return null;
       if (snapshot !== null || hydrated) return snapshot as XaiSubscriptionUsageSnapshot | null;
       hydrated = true;
+      if (!hasGrokOAuthLogin(providerId) || !grokAccountIdentity(providerId)) return null;
       const hydrateSeq = recordSeq;
-      const persisted = await readPersistedUsageSnapshot<XaiSubscriptionUsageSnapshot>(persistKey, {
+      const persisted = await readPersistedUsageSnapshot<XaiSubscriptionUsageSnapshot>(persistKey(), {
         validate: (value) => (isPersistedXaiSnapshot(value) ? value : null),
       });
       if (!current()) return null;

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import type { ModelAccessStatus } from '../../shared/modelAccess';
@@ -22,8 +23,7 @@ interface StatusStore {
 
 let store: StatusStore | null = null;
 
-function currentStore(): StatusStore {
-  const owner = getDataOwnerGeneration();
+function currentStore(owner: DataOwnerGeneration): StatusStore {
   if (!store || store.owner !== owner) {
     store = { owner, status: IDLE, listeners: new Set() };
   }
@@ -37,7 +37,8 @@ function publishStatus(target: StatusStore, next: ModelAccessStatus): void {
 }
 
 export function useModelAccessStatus(): ModelAccessStatus {
-  const activeStore = currentStore();
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const activeStore = currentStore(owner);
   const subscribe = useCallback(
     (listener: () => void) => {
       activeStore.listeners.add(listener);

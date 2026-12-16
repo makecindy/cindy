@@ -109,6 +109,25 @@ describe('usageSnapshotPersistenceCore', () => {
     expect(await persistence.read(owner)).toBeNull();
   });
 
+  it('does not serve an organization quota snapshot to a different owner, but restores it for the same owner after a restart', async () => {
+    const persistence = createOrganizationQuotaPersistence();
+    const sourceKey = 'https://models.example.test';
+    const snapshot = {
+      spend: 12,
+      maxBudget: 100,
+      currency: 'USD' as const,
+      budgetResetAt: null,
+      todaySpend: 2,
+      dailyLimitEnabled: false,
+      fetchedAt: Date.now(),
+    };
+    await persistence.write({ ownerKey: 'cloud:user-a:1', sourceKey }, snapshot, () => true);
+    await flushPersistedUsageSnapshotsForTest();
+
+    expect(await persistence.read({ ownerKey: 'cloud:user-b:1', sourceKey })).toBeNull();
+    expect(await persistence.read({ ownerKey: 'cloud:user-a:7', sourceKey })).toEqual(snapshot);
+  });
+
   it('validates persisted plugin harness usage snapshots on read', async () => {
     const pluginPersistence = createPluginHarnessUsagePersistence();
     const valid = {
