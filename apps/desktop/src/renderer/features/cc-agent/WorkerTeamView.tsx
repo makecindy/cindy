@@ -193,7 +193,7 @@ export function WorkerTeamView({
   const loadedDevices = useRef<{
     scope: string;
     devices: readonly WorkerTeamDevice[];
-    members: WeakMap<WorkerMemberDraft, { companion?: { name: string }; warning?: string }>;
+    members: WeakMap<WorkerMemberDraft, { companion: SelectableCompanion | null; warning?: string }>;
   } | null>(null);
   const previous = open && loadingDevices && loadedDevices.current?.scope === deviceScope ? loadedDevices.current : undefined;
   const previousDevices = previous?.devices;
@@ -283,15 +283,22 @@ export function WorkerTeamView({
     );
     const missingRole = !values.selectedBotKey && !memberIdentities[index].role.trim();
     const validDraft = !missingRole && validateMember(values, member.id);
-    const favoriteIssues = favorites.getIssues(member);
-    const hasProjectIssue = favoriteIssues.length > 0;
-    if (favorites.available) favoriteIssues.push(...unavailableFavoriteMemberFields(values, devices, companions));
+    const projectIssues = favorites.getIssues(member);
+    const issuesFor = (computers: readonly WorkerTeamDevice[], choices: readonly SelectableCompanion[]) => favorites.available
+      ? [...projectIssues, ...unavailableFavoriteMemberFields(values, computers, choices)]
+      : [...projectIssues];
+    const favoriteIssues = issuesFor(devices, companions);
     if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
     const valid = validDraft && deviceAvailable && companionAvailable && !favoriteIssues.length;
     const display = previousMember(member);
-    const companionMismatch = companion && (!companion.supported || companion.deviceId !== values.executionDeviceId);
-    const warning = display && !hasProjectIssue && !companionMismatch
-      ? display.warning : valid ? undefined : memberIssue(favoriteIssues);
+    let warning = valid ? undefined : memberIssue(favoriteIssues);
+    if (display) {
+      const companionMismatch = companion && (!companion.supported || companion.deviceId !== values.executionDeviceId);
+      const displayedCompanions = !companion && display.companion ? [display.companion] : companions;
+      warning = projectIssues.length || companionMismatch
+        ? memberIssue(issuesFor(displayedDevices, displayedCompanions))
+        : display.warning;
+    }
     return {
       member,
       name: missingRole ? '' : progress?.memberDisplay?.get(member.id)?.name ?? names[index],
@@ -313,10 +320,7 @@ export function WorkerTeamView({
     loadedDevices.current = {
       scope: deviceScope,
       devices,
-      members: new WeakMap(cards.map(({ member, companion, warning }) => [member, {
-        companion: companion ? { name: companion.name } : undefined,
-        warning,
-      }])),
+      members: new WeakMap(cards.map(({ member, companion, warning }) => [member, { companion, warning }])),
     };
   }, [open, deviceScope, devicesReady, showingProgress, devices, cards]);
   const selected = cards.find(({ member }) => member.id === selectedId);
