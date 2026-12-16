@@ -414,6 +414,8 @@ async function submit(options: {
   titlePreview?: string;
   remoteCreateEmpty?: boolean;
   localModelIssueText?: string;
+  pendingWorkdirModelRestore?: boolean;
+  retryAvailableAgents?: () => void;
   activeModelGroup?: { type: 'route'; id: string; deviceId?: string } | null;
   activePluginEngine?: ActivePluginEngine | null;
   dlPluginEngine?: PluginEngineSelection | null;
@@ -671,6 +673,8 @@ async function submit(options: {
     savedDraft: { defaultTupleCustomized: !options.untouchedDraft },
     activeRestoredWorkdir: null,
     localModelIssueText: options.localModelIssueText ?? null,
+    pendingWorkdirModelRestore: options.pendingWorkdirModelRestore ?? false,
+    retryAvailableAgents: options.retryAvailableAgents,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {
       applyAlternateDraftModel,
       applyWorkdirDraftModel: workdirModelMemory.applyWorkdirDraftModel,
@@ -1585,6 +1589,33 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.setGoal).not.toHaveBeenCalled();
     expect(result.clearDraft).not.toHaveBeenCalled();
   });
+  it.each(['send', 'goal'] as const)('keeps the SSH draft until its remembered model is resolved for %s', async entry => {
+    for (const retryAvailableAgents of [undefined, vi.fn()]) {
+      const result = await submit({
+        entry, remoteHostId: 'fixture-host', pendingWorkdirModelRestore: true, retryAvailableAgents,
+      });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      expect(result.setGoal).not.toHaveBeenCalled();
+      expect(result.environment.clearPendingLocalWorkdirModelRestore).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      if (retryAvailableAgents) expect(retryAvailableAgents).toHaveBeenCalledOnce();
+      if (entry === 'send') {
+        expect(result.accepted).toBe(false);
+        expect(result.toastWarning).toHaveBeenCalledWith('settings.remote.startSession.modelCatalogLoading');
+      } else {
+        expect(result.errors).toMatchObject([{ message: 'settings.remote.startSession.modelCatalogLoading' }]);
+      }
+    }
+  });
+
+  it.each(['send', 'goal'] as const)('keeps local %s available during an unrelated workdir restore', async entry => {
+    const retryAvailableAgents = vi.fn();
+    const result = await submit({ entry, pendingWorkdirModelRestore: true, retryAvailableAgents });
+    expect(result.ipcCreate).toHaveBeenCalledOnce();
+    expect(retryAvailableAgents).not.toHaveBeenCalled();
+  });
+
   it.each(['send', 'goal'] as const)('keeps the draft when the saved route blocks %s', async (entry) => {
     const result = await submit({ entry, localModelIssueText: 'Saved engine unavailable' });
     expect(result.ipcCreate).not.toHaveBeenCalled();

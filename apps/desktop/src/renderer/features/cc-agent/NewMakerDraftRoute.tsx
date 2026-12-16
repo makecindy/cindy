@@ -6657,6 +6657,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
       }
 
+      if (effectiveRemoteHostId && pendingWorkdirModelRestore) {
+        retryAvailableAgents?.();
+        toast.warning(t('settings.remote.startSession.modelCatalogLoading'));
+        return false;
+      }
       if (localModelIssueText) {
         toast.warning(localModelIssueText);
         return false;
@@ -8433,6 +8438,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       dlPluginEngine,
       dlModelGroup,
       localModelIssueText,
+      pendingWorkdirModelRestore,
+      retryAvailableAgents,
       capabilityAgentKind,
       localAlternate,
       rememberedPluginEngineDeviceId,
@@ -8505,6 +8512,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       if (effectiveCollab.enabled && effectiveCollab.team && teamReviewNotice) {
         throw new Error(teamReviewNotice);
+      }
+      if (effectiveRemoteHostId && pendingWorkdirModelRestore) {
+        retryAvailableAgents?.();
+        throw new Error(t('settings.remote.startSession.modelCatalogLoading'));
       }
       if (localModelIssueText) throw new Error(localModelIssueText);
       if (rememberedPluginEngineDeviceId) {
@@ -9368,6 +9379,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       deviceProvidersLoading,
       vendorAuthGate,
       localModelIssueText,
+      pendingWorkdirModelRestore,
+      retryAvailableAgents,
       activePluginModel,
       activeModelGroup,
       providers,
@@ -10022,7 +10035,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onComposerVoiceBusyChange={onProvisionalVoiceBusyChange}
                     onComposerVoiceDetached={onProvisionalVoiceDetached}
                     disabled={sendInFlight}
-                    sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText}
+                    sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText ||
+                      (!!effectiveRemoteHostId && pendingWorkdirModelRestore && !retryAvailableAgents)}
                     draftModelStatus={localModelIssueText}
                     draftModelUnavailable={localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
                     preserveDraftModel={!!localModelIssue}
