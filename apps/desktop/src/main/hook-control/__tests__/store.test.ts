@@ -65,8 +65,9 @@ describe('默认态与持久化', () => {
       xEnabled: false,
       feishuEnabled: false,
       discordEnabled: false,
+      wecomEnabled: false,
       xCompanionBotId: null,
-      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null },
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null },
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
@@ -77,10 +78,12 @@ describe('默认态与持久化', () => {
       xBindingCache: null,
       feishuBindingCache: null,
       discordBindingCache: null,
+      wecomBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
       discordDefaultWorkspace: null,
+      wecomDefaultWorkspace: null,
     });
     expect(store.effectiveUrl()).toBe(TEST_DEFAULT_URL);
   });
@@ -201,8 +204,9 @@ describe('旧多连接文件迁移', () => {
       xEnabled: false,
       feishuEnabled: false,
       discordEnabled: false,
+      wecomEnabled: false,
       xCompanionBotId: null,
-      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null },
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null },
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
@@ -213,10 +217,12 @@ describe('旧多连接文件迁移', () => {
       xBindingCache: null,
       feishuBindingCache: null,
       discordBindingCache: null,
+      wecomBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
       discordDefaultWorkspace: null,
+      wecomDefaultWorkspace: null,
     });
   });
 });
@@ -423,17 +429,17 @@ describe('provider 与 Cindy 账号隔离', () => {
       store.setProviderDefaultWorkspace('telegram', 'cindy');
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: 'cindy', xDefaultWorkspace: 'cindy', feishuDefaultWorkspace: 'cindy',
-        discordDefaultWorkspace: 'cindy',
+        discordDefaultWorkspace: 'cindy', wecomDefaultWorkspace: 'cindy',
       });
       store.setProviderDefaultWorkspace('x', 'other');
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: 'other', xDefaultWorkspace: 'other', feishuDefaultWorkspace: 'other',
-        discordDefaultWorkspace: 'other',
+        discordDefaultWorkspace: 'other', wecomDefaultWorkspace: 'other',
       });
       store.setProviderDefaultWorkspace('feishu', null);
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: null, xDefaultWorkspace: null, feishuDefaultWorkspace: null,
-        discordDefaultWorkspace: null,
+        discordDefaultWorkspace: null, wecomDefaultWorkspace: null,
       });
     });
 
@@ -551,7 +557,7 @@ it('persists store Feishu identities by Cindy account and preserves the legacy f
   expect(store.get().feishuBindingsCache).toEqual([rows[1]]);
 });
 
-it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
+it.each(['slack', 'telegram', 'feishu', 'discord', 'wecom'] as const)(
   'persists the %s companion per account without touching other channels',
   (provider) => {
     let owner = 'owner-one';
@@ -560,7 +566,7 @@ it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
     const reloaded = makeStore(undefined, () => owner).get();
     expect(reloaded.companionBotIds?.[provider]).toBe('bot-one');
     expect(reloaded.xCompanionBotId).toBeNull();
-    for (const other of ['slack', 'telegram', 'feishu', 'discord'] as const) {
+    for (const other of ['slack', 'telegram', 'feishu', 'discord', 'wecom'] as const) {
       if (other !== provider) expect(reloaded.companionBotIds?.[other]).toBeNull();
     }
     owner = 'owner-two';
@@ -570,6 +576,30 @@ it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
     expect(makeStore(undefined, () => owner).get().companionBotIds?.[provider]).toBeNull();
   },
 );
+
+it('persists the official WeCom switch and binding per account without touching Discord', () => {
+  let owner = 'owner-one';
+  const store = makeStore(undefined, () => owner);
+  expect(store.anyProviderEnabled()).toBe(false);
+  store.setProviderEnabled('wecom', true);
+  const binding = {
+    bindingId: 'binding-w',
+    principalId: 'member-1',
+    principalName: 'Member One',
+    scopeId: 'aib-bot-1',
+    scopeName: 'Org Bot',
+  };
+  store.setProviderBindingCache('wecom', binding);
+  expect(store.anyProviderEnabled()).toBe(true);
+  expect(makeStore(undefined, () => owner).get()).toMatchObject({
+    wecomEnabled: true,
+    wecomBindingCache: binding,
+    discordEnabled: false,
+    discordBindingCache: null,
+  });
+  owner = 'owner-two';
+  expect(store.get()).toMatchObject({ wecomEnabled: false, wecomBindingCache: null });
+});
 
 it('keeps X assignments made through either setter in one place', () => {
   const store = makeStore(undefined, () => 'owner-one');

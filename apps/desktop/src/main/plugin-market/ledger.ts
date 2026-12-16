@@ -814,6 +814,10 @@ export class PluginMarketLedger {
     return lookup.kind === 'found' ? lookup.record : null;
   }
 
+  createReadOnlyLookup(): (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup {
+    return this.installationLookup(this.readFiles());
+  }
+
   createListingLookup(): {
     lookup: (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup;
     isDefaultInstallSuppressed: (userId: string, pluginId: string) => boolean;
