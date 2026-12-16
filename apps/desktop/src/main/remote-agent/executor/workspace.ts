@@ -1044,7 +1044,8 @@ export class ExecutorWorkspace {
           if (char === '\\') {
             state.shellPayload = false;
           } else if (char === '\x60' || char === '\n' || char === '\r'
-            || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
+            || (dialect === 'bash' && char === '$')
+            || (dialect === 'cmd' && (char === '%' || char === '!'))) {
             state.shellPayload = false;
             state.opaqueNested = true;
           } else if (char === "'") {

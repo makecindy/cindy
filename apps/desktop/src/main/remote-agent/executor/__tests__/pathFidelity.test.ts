@@ -428,6 +428,10 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'printf %s "\${x:-"${localCopy}"}"'`);
       expect(workspace.mapCommand(`bash -c 'unset dest; cat "\${dest:-${SHADOW}" copy"}/marker.txt"'`))
         .toBe(`bash -c 'unset dest; cat "\${dest:-${localBackup}" copy"}/marker.txt"'`);
+      expect(workspace.mapCommand(`q="'"; bash -c "printf %s $q'${SHADOW}' copy$q"`))
+        .toBe(`q="'"; bash -c "printf %s $q'${localBackup}' copy$q"`);
+      expect(workspace.mapCommand(`powershell -Command "echo %Q%'${SHADOW}' copy%Q%"`, 'cmd'))
+        .toBe(`powershell -Command "echo %Q%'${localBackup}' copy%Q%"`);
       expect(workspace.mapCommand(`bash -c 'echo "a\\\\" "${SHADOW} copy"'`))
         .toBe(`bash -c 'echo "a\\\\" "${localCopy}"'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
