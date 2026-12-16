@@ -125,7 +125,7 @@ export function usePartnerInboxTaskAction() {
             if (!isCurrent()) return false;
             const confirmed = archivesWithoutWorktreeNotice(preflight)
               ? true
-              : await confirmTaskArchive(preflight, []);
+              : await confirmTaskArchive(preflight, [], { session });
             if (!confirmed || !isCurrent()) return false;
             if (archiveBlockedByRunning(session.id, session.deviceLinkDeviceId)) return false;
             return confirmed;
