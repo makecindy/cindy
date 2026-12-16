@@ -70,9 +70,9 @@ vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
   const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
-    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean; expanded?: boolean }; accessibilityLabel?: string;
     accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-expanded': accessibilityState?.expanded, 'aria-label': accessibilityLabel,
     'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
@@ -1832,7 +1832,18 @@ it('renders compact step badges for unlabeled questions and inlines follow-up to
     ),
   );
   const firstItem = host.querySelector('[data-testid="message.askUserCard.item.0"]');
-  expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
+  const toggle = 'message.askUserCard.followUpToggle';
+  const editor = () => host.querySelector('[data-testid="message.askUserCard.editor.0"]');
+  const expanded = () => host.querySelector(`[data-testid="${toggle}"]`)?.getAttribute('aria-expanded');
+  expect(firstItem?.querySelector(`[data-testid="${toggle}"]`)).not.toBeNull();
+  expect(expanded()).toBe('false');
+  expect(editor()).toBeNull();
+  await click(toggle);
+  expect(expanded()).toBe('true');
+  expect(editor()).not.toBeNull();
+  await click(toggle);
+  expect(expanded()).toBe('false');
+  expect(editor()).toBeNull();
 });
 
 it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {
