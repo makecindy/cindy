@@ -73,17 +73,31 @@ export function persistWebComposerSendBeforeDetach(record: DurableOutboxRecord, 
 export function persistDetachedComposerSend(
   record: DurableOutboxRecord, guard: () => void, fallbackDraft = emptyComposerDocument(),
 ): Promise<void> {
+  return writeDetachedComposerSend(record, guard, fallbackDraft, false).then(() => {});
+}
+
+export function confirmLateWebComposerSend(record: DurableOutboxRecord, guard: () => void): Promise<boolean> {
+  return writeDetachedComposerSend(record, guard, record.draftHandoff?.after ?? emptyComposerDocument(), true);
+}
+
+async function writeDetachedComposerSend(
+  record: DurableOutboxRecord, guard: () => void, fallbackDraft: ComposerDocument, requireAwaitingWebDetach: boolean,
+): Promise<boolean> {
   const id = normalizeSessionId(record.item.sessionId);
   guard();
-  return enqueueStorageOperation(id, async () => {
+  let confirmed = false;
+  await enqueueStorageOperation(id, async () => {
     guard();
     const current = draftSends.get(id);
+    if (requireAwaitingWebDetach && (current?.clientId !== record.item.clientId || !current.awaitingWebDetach)) return;
     if (detachedDraftBackups.has(id) && current?.recovery && current.clientId !== record.item.clientId) {
       throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
     }
+    const stored = requireAwaitingWebDetach && !documentDrafts.has(id) ? await readStoredDraftDocument(id) : undefined;
+    guard();
     draftSends.set(id, { clientId: record.item.clientId, recovery: record });
     draftDetachCheckpoints.delete(id);
-    const document = documentDrafts.get(id) ?? fallbackDraft;
+    const document = documentDrafts.get(id) ?? stored?.document ?? fallbackDraft;
     const serialized = serializeDraftDocument(id, document);
     if (detachedDraftBackups.has(id)) {
       await AsyncStorage.setItem(detachedDraftBackupKey(id), serialized);
@@ -94,7 +108,7 @@ export function persistDetachedComposerSend(
     } catch (error) {
       guard();
       detachedDraftBackups.add(id);
-      const latest = documentDrafts.get(id) ?? fallbackDraft;
+      const latest = documentDrafts.get(id) ?? document;
       await AsyncStorage.setItem(detachedDraftBackupKey(id), serializeDraftDocument(id, latest));
       guard();
       throw error;
@@ -102,7 +116,9 @@ export function persistDetachedComposerSend(
     guard();
     await removeDetachedDraftBackup(id);
     guard();
+    confirmed = true;
   }, true);
+  return confirmed;
 }
 
 export async function readDetachedComposerSend(

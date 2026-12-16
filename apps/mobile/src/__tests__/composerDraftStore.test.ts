@@ -204,6 +204,42 @@ describe('composerDraftStore', () => {
     expect(await restarted.readComposerDocumentDraft('s1')).toEqual(detached ? continued : before);
   });
 
+  it.each(['message B', ''])('confirms a late WebView separation exactly once and restores draft %j after restart', async (draft) => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const before = textComposerDocument('message A');
+    const continued = textComposerDocument(draft);
+    const record = {
+      accountId: 'account-a', deviceId: 'device-a',
+      item: { sessionId: 's1', clientId: 'send-a', text: 'message A' },
+      draftHandoff: { before, after: emptyComposerDocument(), detached: true },
+    } as DurableOutboxRecord;
+    const wrongRecord = { ...record, item: { ...record.item, clientId: 'send-other' } };
+    const guard = () => {};
+    const documentKey = drafts.__testing.documentStorageKeyForSession('s1');
+
+    await drafts.persistWebComposerSendBeforeDetach(record, guard);
+    drafts.saveComposerDocumentDraft('s1', continued);
+    await drafts.flushComposerDraftWrites('s1');
+    const awaiting = store.get(documentKey);
+    expect(await drafts.confirmLateWebComposerSend(wrongRecord, guard)).toBe(false);
+    expect(store.get(documentKey)).toBe(awaiting);
+    expect(await drafts.confirmLateWebComposerSend(record, guard)).toBe(true);
+    const confirmed = store.get(documentKey);
+    expect(JSON.parse(confirmed!)).toMatchObject({
+      ...continued, pendingSend: { clientId: 'send-a', recovery: record },
+    });
+    expect(JSON.parse(confirmed!).pendingSend.awaitingWebDetach).toBeUndefined();
+    expect(await drafts.confirmLateWebComposerSend(record, guard)).toBe(false);
+    expect(store.get(documentKey)).toBe(confirmed);
+
+    // reset-modules: cold launch reads only the persisted confirmation and continuation
+    vi.resetModules();
+    const restarted = await import('@/session/composerDraftStore');
+    expect(await restarted.readDetachedComposerSend('s1', 'account-a', 'device-a')).toEqual(record);
+    expect(await restarted.readComposerDocumentDraft('s1')).toEqual(continued);
+  });
+
   it('propagates a recovery write failure and retains the last persisted and active drafts', async () => {
     const drafts = await import('@/session/composerDraftStore');
     const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');

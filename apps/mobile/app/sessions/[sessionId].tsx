@@ -561,6 +561,7 @@ import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
   composerDraftEditedAt,
+  confirmLateWebComposerSend,
   discardDetachedComposerSend,
   persistComposerDraftBeforeDetach,
   persistDetachedComposerSend,
@@ -7396,7 +7397,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
       }, holdBackgroundConnection, beginBackgroundWork);
     }
-    let detachWebDraftAtClick: (() => Promise<ComposerDraftDetachOutcome>) | undefined;
+    let detachWebDraftAtClick: ((onLateDetach?: () => void) => Promise<ComposerDraftDetachOutcome>) | undefined;
     if (detachDraftAtClick) {
       visibleDocument = draftAtClick;
     } else if (!independent && options.documentOverride === undefined && options.draftOverride === undefined
@@ -7857,7 +7858,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 throw error;
               }
               try {
-                const outcome = sendScopeStillAlive() ? await detachWebDraftAtClick() : 'not-detached';
+                const onLateDetach = () => {
+                  void confirmLateWebComposerSend(record, guardDraft).then((confirmed) => {
+                    if (confirmed && isMobileAuthOwnerCurrent(ownerAtSend)) {
+                      mobileDurableOutbox.restoreLocalSave(record, t('session.screen.inputSyncFailed'));
+                    }
+                  }, (error: unknown) => {
+                    if (isMobileAuthOwnerCurrent(ownerAtSend)) {
+                      mobileDurableOutbox.restoreLocalSave(record, formatRemoteError(error));
+                    }
+                  });
+                };
+                const outcome = sendScopeStillAlive() ? await detachWebDraftAtClick(onLateDetach) : 'not-detached';
                 if (outcome === 'not-detached') {
                   await discardDetachedComposerSend(sessionId, record.item.clientId, guardDraft);
                   mobileDurableOutbox.dismissLocalSave(record);

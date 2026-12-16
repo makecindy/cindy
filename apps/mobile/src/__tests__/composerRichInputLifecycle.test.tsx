@@ -225,6 +225,44 @@ it.each([false, true])('reconciles a WebView detach with no timely receipt, exec
   expect(onChangeDocument).toHaveBeenLastCalledWith(editor);
 });
 
+it.each(['snapshot', 'change'] as const)('recovers a late detach with a newer editor request still pending via %s', async (proof) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A');
+  const latest = textComposerDocument('B latest');
+  let detachedRequestId = 0;
+  Object.assign(page, {
+    captureDraftForSend: (requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+      document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }),
+    detachDraftAfterEdits: (requestId: number) => { detachedRequestId = requestId; },
+    reconcileDraftDetach: () => {},
+  });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const onLateDetach = vi.fn();
+  const outcome = captured.detachWithOutcome!(onLateDetach);
+  await vi.advanceTimersByTimeAsync(6000);
+  await expect(outcome).resolves.toBe('unknown');
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send({ type: 'change', documentId: page.id, document: latest, editRevision: 4 });
+  page.snapshot.mockImplementation(() => {});
+  const pendingRead = ref.current!.flushDocument!();
+  const delayed = { type: proof, documentId: page.id, editRevision: 2, document: textComposerDocument('B old'),
+    ...(proof === 'snapshot' ? { requestId: detachedRequestId, pendingPaste: false } : { detachedRequestId }),
+  };
+  send({ ...delayed, documentId: page.id + 1 });
+  send({ type: 'snapshot', requestId: detachedRequestId, documentId: page.id,
+    document: first, editRevision: 1, pendingPaste: true });
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send(delayed);
+  send(delayed);
+  expect(onLateDetach).toHaveBeenCalledOnce();
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+  send({ type: 'snapshot', requestId: page.snapshot.mock.lastCall![0], documentId: page.id,
+    document: latest, editRevision: 4, pendingPaste: false });
+  await expect(pendingRead).resolves.toEqual(latest);
+});
+
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
   const { ref, page, send, onChangeDocument, renderDocument } = mount();
   send({ type: 'ready' });
