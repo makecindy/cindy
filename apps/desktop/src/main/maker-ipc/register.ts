@@ -471,6 +471,7 @@ import {
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
+  retargetScheduledModelBaseline,
   type ScheduledModelSelection,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelectionLease,
@@ -21952,6 +21953,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clearDeferredChoice: modelChoiceStore.clear,
         restoreScheduledBaseline: (sid) => scheduledModelScope.restoreBeforeSend(sid),
         retireScheduledBaseline,
+        retargetScheduledBaseline: async (sid, expectedBaseline, target) => {
+          const saved = parseScheduledModelBaseline(expectedBaseline);
+          if (!saved) return false;
+          const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
+          const updated = await updateScheduledModelBaselineIfUnchanged(
+            getDbClient(), sid, next, expectedBaseline,
+          );
+          if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true });
+          return updated;
+        },
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.commit(sid, commit);

@@ -71,6 +71,8 @@ export interface ModelGroupTurnContext {
   overrideSelection?: ModelGroupSelection | null;
   excludedCandidateKeys?: ReadonlySet<string>;
   forceCurrentUnavailable?: boolean;
+  alignmentOnly?: boolean;
+  useBindingAccount?: boolean;
 }
 
 export interface ModelGroupTurnDecisionKeep {
@@ -178,7 +180,7 @@ export async function evaluateModelGroupBeforeSend(
   const recordedAccountId = bindingActive ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
   const nativeSessionId = current.agentKind === 'acp' && !currentLocation && !current.remoteHostId && !current.readOnlyLocal
     ? current.sdkSessionId : undefined;
-  const currentAccountId = recordedAccountId && !currentLocation
+  const currentAccountId = recordedAccountId && !currentLocation && !turn.useBindingAccount
     ? deps.readTaskAccount?.(sessionId, current.providerId, nativeSessionId) ?? recordedAccountId
     : recordedAccountId;
   const currentKey = bindingActive
@@ -402,6 +404,7 @@ export async function evaluateModelGroupBeforeSend(
     }
     deps.clearAlignment?.(sessionId, alignment);
   }
+  if (turn.alignmentOnly) return { action: 'keep', reason: 'no-alternative' };
 
   const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
   const disabledInAutoRoute = currentInRoute

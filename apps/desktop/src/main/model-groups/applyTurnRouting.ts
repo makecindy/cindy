@@ -4,7 +4,8 @@ import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction
 import type { EngineKind } from '@cindy/maker-core';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
-import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
+import { modelGroupAlignmentExpired } from './alignmentCore.js';
+import { dbToMakerEngineKind, makerToDbEngineKind, type MakerEngineKindWire } from '../../shared/agentKindConversion.js';
 import {
   isExpandedModelGroupId,
   modelGroupCandidateKey,
@@ -92,6 +93,17 @@ export interface RunModelGroupBeforeSendPorts {
       providerId: string;
       model: string;
       agentDeviceId: string | null;
+    },
+  ): Promise<boolean>;
+  retargetScheduledBaseline?(
+    sessionId: string,
+    expectedBaseline: string,
+    target: {
+      agentKind: MakerEngineKindWire;
+      providerId: string;
+      model: string;
+      agentDeviceId: string | null;
+      accountId?: string;
     },
   ): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
@@ -240,12 +252,13 @@ export async function runModelGroupBeforeSend(
   let hardBlocked = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
-    const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
+    const scheduledBaselineHold = !!(row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable);
+    const binding = ports.resolveDeferredSelection || (row?.scheduledModelBaseline && (options.forceCurrentUnavailable || scheduledBaselineHold))
       ? await readModelGroupBindingForDispatch(sessionId) : null;
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
-    if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable) {
+    if (scheduledBaselineHold && !binding?.alignment) {
       applyingDeferredChoice = false;
       return { switched: false };
     }
@@ -268,6 +281,58 @@ export async function runModelGroupBeforeSend(
       return { switched: false };
     }
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
+    const liveAccountId = row.providerId
+      ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId) : undefined;
+    const baselineAccountId = (binding ? modelGroupCandidateAccountId(binding.pickedKey) : undefined)
+      ?? savedScheduledBaseline?.accountId ?? undefined;
+    const baselineMatchesRow = !!savedScheduledBaseline
+      && asModelGroupAgentKind(row.agentKind) === asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind))
+      && (row.providerId ?? '') === (savedScheduledBaseline.providerId ?? '')
+      && (row.model ?? '') === savedScheduledBaseline.model
+      && (row.agentDeviceId ?? null) === (savedScheduledBaseline.agentDeviceId === undefined
+        ? (row.agentDeviceId ?? null) : savedScheduledBaseline.agentDeviceId)
+      && (liveAccountId ?? null) === (baselineAccountId ?? null)
+      && (row.effort || null) === (savedScheduledBaseline.effort ?? null)
+      && (row.fastMode ?? false) === (savedScheduledBaseline.fastMode ?? false)
+      && (savedScheduledBaseline.permissionMode === undefined
+        || savedScheduledBaseline.permissionMode === row.permissionMode);
+    if (scheduledBaselineHold && !baselineMatchesRow) {
+      if (!binding?.alignment || !savedScheduledBaseline) return { switched: false };
+      const alignment = binding.alignment;
+      if (modelGroupAlignmentExpired(alignment, Date.now())) {
+        clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
+        return { switched: false };
+      }
+      const liveAgentKind = asModelGroupAgentKind(row.agentKind);
+      if (!liveAgentKind) return { switched: false };
+      const liveKey = modelGroupCandidateKey({
+        agentKind: liveAgentKind,
+        providerId: row.providerId ?? '',
+        model: row.model ?? '',
+        agentDeviceId: row.agentDeviceId ?? undefined,
+        accountId: liveAccountId,
+      });
+      if (alignment.targetKey !== liveKey) return { switched: false };
+      const release = claimModelGroupAlignment(sessionId, alignment);
+      if (!release) return { switched: false };
+      try {
+        const retargeted = await ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, {
+          agentKind: dbToMakerEngineKind(row.agentKind),
+          providerId: row.providerId ?? '',
+          model: row.model ?? '',
+          agentDeviceId: row.agentDeviceId ?? null,
+          ...(liveAccountId ? { accountId: liveAccountId } : {}),
+        });
+        if (!retargeted) return { switched: false };
+        bindModelGroupSession(sessionId, binding.selection, liveKey, Date.now(), {
+          completeAlignment: alignment,
+          ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+        });
+        return { switched: false };
+      } finally {
+        release();
+      }
+    }
 
     const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
     const baselineSelection = options.forceCurrentUnavailable && savedScheduledBaseline && binding
@@ -399,7 +464,12 @@ export async function runModelGroupBeforeSend(
         scheduled: options.scheduled === true,
         overrideSelection,
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
+        ...(scheduledBaselineHold ? { alignmentOnly: true, useBindingAccount: true } : {}),
       });
+    }
+
+    if (scheduledBaselineHold && (decision.action !== 'switch' || decision.cause !== 'alignment')) {
+      return { switched: false };
     }
 
     const applySwitchDecision = async (
@@ -619,6 +689,7 @@ export async function runModelGroupBeforeSend(
               overrideSelection,
               excludedCandidateKeys,
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
+              ...(scheduledBaselineHold ? { alignmentOnly: true, useBindingAccount: true } : {}),
             });
       } catch (error) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);

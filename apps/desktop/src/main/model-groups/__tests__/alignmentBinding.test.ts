@@ -266,6 +266,236 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('running-old')?.alignment).toBeUndefined();
   });
 
+  it('completes a pending alignment when a scheduled override already matches its target', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: to.providerId }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+      retireScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(retireScheduledBaseline).not.toHaveBeenCalled();
+    expect(retargetScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, {
+      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null,
+    });
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
+  });
+
+  it('preserves a pending alignment when a scheduled override differs from its target', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: to.providerId }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: 'override-source', contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+      retireScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(retireScheduledBaseline).not.toHaveBeenCalled();
+    expect(retargetScheduledBaseline).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toEqual(alignment);
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(fromKey);
+  });
+
+  it('preserves a pending alignment when a scheduled account override matches neither baseline nor target', async () => {
+    const accountA = { ...from, accountId: 'acct-a' };
+    const accountB = { ...from, accountId: 'acct-b' };
+    const pickedKey = modelGroupCandidateKey(accountA);
+    const alignmentTarget = modelGroupCandidateKey(accountB);
+    const pending = { id: 'b'.repeat(64), routeId: selection.id, targetKey: alignmentTarget };
+    expect(bindModelGroupSession('session', selection, pickedKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding('session')!;
+    expect(setModelGroupAlignment([{ sessionId: 'session', from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      accountId: 'acct-a', agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: to.providerId }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-c',
+      evaluateTurnRouting: vi.fn(),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+      retireScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(retireScheduledBaseline).not.toHaveBeenCalled();
+    expect(retargetScheduledBaseline).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toEqual(pending);
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(pickedKey);
+  });
+
+  it('completes an account-only alignment when the scheduled override already matches its target', async () => {
+    const accountA = { ...from, accountId: 'acct-a' };
+    const accountB = { ...from, accountId: 'acct-b' };
+    const pickedKey = modelGroupCandidateKey(accountA);
+    const alignmentTarget = modelGroupCandidateKey(accountB);
+    const pending = { id: 'c'.repeat(64), routeId: selection.id, targetKey: alignmentTarget };
+    expect(bindModelGroupSession('session', selection, pickedKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding('session')!;
+    expect(setModelGroupAlignment([{ sessionId: 'session', from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      accountId: 'acct-a', agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: from.providerId }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-b',
+      evaluateTurnRouting: vi.fn(),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+      retireScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(retireScheduledBaseline).not.toHaveBeenCalled();
+    expect(retargetScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, {
+      agentKind: 'codex', providerId: from.providerId, model: from.model, agentDeviceId: null, accountId: 'acct-b',
+    });
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(alignmentTarget);
+  });
+
+  it('rejects an expired alignment before completing a matching scheduled override', async () => {
+    const expired = { ...alignment, id: 'd'.repeat(64), expiresAt: 1 };
+    expect(bindModelGroupSession('session', selection, fromKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding('session')!;
+    expect(setModelGroupAlignment([{ sessionId: 'session', from: bound, alignment: expired }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(retargetScheduledBaseline).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(fromKey);
+  });
+
+  it('claims a matching alignment while retargeting the scheduled baseline', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    let undoCount = -1;
+    const retargetScheduledBaseline = vi.fn(async () => {
+      undoCount = clearModelGroupAlignments(selection.id, alignment.id, 'session');
+      return true;
+    });
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(retargetScheduledBaseline).toHaveBeenCalledOnce();
+    expect(undoCount).toBe(0);
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
+  });
+
+  it('applies a pending alignment on a scheduled run whose row still matches the temporary baseline', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: to.providerId }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
+        readBinding: readModelGroupBindingForDispatch,
+        clearAlignment: (sessionId, expected) => { clearModelGroupAlignments(expected.routeId, expected.id, sessionId); },
+        config: () => config,
+        now: () => now,
+        candidateFacts: async route => route.candidates.map(candidate => ({
+          available: true, modelName: candidate.model, sourceName: candidate.providerId, windows: null, contextWindow: 128_000,
+        })),
+      }, id, current, turn),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+      retireScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment', target: to } });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      model: to.model, providerId: to.providerId, applyingUnattendedSelection: true,
+    }));
+    expect(retargetScheduledBaseline).not.toHaveBeenCalled();
+    expect(retireScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, {
+      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null,
+    });
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
+  });
+
   it('expires old pending moves, preserves recent moves and counts recent tasks on other computers separately', async () => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const { MODEL_GROUP_ALIGNMENT_WINDOW_MS } = await import('../alignmentCore.js');
