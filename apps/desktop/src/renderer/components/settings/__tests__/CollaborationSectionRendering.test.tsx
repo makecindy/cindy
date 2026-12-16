@@ -140,6 +140,61 @@ describe('CollaborationSection', () => {
     });
   });
 
+  it.each([
+    [0, 'workerSoftLimit', '3'],
+    [1, 'workerHardLimit', '10'],
+  ] as const)('allows replacing the last digit without saving an empty value or a partial lower limit for input %i', async (index, key, text) => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    render(<CollaborationSection />);
+    const input = (await waitFor(() => limitInputs()))[index]!;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    if (text === '10') {
+      fireEvent.change(input, { target: { value: '1' } });
+      expect(input.value).toBe('1');
+    }
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: text } });
+    expect(input.value).toBe(text);
+    expect(api.setCollaborationSetting).toHaveBeenCalledWith(key, Number(text));
+    fireEvent.blur(input);
+    await waitFor(() => expect(input.value).toBe(text));
+    expect(api.setCollaborationSetting).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels an unfinished hard limit without writing it', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    render(<CollaborationSection />);
+    const hard = (await waitFor(() => limitInputs()))[1]!;
+    fireEvent.focus(hard);
+    fireEvent.change(hard, { target: { value: '' } });
+    fireEvent.change(hard, { target: { value: '1' } });
+    fireEvent.keyDown(hard, { key: 'Escape' });
+    fireEvent.blur(hard);
+    expect(hard.value).toBe('8');
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved limit when leaving an empty field and clamps an unfinished number on Enter', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    render(<CollaborationSection />);
+    const hard = (await waitFor(() => limitInputs()))[1]!;
+    fireEvent.focus(hard);
+    fireEvent.change(hard, { target: { value: '' } });
+    fireEvent.blur(hard);
+    expect(hard.value).toBe('8');
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+
+    fireEvent.focus(hard);
+    fireEvent.change(hard, { target: { value: '' } });
+    fireEvent.change(hard, { target: { value: '1' } });
+    fireEvent.keyDown(hard, { key: 'Enter' });
+    await waitFor(() => expect(hard.value).toBe('5'));
+    expect(api.setCollaborationSetting).toHaveBeenCalledTimes(1);
+    expect(api.setCollaborationSetting).toHaveBeenCalledWith('workerHardLimit', 5);
+  });
+
   it('writes the soft limit on change without waiting for blur', async () => {
     const api = installElectronApi(DEFAULT_WIRE);
     render(<CollaborationSection />);

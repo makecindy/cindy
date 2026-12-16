@@ -15,6 +15,55 @@ interface CollaborationSettings extends OrcaCollaborationSettings {
 
 type CollaborationSettingKey = 'workerSoftLimit' | 'workerHardLimit' | 'workerIdleReleaseMinutes';
 
+function WorkerLimitInput({
+  value,
+  min,
+  max,
+  onCommit,
+  ...inputProps
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (value: number) => void;
+} & Omit<React.ComponentProps<typeof SettingsTextInput>, 'value' | 'onChange' | 'type' | 'min' | 'max'>) {
+  const [incomplete, setIncomplete] = useState<string>();
+  const finish = () => {
+    if (incomplete && value !== min) onCommit(min);
+    setIncomplete(undefined);
+  };
+
+  return (
+    <SettingsTextInput
+      {...inputProps}
+      type="number"
+      min={min}
+      max={max}
+      value={incomplete ?? String(value)}
+      onChange={(text) => {
+        const next = Math.trunc(Number(text));
+        if (text === '' || (incomplete !== undefined && next < min)) {
+          setIncomplete(text);
+          return;
+        }
+        setIncomplete(undefined);
+        onCommit(Math.max(min, Math.min(max, next)));
+      }}
+      onBlur={finish}
+      onKeyDown={(event) => {
+        if (incomplete === undefined) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          finish();
+        } else if (event.key === 'Escape') {
+          event.stopPropagation();
+          setIncomplete(undefined);
+        }
+      }}
+    />
+  );
+}
+
 export function CollaborationSection() {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
@@ -125,17 +174,13 @@ export function CollaborationSectionView({
           }
           hint={<span id={`${idPrefix}-soft-hint`}>{t(collaborationSettings.workerSoftLimit.descriptionKey)}</span>}
           trailing={
-            <SettingsTextInput data-setting-id={collaborationSettings.workerSoftLimit.id}
+            <WorkerLimitInput data-setting-id={collaborationSettings.workerSoftLimit.id}
               id={`${idPrefix}-soft`}
               aria-describedby={`${idPrefix}-soft-hint`}
-              type="number"
+              value={settings.workerSoftLimit}
               min={1}
               max={settings.workerHardLimit}
-              value={String(settings.workerSoftLimit)}
-              onChange={(text) => {
-                const v = Math.max(1, Math.min(settings.workerHardLimit, Number(text) || 1));
-                persist('workerSoftLimit', v);
-              }}
+              onCommit={(value) => persist('workerSoftLimit', value)}
               size="md"
               className="w-24 shrink-0"
             />
@@ -150,20 +195,13 @@ export function CollaborationSectionView({
           }
           hint={<span id={`${idPrefix}-hard-hint`}>{t(collaborationSettings.workerHardLimit.descriptionKey)}</span>}
           trailing={
-            <SettingsTextInput data-setting-id={collaborationSettings.workerHardLimit.id}
+            <WorkerLimitInput data-setting-id={collaborationSettings.workerHardLimit.id}
               id={`${idPrefix}-hard`}
               aria-describedby={`${idPrefix}-hard-hint`}
-              type="number"
+              value={settings.workerHardLimit}
               min={settings.workerSoftLimit}
               max={20}
-              value={String(settings.workerHardLimit)}
-              onChange={(text) => {
-                const v = Math.max(
-                  settings.workerSoftLimit,
-                  Math.min(20, Number(text) || settings.workerSoftLimit),
-                );
-                persist('workerHardLimit', v);
-              }}
+              onCommit={(value) => persist('workerHardLimit', value)}
               size="md"
               className="w-24 shrink-0"
             />
