@@ -415,16 +415,15 @@ describe('Pi device-hosted guest sessions', () => {
     }
   });
 
-  it('keeps same-account hosted sessions unchanged', async () => {
+  it('keeps same-account hosted skills and context while only loading the workspace bridge extension', async () => {
     const { handle, args, env, configHome, extensionsDir } = await start(false);
     try {
-      for (const flag of ['--no-skills', '--no-prompt-templates', '--no-context-files', '--no-extensions']) {
+      expect(args).toContain('--no-extensions');
+      for (const flag of ['--no-skills', '--no-prompt-templates', '--no-context-files']) {
         expect(args).not.toContain(flag);
       }
       expect(repeatedArgValues(args, '--extension')).toEqual([
         path.posix.join(extensionsDir, 'cindy-bridge.ts'),
-        path.posix.join(extensionsDir, 'cindy-subagent.ts'),
-        realpathSync(path.join(cwd, '.pi', 'extensions', 'hook.ts')),
       ]);
       expect(repeatedArgValues(args, '--skill')).toEqual(expect.arrayContaining([
         realpathSync(path.join(cwd, '.pi', 'skills', 'demo')),
@@ -433,12 +432,12 @@ describe('Pi device-hosted guest sessions', () => {
       expect(existsSync(path.join(extensionsDir, CINDY_GUEST_CONTEXT_EXTENSION_FILENAME))).toBe(false);
       expect(readFileSync(path.join(configHome, 'AGENTS.md'), 'utf8')).toBe('HOST GLOBAL RULES');
       const settings = JSON.parse(readFileSync(path.join(configHome, 'settings.json'), 'utf8'));
-      expect(settings.packages).toEqual(['npm:host-package']);
-      expect(env.CINDY_PI_PACKAGE_MANAGEMENT).toBeTruthy();
+      expect(settings.packages ?? []).toEqual([]);
+      expect(env.CINDY_PI_PACKAGE_MANAGEMENT).toBeUndefined();
       expect(JSON.parse(env.CINDY_PI_HOSTED!).guest).toBeUndefined();
       expect(readAppendedSystemPrompt(args)).toContain('HOST GHOST ROSTER');
       expect(spies.getManagedSkills).toHaveBeenCalled();
-      expect(spies.resolvePiNativePackagePaths).toHaveBeenCalled();
+      expect(spies.resolvePiNativePackagePaths).not.toHaveBeenCalled();
       expect(args[args.indexOf('--session-dir') + 1]).toBe(path.posix.join(agentHome, 'sessions'));
     } finally {
       await handle.close();

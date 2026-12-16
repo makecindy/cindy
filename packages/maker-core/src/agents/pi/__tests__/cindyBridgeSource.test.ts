@@ -27,6 +27,7 @@ import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
+  cindyPiHostedWorkspaceToolAllowed,
 } from '../cindy-bridge-source.js';
 import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
@@ -46,7 +47,7 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
   const env = { CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_PROJECT_QUERY: '', CINDY_PI_IM_QUERY_TOOLS: '' };
   const context = {
     registerCindyPlanTool: vi.fn(), registerCindyQuestionTool: vi.fn(), localHostToolsOnly: false,
-    process: { env }, guestToolGate: null, toolsDisabledForTurn: () => false,
+    process: { env }, guestToolGate: null, hostedWorkspaceOnly: false, toolsDisabledForTurn: () => false,
     currentPermissionState: () => ({ reviewOnly: true }),
     pi: { on, registerTool, setActiveTools, getActiveTools: () => ['read'] },
   };
@@ -382,7 +383,89 @@ function loadBashPackageHomeHelper(): {
   };
 }
 
-function powerShellOverlayEnabled(platform: NodeJS.Platform, factory: unknown, guest = false): boolean {
+it('limits delegated workspace tools to the workspace-routed builtins', () => {
+  const routed = ['read', 'write', 'edit', 'grep', 'find', 'ls', 'bash'];
+  const unsupported = ['powershell', 'native-extra', 'extension-extra', 'cindy_mcp_call_tool', 'cindy_subagent', undefined];
+  expect([...routed, ...unsupported].filter(cindyPiHostedWorkspaceToolAllowed)).toEqual(routed);
+});
+
+function captureHostedWorkspaceToolHooks(hosted: unknown, failingRegistration?: string) {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const configStart = source.indexOf('type CindyHostedConfig =');
+  const configEnd = source.indexOf('function createCindyGuestToolGate');
+  const policyStart = source.indexOf('  const localHostToolsOnly =', source.indexOf('export default async function cindyBridge'));
+  const policyEnd = source.indexOf('  const guestToolGate =', policyStart);
+  if (configStart < 0 || configEnd <= configStart || policyStart < 0 || policyEnd <= policyStart) {
+    throw new Error('Hosted workspace policy was not found');
+  }
+  const body = source.slice(configStart, configEnd) + '\nfunction setup(piApi: any) {\n'
+    + source.slice(policyStart, policyEnd) + '\nreturn registerHostedWorkspaceTool;\n}';
+  const callbacks = new Map<string, (event?: { toolName: string }) => unknown>();
+  let active = ['read', 'bash', 'powershell', 'unbound-extra'];
+  const pi = {
+    registerTool: (tool: { name: string }) => {
+      if (tool.name === failingRegistration) throw new Error('synthetic registration failure');
+    },
+    on: (name: string, callback: (event?: { toolName: string }) => unknown) => { callbacks.set(name, callback); },
+    getActiveTools: () => active,
+    setActiveTools: (next: string[]) => { active = next; },
+  };
+  const env = hosted === undefined ? {} : { CINDY_PI_HOSTED: JSON.stringify(hosted) };
+  const context = { process: { env }, pi, URL };
+  const register = runInNewContext(ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+    + '\nsetup(pi);', context);
+  return { callbacks, active: pi.getActiveTools, setActive: pi.setActiveTools, register };
+}
+
+it('limits both advertised tools and calls to the bound workspace tool set', () => {
+  const { callbacks, active, setActive, register } = captureHostedWorkspaceToolHooks({
+    url: 'http://localhost.invalid:3000', token: 'synthetic', cwd: '/example',
+  });
+  callbacks.get('session_start')!();
+  expect(active()).toEqual([]);
+  register({ name: 'read' });
+  register({ name: 'bash' });
+  register({ name: 'unbound-extra' });
+  setActive(['read', 'bash', 'powershell', 'unbound-extra']);
+  callbacks.get('before_agent_start')!();
+  expect(active()).toEqual(['read', 'bash']);
+  expect(callbacks.get('tool_call')!({ toolName: 'powershell' })).toMatchObject({ block: true });
+  expect(callbacks.get('tool_call')!({ toolName: 'unbound-extra' })).toMatchObject({ block: true });
+  expect(callbacks.get('tool_call')!({ toolName: 'bash' })).toBeUndefined();
+});
+
+it('cannot advertise or dispatch a workspace tool if its bound registration fails', () => {
+  const { callbacks, active, register } = captureHostedWorkspaceToolHooks({
+    url: 'http://localhost.invalid:3000', token: 'synthetic', cwd: '/example',
+  }, 'read');
+  expect(() => register({ name: 'read' })).toThrow('synthetic registration failure');
+  callbacks.get('session_start')!();
+  expect(active()).toEqual([]);
+  expect(callbacks.get('tool_call')!({ toolName: 'read' })).toMatchObject({ block: true });
+});
+
+it.each([
+  { url: '  ', token: 'synthetic', cwd: '/example' },
+  { url: 'http://localhost.invalid:3000', token: ' ', cwd: '/example' },
+  { url: 'http://localhost.invalid:3000', token: 'synthetic', cwd: ' ' },
+])('does not fall back when the delegated workspace configuration is invalid', hosted => {
+  const { callbacks, active, setActive } = captureHostedWorkspaceToolHooks(hosted);
+  callbacks.get('session_start')!();
+  expect(active()).toEqual([]);
+  setActive(['read']);
+  callbacks.get('before_agent_start')!();
+  expect(active()).toEqual([]);
+  expect(callbacks.get('tool_call')!({ toolName: 'read' })).toMatchObject({ block: true });
+});
+
+it('leaves ordinary local and existing guest workspace policy unchanged', () => {
+  expect(captureHostedWorkspaceToolHooks(undefined).callbacks.size).toBe(0);
+  expect(captureHostedWorkspaceToolHooks({
+    url: 'http://localhost.invalid:3000', token: 'synthetic', cwd: '/example', guest: true,
+  }).callbacks.size).toBe(0);
+});
+
+function powerShellOverlayEnabled(platform: NodeJS.Platform, factory: unknown, guest = false, hosted = false): boolean {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const createPowerShellTool =');
   const end = source.indexOf('// Cindy owns a separate Pi extension store.', start);
@@ -393,6 +476,7 @@ function powerShellOverlayEnabled(platform: NodeJS.Platform, factory: unknown, g
     createPowerShellTool: factory,
     process: { platform },
     guestToolGate: guest ? {} : null,
+    hostedWorkspaceOnly: hosted,
   }));
 }
 
@@ -1998,6 +2082,7 @@ describe('cindy-bridge extension source', () => {
     expect(powerShellOverlayEnabled('win32', () => undefined)).toBe(true);
     expect(powerShellOverlayEnabled('win32', undefined)).toBe(false);
     expect(powerShellOverlayEnabled('win32', () => undefined, true)).toBe(false);
+    expect(powerShellOverlayEnabled('win32', () => undefined, false, true)).toBe(false);
   });
 
   it('defaults missing Python encodings in the Windows PowerShell child environment', () => {
@@ -2017,6 +2102,7 @@ describe('cindy-bridge extension source', () => {
       pi: { registerTool: vi.fn() },
       process: { platform: 'win32', cwd: () => cwd },
       guestToolGate: null,
+      hostedWorkspaceOnly: false,
       isolatedBashEnvironment: loadBashIsolationHelper(path.win32),
       bashPackageHome,
     });
