@@ -1471,7 +1471,7 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
   });
 
-  it.each(['newer', 'covered', 'other device', 'higher revision', 'pending clear'] as const)(
+  it.each(['newer', 'covered', 'other device', 'higher revision', 'pending clear', 'clock skew'] as const)(
     'limits remote tombstone cleanup to the covered snapshot: %s', async mode => {
       const sessionKey = 'remote-sess-shared';
       const original = plainTextToComposerDocument('sent');
@@ -1485,19 +1485,21 @@ describe('composerDraftSyncBridge', () => {
       const clearedAt = Date.now() + 1;
       const snapshot = {
         v: 1 as const, deviceId: mode === 'other device' ? 'another' : 'mac-mini', sessionKey,
-        updatedAt: mode === 'newer' ? clearedAt + 1 : clearedAt, revision: mode === 'higher revision' ? 8 : 0,
-        dirtyText: true, text: newer,
+        updatedAt: mode === 'newer' || mode === 'clock skew' ? clearedAt + 1 : clearedAt,
+        revision: mode === 'higher revision' ? 8 : 6,
+        ...(mode === 'clock skew' ? {} : { dirtyText: true }), text: newer,
         ...(mode === 'pending clear' ? { pendingClear: { reason: 'sent' as const, clearedAt: clearedAt + 1 } } : {}),
       };
       expect(writePersistedRemoteComposerDraft(ownerPrefix + sessionKey, snapshot)).toBe(true);
       response.resolve({ applied: false, revision: 7, draft: null, clearedAt });
       await pending;
       expect(activeText.get(sessionKey)).toBeNull();
-      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual(mode === 'covered' ? [] : [{ localKey: sessionKey, snapshot }]);
+      const retired = mode === 'covered' || mode === 'clock skew';
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual(retired ? [] : [{ localKey: sessionKey, snapshot }]);
       bridge.resetForTest();
       activeText.clear();
       await createBridge().hydrateOwner(ownerId, ownerPrefix);
-      expect(activeText.get(sessionKey)).toEqual(mode === 'covered' || mode === 'other device' ? undefined : newer);
+      expect(activeText.get(sessionKey)).toEqual(retired || mode === 'other device' ? undefined : newer);
     },
   );
 
@@ -1720,6 +1722,32 @@ describe('composerDraftSyncBridge', () => {
     expect(appliedCalls).toHaveLength(mode === 'older' ? 1 : 0);
   });
 
+  it.each(['covered', 'newer'])('defers Host clear until local ownership is confirmed: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'late-local';
+    const text = plainTextToComposerDocument('legacy');
+    const clearedAt = Date.now();
+    const covered = mode === 'covered';
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text, clearedAt + (covered ? 0 : 1))).toBe(true);
+    localList.mockRejectedValue(new Error('No handler registered'));
+    localMutate.mockRejectedValue(new Error('No handler registered'));
+    let local = false;
+    const bridge = createBridge({ isKnownLocalSession: () => local });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 7, updatedAt: clearedAt, clearedAt },
+      { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(readPersistedComposerDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text }]);
+    local = true;
+    bridge.resumeLegacyDrafts();
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(covered ? 0 : 1);
+    bridge.resetForTest();
+    activeText.clear();
+    await createBridge({ isKnownLocalSession: () => true }).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(covered ? undefined : text);
+  });
+
   it('keeps a deferred draft on clear from a different Host projection', async () => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
@@ -1753,7 +1781,7 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(0);
   });
 
-  it.each(['side-chat', 'outside-page', 'missing', 'deleted', 'failed', 'cleared', 'remote', 'owner-change'] as const)(
+  it.each(['side-chat', 'outside-page', 'unsupported', 'no handler', 'denied', 'missing', 'deleted', 'failed', 'cleared', 'remote', 'owner-change'] as const)(
     'checks local ownership outside the filtered cache: %s', async mode => {
       const sessionKey = 'outside-cache';
       const text = plainTextToComposerDocument('saved local');
@@ -1775,7 +1803,9 @@ describe('composerDraftSyncBridge', () => {
         requested.resolve();
         return result.promise;
       });
-      Object.assign(window.electronAPI!, { localDb: { sessions: { getMany } }, hostClientMode: true });
+      const get = vi.fn(async () => row);
+      const fallback = mode === 'unsupported' || mode === 'no handler';
+      Object.assign(window.electronAPI!, { localDb: { sessions: { getMany, get } }, hostClientMode: true });
       setDataOwnerGeneration(ownerId, 1);
       let device: string | null = null;
       const bridge = createBridge({ resolveRemoteSessionDeviceId: () => device, isKnownLocalSession: () => false });
@@ -1788,17 +1818,21 @@ describe('composerDraftSyncBridge', () => {
         bridge.resumeLegacyDrafts();
       }
       if (mode === 'owner-change') setDataOwnerGeneration(ownerId, 2);
-      if (mode === 'side-chat' || mode === 'outside-page') {
+      if (fallback || mode === 'side-chat' || mode === 'outside-page') {
         localList.mockResolvedValueOnce({ revision: 2, drafts: [{
           sessionKey, text: 'saved local', attachments: [], revision: 2, updatedAt: Date.now(),
         }] });
       }
-      if (mode === 'failed') result.reject(new Error('offline'));
+      if (mode === 'unsupported') result.reject(new Error('[UNSUPPORTED_CAPABILITY] missing batch'));
+      else if (mode === 'no handler') result.reject(new Error("No handler registered for 'local-db:sessions:get-many'"));
+      else if (mode === 'denied') result.reject(new Error('[PERMISSION_DENIED] denied'));
+      else if (mode === 'failed') result.reject(new Error('offline'));
       else result.resolve(mode === 'missing' ? [] : [row]);
       await hydration;
+      expect(get).toHaveBeenCalledTimes(fallback ? 1 : 0);
       bridge.resumeLegacyDrafts();
       const imports = localMutate.mock.calls.filter(([mutation]) => mutation.op === 'importLegacy');
-      if (mode === 'side-chat' || mode === 'outside-page') {
+      if (fallback || mode === 'side-chat' || mode === 'outside-page') {
         expect(activeText.get(sessionKey)).toEqual(text);
         expect(imports).toHaveLength(1);
         expect(imports[0][0].entries).toMatchObject([{ sessionKey, text: 'saved local' }]);

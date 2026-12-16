@@ -420,8 +420,11 @@ export function removePersistedRemoteComposerDraft(
       const raw = store.getItem(key);
       const current = raw && parseStoredRemoteSnapshot(raw);
       if (!current || current.deviceId !== clear.deviceId || current.sessionKey !== clear.sessionKey ||
-          current.revision > clear.revision || (clear.clearedAt !== undefined &&
-            Math.max(current.updatedAt, current.pendingClear?.clearedAt ?? 0) > clear.clearedAt)) return;
+          current.revision > clear.revision) return;
+      if (clear.clearedAt !== undefined && (
+        ((current.dirtyText || current.pendingRemovedAttachmentIds?.length) && current.updatedAt > clear.clearedAt) ||
+        (current.pendingClear && current.pendingClear.clearedAt > clear.clearedAt)
+      )) return;
     }
     store.removeItem(key);
   } catch {

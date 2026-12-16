@@ -1435,7 +1435,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               }
             }
           } else {
-            localLegacy.push(item);
+            const clear = consumedHostClearByRevKey.get(hostRevisionKey(key));
+            if (clear && item.updatedAt <= clear.clearedAt) retireHostPersistence(key, localKey, clear.clearedAt);
+            else localLegacy.push(item);
           }
         }
         if (localLegacy.length > 0) {
