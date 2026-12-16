@@ -2,6 +2,7 @@
 import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
 import {
   commitAgentCapabilities,
@@ -2740,6 +2741,23 @@ it('updates already-cached primary capabilities when refreshed capabilities arri
 
   await renderSheet({ hasFastMode: true });
   expect(test.view.options.fastCapable).toBe(true);
+});
+
+it('keeps the route failure in the picker and resets the source details on retry', async () => {
+  const onSelect = vi.fn(async () => { throw new ModelSwitchFailure('Still using A', 'Account B offline'); });
+  const { onClose } = await mount(vi.fn(), {
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({}), onSelect: vi.fn(),
+      modelGroups: { rows: [{ id: 'smart', title: 'Smart', subtitle: '2 sources', selected: false }], onSelect },
+    },
+  });
+  await act(async () => test.view.modelGroups.onSelect('smart'));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('Still using A');
+  await act(async () => test.view.errorDisclosure.onPress());
+  expect(test.view.error).toContain('Account B offline');
+  await act(async () => test.view.modelGroups.onSelect('smart'));
+  expect(test.view.error).toBe('Still using A');
 });
 
 it('shows visible failure feedback and keeps the sheet open when selection callbacks resolve to false', async () => {

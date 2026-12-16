@@ -376,6 +376,8 @@
     "loadingOriginal": "Memuat gambar asli…",
     "sourceMissing": "Gambar sumber sudah tidak ada di komputer ini. Impor ulang berkas aslinya.",
     "deviceOffline": "Komputer belum tersambung. Sambungkan lagi lalu coba ulang.",
+    "agentNetUnavailable": "Pastikan Agent-Net aktif di ponsel dan komputer. Sambungkan ulang keduanya, lalu coba lagi.",
+    "checkAgentNet": "Periksa Agent-Net",
     "cancelAnnotation": "Batalkan anotasi",
     "cancel": "Batal",
     "undoLastStroke": "Urungkan goresan terakhir",
