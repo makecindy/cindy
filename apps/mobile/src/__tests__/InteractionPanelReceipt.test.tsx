@@ -1497,6 +1497,51 @@ it('preserves selected choices and custom text as a withdrawn supplement', async
   expect(asyncReply.input.enqueue).not.toHaveBeenCalled();
 });
 
+function queuedQuestion(id: string, asyncDelivery = false) {
+  return { request: {
+    kind: 'ask_user_question', requestId: id, ...(asyncDelivery ? { delivery: 'async' } : {}),
+    questions: [{ question: id, options: [{ label: 'Yes' }] }],
+  } };
+}
+
+it('does not switch to the first question when a lower-priority chip is tapped from the second', async () => {
+  const queued = [queuedQuestion('Later A', true), queuedQuestion('Later B', true)];
+  remoteSessionStore.setPendingInteractions('s1', [queuedQuestion('Now A'), ...queued, queuedQuestion('Now B')]);
+  await act(async () => root.render(<Harness />));
+  const question = () => host.querySelector('[data-testid="interaction.ask.question"]')?.textContent;
+  await click('interaction.queueOverview.item.1');
+  expect(question()).toBe('Now B');
+  await click('interaction.queueOverview.item.3');
+  expect(question()).toBe('Now B');
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="interaction.queueOverview.item.3"]')?.disabled).toBe(true);
+  await act(async () => remoteSessionStore.setPendingInteractions('s1', queued));
+  expect(question()).toBe('Later A');
+  await click('interaction.queueOverview.item.1');
+  expect(question()).toBe('Later B');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(asyncReply.input.enqueue).not.toHaveBeenCalled();
+});
+
+it('cycles the pending-request button only through selectable requests', async () => {
+  const select = vi.fn();
+  const interactions = [queuedQuestion('First'), queuedQuestion('Second'), queuedQuestion('Later', true)];
+  const render = async (active: string, items = interactions) => {
+    await act(async () => root.render(<InteractionPanel deviceId="d1" sessionId="s1" interactions={items}
+      activeRequestId={active} onActiveRequestIdChange={select} onError={onError} />));
+  };
+  await render('First');
+  await click('interaction.queuePreview.next');
+  expect(select).toHaveBeenLastCalledWith('Second');
+  await render('Second');
+  await click('interaction.queuePreview.next');
+  expect(select).toHaveBeenLastCalledWith('First');
+  await render('Second', interactions.slice(1));
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="interaction.queuePreview.next"]')?.disabled).toBe(true);
+  await click('interaction.queuePreview.next');
+  expect(select).toHaveBeenCalledTimes(2);
+  expect(resolveInteraction).not.toHaveBeenCalled();
+});
+
 it('renders pending overview chips, random-access step pills without premature submit, and source image jump', async () => {
   const onJumpToMessage = vi.fn();
   remoteSessionStore.setPendingInteractions('s1', [
