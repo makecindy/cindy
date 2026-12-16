@@ -3157,7 +3157,9 @@ describe('CreateWorkerPopover', () => {
       { id: 'explicit', displayName: 'Review buddy', botName: 'Review buddy', modelLabel: 'Selected model', form: { role: 'custom-2', botId: 'bot-2', agent: 'codex' as const, model: 'codex/gpt-5.5', providerId: null, initialTask: '' } },
     ];
     const draft: WorkerTeamDraft = {
-      members: queueMembers.map(({ id }) => ({ id, values: createWorkerDraft(false) })),
+      members: queueMembers.map(({ id }) => ({
+        id, values: { ...createWorkerDraft(false), initialTask: id === 'own' ? 'Check the draft' : '' },
+      })),
       pinnedDevices: [],
       customRoles: [],
     };
@@ -3210,10 +3212,16 @@ describe('CreateWorkerPopover', () => {
       const member = canvas.getByRole('button', { name, description: /orca\.teamProgress\.status\./ });
       const label = `orca.teamProgress.status.${status}`;
       expect(member.getAttribute('aria-describedby')?.split(' ')).toContain(`${id}-status`);
-      expect(within(member).getByText(label).classList.contains('sr-only')).toBe(true);
-      expect(within(member).getByTitle(label).querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+      const accessibleStatus = within(member).getByText(label);
+      expect(accessibleStatus.classList.contains('sr-only')).toBe(true);
+      const indicator = accessibleStatus.parentElement!;
+      expect(indicator.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+      expect(indicator.getAttribute('title')).toBe('');
+      expect(indicator.tabIndex).toBe(-1);
+      return indicator;
     };
     await waitFor(() => canvasStatus('Writing buddy', 'own', 'creating'));
+    expect(screen.getByRole('button', { name: 'Writing buddy' }).getAttribute('title')).toBe('Check the draft');
     canvasStatus('Review buddy', 'explicit', 'pending');
     expect(screen.queryByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeNull();
     const single = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.single' });
@@ -3242,7 +3250,8 @@ describe('CreateWorkerPopover', () => {
     expect(rows[0].textContent).not.toContain('Incorrect fallback model');
     expect(rows[1].textContent).toContain('Review buddy');
     expect(rows[1].textContent).toContain('Selected model');
-    canvasStatus('Writing buddy', 'own', 'created');
+    await user.hover(canvasStatus('Writing buddy', 'own', 'created'));
+    expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamProgress.status.created');
     expect(within(rows[0]).getByText('orca.teamProgress.status.created').classList.contains('sr-only')).toBe(false);
     expect(screen.getByText('orca.newTaskTeam.firstMessageSent')).toBeTruthy();
 

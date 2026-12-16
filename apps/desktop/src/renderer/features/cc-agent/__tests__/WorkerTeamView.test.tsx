@@ -418,10 +418,21 @@ it.each([
 
   const member = within(screen.getByRole('group', { name: 'Existing member' }));
   const indicator = member.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' });
-  expect(indicator.getAttribute('title')).toBe('orca.teamView.alreadyOnTeam');
+  expect(indicator.hasAttribute('title')).toBe(false);
+  expect(indicator.tabIndex).toBe(-1);
   expect(member.queryByText('orca.teamView.alreadyOnTeam')).toBeNull();
   expect(indicator.parentElement?.textContent).toBe(projectLabel ?? (hasModel ? 'Demo route' : ''));
   if (hasModel) expect(member.getByText('Demo route')).toBeTruthy();
+});
+
+it('shows the team membership tooltip on hover', async () => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[{
+    id: 'existing', name: 'Existing member', executionDeviceId: null,
+  }]} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  await user.hover(screen.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' }));
+  expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamView.alreadyOnTeam');
 });
 
 function recordForFirstMember() {

@@ -854,9 +854,11 @@ export function WorkerTeamView({
             <Folder size={13} className="shrink-0" aria-hidden />
             <span title={member.projectPath ?? member.projectLabel} className="truncate">{member.projectLabel}</span>
           </span> : model}
-          <span role="img" aria-label={badge} title={badge} className="ms-auto shrink-0">
-            <UserCheck size={13} aria-hidden />
-          </span>
+          <Tip text={badge}>
+            <span role="img" aria-label={badge} className="ms-auto shrink-0">
+              <UserCheck size={13} aria-hidden />
+            </span>
+          </Tip>
         </div>
       </div>
     );

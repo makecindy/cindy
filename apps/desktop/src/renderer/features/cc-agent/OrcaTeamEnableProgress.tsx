@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { Tip } from '@/components/ui/tooltip';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -60,11 +61,12 @@ function MemberCreationStatus({ status, iconOnly = false }: {
   const [Icon, color] = status === 'creating'
     ? [TeamCreationSpinner, 'text-[var(--status-info)]'] as const
     : statusStyle[status];
-  return <span ref={statusRef} title={iconOnly ? label : undefined}
+  const indicator = <span ref={statusRef} title={iconOnly ? '' : undefined}
     className={cn('worker-team-member-status inline-flex items-center gap-1', color)}>
     <Icon size={12} className="shrink-0" aria-hidden />
     {iconOnly ? <span className="sr-only">{label}</span> : label}
   </span>;
+  return iconOnly ? <Tip text={label}>{indicator}</Tip> : indicator;
 }
 
 export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
