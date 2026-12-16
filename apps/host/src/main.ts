@@ -1,5 +1,6 @@
 import './boot-env.js';
 import './boot-settings.js';
+import './boot-cli.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
@@ -38,7 +39,7 @@ import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
-import { createRosterChanged } from './plugins/roster-changed.ts';
+import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
@@ -489,6 +490,8 @@ import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientCon
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
+import { formatUnknownCommand } from './cli-help.ts';
+import { runProvidersCommand } from './providers-cli.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -509,11 +512,9 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 }
 
 const command = process.argv[2];
-const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|pi [status|check|install --source=official|upstream --version=<semver>]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
 
 async function parseRemoteCommand(command: string, rest: string[]): Promise<{ action: string; deviceId?: string; extra?: Record<string, string> }> {
-  const fail = () => { throw new Error(`Usage: cindy-host ${remoteUsage}`); };
+  const fail = () => { throw new Error("Invalid remote command. Run 'cindy-host help remote' for usage."); };
   if (['status', 'enable', 'disable', 'revoke', 'agent-net-on', 'agent-net-off', 'rejoin'].includes(command)) return { action: command, deviceId: rest[0] };
   if (command === 'ssh-access') {
     const sub = rest[0] ?? 'status';
@@ -549,18 +550,15 @@ async function readStatusSkillProjectionBoundary(processStatus: { running: boole
   return readSkillProjectionBoundaryStatus(owner);
 }
 
-try {
-  resolveHostRegion();
-} catch (error) {
-  console.error(`cindy-host: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
-}
 const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
-if (command === '--help' || command === '-h') {
-  console.log(`Usage: ${usage}`);
+if (command === 'providers') {
+  process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
+    stdout: text => console.log(text),
+    stderr: text => console.error(text),
+  });
 } else if (command === 'open') {
   try {
     await openHostBrowser(resolveHostDataDir());
@@ -703,9 +701,7 @@ if (command === '--help' || command === '-h') {
     process.exitCode = reportLoginCommandFailure(error);
   }
 } else if (command !== undefined && command !== 'serve') {
-  console.error(
-    `unknown command: ${command}\nusage: ${usage}`,
-  );
+  console.error(formatUnknownCommand(command));
   process.exitCode = 2;
 } else {
 const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
@@ -1329,7 +1325,7 @@ let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
-  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
+  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts: projectGhostRoster(ghosts) },
     ownerStamp: getActiveDataOwnerPushStamp() });
 }
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
@@ -2353,6 +2349,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
+        getWecomUrl: () => readOfficialEndpoints().wecomHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
@@ -4790,7 +4787,7 @@ const serverDeps = {
     const { listTurnChangeSets } = await import('../../desktop/src/main/turn-change-set/store.ts');
     return listTurnChangeSets(sessionId);
   },
-  ghosts: () => plugins?.list() ?? [],
+  ghosts: () => listGhostRoster(plugins),
   ghostRosterChanged: createRosterChanged({ owner: getActiveDataOwnerPushStamp, runtime: () => pluginGateway ? plugins : null,
     held: () => inputQueue.isHeldForDesktop(), publish: publishGhostRoster, refresh: ghosts => pluginGateway?.refresh(ghosts) }),
   ghostMirrors: () => ({ ownerStamp: getActiveDataOwnerPushStamp(), ...ghostsIpcService.readMirrorsSnapshot() }),

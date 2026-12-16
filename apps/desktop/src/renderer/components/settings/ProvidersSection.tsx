@@ -64,7 +64,11 @@ import {
   findWithdrawnCustomProviderModels,
   providerViewToCustomProviderConfig,
 } from '@/lib/customProviders';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnModelsDialog';
 import { createLogger } from '@/lib/logger';
 import { providerDisplayName } from '@/lib/providerDisplayName';
@@ -2508,6 +2512,22 @@ const PROVIDER_PAGE_TARGET_PARAMS = [
   PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route', 'buddyDevice',
 ] as const;
 
+const ownerSubscriptionPoolViews = new WeakMap<DataOwnerGeneration, Map<string, Map<string, SubscriptionPoolView>>>();
+
+function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: string): Map<string, SubscriptionPoolView> {
+  let byScope = ownerSubscriptionPoolViews.get(owner);
+  if (!byScope) {
+    byScope = new Map();
+    ownerSubscriptionPoolViews.set(owner, byScope);
+  }
+  let map = byScope.get(scopeKey);
+  if (!map) {
+    map = new Map<string, SubscriptionPoolView>();
+    byScope.set(scopeKey, map);
+  }
+  return map;
+}
+
 export function ProvidersSection({ routing = false, onRoutingChange }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
@@ -2543,7 +2563,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const onOpenaiPoolConnectionChange = useCallback((connected: boolean | null) => {
     setOpenaiPoolState(connected === null ? null : { dataOwnerId, connected });
   }, [dataOwnerId]);
-  const subscriptionPoolViews = useMemo(() => new Map<string, SubscriptionPoolView>(), [dataOwnerId]);
+  const poolViewsScope = target.kind === 'remote' ? target.deviceId : 'local';
+  const currentOwner = getDataOwnerGeneration();
+  const subscriptionPoolViews = useMemo(
+    () => getOwnerSubscriptionPoolViews(currentOwner, poolViewsScope),
+    [currentOwner, poolViewsScope, dataOwnerId, ownerGeneration],
+  );
   const remoteControlEnabled = pageHooks.useRemoteControlEnabled();
   const pendingShareRequests = pageHooks.useProviderSharePendingRequests();
   const pendingReshares = pageHooks.useProviderSharePendingReshares();

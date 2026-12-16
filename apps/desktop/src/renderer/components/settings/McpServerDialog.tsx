@@ -82,8 +82,9 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   const [localConfig, setLocalConfig] = useState(() => JSON.stringify(initial?.stdio ?? {
     command: proposal?.command ?? '', args: proposal?.args ?? [], env: {},
   }, null, 2));
-  const [token, setToken] = useState('');
-  const [hasToken, setHasToken] = useState(false);
+  const [storedToken, setStoredToken] = useState<string | null>(null);
+  const [tokenDraft, setTokenDraft] = useState<string | null>(null);
+  const hasToken = storedToken != null;
   const headerKeyRef = useRef(0);
   const [headers, setHeaders] = useState<HeaderRow[]>(() => {
     const initRows =
@@ -111,10 +112,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     void (async () => {
       const k = await readCustomMcpToken(initial.id);
       if (cancelled) return;
-      if (k) {
-        setHasToken(true);
-        setToken(k);
-      }
+      setStoredToken(k);
     })();
     return () => {
       cancelled = true;
@@ -172,6 +170,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     savingRef.current = true;
     setSaving(true);
     try {
+      const token = tokenDraft ?? '';
       if (persistence) {
         if (editing) await persistence.update(config);
         else await persistence.create(config);
@@ -179,7 +178,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       } else if (editing) {
         const clearToken = transport === 'stdio'
           || (!token.trim() && initial?.transport === 'stdio')
-          || (hasToken && !token.trim());
+          || (hasToken && tokenDraft != null && !token.trim());
         await updateCustomMcpServer(config, transport === 'stdio' ? '' : token, clearToken);
         toast.success(t('settings.mcp.toast.updated'));
       } else {
@@ -199,7 +198,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     url,
     transport,
     localConfig,
-    token,
+    tokenDraft,
     hasToken,
     headers,
     editing,
@@ -306,8 +305,8 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               {persistence ? persistence.credentialsNote : <>
               <McpTokenField
                 id={`${id}-token`}
-                value={token}
-                onChange={setToken}
+                value={tokenDraft ?? storedToken ?? ''}
+                onChange={setTokenDraft}
                 hasToken={hasToken}
                 placeholder={tokenPlaceholder}
               />

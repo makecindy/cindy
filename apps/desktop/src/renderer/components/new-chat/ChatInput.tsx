@@ -68,6 +68,7 @@ import {
 } from './composerVim';
 import { Badge } from '@/components/ui/badge';
 import { isVimHintsActive, useVimModeEnabled } from '@/lib/vimModePreference';
+import { ComposerEscapePassthrough } from './composerEscape';
 import { scrollMainPane } from '@/lib/vimiumHints';
 import { useVoiceProcessingIndicator } from '../../voice-input/useVoiceProcessingIndicator';
 import { EmptyDocSelectionGuard } from './EmptyDocSelectionGuard';
@@ -354,6 +355,8 @@ import {
   AT_MENTION_EMPTY_WORKSPACE_SCAN_CAP,
   getAtDirectoryCompletionQuery,
   mergeAtResourceItems,
+  peekCachedAtBaseScan,
+  rememberAtBaseScan,
   scanAtResources,
   type AtResourceItem,
 } from '@/lib/atResourceService';
@@ -1180,9 +1183,28 @@ export function ChatInput({
       perfLog.debug(`chat-input:commit key=${perfCommitKey} dur=${Math.round(durMs)}ms`);
     }
   }, [perfCommitKey]);
-  const [newGoalOpen, setNewGoalOpen] = useState(false);
-  const [newGoalInitial, setNewGoalInitial] = useState('');
   const inSessionGoalEnabled = !!sessionId && !sharedGuest && !hideRuntimeControls;
+  const goalDataOwner = getDataOwnerGeneration();
+  const goalDialogScope = useMemo(() => ({ sessionId, storageKey, deviceLinkDeviceId, owner: goalDataOwner, enabled: inSessionGoalEnabled }),
+    [sessionId, storageKey, deviceLinkDeviceId, goalDataOwner, inSessionGoalEnabled]);
+  type GoalDialogRequest = { scope: typeof goalDialogScope; key: number; initialObjective: string };
+  const [sessionGoalDialog, setSessionGoalDialog] = useState<GoalDialogRequest | null>(null);
+  const goalDialogKey = useRef(0);
+  const activeGoalDialog = inSessionGoalEnabled && sessionGoalDialog?.scope === goalDialogScope
+    ? sessionGoalDialog : null;
+  const goalDialogCommit = useRef<{ scope: typeof goalDialogScope; active: GoalDialogRequest | null } | null>(null);
+  useLayoutEffect(() => {
+    goalDialogCommit.current = { scope: goalDialogScope, active: activeGoalDialog };
+    if (!activeGoalDialog && sessionGoalDialog) {
+      setSessionGoalDialog((current) => current === sessionGoalDialog ? null : current);
+    }
+    return () => { goalDialogCommit.current = null; };
+  }, [goalDialogScope, activeGoalDialog, sessionGoalDialog]);
+  const openSessionGoalDialog = useCallback((initialObjective = '') => {
+    if (!goalDialogScope.enabled || goalDialogCommit.current?.scope !== goalDialogScope) return;
+    const request = { scope: goalDialogScope, key: ++goalDialogKey.current, initialObjective };
+    setSessionGoalDialog((current) => current?.scope === goalDialogScope ? current : request);
+  }, [goalDialogScope]);
   useEffect(() => {
     if (!sessionId) return;
     return window.electronAPI.maker.onDesktopCommandTriggered?.((payload) => {
@@ -1191,10 +1213,10 @@ export function ChatInput({
         payload.goalAction === 'open-dialog' &&
         payload.sessionId === sessionId
       ) {
-        setNewGoalOpen(true);
+        openSessionGoalDialog();
       }
     });
-  }, [sessionId]);
+  }, [sessionId, openSessionGoalDialog]);
   useEffect(() => {
     if (!sessionId) return;
     return window.electronAPI.maker.onSessionCredentialSwitchApplied?.((payload) => {
@@ -2008,6 +2030,7 @@ export function ChatInput({
       GhostCommandDecoration,
       SlashCommandDecoration,
       QuickStartPillMark,
+      ComposerEscapePassthrough,
     ],
     editorProps: {
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
@@ -4285,10 +4308,24 @@ export function ChatInput({
       const seq = reservedSeq ?? ++atScanSeqRef.current;
       if (atScanSeqRef.current !== seq) return;
       const preservePreviousItems = reservedSeq !== undefined && !!normalizedQuery;
+      const scanOwner = getDataOwnerGeneration();
+      const includeLocalContext = !remoteDeviceId;
+      const cachedBase = !normalizedQuery
+        ? peekCachedAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, scanOwner)
+        : null;
       atLastScanQueryRef.current = normalizedQuery;
       setAtState((prev) => {
         if (prev.kind === 'ready' && normalizedQuery) {
           return { ...prev, searching: true };
+        }
+        if (cachedBase) {
+          return {
+            kind: 'ready',
+            items: cachedBase.items,
+            warning: cachedBase.error,
+            truncated: cachedBase.truncated,
+            searching: true,
+          };
         }
         return { kind: 'loading' };
       });
@@ -4301,7 +4338,7 @@ export function ChatInput({
         {
           requestSource: atRequestSource,
           sessionId,
-          includeLocalContext: !remoteDeviceId,
+          includeLocalContext,
           includeTaskHistory: !!normalizedQuery,
           unnamedLabel: t('ccAgent.common.unnamedSession'),
           onPartial: (partial) => {
@@ -4321,8 +4358,20 @@ export function ChatInput({
         .then((res) => {
           if (atScanSeqRef.current !== seq) return;
           if (!res.success) {
-            setAtState({ kind: 'error', message: res.error ?? 'scan failed' });
+            if (!cachedBase) {
+              setAtState({ kind: 'error', message: res.error ?? 'scan failed' });
+            } else {
+              setAtState({
+                kind: 'ready',
+                items: cachedBase.items,
+                warning: cachedBase.error,
+                truncated: cachedBase.truncated,
+              });
+            }
             return;
+          }
+          if (!normalizedQuery) {
+            rememberAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, res, scanOwner);
           }
           setAtState({
             kind: 'ready',
@@ -4372,12 +4421,11 @@ export function ChatInput({
         ? serializeEditorContent(activeEditor).text.trim()
         : '';
     if (inSessionGoalEnabled) {
-      setNewGoalInitial(draftText);
-      setNewGoalOpen(true);
+      openSessionGoalDialog(draftText);
       return;
     }
     onNewGoal?.(draftText);
-  }, [inSessionGoalEnabled, onNewGoal]);
+  }, [inSessionGoalEnabled, onNewGoal, openSessionGoalDialog]);
 
   const composerSuggestionActions = useMemo<ComposerSuggestionAction[]>(() => {
     const actions: ComposerSuggestionAction[] = [];
@@ -9040,13 +9088,18 @@ export function ChatInput({
               </div>
             </VoiceInputPointerHintLayer>
 
-            {inSessionGoalEnabled && (
+            {activeGoalDialog && (
               <NewGoalDialog
-                open={newGoalOpen}
-                onOpenChange={setNewGoalOpen}
+                key={activeGoalDialog.key}
+                open
+                onOpenChange={(open) => {
+                  if (!open) setSessionGoalDialog((current) => current === activeGoalDialog ? null : current);
+                }}
                 sessionId={sessionId}
-                initialObjective={newGoalInitial}
+                initialObjective={activeGoalDialog.initialObjective}
                 onCreated={() => {
+                  if (goalDialogCommit.current?.active !== activeGoalDialog
+                    || !isDataOwnerGenerationCurrent(activeGoalDialog.scope.owner)) return;
                   const ed = editorRef.current;
                   if (!ed || ed.isDestroyed) return;
                   isRestoringRef.current = true;

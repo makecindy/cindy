@@ -148,6 +148,32 @@ it('clears a leftover secret when a local entry is switched back to a remote end
   );
 });
 
+it('does not replace a new token typed while the original token is loading', async () => {
+  let hydrate!: (value: string) => void;
+  api.read.mockReturnValueOnce(new Promise<string>((resolve) => { hydrate = resolve; }));
+  const onSaved = vi.fn();
+  render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);
+  change('token', 'example-replacement');
+  await act(async () => hydrate('example-original'));
+
+  expect(field('token').value).toBe('example-replacement');
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenCalledExactlyOnceWith(initial, 'example-replacement', false);
+});
+
+it('does not resend the on-disk token when only the server name changes', async () => {
+  api.read.mockResolvedValueOnce('example-original');
+  const onSaved = vi.fn();
+  render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);
+  await waitFor(() => expect(field('token').value).toBe('example-original'));
+  change('name', 'Renamed');
+  fireEvent.click(save());
+
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenCalledExactlyOnceWith({ ...initial, name: 'Renamed' }, '', false);
+});
+
 it('keeps header IDs through row deletion and restores the opening control focus on close', async () => {
   const user = userEvent.setup();
   const trigger = document.createElement('button');

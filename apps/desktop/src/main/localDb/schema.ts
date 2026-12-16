@@ -100,6 +100,7 @@ const SESSION_SOURCES = [
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
   'imessage',
   'scheduler',
   'learn',

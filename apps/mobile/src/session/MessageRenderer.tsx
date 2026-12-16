@@ -280,6 +280,7 @@ import {
   copyMessageText,
   formatMessageAbsoluteTime,
   formatMessageRelativeTime,
+  formatModelShortLabel,
   formatMessageTurnCost,
   formatMessageTurnTokens,
   mobileMessageShowsActionBar,
@@ -501,6 +502,8 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
+import { observeSessionTail } from '@/debug/sessionOpen';
+import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
   MermaidDiagramWebView,
@@ -770,6 +773,7 @@ export function MessageRenderer({
   items,
   itemsStructureKey,
   readingTail,
+  historyReceipt,
   readingTailFresh = true,
   onCopyMessageLink,
   onAddMessageToComposer,
@@ -863,6 +867,7 @@ export function MessageRenderer({
   pendingSendGroupKeys?: ReadonlySet<string>;
   itemsStructureKey?: unknown;
   readingTail?: HistoryReadingTail;
+  historyReceipt?: object;
   readingTailFresh?: boolean | (() => boolean);
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -1092,6 +1097,12 @@ export function MessageRenderer({
     [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
+  const tailKey = items.findLast(item => item.type !== 'pending_send' && item.type !== 'fork_origin')?.key;
+  useEffect(() => {
+    if (historyActive && historyPositioning && listRevealed) {
+      return observeSessionTail(remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility);
+    }
+  }, [historyActive, historyPositioning, listRevealed, remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility]);
   const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
     inputRange: [0, 1], outputRange: [1, 0],
   }), [initialRevealProgress]);
@@ -1242,12 +1253,17 @@ export function MessageRenderer({
     setSubagentDetailTarget(null);
   }, [sessionId, remoteDeviceId, accountGeneration]);
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
+  const imageOpen = useRef<MessageImageOpen | undefined>(undefined);
   const openPayload = useCallback((next: MessagePayload) => {
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
     setPayload(next);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
       const item = listDataRef.current.find(
         (item) => item.key === sourceGroupKey,
@@ -3842,6 +3858,7 @@ export function MessageRenderer({
                               },
                             ]
                           : lightboxImages}
+          imageOpen={imageOpen.current}
           initialImageKey={initialLightboxImage?.key ?? payload.galleryImageKey}
           initialUrl={initialLightboxImage?.url ?? payload.media.url}
           onClose={closePayload}
@@ -4038,6 +4055,7 @@ const RenderItemView = memo(function RenderItemView({
                 selectable pinContentWidth={false}
                 allowIosUITextView={!longMessage || actions.companion === true}
                 boundTextRuns={longMessage && actions.companion === true}
+                onOpenSessionLink={actions.onOpenSessionLink}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
             resolveRemoteMedia={actions.onResolveRemoteMedia}
@@ -4856,6 +4874,8 @@ function MessageBubble({
         />
       ) : item.message.kind === 'ask_user' && item.message.askUserCard ? (
         <AskUserHistoryCard
+          sessionId={item.message.source.sessionId}
+          deviceId={actions.remoteDeviceId}
           classification={item.message.askUserCard.classification}
           followUpEntry={
             item.message.askUserCard.requestId
@@ -6801,8 +6821,16 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const total = data?.handoffWorkLedgerCount;
   const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? formatTurnModelChange(data, directory.providers, directory.deviceId) : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
-    ?? t('message.renderer.agentSwitchLabel', { from, to }));
+  const sameSource = modelOnly && data.fromProviderId === data.toProviderId
+    && data.fromProviderDeviceId === data.toProviderDeviceId;
+  const shortFrom = sameSource && typeof data.fromModel === 'string' ? formatModelShortLabel(data.fromModel) : '';
+  const shortTo = sameSource ? formatModelShortLabel(rawToModel) : '';
+  const label = !modelOnly
+    ? formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+      ?? t('message.renderer.agentSwitchLabel', { from, to })
+    : shortFrom && shortTo && shortFrom !== shortTo
+      ? `${shortFrom} → ${shortTo}`
+      : formatTurnModelChange(data, directory.providers, directory.deviceId);
   const modelLabel = modelOnly ? '' : toModel;
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
     ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')

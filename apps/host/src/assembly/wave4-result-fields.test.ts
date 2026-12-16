@@ -33,11 +33,18 @@ test('official settings validate the manager view down to each binding and prese
     capabilityPending: false, binding: null, defaultWorkspace: null };
   const hook = { enabled: false, status: 'disabled', url: '', lastError: null, lifecycleAnnouncement: false,
     workspaces: { project: '/project' }, binding: null, bindings: [], pendingBind: null, serverMultiTeam: false,
-    telegram: lane, feishu: lane, discord: lane, x: lane };
+    telegram: lane, feishu: lane, discord: lane, x: lane, wecom: lane };
+  const withoutWecom = Object.fromEntries(Object.entries(hook).filter(([key]) => key !== 'wecom'));
+  const codeOnly = { provider: 'wecom', state: 'pending', attemptId: 'attempt', bindingId: null, principalId: null,
+    principalName: null, scopeId: null, scopeName: null, connectUrl: null, bindCode: 'ABCD-EFGH', expiresAt: 1,
+    reason: null, remediationUrl: null, actions: ['cancel'] };
   for (const { channel } of HOST_IPC_FAMILIES['wave4-im-settings']) {
     if (channel.startsWith('maker:hook-control:')) {
       contract(channel, { hook }, { hook: null }, { hook: { ...hook, workspaces: { project: 7 } } },
-        { hook: { ...hook, feishu: { ...lane, bindings: [{ state: 'pending' }] } } });
+        { hook: { ...hook, feishu: { ...lane, bindings: [{ state: 'pending' }] } } }, { hook: withoutWecom },
+        { hook: { ...hook, wecom: { ...lane, binding: { provider: 'wecom', state: 'pending' } } } });
+      contract(channel, { hook: { ...hook, wecom: { ...lane, enabled: true, binding: codeOnly } } },
+        { hook: { ...hook, wecom: { ...lane, binding: { ...codeOnly, provider: 'wechat' } } } });
     }
   }
 });
