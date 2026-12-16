@@ -1,7 +1,7 @@
 import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
-import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
 import { estimateHistoryHeapBytes } from './historyDiskStore';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
@@ -35,10 +35,25 @@ const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId
 const DETACHED_HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
 const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
 
-function pruneDetachedViews() {
-  let available = DETACHED_HISTORY_BUDGET_BYTES;
+const evictionListeners = new Set<(key: string) => void>();
+
+export function subscribeHistoryEvictions(listener: (key: string) => void) {
+  evictionListeners.add(listener);
+  return () => { evictionListeners.delete(listener); };
+}
+
+function evictView(key: string) {
+  if (views.delete(key)) evictionListeners.forEach(listener => listener(key));
+}
+
+export function releaseDetachedRemoteHistoryViews() {
+  pruneDetachedViews(0);
+}
+
+function pruneDetachedViews(available = DETACHED_HISTORY_BUDGET_BYTES) {
   const retained = new Set<string>();
   for (const task of [...getRecentTasks()].reverse()) {
+    if (!available) break;
     const key = recentTaskKey(task.params);
     const entry = views.get(key);
     if (!entry || entry.consumers) continue;
@@ -54,8 +69,9 @@ function pruneDetachedViews() {
   }
   for (const [key, entry] of views) {
     if (!entry.consumers && !retained.has(key)) {
-      views.delete(key);
-      setTimeout(() => { void flushParkedHistoryDiskWrites(entry.deviceId, entry.sessionId); }, 0);
+      evictView(key);
+      const { deviceId, sessionId } = entry;
+      setTimeout(() => { void flushParkedHistoryDiskWrites(deviceId, sessionId); }, 0);
     }
   }
 }
@@ -92,7 +108,7 @@ export function updateDetachedRemoteHistoryView(
   const entry = views.get(key);
   if (!entry || entry.consumers) return;
   if (isHistoryViewUnavailable(entry.view.getSnapshot().error)) {
-    views.delete(key);
+    evictView(key);
     return;
   }
   entry.view.applyPrefetchedSnapshot(snapshot);
@@ -209,7 +225,10 @@ export function mountRemoteHistoryView(
   onSnapshot();
   if (isHistoryViewUnavailable(entry.view.getSnapshot().error)) entry.view.reset();
   entry.view.setActive(active);
-  void entry.view.restoreCachedView(() => readHistoryDisk(authority)).finally(() => onCacheSettled?.());
+  void entry.view.restoreCachedView(() => readHistoryViewCache(authority)).finally(() => {
+    if (!entry.consumers && views.get(keyFor(entry.deviceId, entry.sessionId)) === entry) pruneDetachedViews();
+    onCacheSettled?.();
+  });
   return () => {
     unsubscribe();
     if (timer || maxWaitTimer) park();
@@ -234,7 +253,7 @@ export function clearRemoteHistoryViews(deviceId?: string, sessionId?: string): 
   for (const [key, entry] of views) {
     if (deviceId !== undefined && entry.deviceId !== deviceId) continue;
     if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
-    if (!entry.consumers) views.delete(key);
+    if (!entry.consumers) evictView(key);
     entry.view.setActive(false);
     entry.view.reset();
   }

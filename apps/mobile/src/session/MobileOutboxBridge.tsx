@@ -148,8 +148,8 @@ export function MobileOutboxBridge() {
       && !isDurableOutboxSettled(record) && (record.suspended || record.state === 'failed')
       && isDurableOutboxUnsent(record);
     const needsReconciliation = (record: DurableOutboxRecord) => !parked(record) &&
-      outboxNeedsReconciliation(record,
-        findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
+      outboxNeedsReconciliation(record, isDurableOutboxHandedOff(record)
+        && findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
     const durableTasks = new Map<string, number>();
     const durableDevices = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
@@ -583,10 +583,11 @@ export function MobileOutboxBridge() {
     const off = subscribeNewSessionCreationTasks(run, "delivery");
     const hasSessionWork = () => mobileDurableOutbox.getSnapshot().some(record => !record.chat && !parked(record));
     let sessionWork = hasSessionWork();
-    const offSessions = remoteSessionStore.subscribe(() => {
-      if (messageLeases.leases.size === 0 && !hasSessionWork()) return;
-      run();
-    });
+    const runIfActive = () => {
+      if (messageLeases.leases.size > 0 || mobileDurableOutbox.getSnapshot().some(record =>
+        !record.chat && (isDurableOutboxSettled(record) || needsReconciliation(record)))) run();
+    };
+    const offSessions = remoteSessionStore.subscribe(runIfActive);
     let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const nextUnresponsive = unresponsiveDevicesStore.getSnapshot();
@@ -606,12 +607,11 @@ export function MobileOutboxBridge() {
     });
     const offPeerRecovery = subscribePeerDeliveryRecovery(deviceId => {
       if (!isCurrent() || !getCurrentMobileOutboxRecords().some(record =>
-        record.deviceId === deviceId && !record.chat && !record.suspended && !parked(record)
-        && !isDurableOutboxHandedOff(record))) return;
+        record.deviceId === deviceId && !record.chat && !record.suspended && needsReconciliation(record))) return;
       delivery.wake(deviceId);
       run();
     });
-    const watchDelivery = createOutboxWatchdog(run, 2_000);
+    const watchDelivery = createOutboxWatchdog(runIfActive, 2_000);
     watchDelivery(isCurrent() && sessionWork);
     const syncAttachmentContinuation = () => {
       if (!isCurrent()) return;

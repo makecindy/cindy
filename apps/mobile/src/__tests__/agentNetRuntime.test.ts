@@ -119,6 +119,63 @@ it('signals pending sends once per restored relay only for enabled online relay 
   }
 });
 
+it('wakes reused sessions after silent relay replacement, late path selection and direct recovery', async () => {
+  fake.enabled = true;
+  const paths = new Map<string, 'relay' | 'direct'>([['pc', 'relay'], ['disabled', 'relay'], ['offline', 'relay']]);
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(), close: vi.fn(), relayConnected: () => true,
+    pathTo: (id: string) => paths.get(id) ?? null,
+  });
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  fake.open.mockResolvedValue(socket);
+  const listener = vi.fn();
+  const off = subscribePeerDeliveryRecovery(listener);
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    const options: PortableSocketOptions = fake.open.mock.lastCall![0];
+    const directory = ['pc', 'late', 'disabled', 'offline'].map(deviceId => ({
+      certificate: { deviceId }, online: deviceId !== 'offline', remoteControlEnabled: deviceId !== 'disabled',
+    })) as Parameters<NonNullable<PortableSocketOptions['onDirectory']>>[0];
+    options.onDirectory?.(directory);
+    options.onRelayConnected?.(1);
+    expect(listener).not.toHaveBeenCalled();
+    options.onDirectory?.(directory);
+    options.onDirectory?.(directory);
+    expect(listener.mock.calls).toEqual([['pc']]);
+    paths.set('late', 'relay');
+    options.onPathChanged?.('late', 'relay');
+    options.onPathChanged?.('late', 'relay');
+    options.onPathChanged?.('disabled', 'relay');
+    options.onPathChanged?.('offline', 'relay');
+    options.onPathChanged?.('unknown', 'direct');
+    options.onDirectory?.(directory);
+    expect(listener.mock.calls).toEqual([['pc'], ['late']]);
+    paths.set('pc', 'direct');
+    options.onPathChanged?.('pc', 'direct');
+    options.onPathChanged?.('pc', 'direct');
+    options.onDirectory?.(directory);
+    expect(listener.mock.calls).toEqual([['pc'], ['late'], ['pc']]);
+    options.onRelayClosed?.(1012);
+    options.onPathChanged?.('pc', 'relay');
+    expect(listener).toHaveBeenCalledTimes(3);
+    options.onPathChanged?.('pc', 'direct');
+    expect(listener.mock.calls.at(-1)).toEqual(['pc']);
+    expect(listener).toHaveBeenCalledTimes(4);
+    options.onRelayConnected?.(1);
+    options.onDirectory?.(directory);
+    expect(listener.mock.calls.slice(4)).toEqual([['late']]);
+    setMobileAuthOwner('different-account');
+    options.onPathChanged?.('late', 'direct');
+    options.onRelayConnected?.(1);
+    options.onDirectory?.(directory);
+    expect(listener).toHaveBeenCalledTimes(5);
+  } finally {
+    off();
+    stopMobileAgentNetRuntime();
+  }
+});
+
 it.each([false, true])('publishes only a live directory, including when it arrives during socket open (%s)', async duringOpen => {
   fake.enabled = true;
   const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });

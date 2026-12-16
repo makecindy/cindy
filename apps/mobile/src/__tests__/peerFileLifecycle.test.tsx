@@ -1236,6 +1236,37 @@ it("shares the 4-RPC per-connection budget across cancelled streamed uploads, qu
   }
 });
 
+it.each(["caps", "stream-open", "stream-rpc"])("stops an expired encrypted upload before dispatching %s without blocking the current owner", async stage => {
+  const off = installPeerStreamTransport(() => true, () => "relay");
+  let expired = false;
+  let first = true;
+  const dispatched: string[] = [];
+  const metadata = { size: 4, sha256: "a".repeat(64), mimeType: "application/octet-stream" };
+  state.uploadBytes = new Uint8Array([1, 2, 3, 4]);
+  state.rpc.mockImplementation(async (_device, _channel, [request], opts?: { preSend?: () => void }) => {
+    if (first && request.action === stage) expired = true;
+    opts?.preSend?.();
+    dispatched.push(request.action);
+    if (request.action === "caps") return { version: 1, streaming: true, attachments: true, streamTransport: true, streamAttachments: true };
+    if (request.action === "stream-open") return { connection: "33333333-4444-5555-6666-777777777777" };
+    if (request.action === "stream-rpc") return JSON.stringify({ ok: true, result: { ok: true, ticket: "55555555-5555-4555-8555-555555555555" } });
+    return { ok: true };
+  });
+  try {
+    const upload = () => state.upload("device", "file:///cache/test.bin", metadata, undefined, undefined, {
+      requireAgentNetStream: true,
+      assertCurrent: () => { if (expired) throw new Error("AGENT_NET_OWNER_CHANGED"); },
+    });
+    await expect(upload()).rejects.toThrow("AGENT_NET_OWNER_CHANGED");
+    expect(dispatched).not.toContain(stage);
+    first = false;
+    expired = false;
+    await expect(upload()).resolves.toMatch(/^cindy-peer-attach:/);
+  } finally {
+    off();
+  }
+});
+
 it("requireDirectStream uploads over Agent-Net direct stream and never downgrades to WebRTC or sets cooldown on legacy host or path change", async () => {
   let path: "direct" | "relay" | null = "direct";
   let streamSupported = false;

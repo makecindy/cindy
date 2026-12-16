@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   records: [] as unknown[],
+  historyActive: false,
   outboxListeners: new Set<() => void>(),
   deliveryRun: vi.fn(async () => {}),
   deliveryWake: vi.fn(),
@@ -88,6 +89,10 @@ vi.mock('@/session/durableOutboxFiles', () => ({
   initializeComposerAttachmentStage: vi.fn(async () => {}),
   initializeOutboxFiles: vi.fn(async () => {}),
 }));
+vi.mock('@/session/remoteHistoryViews', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/remoteHistoryViews')>(),
+  findRemoteHistoryView: () => ({ isActive: () => h.historyActive }),
+}));
 vi.mock('@/session/newSessionCreation', () => ({
   dismissRecoveredPrecreatedSession: vi.fn(),
   getNewSessionCreationTask: () => null,
@@ -137,6 +142,7 @@ beforeEach(() => {
   setMobileAuthOwner('u-outbox');
   remoteSessionStore.clear();
   h.records = [];
+  h.historyActive = false;
   h.outboxListeners.clear();
   h.deliveryRun.mockClear();
   h.deliveryWake.mockClear();
@@ -165,6 +171,21 @@ describe('MobileOutboxBridge idle streaming guard', () => {
     await act(async () => root.render(null));
     notifyPeerDeliveryRecovery('pc');
     expect(h.deliveryWake).toHaveBeenCalledOnce();
+  });
+
+  it('defers inactive history checks and wakes accepted messages on active peer recovery', async () => {
+    h.records = [{ accountId: 'fixture-account', deviceId: 'pc', state: 'host-owned', retrySafe: true, item: { sessionId: 's', clientId: 'c' } }];
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.deliveryWake.mockClear();
+    h.deliveryRun.mockClear();
+    await act(async () => notifyPeerDeliveryRecovery('pc'));
+    expect(h.deliveryWake).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(h.deliveryRun).not.toHaveBeenCalled();
+    h.historyActive = true;
+    await act(async () => notifyPeerDeliveryRecovery('pc'));
+    expect(h.deliveryWake.mock.calls).toEqual([['pc']]);
+    expect(h.deliveryRun).toHaveBeenCalledOnce();
   });
 
   it('parks unsent failed and suspended records but resumes for retries and settlement', async () => {

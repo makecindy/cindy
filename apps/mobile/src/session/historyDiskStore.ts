@@ -64,8 +64,12 @@ export function estimateHistoryHeapBytes(value: unknown, limit: number): number 
   return measureHistoryValueBytes(value, limit, 'heap');
 }
 
+export function historyUpperBoundBytes(value: unknown, limit: number, depth = 0): number {
+  return measureHistoryValueBytes(value, limit, 'upper', depth);
+}
+
 export function historyValueBytes(value: unknown, limit: number, depth = 0): number {
-  const fast = measureHistoryValueBytes(value, limit, 'upper', depth);
+  const fast = historyUpperBoundBytes(value, limit, depth);
   if (fast <= limit) return fast;
   return measureHistoryValueBytes(value, limit, 'exact', depth);
 }

@@ -145,7 +145,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   let scanning = false;
   let rescan = false;
   let stopped = false;
-  let cursor = 0;
+  const rotation = new Set<string>();
+  const attempted = new WeakSet<DurableOutboxRecord>();
+  const manualRequest = (r: DurableOutboxRecord) => r.historyConfirmation === 'requested'
+    || (r.retryAfterConfirmedMiss && r.state === 'queued') || r.cancelRequested;
   const due = new Map<string, number>();
   const attempts = new Map<string, number>();
   const inFlight = new Set<string>();
@@ -182,6 +185,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   };
   async function deliver(initial: DurableOutboxRecord) {
     let record = initial;
+    attempted.add(initial);
     const creationStatusCurrent = record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
     let retryWithDurableDelivery = false;
@@ -205,6 +209,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const update = async (patch: Partial<DurableOutboxRecord>) => {
       if (!current(record)) throw new Error("OUTBOX_STALE_WRITE");
       record = await deps.store.update(record, patch);
+      attempted.add(record);
     };
     const finish = async (cancelled = false) => {
       if (!current(record)) return;
@@ -240,7 +245,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const finishHistory = async (alreadyCached = false, anchor?: DurableHistoryAnchor) => {
       if (!current(record)) return;
       const nextAnchor = anchor ?? record.historyAnchor;
-      trace("send history confirmed", {
+      if (!record.historyConfirmed) trace("send history confirmed", {
         client: record.item.clientId.slice(-8),
         clickToHistoryMs: Date.now() - record.createdAt,
       });
@@ -260,7 +265,14 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       error: undefined,
       failedUploadSlot: undefined,
     });
+    const pushedHistory = () => !record.cancelRequested && !isDurableOutboxUnsent(record)
+      && !deps.retainedInView?.(record) && deps.observedHistory?.(record);
     const confirmHistory = async (fresh?: boolean, tolerateUnknown = false) => {
+      const observed = pushedHistory();
+      if (observed) {
+        await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
+        return 'handled';
+      }
       let history: { kind: 'found'; anchor?: DurableHistoryAnchor } | { kind: 'missing' | 'unknown' };
       try {
         history = await readHistory(record, fresh);
@@ -280,8 +292,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         history = { kind: 'found', anchor: isDurableHistoryAnchor(found) ? found : undefined };
       }
       if (!current(record)) return 'handled';
-      if (history.kind !== 'found') return history.kind;
-      await finishHistory(false, history.anchor);
+      if (history.kind !== 'found') {
+        const late = pushedHistory();
+        if (!late) return history.kind;
+        await finishHistory(false, isDurableHistoryAnchor(late) ? late : undefined);
+      } else await finishHistory(false, history.anchor);
       return 'handled';
     };
     let confirmationEpoch: number | undefined;
@@ -1020,6 +1035,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     }
   }
   const MAX_IN_FLIGHT = 2;
+  const historyOnly = (record: DurableOutboxRecord) => hasDurableOwnership(record)
+    && !record.cancelRequested && !isDurableOutboxSettled(record);
+  let historyInFlight = false;
   async function run(): Promise<void> {
     if (stopped || !deps.isCurrent()) return;
     if (scanning || inFlight.size >= MAX_IN_FLIGHT) {
@@ -1032,42 +1050,47 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     try {
       await deps.store.ready();
       if (stopped || !deps.isCurrent()) return;
-      const groups = new Map<string, DurableOutboxRecord[]>();
+      const candidates = new Map<string, DurableOutboxRecord>();
       const liveKeys = new Set<string>();
+      const sessions = new Set<string>();
       for (const record of deps.store.getSnapshot()) {
-        liveKeys.add(id(record));
-        const key = JSON.stringify([record.deviceId, record.item.sessionId]);
-        const group = groups.get(key) ?? [];
-        group.push(record);
-        groups.set(key, group);
+        const key = id(record);
+        liveKeys.add(key);
+        rotation.add(key);
+        if (!isDurableOutboxHandedOff(record)) {
+          const session = JSON.stringify([record.deviceId, record.item.sessionId]);
+          if (sessions.has(session)) continue;
+          sessions.add(session);
+        }
+        if (inFlight.has(key) || !deps.canRun(record)) continue;
+        if (record.state === 'failed' && (record.cancelRequested ? hasUncreatedHostSession(record)
+          : record.retryAfterConfirmedMiss || isDurableOutboxUnsent(record))) continue;
+        if ((due.get(key) ?? 0) > Date.now() && (!manualRequest(record) || attempted.has(record))) continue;
+        candidates.set(key, record);
       }
-
-      for (const entries of [attempts, due, requireProjection]) {
+      for (const entries of [attempts, due, requireProjection, rotation]) {
         for (const key of entries.keys()) {
           if (!liveKeys.has(key) && !inFlight.has(key)) entries.delete(key);
         }
       }
-      const candidates = [...groups.values()]
-        .flatMap((group) => {
-          const head = group.find((r) => !isDurableOutboxHandedOff(r));
-          return [
-            ...(head ? [head] : []),
-            ...group.filter(isDurableOutboxHandedOff),
-          ];
-        })
-        .filter((r) => !inFlight.has(id(r)) && deps.canRun(r)
-          && !(r.state === 'failed' && r.cancelRequested && hasUncreatedHostSession(r))
-          && !(r.state === 'failed' && !r.cancelRequested && (r.retryAfterConfirmedMiss || isDurableOutboxUnsent(r)))
-          && (r.historyConfirmation === 'requested' || (r.retryAfterConfirmedMiss && r.state === 'queued')
-            || (due.get(id(r)) ?? 0) <= Date.now()));
-      const capacity = Math.min(MAX_IN_FLIGHT - inFlight.size, candidates.length);
-      for (let n = 0; n < capacity; n++) {
-        work.push(candidates[(cursor + n) % candidates.length]!);
+      const capacity = MAX_IN_FLIGHT - inFlight.size;
+      for (const key of rotation) {
+        if (work.length === capacity) break;
+        const candidate = candidates.get(key);
+        if (!candidate) continue;
+        if (historyOnly(candidate)) {
+          if (historyInFlight) continue;
+          historyInFlight = true;
+        }
+        work.push(candidate);
       }
-      cursor = candidates.length
-        ? (cursor + work.length) % candidates.length
-        : 0;
-      for (const record of work) inFlight.add(id(record));
+      if (work.length < candidates.size) rescan = true;
+      for (const record of work) {
+        const key = id(record);
+        rotation.delete(key);
+        rotation.add(key);
+        inFlight.add(key);
+      }
     } finally {
       scanning = false;
     }
@@ -1079,6 +1102,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           retryable = await deliver(record) === 'retryable';
         } finally {
           inFlight.delete(key);
+          if (historyOnly(record)) historyInFlight = false;
           if (!stopped && (rescan || (retryable && !due.has(key)))) {
             rescan = false;
             void run().catch(() => undefined);

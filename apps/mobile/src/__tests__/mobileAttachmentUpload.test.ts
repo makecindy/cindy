@@ -1452,7 +1452,7 @@ describe('Agent-Net LAN direct encrypted upload', () => {
         expect.objectContaining({ size: 4, mimeType: 'image/png', originalName: 'lan-photo.png' }),
         undefined,
         onProgress,
-        { requireDirectStream: true },
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
       );
       expect(parsePeerAttachmentRef(attachment.path)?.ticket).toBe('11111111-1111-4111-8111-111111111111');
       expect(onProgress).toHaveBeenCalledWith(4, 4);
@@ -1499,6 +1499,42 @@ describe('Agent-Net LAN direct encrypted upload', () => {
         expect(peer).not.toHaveBeenCalled();
       }
       expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['direct', 'relay'] as const)('does not retry the same failed direct path and releases the file before changing to %s', async path => {
+    let route: 'direct' | 'relay' = 'direct';
+    let handles = 0;
+    const openFile = vi.fn(() => {
+      handles++;
+      return { offset: 0, readBytes: async () => new Uint8Array(4), close: () => { handles--; } };
+    });
+    const failure = Object.assign(new Error('offline'), { status: 0, code: 'AGENT_NET_NETWORK_ERROR' });
+    const peer = vi.fn(async (_device, _uri, metadata) => {
+      expect(handles).toBe(0);
+      if (route === 'direct') return null;
+      return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async options => { await options.read(0, 4); route = path; throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => route);
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size: 4, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId: 'host', token: null, deps: { snapshotFile: async uri => ({ uri, size: 4 }), openFile } },
+      );
+      if (path === 'relay') expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+      else await expect(pending).rejects.toBe(failure);
+      expect(peer).toHaveBeenCalledTimes(path === 'relay' ? 2 : 1);
+      expect(openFile).toHaveBeenCalledTimes(2);
+      expect(handles).toBe(0);
     } finally {
       offPeer();
       offStream();
@@ -1578,7 +1614,7 @@ describe('Agent-Net LAN direct encrypted upload', () => {
         expect.objectContaining({ size: 4, mimeType: 'text/plain', originalName: 'note.txt' }),
         undefined,
         undefined,
-        { requireDirectStream: true },
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
       );
       expect(cloudUpload).toHaveBeenCalledOnce();
       expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/fallback-cloud');

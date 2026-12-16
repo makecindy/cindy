@@ -575,6 +575,7 @@ export function PeerFileTransport() {
       preview?: NormalizedFilePeerPreview,
       videoCompat?: FilePeerVideoCompat,
       requireStream?: () => boolean,
+      assertUploadCurrent?: () => void,
     ): Promise<LocalMedia | null> => {
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
@@ -643,9 +644,14 @@ export function PeerFileTransport() {
         if (current()) closeLocal?.();
       };
       signal?.addEventListener("abort", cancel, { once: true });
+      const assertStreamSetup = () => {
+        if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
+        assertUploadCurrent?.();
+        if (requireStream && !requireStream()) throw new Error("FILE_PEER_UNAVAILABLE");
+      };
       const invoke = (request: unknown) => {
-        if (!current() || signal?.aborted)
-          throw new Error("FILE_PEER_CANCELLED");
+        assertStreamSetup();
+        if (requireStream) return link.invoke<unknown>(device, FILE_PEER_CHANNEL, [request], { preSend: assertStreamSetup });
         return link.invoke<unknown>(device, FILE_PEER_CHANNEL, [request]);
       };
       try {
@@ -1048,6 +1054,7 @@ export function PeerFileTransport() {
         });
         if (!current() || signal?.aborted)
           throw new Error("FILE_PEER_CANCELLED");
+        assertUploadCurrent?.();
         if (step !== "open" && !(requireStream && !requireStream()))
           cooldown.current.fail(device);
         return null;
@@ -1172,8 +1179,8 @@ export function PeerFileTransport() {
           "connection",
           async () => {
             const check = () => {
-              options?.assertCurrent?.();
               if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
+              options?.assertCurrent?.();
               if (!current()) {
                 throw new Error(
                   requireStream ? "FILE_PEER_RESET" : "FILE_PEER_CANCELLED",
@@ -1204,6 +1211,7 @@ export function PeerFileTransport() {
               throw new Error("FILE_PEER_CANCELLED");
             }
             if (cooldown.current.remaining(device)) return null;
+            options?.assertCurrent?.();
             if (requireStream && !requireStream()) return null;
             let handle: ReturnType<File["open"]> | undefined;
             try {
@@ -1217,6 +1225,7 @@ export function PeerFileTransport() {
                 undefined,
                 undefined,
                 requireStream,
+                options?.assertCurrent,
               );
               check();
               const active = connection;
@@ -1243,6 +1252,7 @@ export function PeerFileTransport() {
               };
               const ensureStreamCancelAllowed = () => {
                 if (!current()) throw new Error("FILE_PEER_CANCELLED");
+                if (!signal?.aborted) options?.assertCurrent?.();
                 if (
                   requireStream &&
                   (!streams.current.has(active.id) || !peerStreamTransport(device))
@@ -1346,6 +1356,7 @@ export function PeerFileTransport() {
                 if (requireStream) return null;
                 throw new Error("FILE_PEER_CANCELLED");
               }
+              options?.assertCurrent?.();
               const requiredPathLost = requireStream && !requireStream();
               if (!requiredPathLost) {
                 cooldown.current.fail(device);
