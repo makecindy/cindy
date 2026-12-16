@@ -6967,12 +6967,23 @@ describe('makerChatStore text delta batching', () => {
     expect(queued).toBeUndefined();
   });
 
-  it('restores an unconfirmed remote enqueue without replaying it before delivery proof', async () => {
+  it.each(['manual verification', 'live history', 'assistant history'])('restores an unconfirmed remote enqueue without replay before %s', async (proof) => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     const enqueue = vi.fn(() => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost'); });
     let readable = false;
     deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
-      if (channel === 'maker:input:enqueue') return enqueue();
+      if (channel === 'maker:input:enqueue') {
+        if (!readable) return enqueue();
+        return projection(SESSION_ID, { pendingQueue: [args[1] as AgentInputQueuedMessage] });
+      }
+      if (channel === 'local-db:messages:view' && readable) {
+        const row = serverMessage({
+          id: 'stored', sessionId: SESSION_ID, clientId: saved.clientId,
+          role: proof === 'assistant history' ? 'assistant' : 'user',
+          content: 'check receipt', createdAt: '2026-10-01T00:00:01Z',
+        });
+        return { version: 1, hasMore: false, items: [{ type: 'messages', messages: [row] }] };
+      }
       if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
       if (channel === 'local-db:messages:around-client-id' && readable) {
         return [serverMessage({
@@ -6994,10 +7005,26 @@ describe('makerChatStore text delta batching', () => {
     expect(enqueue).toHaveBeenCalledOnce();
     expect(pending()[0]).toMatchObject({ clientId: saved.clientId, remoteDelivery: { state: 'unconfirmed' } });
     readable = true;
-    await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved.clientId);
+    if (proof !== 'manual verification') {
+      makerChatStore.reloadMessages(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(SESSION_ID).messages).toContainEqual(expect.objectContaining({ clientId: saved.clientId }));
+      onRemotePush?.({ deviceId: 'device-1', channel: 'maker:input:projection', payload: projection(SESSION_ID) });
+      if (proof === 'assistant history') {
+        expect(pending()[0]).toMatchObject({ clientId: saved.clientId, remoteDelivery: { state: 'unconfirmed' } });
+        expect(enqueue).toHaveBeenCalledOnce();
+        return;
+      }
+    } else {
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, saved.clientId);
+    }
     expect(enqueue).toHaveBeenCalledOnce();
     expect(pending()).toHaveLength(0);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages.filter(row => row.clientId === saved.clientId)).toHaveLength(1);
+    await makerChatStore.sendMessage(SESSION_ID, 'next', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await flushPromises();
+    expect(deviceLinkInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')
+      .map(([, , args]) => (args[1] as AgentInputQueuedMessage).text)).toEqual(['check receipt', 'next']);
   });
 
   it('keeps an ambiguous input without repeating the write after reconnect', async () => {

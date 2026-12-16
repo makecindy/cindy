@@ -4957,10 +4957,18 @@ function applyInputProjection(
     } | null;
   } = { payload: null };
   const beforeProjection = sessions.get(projection.sessionId);
+  const persistedMessageIds = new Set<string>();
   setState(projection.sessionId, (s) => {
-    const persistedMessageIds = new Set(
-      s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
-    );
+    for (const message of s.messages) {
+      if (message.isPendingPersist) continue;
+      const record = optimisticRecords?.get(message.clientId);
+      if (record?.needsDeliveryProof && !record.accepted) {
+        if (!remoteProjection || message.role !== 'user' || !message.id || message.cacheHydrated
+          || record.deviceId !== getStickySessionDeviceId(projection.sessionId)
+          || !isRemoteOptimisticSendRegistered(projection.sessionId, record)) continue;
+      }
+      persistedMessageIds.add(message.clientId);
+    }
     const authoritativeQueue = projectedQueue.filter(
       (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
@@ -5204,7 +5212,8 @@ function applyInputProjection(
       record.currentlyQueued = current.pendingQueue.some(
         (item) => item.clientId === clientId && item.isPendingEnqueue !== true,
       );
-      if (!record.accepted || record.currentlyQueued) continue;
+      const confirmed = record.needsDeliveryProof && persistedMessageIds.has(clientId);
+      if (record.currentlyQueued || (!record.accepted && !confirmed)) continue;
       const hasPendingMessage = current.messages.some(
         (message) => message.clientId === clientId && message.isPendingPersist,
       );
