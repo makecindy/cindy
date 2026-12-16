@@ -17,6 +17,7 @@ export interface AlignmentSource {
 export interface AlignmentTask {
   id: string;
   source: string | null;
+  currentSource?: string;
   activeAt: number;
   running: boolean;
   retiring?: boolean;
@@ -30,10 +31,14 @@ export interface AlignmentTask {
 
 type AlignmentBlock = AlignmentTask['blocked'][number]['reason'] | 'pending';
 
+export function isRetiringAlignmentTask(task: AlignmentTask, retiring: ReadonlySet<string>): boolean {
+  return task.retiring === true || (task.source !== null && retiring.has(task.source));
+}
+
 export interface AlignmentPlan {
   total: number;
   unassigned: number;
-  sources: { key: string; actual: number; target: number | null; projected: number }[];
+  sources: { key: string; actual: number; target: number | null; projected: number; retiring?: true }[];
   aligned: boolean | null;
   moves: { sessionId: string; from: string; to: string; targetKey: string }[];
   blocked: AlignmentBlock[];
@@ -135,7 +140,7 @@ function compareAlignmentTasks(a: AlignmentTask, b: AlignmentTask, now: number):
     || a.contextTokens - b.contextTokens;
 }
 
-function planOlderRetiringMoves(
+function planRetiringMoves(
   sources: readonly AlignmentSource[],
   tasks: readonly AlignmentTask[],
   strategy: string,
@@ -148,7 +153,7 @@ function planOlderRetiringMoves(
   const assigned = sources.map(() => 0);
   for (const task of tasks) {
     const from = task.source === null ? undefined : sourceIndex.get(task.source);
-    if (from !== undefined && weights[from] > 0) assigned[from]++;
+    if (task.pending && from !== undefined && weights[from] > 0) assigned[from]++;
   }
   for (const task of [...tasks].sort((a, b) => compareAlignmentTasks(a, b, now) || a.id.localeCompare(b.id))) {
     const from = task.source === null ? undefined : sourceIndex.get(task.source);
@@ -165,7 +170,8 @@ function planOlderRetiringMoves(
     for (const target of task.targets) {
       const index = sourceIndex.get(target.source);
       if (index === undefined || !weights[index]) continue;
-      if (!best || (assigned[index] + 1) * weights[best.index] < (assigned[best.index] + 1) * weights[index]
+      const difference = best ? (assigned[index] + 1) * weights[best.index] - (assigned[best.index] + 1) * weights[index] : 0;
+      if (!best || difference < 0 || (difference === 0 && index < best.index)
         || (index === best.index && target.accountOnly && !best.target.accountOnly)) best = { index, target };
     }
     if (best) {
@@ -189,27 +195,29 @@ export function planModelGroupAlignment(
 ): AlignmentPlan {
   const retiring = new Set(sources.filter(source => source.retiring).map(source => source.key));
   const since = now - Number(activityWindow) * MODEL_GROUP_ALIGNMENT_WINDOW_MS;
-  const recent = tasks.filter(task => task.activeAt > since);
-  const olderRetiring = tasks.filter(task => task.activeAt <= since
-    && (task.retiring || (task.source !== null && retiring.has(task.source))));
+  const activePool: AlignmentTask[] = [];
+  const retiringTasks: AlignmentTask[] = [];
+  for (const task of tasks) {
+    if (isRetiringAlignmentTask(task, retiring)) retiringTasks.push(task);
+    else if (task.activeAt > since) activePool.push(task);
+  }
   const sourceIndex = new Map(sources.map((source, index) => [source.key, index]));
   const actual = sources.map(() => 0);
   let unassigned = 0;
-  for (const task of recent) {
+  for (const task of activePool) {
     const index = task.source === null ? undefined : sourceIndex.get(task.source);
     if (index === undefined) unassigned++;
     else actual[index]++;
   }
   const projected = [...actual];
-  const assigned = recent.length - unassigned;
+  const assigned = activePool.length - unassigned;
   const bounds = shareBounds(sources, assigned, strategy);
-  const hasRetiringTasks = sources.some((source, index) => source.retiring && actual[index] > 0);
-  const aligned = bounds ? withinShares(actual, bounds) : hasRetiringTasks ? false : null;
+  const aligned = bounds ? withinShares(actual, bounds) : null;
   const moves: AlignmentPlan['moves'] = [];
   const blocked = new Set<AlignmentBlock>();
 
   if (bounds && !aligned) {
-    const candidates = recent.filter(task => task.source !== null && sourceIndex.has(task.source));
+    const candidates = activePool.filter(task => task.source !== null && sourceIndex.has(task.source));
     const edgeOptions = candidates.flatMap(task => {
       const from = sourceIndex.get(task.source!)!;
       if (task.pending) {
@@ -231,7 +239,7 @@ export function planModelGroupAlignment(
     const start = sources.length + candidates.length;
     const end = start + 1;
     const graph: FlowEdge[][] = Array.from({ length: end + 1 }, () => []);
-    const taskCount = BigInt(recent.length);
+    const taskCount = BigInt(activePool.length);
     const recentMovePenalty = taskCount * BigInt(edgeOptions.length) + 1n;
     const runningMovePenalty = (taskCount + 1n) * recentMovePenalty;
     const moveCost = (taskCount + 1n) * runningMovePenalty;
@@ -264,18 +272,29 @@ export function planModelGroupAlignment(
     }
   }
 
-  const infeasible = bounds ? !withinShares(projected, bounds) : hasRetiringTasks;
+  const infeasible = !!bounds && !withinShares(projected, bounds);
   const targets = bounds ? (infeasible && (strategy === 'weighted' || strategy === 'rotate')
     ? alignmentTargets(sources, assigned, strategy) : projected) : null;
   if (infeasible && !blocked.size) blocked.add('unavailable');
-  const older = planOlderRetiringMoves(sources, olderRetiring, strategy, sourceIndex, now);
-  const needsOlderMoves = older.moves.length > 0 || older.blocked.size > 0;
+  const migration = planRetiringMoves(sources, retiringTasks, strategy, sourceIndex, now);
+  const moving = new Set(migration.moves.map(move => move.sessionId));
+  for (const task of retiringTasks) {
+    const origin = task.currentSource && retiring.has(task.currentSource) ? task.currentSource : task.source;
+    const index = origin === null ? undefined : sourceIndex.get(origin);
+    if (index === undefined || !sources[index].retiring) continue;
+    actual[index]++;
+    if (!moving.has(task.id) && !(task.pending && task.source !== null && sourceIndex.has(task.source) && !retiring.has(task.source))) {
+      projected[index]++;
+    }
+  }
   return {
-    total: recent.length + olderRetiring.length,
+    total: activePool.length + retiringTasks.length,
     unassigned,
-    sources: sources.map((source, index) => ({ key: source.key, actual: actual[index], target: targets?.[index] ?? null, projected: projected[index] })),
-    aligned: needsOlderMoves ? false : aligned,
-    moves: [...moves, ...older.moves],
-    blocked: [...new Set([...(infeasible ? blocked : []), ...older.blocked])],
+    sources: sources.map((source, index) => source.retiring
+      ? { key: source.key, actual: actual[index], target: 0, projected: projected[index], retiring: true }
+      : { key: source.key, actual: actual[index], target: targets?.[index] ?? null, projected: projected[index] }),
+    aligned: migration.moves.length || migration.blocked.size ? false : aligned,
+    moves: [...moves, ...migration.moves],
+    blocked: [...new Set([...(infeasible ? blocked : []), ...migration.blocked])],
   };
 }

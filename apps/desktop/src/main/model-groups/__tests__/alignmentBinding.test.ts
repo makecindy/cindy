@@ -302,6 +302,42 @@ describe('persisted alignment', () => {
     expect(await current.readModelGroupBindingForDispatch('recent')).toMatchObject({ alignment });
   });
 
+  it.each([['1', 31, 53], ['7', 39, 56]] as const)(
+    'keeps both %s-day groups stable after applying the whole plan', async (activityWindow, activeCount, moveCount) => {
+      const { MODEL_GROUP_ALIGNMENT_WINDOW_MS: day } = await import('../alignmentCore.js');
+      const retired: ModelGroupCandidate = { ...from, providerId: 'disabled', off: true };
+      const remote: ModelGroupCandidate = { ...to, agentDeviceId: 'fixture-mbp', weight: 1 };
+      const route = { ...config.routes[0]!, candidates: [{ ...from, weight: 2 }, remote, retired] };
+      const settings = vi.mocked(readModelGroupsConfigForSelected);
+      settings.mockReturnValueOnce({ routes: [route] }).mockReturnValueOnce({ routes: [route] }).mockReturnValueOnce({ routes: [route] });
+      const makeRow = (id: string, candidate: ModelGroupCandidate, age: number) => {
+        const lastActivityAt = now - age * day;
+        expect(bindModelGroupSession(id, selection, modelGroupCandidateKey(candidate), lastActivityAt)).toBe(true);
+        return { ...row, ...candidate, id, title: id, lastActivityAt, contextTokens: 10, contextWindow: 128_000 };
+      };
+      owner.rows = [
+        ...Array.from({ length: 39 }, (_, i) => makeRow(`active-${i}`, from, i < 31 ? .5 : i < 35 ? 2 : 5)),
+        ...Array.from({ length: 43 }, (_, i) => makeRow(`retiring-${i}`, retired, i === 0 ? .5 : i < 26 ? 5 : 8)),
+      ];
+      const runtime = createModelGroupAlignmentRuntime({
+        scope: () => 'fixture-owner', profileHeld: () => false, now: () => now, refresh: async () => {},
+        running: () => new Set(),
+        candidateFacts: async effective => effective.candidates.map(candidate => ({
+          available: true, modelName: candidate.model, sourceName: candidate.providerId, contextWindow: 128_000, windows: null,
+        })),
+      });
+      const plan = await runtime.plan(selection.id, activityWindow);
+      expect(plan.moves).toHaveLength(moveCount);
+      await expect(runtime.apply(selection.id, plan.planId, activityWindow)).resolves.toMatchObject({ pending: moveCount });
+      const next = await runtime.plan(selection.id, activityWindow);
+      expect(next.moves).toEqual([]);
+      expect(next.blocked).toEqual([]);
+      expect(next.details.pending).toHaveLength(moveCount);
+      expect(next.details.sources.map(source => source.actual)).toEqual([activeCount, 0, 43]);
+      expect(next.details.sources.find(source => source.retiring)?.projected).toBe(0);
+    },
+  );
+
   it.each(['1', '3', '7'] as const)('uses the %s-day activity range and keeps applied moves until their own expiry', async activityWindow => {
     const { createModelGroupAlignmentRuntime } = await import('../alignmentSessionCore.js');
     const { MODEL_GROUP_ALIGNMENT_WINDOW_MS: day } = await import('../alignmentCore.js');

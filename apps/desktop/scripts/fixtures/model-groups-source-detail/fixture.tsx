@@ -52,7 +52,7 @@ const activityPoolMembers = [
   { providerId: 'byok-1', weight: 1, off: true },
 ];
 
-function activityPoolPlan(activityWindow: ModelGroupAlignmentActivityWindow): ModelGroupAlignmentPlanView {
+function activityPoolPlan(activityWindow: ModelGroupAlignmentActivityWindow, appliedMoves: ModelGroupAlignmentPlanView['moves'] = []): ModelGroupAlignmentPlanView {
   const now = Date.now();
   const day = MODEL_GROUP_ALIGNMENT_WINDOW_MS;
   const model = 'gpt-6.2-sol';
@@ -67,24 +67,33 @@ function activityPoolPlan(activityWindow: ModelGroupAlignmentActivityWindow): Mo
     cacheExpired: true, contextTokens: 20, targets, blocked: [],
   });
   const tasks = [
-    ...Array.from({ length: 12 }, (_, i) => makeTask(`active-${i + 1}`, local.source, i < 6 ? 0 : i < 9 ? 2 : 5)),
-    ...Array.from({ length: 43 }, (_, i) => makeTask(`disabled-${i + 1}`, disabled.source, i === 0 ? 0 : 8)),
+    ...Array.from({ length: 39 }, (_, i) => makeTask(`active-${i + 1}`, local.source, i < 31 ? 0 : i < 35 ? 2 : 5)),
+    ...Array.from({ length: 43 }, (_, i) => ({ ...makeTask(`disabled-${i + 1}`, disabled.source, i === 0 ? 0 : i < 26 ? 5 : 8), retiring: true })),
   ];
   const sources = members.map(member => ({
     key: member.source, weight: member.weight, ...(member.off ? { retiring: true as const } : {}),
   }));
-  const plan = planModelGroupAlignment(sources, tasks, 'weighted', now, activityWindow);
-  const proposed = plan.moves.map(move => ({
-    sessionId: move.sessionId,
-    title: move.from === disabled.source ? `停用来源任务 ${move.sessionId.split('-')[1]}` : `活跃任务 ${move.sessionId.split('-')[1]}`,
-    model, agentKind, activeAt: tasks.find(task => task.id === move.sessionId)!.activeAt, running: false,
-    ...(move.from === disabled.source ? { fromDisabledSource: true as const } : {}),
-    destination: move.to === remote.source ? remote : local,
-  }));
+  const applied = new Map(appliedMoves.map(move => [move.sessionId, move]));
+  const plan = planModelGroupAlignment(sources, tasks.map(task => {
+    const move = applied.get(task.id);
+    return move ? { ...task, source: move.to, currentSource: move.from, pending: true } : task;
+  }), 'weighted', now, activityWindow);
+  const view = (move: { sessionId: string; from: string; to: string }) => {
+    const task = tasks.find(task => task.id === move.sessionId)!;
+    return {
+      sessionId: move.sessionId, providerId: move.from === disabled.source ? disabled.providerId : local.providerId,
+      title: move.from === disabled.source ? `停用来源任务 ${task.id.split('-')[1]}` : `活跃任务 ${task.id.split('-')[1]}`,
+      model, agentKind, activeAt: task.activeAt, running: false,
+      ...(move.from === disabled.source ? { fromDisabledSource: true as const } : {}),
+      destination: move.to === remote.source ? remote : local,
+    };
+  };
+  const proposed = plan.moves.map(view);
+  const planId = 'fixture-activity-pool';
   return {
-    ...plan, planId: 'fixture-activity-pool',
+    ...plan, planId,
     moves: plan.moves.map((move, i) => ({ ...move, title: proposed[i]!.title })),
-    details: { older: 0, actualRatio: [], targetRatio: [2, 1], pending: [], proposed, unchanged: [],
+    details: { older: 0, actualRatio: [], targetRatio: [2, 1], pending: appliedMoves.map(move => ({ ...view(move), planId })), proposed, unchanged: [],
       unchangedCounts: [], sources: plan.sources, retiringSources: [{ key: disabled.source, count: 43 }] },
   };
 }
@@ -602,8 +611,9 @@ void mountPage({
       ],
     });
     let applied = false;
+    let appliedActivityMoves: ModelGroupAlignmentPlanView['moves'] = [];
     const alignmentPlan = async ({ activityWindow = '1' }: { activityWindow?: ModelGroupAlignmentActivityWindow } = {}): Promise<ModelGroupAlignmentPlanView> => {
-      if (activityPool) return activityPoolPlan(activityWindow);
+      if (activityPool) return activityPoolPlan(activityWindow, appliedActivityMoves);
       const extra = ctx.data.alignmentState === 'activity-window' ? { '1': 0, '3': 1, '7': 2 }[activityWindow] ?? 0 : 0;
       const balanced = ctx.data.alignmentState === 'activity-window' && activityWindow === '1';
       const blocked = ['blocked', 'all-closed'].includes(ctx.data.alignmentState);
@@ -648,7 +658,7 @@ void mountPage({
       const proposed: ModelGroupAlignmentTaskView[] = blocked || balanced ? [] : ['整理发布记录', '核对订单摘要', '补全测试说明', '汇总评审反馈', '核对迁移进度'].slice(0, retiring ? 2 : 3 + extra).map((title, i) => ({
         ...view(title, i),
         running: alignmentDevices && i === 2,
-        ...(retiring ? { fromDisabledSource: true as const } : {}),
+        ...(retiring ? { fromDisabledSource: true as const, activeAt: now - 8 * MODEL_GROUP_ALIGNMENT_WINDOW_MS } : {}),
         destination: { source: alignmentDevices && i !== 0 ? shared : second, providerId: 'openai', model,
           ...(alignmentDevices ? { agentDeviceId: alignmentTasks[i]!.agentDeviceId } : {}) },
         reasons: i === 0 ? ['cache-expired', 'shorter'] : i === 1 ? ['cache-expired'] : ['shorter'],
@@ -669,8 +679,8 @@ void mountPage({
         { key: first, actual: 1, projected: 1, target: 1 },
         { key: second, actual: 2, projected: 2, target: 2 },
       ] : retiring ? [
-        { key: first, actual: 2, projected: 0, target: 0 },
-        { key: second, actual: 6, projected: 8, target: 8 },
+        { key: first, actual: 2, projected: 0, target: 0, retiring: true as const },
+        { key: second, actual: 0, projected: 0, target: 0 },
       ] : [
         { key: first, actual: applied ? 3 : 6 + extra, projected: blocked ? 6 : 3, target: 2 },
         { key: second, actual: applied ? 5 : 2, projected: blocked ? 2 : 5 + extra, target: 6 },
@@ -703,14 +713,27 @@ void mountPage({
       modelGroups: {
         ...(ctx.data.mode === 'alignment' ? {
           alignmentPlan,
-          alignmentApply: async () => {
+          alignmentApply: async ({ activityWindow = '1' }: { activityWindow?: ModelGroupAlignmentActivityWindow } = {}) => {
+            if (activityPool) {
+              const plan = activityPoolPlan(activityWindow);
+              appliedActivityMoves = plan.moves;
+              return { planId: plan.planId, pending: plan.moves.length };
+            }
             applied = true;
             if (alignmentDevices) {
               for (const row of alignmentTaskRows(true)) sessionsStore.patchLocal(row.id, { modelGroupBinding: row.modelGroupBinding });
             }
             return { planId: 'fixture-plan', pending: 3 };
           },
-          alignmentUndo: async () => { applied = false; return { undone: 3 }; },
+          alignmentUndo: async () => {
+            if (activityPool) {
+              const undone = appliedActivityMoves.length;
+              appliedActivityMoves = [];
+              return { undone };
+            }
+            applied = false;
+            return { undone: 3 };
+          },
         } : {}),
         ...(disabledShare ? { get: async () => buildInitialConfig(false, false, false, false, true) } : {}),
         resolve: async () => {
