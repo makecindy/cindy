@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DeviceLinkError } from '@cindy/device-link';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as React from 'react';
@@ -260,6 +261,18 @@ describe('image frame continuity', () => {
     await act(async () => f.render(<f.MediaPreview layout={f.layout} label="screenshot"
       media={{ kind: 'image', url: 'cindy-media://blobs/missing.png', previewable: false }} onResolveRemoteMedia={resolver} />));
     expect(f.host.textContent).toContain('message.lightbox.sourceMissing');
+    expect(resolver).toHaveBeenCalledOnce();
+  });
+  it('shows the Agent-Net guidance for the transported media failure in the thumbnail', async () => {
+    const f = fixture();
+    const resolver = vi.fn(async () => {
+      throw new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+    });
+    await act(async () => f.render(<f.MediaPreview layout={f.layout} label="screenshot"
+      media={{ kind: 'image', url: 'cindy-media://blobs/agent-net.png', previewable: false }}
+      onResolveRemoteMedia={resolver} />));
+    expect(f.host.textContent).toContain('message.lightbox.checkAgentNet');
+    expect(f.host.textContent).not.toContain('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
     expect(resolver).toHaveBeenCalledOnce();
   });
   it('uses the SVG-capable decoder for thumbnails, measures from load and opens the existing viewer', () => {

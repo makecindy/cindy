@@ -15,6 +15,7 @@ import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
+import { startSessionOpen } from '@/debug/sessionOpen';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
 import {
   collectVisibleHomeSessionItems,
@@ -3516,6 +3517,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [homeHeaderWidth, homeTitleSlotFrame, reportHomeTitleSlot]);
 
   const openSession = useCallback((item: RemoteSessionListItem, fromFork = false) => {
+    const pressedAt = performance.now();
     if (swipeRegistry.closeOpenRow() && !fromFork) return;
     holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
     advanceViewedPriorityHold(homeViewedPriorityHold, item.session.id, priorityContextRef.current, Date.now());
@@ -3525,11 +3527,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (worker && !('searchFocusClientId' in item) && !('searchLocallyCached' in item)) {
       item = { ...item, session: worker };
     }
+    const target = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
+    if (target && target.sessionId !== currentSessionId && !target.focusClientId) startSessionOpen(target, pressedAt);
     if (navigationHost.current.onSelectSession) {
       navigationHost.current.onSelectSession(item);
       return;
     }
-    const target = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
     if (!target) {
       setError(t('devices.list.error.sessionDeviceNotFound'));
       return;
@@ -3537,7 +3540,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const href = { pathname: '/sessions/[sessionId]', params: { ...target } } as const;
     rememberTask(href);
     guardedPush(href);
-  }, [guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
+  }, [currentSessionId, guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
 
   const homePriorityItemsRef = useRef(homePriorityItems);
   homePriorityItemsRef.current = homePriorityItems;
@@ -4754,6 +4757,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           }
           if (section.key.startsWith('inbox-')) {
             const closed = inboxCollapsed.has(section.key);
+            const projectSummary = closed && (taskInfoFields.includes('project') || taskInfoFields.includes('projectName'))
+              ? section.projectSummary : undefined;
             return <HomeReadingRow
               testID={`home.${section.key}`}
               accessibilityRole="button"
@@ -4767,7 +4772,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               rowStyle={styles.projectRow}
               style={({ pressed }) => pressed && styles.pressed}>
               <DisclosureChevron open={!closed} color={colors.textSecondary} size={iconSize.xl} />
-              <Text style={styles.projectTitle}>{section.title}</Text>
+              <Text style={styles.projectTitle} numberOfLines={projectSummary ? 1 : undefined}>
+                {section.title}
+                {projectSummary ? <Text style={styles.projectCount}>{` · ${projectSummary}`}</Text> : null}
+              </Text>
               <Text style={styles.projectCount}>{section.count}</Text>
             </HomeReadingRow>;
           }
