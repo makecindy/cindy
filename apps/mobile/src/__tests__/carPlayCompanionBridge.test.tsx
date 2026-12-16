@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   messages: [] as unknown[],
   sessionListeners: new Set<() => void>(),
   phases: new Map<string, string>(),
-  subscribe: vi.fn(async (_owner: string, _device: string, _topics: string[]) => {}),
+  subscribe: vi.fn(async (_owner: string, _device: string, _topics: string[], _options?: { backgroundSessions?: boolean }) => {}),
   unsubscribe: vi.fn(async (_owner: string, _device: string, _topics: string[]) => {}),
   initialWindowMetrics: null as { frame: { x: number; y: number; width: number; height: number }; insets: { top: number; right: number; bottom: number; left: number } } | null,
   wrapperProvider: null as null | (() => any),
@@ -1247,7 +1247,7 @@ describe('CarPlay recents', () => {
     h.recent = [];
     await mountBoth();
     await emitCommand('start');
-    expect(h.subscribe).toHaveBeenCalledWith(expect.any(String), 'pc', ['sessions']);
+    expect(h.subscribe).toHaveBeenCalledWith(expect.any(String), 'pc', ['sessions'], { backgroundSessions: true });
     const notify = async (device: string) => act(async () => {
       h.phases.set(device + ':sess-cindy', 'needs-interaction');
       h.sessionListeners.forEach(listener => listener());
@@ -1267,6 +1267,7 @@ describe('CarPlay recents', () => {
     const view = await mountBoth();
     await emitConnection(true, true);
     expect(h.subscribe).toHaveBeenCalledTimes(1);
+    expect(h.subscribe).toHaveBeenCalledWith(expect.any(String), 'pc', ['sessions'], { backgroundSessions: true });
     expect(h.holdReleases).toHaveLength(1);
     expect(h.holdReleases[0]).not.toHaveBeenCalled();
     expect(native.setRecent.mock.calls.at(-1)?.[1][0].status).toBe('running');
@@ -1283,7 +1284,7 @@ describe('CarPlay recents', () => {
     await emitCommand('readFinished:1');
     await emitConnection(true, false);
     expect(h.holdReleases[0]).toHaveBeenCalledOnce();
-    expect(h.unsubscribe).toHaveBeenCalledWith(...h.subscribe.mock.calls[0]);
+    expect(h.unsubscribe).toHaveBeenCalledWith(h.subscribe.mock.calls[0][0], 'pc', ['sessions']);
     await emitConnection(false, false);
     expect(h.unsubscribe).toHaveBeenCalledTimes(1);
     await emitConnection(true, true);

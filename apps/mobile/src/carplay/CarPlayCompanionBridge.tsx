@@ -269,7 +269,8 @@ export function CarPlayCompanionBridge() {
         if (activitySubscriptions.has(deviceId)) continue;
         const { subscribe, unsubscribe } = latest.current;
         activitySubscriptions.set(deviceId, startFocusedTopicSubscription({
-          deviceId, owner: scope, topic: 'sessions', subscribe, unsubscribe,
+          deviceId, owner: scope, topic: 'sessions', unsubscribe,
+          subscribe: (owner, id, topics) => subscribe(owner, id, topics, { backgroundSessions: true }),
         }));
       }
     };
