@@ -1392,7 +1392,7 @@ import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaW
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -15343,12 +15343,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       createDefaults,
       inheritSourcePermissionMode,
     } = params;
+    const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
       ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId)),
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
+      ...(dispatchReceipt ? { dispatchReceipt } : {}),
     });
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
@@ -22754,6 +22756,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           dispatcherSessionId: callerSessionId,
           ...(await readSenderIdentity(callerSessionId)),
           message,
+          dispatchReceipt: readTaskActionDispatchReceipt(targetSessionId, callerSessionId),
         }) : undefined,
       });
     },

@@ -579,6 +579,50 @@ it('builds inbox sections and recomputes snooze expiry without losing collapsed 
   expect(buildInboxHomeSections(home, new Set(), signals, now + 3600000).find(s => s.key === 'inbox-inbox')?.count).toBe(4);
 });
 
+it('keeps the only working project visible in the collapsed inbox without counting its archived task', () => {
+  const now = Date.parse('2026-11-12T08:00:00Z');
+  const active = listItem('lead', new Date(now).toISOString());
+  const archived = listItem('past', new Date(now - 1000).toISOString());
+  archived.session.status = 'archived';
+  const project = { ...projectGroup('project', '', [active, archived]), title: 'Morning' };
+  const home = presentation({ projects: [project] });
+  const signals = { runningSessionIds: new Set(['lead']), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const collapsed = buildInboxHomeSections(home, new Set(['inbox-working']), signals, now);
+  expect(collapsed.find(s => s.key === 'inbox-working')).toMatchObject({ count: 1, data: [], projectSummary: 'Morning' });
+  expect(collapsed.find(s => s.key === 'inbox-archived')).toMatchObject({ count: 1 });
+  const expanded = buildInboxHomeSections(home, new Set(), signals, now);
+  expect(expanded.find(s => s.key === 'inbox-working')?.data).toMatchObject([{ item: active }]);
+  signals.runningSessionIds.clear();
+  expect(buildInboxHomeSections(home, new Set(), signals, now).find(s => s.key === 'inbox-working')?.projectSummary).toBeUndefined();
+});
+
+it('summarizes distinct working projects in activity order without duplicating tasks or including chats', () => {
+  const now = Date.parse('2026-11-12T08:00:00Z');
+  const item = (id: string, age: number) => listItem(id, new Date(now - age * 1000).toISOString());
+  const home = presentation({
+    chats: [item('chat', 0)],
+    projects: [
+      { ...projectGroup('first', '', [item('a', 3)]), title: 'First' },
+      { ...projectGroup('recent', '', [item('b', 1), item('c', 2)]), title: 'Recent' },
+      { ...projectGroup('idle', '', [item('idle', 0)]), title: 'Idle' },
+    ],
+  });
+  const signals = { runningSessionIds: new Set(['a', 'b', 'c', 'chat']), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const sections = buildInboxHomeSections(home, new Set(), signals, now);
+  expect(sections.find(s => s.key === 'inbox-working')).toMatchObject({ count: 4, projectSummary: 'Recent · First' });
+  expect(sections.find(s => s.key === 'inbox-inbox')?.projectSummary).toBeUndefined();
+});
+
+it('limits the working summary to three visible project names while retaining the full count', () => {
+  const now = Date.parse('2026-11-12T08:00:00Z');
+  const projects = ['A', 'B', 'C', 'D'].map((title, index) => ({
+    ...projectGroup(title, '', [listItem(title, new Date(now - index * 1000).toISOString())]), title,
+  }));
+  const signals = { runningSessionIds: new Set(['A', 'B', 'C', 'D']), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const sections = buildInboxHomeSections(presentation({ projects }), new Set(['inbox-working']), signals, now);
+  expect(sections.find(s => s.key === 'inbox-working')).toMatchObject({ count: 4, data: [], projectSummary: 'A · B · C…' });
+});
+
 it('orders each inbox section by latest activity, whether or not a task is unread', () => {
   const at = (daysAgo: number) => new Date(Date.parse('2026-11-25T08:00:00Z') - daysAgo * 86_400_000).toISOString();
   const items = ['old-unread', 'new-read', 'old-unread-done', 'new-read-done']

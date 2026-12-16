@@ -14175,6 +14175,8 @@
         "stop": "停止",
         "stopping": "停止中…",
         "queued": "開始待ち…",
+        "replyTo": "{{person}} への返信",
+        "replyingTo": "{{person}} に返信中",
         "stopMine": "自分の依頼を停止",
         "stopAll": "すべて停止",
         "stopAllHint": "他の人の依頼も含みます"
@@ -14553,7 +14555,6 @@
         "modelFallback": "選択したモデルはこのコンピューターにないため、今回は {{model}} で回答します。",
         "modelFallbackUnnamed": "選択したモデルはこのコンピューターにないため、今回はこのコンピューターで使えるモデルで回答します。",
         "earlierOmitted": "（それ以前のメッセージは省略）",
-        "actingFor": "{{name}} · {{person}} の代わり",
         "checkout": {
           "preparing": "（Cindy）このグループのプロジェクト {{repo}} をこのコンピュータの現在のフォルダにダウンロードしています。数分で完了します。完了までフォルダは空の場合があります。会話だけならすぐに答え、コードが必要な作業はプロジェクトのファイルが揃ってから行ってください。",
           "gitMissing": "（Cindy）このグループのプロジェクト {{repo}} はまだこのコンピュータにありません：git がインストールされていません。{{guide}}インストール後にもう一度 @Cindy すると、Cindy がプロジェクトをダウンロードしてその中で作業します。",
@@ -17746,7 +17747,6 @@
     "branchChip": {
       "label": "ブランチ",
       "loading": "ブランチを読み込み中…",
-      "empty": "選択できるブランチがありません。クリックして更新",
       "loadFailed": "ブランチの読み込みに失敗しました。クリックして再試行",
       "empty": "選択できるブランチがありません。クリックして更新",
       "currentTooltip": "現在のブランチ",
@@ -18855,7 +18855,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "直近の生成区間の速度。ツール実行と待機は除きます。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "このターンのキャッシュされていない入力とすべての出力の合計です。キャッシュの読み書きは含みません。"
     },
     "shareImage": {
       "entry": "画像として共有",
