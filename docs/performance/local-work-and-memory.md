@@ -27,6 +27,7 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 | 字段 | 含义 |
 | --- | --- |
 | `main.rss`、`main.heapUsed`、`main.external`、`main.arrayBuffers` | 进程常驻集、主线程已用堆、外部内存和其中的二进制缓冲，单位 MiB |
+| `mainCodeSpaceUsedBytes`、`mainCodeSpaceCommittedBytes` | 主进程 V8 机器码空间（`code_space` 与 `code_large_object_space`）的已用与已提交字节数。不含 Worker 的用量。arm64 上机器码使用进程级 256 MiB 保留区，独立于堆上限；已提交量达到其 55% 时触发空闲会话回收，降到 40% 以下时解除 |
 | `processPrivateKiB`、`processSharedKiB` | Electron 可提供时记录进程私有与共享内存 |
 | `db`、`libraryDb`、`cliProxy`、`speaker` 前缀 | 按工作线程用途汇总。比较 `HeapUsedBytes`、`HeapPhysicalBytes`、`ExternalBytes` 和 `V8MallocBytes` 的变化 |
 | `dbRpcInFlight`、`dbRpcQueued` | 采样时正在处理和排队的数据库请求数 |
