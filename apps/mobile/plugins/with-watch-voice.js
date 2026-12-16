@@ -88,6 +88,7 @@ function watchAppInfo(config) {
       },
     ],
     WKApplication: true,
+    WKRunsIndependentlyOfCompanionApp: true,
     WKCompanionAppBundleIdentifier: config.ios.bundleIdentifier,
     WKBackgroundModes: ['audio'],
     NSMicrophoneUsageDescription:
@@ -233,6 +234,7 @@ function configureWatchProject(project, config, platformRoot, projectRoot) {
     WIDGET_SOURCES,
     LOCALIZATIONS,
   );
+  watchTarget.nativeTarget.productType = '"com.apple.product-type.application"';
   widgetsTarget.nativeTarget.productType = '"com.apple.product-type.app-extension"';
 
   const commonSettings = {

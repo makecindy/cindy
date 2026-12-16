@@ -492,6 +492,7 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     expect(withWatch.watchWidgetsBundleIdOf(cfg)).toBe('com.xd.cindy.watchkitapp.widgets');
     expect(withWatch.watchAppInfo(cfg)).toMatchObject({
       WKApplication: true,
+      WKRunsIndependentlyOfCompanionApp: true,
       WKCompanionAppBundleIdentifier: 'com.xd.cindy',
       WKBackgroundModes: ['audio'],
       CindyAppGroupId: 'group.com.xd.cindy',
@@ -555,6 +556,7 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     const watch = targetId('CindyWatch');
     const widgets = targetId('CindyWatchWidgets');
 
+    expect(objects.PBXNativeTarget[watch].productType).toBe('"com.apple.product-type.application"');
     expect(objects.PBXNativeTarget[widgets].productType).toBe('"com.apple.product-type.app-extension"');
     expect(dependencies('APP')).toEqual([watch]);
     expect(dependencies(watch)).toEqual([widgets]);
