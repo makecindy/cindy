@@ -148,6 +148,52 @@ it('keeps a short plain-id success on the Responses wire after a same-id rejecti
   expect(wire).not.toContain('The previous');
 });
 
+it('keeps a plain-id success shadowed by a composite rejection alias (codex P2)', async () => {
+  const log = 'Validation failed for tool "codemode": first attempt\n\nReceived arguments:\n{}';
+  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+    ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_x|fc_old', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: log }] } }, ctx);
+  await live.fire('tool_execution_end', { isError: false, toolCallId: 'call_x', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: log }] } }, ctx);
+  const out = await live.fire('before_provider_request', { payload: { messages: [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: 'call_x', type: 'function', function: { name: 'codemode' } },
+    ] },
+    { role: 'tool', tool_call_id: 'call_x', content: log },
+  ] } }, ctx);
+  const wire = JSON.stringify(out);
+  expect(wire).toContain('call_x');
+  expect(wire).not.toContain('The previous');
+});
+
+it('keeps Responses replay of plain ids bounded (codex P2)', async () => {
+  const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+  const ctx = { model: { api: 'openai-responses', provider: 'openai' }, ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_bad', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: rejection }] } }, ctx);
+  const input: any[] = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+    { type: 'function_call', id: 'fc_bad', call_id: 'call_bad', name: 'codemode', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call_bad', output: rejection }];
+  for (let index = 0; index < 3000; index++) {
+    const callId = `call_ok_${index}`;
+    await live.fire('tool_execution_end', { isError: false, toolCallId: callId, toolName: 'bash',
+      result: { content: [{ type: 'text', text: `ok ${index}` }] } }, ctx);
+    input.push({ type: 'function_call', id: `fc_${index}`, call_id: callId, name: 'bash', arguments: '{}' });
+    input.push({ type: 'function_call_output', call_id: callId, output: `ok ${index}` });
+  }
+  const started = performance.now();
+  const out = await live.fire('before_provider_request', { payload: { input } }, ctx);
+  const elapsed = performance.now() - started;
+  const wire = JSON.stringify(out);
+  expect(wire).not.toContain('call_bad');
+  expect(wire).toContain('call_ok_2999');
+  expect(elapsed).toBeLessThan(1500);
+}, 30000);
+
 it('keeps pairing work bounded across a long rejection history (codex P2)', async () => {
   const validation = (index: number) => `Validation failed for tool "codemode": bad ${index}\n\nReceived arguments:\n{}`;
   const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },

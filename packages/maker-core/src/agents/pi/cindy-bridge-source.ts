@@ -5637,27 +5637,43 @@ export default async function cindyBridge(piApi: any) {
       }
       return ids;
     };
+    const statusAliasVariants = (nativeId: string): string[] => {
+      const variants = rejectedToolCallIdVariants(nativeId);
+      if (!nativeId.includes('|')) return variants;
+      const ownParts = new Set(nativeId.split('|'));
+      return variants.filter((alias) => alias === nativeId || alias.includes('|') || !ownParts.has(alias));
+    };
     const statusAliasOwners = new Map<string, Set<string>>();
     for (const nativeId of statuses?.keys() ?? []) {
-      for (const alias of rejectedToolCallIdVariants(nativeId)) {
+      for (const alias of statusAliasVariants(nativeId)) {
         let owners = statusAliasOwners.get(alias);
         if (!owners) statusAliasOwners.set(alias, owners = new Set());
         owners.add(nativeId);
       }
     }
-    const resolveStatusOwner = (id: string): string | undefined => {
+    const resolveStatusKey = (id: string): string | undefined => {
       const owners = statusAliasOwners.get(id);
       if (owners) return owners.size === 1 ? [...owners][0] : undefined;
-      if (statuses!.has(id)) return id;
+      return statuses!.has(id) ? id : undefined;
+    };
+    const statusOwnerCache = new Map<string, string | undefined>();
+    const resolveStatusOwner = (id: string): string | undefined => {
+      const direct = resolveStatusKey(id);
+      if (direct !== undefined) return direct;
+      const head = id.slice(0, Math.max(0, id.indexOf('|')));
+      if (head && head !== id) {
+        const headOwner = resolveStatusKey(head);
+        if (headOwner !== undefined) return headOwner;
+      }
       const candidates = [...statuses!.keys()].filter((nativeId) => sharesTruncatedId(nativeId, id));
       return candidates.length === 1 ? candidates[0] : undefined;
     };
     const statusOwner = (id: string): string | undefined => {
       if (!statuses) return undefined;
-      const direct = resolveStatusOwner(id);
-      if (direct !== undefined) return direct;
-      const head = id.slice(0, Math.max(0, id.indexOf('|')));
-      return head && head !== id ? resolveStatusOwner(head) : undefined;
+      if (statusOwnerCache.has(id)) return statusOwnerCache.get(id);
+      const owner = resolveStatusOwner(id);
+      statusOwnerCache.set(id, owner);
+      return owner;
     };
     const resultTotals = new Map<string, number>();
     for (const id of collectResultIds()) {
