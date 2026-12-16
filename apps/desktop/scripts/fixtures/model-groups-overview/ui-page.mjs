@@ -21,6 +21,7 @@ export default {
   },
   cases: {
     'recovered-source-task': { about: 'A completed retry on a source with an unread previous failure', data: { remoteCredits: true, recoveredTask: true }, viewport: { width: 1080, height: 860 } },
+    'read-failed-source-task': { about: 'A source task with a read scheduled failure and no retry', data: { remoteCredits: true, recoveredTask: true, readFailedTask: true }, viewport: { width: 1080, height: 860 } },
     'remote-credits': { about: 'Credits opt-in for a single same-account remote source and balances on its accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
@@ -53,13 +54,14 @@ export default {
     if (ui.data.recoveredTask) {
       const pill = page.locator('[data-source-route-member="0"] [data-provider-tasks-pill] button');
       const key = 'settings.providers.tasksInUse';
-      const before = ui.role === 'before';
-      await pill.getByText(await ui.t(`${key}.count.${before ? 'error' : 'idle'}`, { count: 1 }), { exact: true }).waitFor();
-      await ui.capture('recovered-source-entry');
+      const status = ui.role === 'before' && ui.data.readFailedTask ? 'error' : 'idle';
+      const capture = ui.data.readFailedTask ? 'read-failed-source' : 'recovered-source';
+      await pill.getByText(await ui.t(`${key}.count.${status}`, { count: 1 }), { exact: true }).waitFor();
+      await ui.capture(`${capture}-entry`);
       await pill.click();
       const row = page.getByRole('dialog').locator('.provider-task-row');
-      await row.getByText(await ui.t(`${key}.status.${before ? 'error' : 'idle'}`), { exact: true }).waitFor();
-      await ui.capture('recovered-source-list');
+      await row.getByText(await ui.t(`${key}.status.${status}`), { exact: true }).waitFor();
+      await ui.capture(`${capture}-list`);
       return;
     }
     if (ui.data.remoteCredits) {

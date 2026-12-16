@@ -398,7 +398,7 @@ export function rankProviderTasks(
       && !failure.preRunBlocked
       && !/^pre-run hook\b/i.test(failure.errorMsg?.trim() ?? '')
       && !isPersistentScheduleExecutionBlocker(failure.errorMsg);
-    const scheduleError = (!!failure || schedule?.hasUnreadFailedRun === true)
+    const scheduleError = schedule?.hasUnreadFailedRun === true
       && !restartedAfterScheduleFailure
       && !isScheduleFailureSupersededBySession(failure, { ...session, hasErrorTail: currentError });
     const ownAttention = attention.get(session.id);
@@ -412,9 +412,11 @@ export function rankProviderTasks(
       interruption: session, liveActivity,
       pendingIssueConfirm: local?.pendingIssueConfirm,
       attentionKind,
-      isUrgentFromContext: currentError || scheduleError || local?.worktreeStatus === 'failed',
+      isUrgentFromContext: scheduleError || local?.worktreeStatus === 'failed',
       isRunning: running || local?.worktreeStatus === 'creating',
-      hasAttentionNotification: attentionKind !== undefined || schedule?.hasUnreadRun === true,
+      hasAttentionNotification: currentError
+        ? attentionKind === 'error'
+        : attentionKind !== undefined || schedule?.hasUnreadRun === true,
     });
     const kind = resolveSessionRowRightStatus(projected, false);
     const status: ProviderTaskStatus = kind === 'running' || kind === 'awaiting' || kind === 'error' ? kind : 'idle';
