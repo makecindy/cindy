@@ -2,10 +2,14 @@
 import { act, createElement as el, forwardRef, useImperativeHandle, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { expect, vi, it, beforeEach, afterEach } from 'vitest';
+import * as client from '@/plugins/pluginClient';
 import { PluginPage } from '@/plugins/PluginPage';
 
 type PageProps = { onMessage(event: { nativeEvent: { data: string } }): Promise<void> };
-const h = vi.hoisted(() => ({ invoke: vi.fn(), post: vi.fn(), props: null as PageProps | null, owner: {} }));
+const h = vi.hoisted(() => ({
+  state: 'active', listeners: new Set<(state: string) => void>(),
+  invoke: vi.fn(), post: vi.fn(), props: null as PageProps | null, owner: {},
+}));
 
 vi.mock('@/auth/authOwnerGeneration', () => ({
   getMobileAuthOwner: () => h.owner, isMobileAuthOwnerCurrent: (owner: unknown) => owner === h.owner,
@@ -13,7 +17,13 @@ vi.mock('@/auth/authOwnerGeneration', () => ({
 vi.mock('react-native', () => {
   const box = ({ children }: { children: ReactNode }) => el('div', null, children);
   return {
-    AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+    AppState: {
+      get currentState() { return h.state; },
+      addEventListener: (_event: string, listener: (state: string) => void) => {
+        h.listeners.add(listener);
+        return { remove: () => h.listeners.delete(listener) };
+      },
+    },
     View: box, Pressable: box, Modal: () => null, ActivityIndicator: () => null, Alert: {}, Linking: {},
     StyleSheet: { create: (styles: unknown) => styles },
   };
@@ -45,18 +55,134 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers();
   root = createRoot(document.createElement('div'));
+  h.props = null;
+  h.state = 'active';
   h.invoke.mockReset();
   h.post.mockReset();
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
+const html = '<html><body>panel</body></html>';
+const file = { path: 'panel.html', mime: 'text/html', size: html.length };
+const page = { pageId: 'a', entry: file.path, surface: 'panel', pluginId: 'example', title: 'Panel', channels: [], files: [file] };
+const show = (visible: boolean, onLoaded?: () => void, deviceId = 'device') => act(async () => root.render(el(PluginPage, {
+  visible, deviceId, pluginId: 'example', surface: 'panel', onTask: vi.fn(), onLoaded,
+})));
+const changeAppState = (state: string) => act(async () => {
+  h.state = state;
+  h.listeners.forEach(listener => listener(state));
+});
+const ready = (pageId: string) => act(async () => {
+  await h.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', pageId }) } });
+});
+
+it('reopens after 121 seconds in the background before the first asset request', async () => {
+  const opening = Promise.withResolvers<void>();
+  const opened = new Map<string, number>();
+  const reads: string[] = [];
+  const closed: string[] = [];
+  const loaded = vi.fn();
+  h.invoke.mockImplementation(async (_device, _channel, [action], options) => {
+    options?.preSend?.();
+    if (action.actionId === 'open:panel') {
+      const pageId = String(opened.size);
+      opened.set(pageId, Date.now());
+      if (pageId === '0') await opening.promise;
+      return { result: { ...page, pageId } };
+    }
+    const { pageId } = action.input;
+    if (action.actionId === 'close') closed.push(pageId);
+    if (action.actionId === 'asset') {
+      reads.push(pageId);
+      if (Date.now() - opened.get(pageId)! > 120_000) throw new Error('NOT_FOUND');
+      return { result: { mime: file.mime, base64: btoa(html) } };
+    }
+    return { result: {} };
+  });
+  await show(true, loaded);
+  await changeAppState('background');
+  await act(async () => { opening.resolve(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+  expect(reads).toEqual([]);
+  expect(opened.size).toBe(1);
+  await changeAppState('active');
+  expect(reads).toEqual(['1']);
+  expect(closed).toEqual(['0']);
+  expect(loaded).toHaveBeenCalledTimes(1);
+});
+
+it('restarts at offset zero after details hide a load and ignores late chunks from the closed page', async () => {
+  const pending = Promise.withResolvers<void>();
+  const loaded = vi.fn();
+  const reads: [string, number][] = [];
+  const closed: string[] = [];
+  const poll = vi.fn();
+  let opens = 0;
+  const chunk = 48 * 1024;
+  const data = ' '.repeat(chunk) + html;
+  h.invoke.mockImplementation(async (_device, _channel, [action], options) => {
+    options?.preSend?.();
+    if (action.actionId === 'open:panel') {
+      return { result: { ...page, pageId: String(++opens), files: [{ ...file, size: data.length }] } };
+    }
+    const { pageId, offset } = action.input;
+    if (action.actionId === 'close') closed.push(pageId);
+    if (action.actionId === 'asset') {
+      reads.push([pageId, offset]);
+      if (pageId === '1' && offset === chunk) await pending.promise;
+      return { result: { mime: file.mime, base64: btoa(data.slice(offset, offset + chunk)) } };
+    }
+    if (action.actionId === 'poll') {
+      poll(pageId);
+      return { result: { events: [], confirms: [] } };
+    }
+    return { result: {} };
+  });
+  await show(true, loaded);
+  await show(false, loaded);
+  await show(true, loaded);
+  expect(reads).toEqual([['1', 0], ['1', chunk], ['2', 0], ['2', chunk]]);
+  await act(async () => { pending.resolve(); });
+  expect(closed).toEqual(['1']);
+  expect(loaded).toHaveBeenCalledTimes(1);
+  await ready('1');
+  expect(poll).not.toHaveBeenCalled();
+  await ready('2');
+  expect(poll).toHaveBeenCalledWith('2');
+});
+
+it('does not publish an already assembled document after the device changes', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof client.loadPluginPageAssets>>>();
+  vi.spyOn(client, 'loadPluginPageAssets').mockReturnValueOnce(pending.promise);
+  const loaded = vi.fn();
+  const asset = { mime: file.mime, base64: btoa(html) };
+  const poll = vi.fn();
+  h.invoke.mockImplementation(async (device, _channel, [action], options) => {
+    options?.preSend?.();
+    if (action.actionId === 'open:panel') return { result: { ...page, pageId: device } };
+    if (action.actionId === 'asset') return { result: asset };
+    if (action.actionId === 'poll') {
+      poll(device);
+      return { result: { events: [], confirms: [] } };
+    }
+    return { result: {} };
+  });
+  await show(true, loaded, 'old');
+  await show(true, loaded, 'new');
+  expect(loaded).toHaveBeenCalledTimes(1);
+  await act(async () => { pending.resolve({ [file.path]: asset }); });
+  expect(loaded).toHaveBeenCalledTimes(1);
+  await ready('old');
+  expect(poll).not.toHaveBeenCalled();
+  await ready('new');
+  expect(poll).toHaveBeenCalledWith('new');
+});
+
 it('records ready under details and resumes once without accepting a different page', async () => {
-  const html = '<html><body>panel</body></html>';
-  const file = { path: 'panel.html', mime: 'text/html', size: html.length };
-  const page = { pageId: 'a', entry: file.path, surface: 'panel', pluginId: 'example', title: 'Panel', channels: [], files: [file] };
   let unreadAt: number | undefined;
   const poll = vi.fn(() => ({ events: [], confirms: [], unreadAt }));
   h.invoke.mockImplementation(async (_device, _channel, [action], options) => {
@@ -65,12 +191,6 @@ it('records ready under details and resumes once without accepting a different p
     if (action.actionId === 'asset') return { result: { mime: file.mime, base64: btoa(html) } };
     if (action.actionId === 'poll') return { result: poll() };
     return { result: {} };
-  });
-  const show = (visible: boolean) => act(async () => root.render(el(PluginPage, {
-    visible, deviceId: 'device', pluginId: 'example', surface: 'panel', onTask: vi.fn(),
-  })));
-  const ready = (pageId: string) => act(async () => {
-    await h.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', pageId }) } });
   });
   await show(true);
   await show(false);
