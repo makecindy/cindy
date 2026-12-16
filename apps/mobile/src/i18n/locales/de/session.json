@@ -771,6 +771,8 @@
     "acpExecutorStepInterrupted": "Die Plugin-Engine ist auf einen internen Ausführungsstatusfehler gestoßen und hat diese Antwort unterbrochen. Versuche es erneut oder fahre in dieser Aufgabe fort, um einen neuen Engine-Prozess zu starten.",
     "companionModelRequired": "Auf dem Hauptcomputer dieses Freundes ist kein passendes Modell verfügbar. Wähle dort unter Einstellungen → Modellanbieter → Intelligentes Routing → Modelle für Freunde ein aktiviertes Modell und versuche es mit der ursprünglichen Nachricht erneut.",
     "replyFailed": "Antwort konnte nicht abgeschlossen werden",
+    "geminiSwitchSuggestion": "Der Anbieter empfiehlt Gemini. Wähle ein Modell und sende die Nachricht erneut.",
+    "thirdPartyUsageLimit": "Limit für Drittanbietermodelle erreicht",
     "usageLimitReached": "Das Modellkonto hat sein Nutzungslimit erreicht",
     "showErrorDetails": "Fehlerdetails",
     "hideErrorDetails": "Details ausblenden",
