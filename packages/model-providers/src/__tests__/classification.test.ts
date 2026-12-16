@@ -29,6 +29,8 @@ describe('isModelSelectableForNewRoute', () => {
     'qwen3.7-text-embedding-flash', 'Qwen/Qwen3-Embedding-8B', 'cohere/embed-english-v3.0',
     'voyage/voyage-4', 'jina-embeddings-v3', 'org/JinaAI/JINA-Embeddings-v3',
     'google/embeddinggemma-300m', 'EmbeddingGemma:300m', 'local/embeddings',
+    'textembedding-gecko', 'textembedding-gecko-multilingual', 'textembedding-gecko@003',
+    'textembedding-gecko-multilingual@001', 'multimodalembedding@001', 'Google/multimodalembedding@001',
   ])('keeps %s out of chat even in a custom provider group without mode', (id) => {
     const model = { id, group: 'custom:mine' };
     expect(classifyModel(model)).toBe('embedding');
@@ -37,8 +39,11 @@ describe('isModelSelectableForNewRoute', () => {
     expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(false);
   });
 
-  it.each(['chat', 'responses'])('honors explicit %s over an embedding id', (mode) => {
-    const model = { id: 'BAAI/bge-m3', group: 'custom:mine', mode };
+  it.each([
+    ['chat', 'BAAI/bge-m3'], ['responses', 'BAAI/bge-m3'],
+    ['chat', 'textembedding-gecko@003'], ['responses', 'multimodalembedding@001'],
+  ])('honors explicit %s over embedding id %s', (mode, id) => {
+    const model = { id, group: 'custom:mine', mode };
     expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(true);
     expect(isModelSelectableForNewRoute({ ...model, disabled: true }, { userProvider: true })).toBe(false);
   });
@@ -46,6 +51,7 @@ describe('isModelSelectableForNewRoute', () => {
   it.each([
     'bge-m3-chat', 'embedding-team/chat', 'myembeddingbot', 'gpt-4o-audio-preview',
     'embeddings/chat', 'myembeddingsbot', 'embeddinggemmabot',
+    'textembedding-gecko-chat', 'multimodalembedding-chat', 'my-multimodalembedding@001',
   ])(
     'preserves custom chat aliases such as %s', (id) => {
       expect(isAgentSelectableModel({ id, group: 'custom:mine' }, { userProvider: true })).toBe(true);
