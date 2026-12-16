@@ -909,6 +909,7 @@ export function SessionMenuSheet({
           <Pressable
             accessibilityLabel={t('session.menu.refreshContextUsage')}
             accessibilityRole="button"
+            accessibilityState={{ busy: contextLoading, disabled: contextLoading }}
             disabled={contextLoading}
             hitSlop={6}
             onPress={() => { onRefreshContextUsage(); menuUsage.refresh(); onRefreshAccountUsage(); }}
