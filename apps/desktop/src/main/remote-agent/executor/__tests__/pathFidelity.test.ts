@@ -373,8 +373,8 @@ describe('remote provider file paths', () => {
         .toBe(`python3 -c 'import os; print(r"${localCopy}")'`);
       expect(workspace.mapCommand(`python3 -c "import os; print(r'${SHADOW} copy')"`))
         .toBe(`python3 -c "import os; print(r'${localCopy}')"`);
-      expect(workspace.mapCommand(`python3 -c 'import os; print(r"${PARENT}")'`))
-        .toBe(`python3 -c 'import os; print(r"${localParent}")'`);
+      expect(workspace.mapCommand(`python3 -c 'import os; print("${SHADOW}/file.txt")'`))
+        .toBe(`python3 -c 'import os; print("${agentStyle(workingDir)}/file.txt")'`);
       expect(workspace.mapCommand(`python3 -c 'import os; print("see ${SHADOW} copy")'`))
         .toBe(`python3 -c 'import os; print("see ${localCopy}")'`);
       expect(workspace.mapCommand(`echo "see ${SHADOW} copy"`))
@@ -402,10 +402,20 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'printf "%s\\n" "${localBackup}"\\-backup'`);
       expect(workspace.mapCommand(`bash -c 'bash -c "printf %s \\"${SHADOW}\\"-backup"'`))
         .toBe(`bash -c 'bash -c "printf %s \\"${localBackup}\\"-backup"'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}"-backup"'`))
+        .toBe(`bash -c 'printf %s ${localBackup}"-backup"'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}" copy"'`))
+        .toBe(`bash -c 'printf %s ${localBackup}" copy"'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}\\ copy'`))
+        .toBe(`bash -c 'printf %s ${localBackup}\\ copy'`);
+      expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"" copy"'`))
+        .toBe(`bash -c 'printf "%s\\n" "${localBackup}"" copy"'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
         .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
-      expect(workspace.mapCommand(`python3 -c 'import os; print(["${SHADOW}"])'`))
-        .toBe(`python3 -c 'import os; print(["${agentStyle(workingDir)}"])'`);
+      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}"/sub"'`))
+        .toBe(`bash -c 'printf %s ${agentStyle(workingDir)}"/sub"'`);
+      expect(workspace.mapCommand(`bash -c "echo $HOME '${SHADOW}'"`))
+        .toBe(`bash -c "echo $HOME '${agentStyle(workingDir)}'"`);
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
         .toBe(`powershell -NoProfile -Command 'Write-Output "prefix \`"${localCopy}\`""; Remove-Item "${localParent}"'`);
 
@@ -442,6 +452,16 @@ describe('remote provider file paths', () => {
       });
       expect(spacedCmdWorkspace.mapCommand(`cmd //c "rd /s /q /agent/project"`))
         .toBe(`cmd //c "rd /s /q \\"${spacedLocal}\\""`);
+      expect(spacedCmdWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
+        .toBe(`bash -c 'cat <<EOF\n${spacedLocal}/config.json\nEOF'`);
+      expect(spacedCmdWorkspace.mapCommand(`bash -c 'cat <<-EOF\n\t/agent/project/config.json\n\tEOF\necho /agent/project'`))
+        .toBe(`bash -c 'cat <<-EOF\n\t${spacedLocal}/config.json\n\tEOF\necho '\\''${spacedLocal}'\\'''`);
+      expect(metacharWorkspace.mapCommand(`bash -c "bash -c 'printf %s /agent/project'"`))
+        .toBe(`bash -c "bash -c 'printf %s '\\\\''/tmp/\\$(printf INJECTED)'\\\\'''"`);
+      expect(metacharWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
+        .toBe(`bash -c 'cat <<EOF\n/tmp/\\$(printf INJECTED)/config.json\nEOF'`);
+      expect(metacharWorkspace.mapCommand(`bash -c "cat <<'EOF'\n/agent/project/config.json\nEOF"`))
+        .toBe(`bash -c "cat <<'EOF'\n/tmp/\\$(printf INJECTED)/config.json\nEOF"`);
 
       const manyQuoted = 'echo ' + "'abcdefghij' ".repeat(4000) + SHADOW;
       const startedAt = performance.now();

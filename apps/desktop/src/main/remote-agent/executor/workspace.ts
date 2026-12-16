@@ -910,14 +910,34 @@ export class ExecutorWorkspace {
       .sort((a, b) => b.from.length - a.from.length);
     if (!aliases.length) return command;
     const prefixes = aliasPrefixes(aliases, { escapedSeparators: true });
-    type ShellPayloadKind = 'none' | 'posix' | 'powershell' | 'cmd';
-    const shellCommandQuoteKind = (segmentStart: number, quoteStart: number): ShellPayloadKind => {
+    type CommandDialect = 'bash' | 'powershell' | 'cmd';
+    type QuoteState = 'none' | 'single' | 'double';
+    type HeredocState = { delimiter: string; stripTabs: boolean; quoted: boolean };
+    type CommandEdit = { start: number; end: number; replacement: string };
+    type PayloadSpan = { start: number; end: number; edits: CommandEdit[] };
+    type ScannerState = {
+      pos: number;
+      quote: QuoteState;
+      segmentStart: number;
+      wordStart: number;
+      escaped: boolean;
+      atLineStart: boolean;
+      pendingHeredocs: HeredocState[];
+      activeHeredoc: HeredocState | null;
+    };
+    const MAX_SHELL_DEPTH = 8;
+
+    const shellCommandQuoteKind = (
+      input: string,
+      segmentStart: number,
+      quoteStart: number,
+    ): CommandDialect | null => {
       let probe = quoteStart - 1;
-      while (probe >= segmentStart && /\s/.test(command[probe])) probe -= 1;
-      if (probe < segmentStart || !/[cCkKrRdDmMnNoOaA:=]/.test(command[probe])) return 'none';
-      const before = command.slice(Math.max(segmentStart, quoteStart - 256), quoteStart);
+      while (probe >= segmentStart && /\s/.test(input[probe])) probe -= 1;
+      if (probe < segmentStart || !/[cCkKrRdDmMnNoOaA:=]/.test(input[probe])) return null;
+      const before = input.slice(Math.max(segmentStart, quoteStart - 256), quoteStart);
       if (/(?:^|[\s;|&(])(?:[^\s;|&()]*[\\/])?(?:ba|z|da|k|a)?sh(?:\.exe)?\s+(?:-\S+\s+)*-[a-zA-Z]*c\s*$/.test(before)) {
-        return 'posix';
+        return 'bash';
       }
       if (/(?:^|[\s;|&(])(?:[^\s;|&()]*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:[^\r\n;|&()]*\s+)?-(?:c|co|com|comm|comma|comman|command)(?:\s+|[:=])$/i.test(before)) {
         return 'powershell';
@@ -925,132 +945,180 @@ export class ExecutorWorkspace {
       if (/(?:^|[\s;|&(])(?:[^\s;|&()]*[\\/])?cmd(?:\.exe)?\s+(?:\/\/?[a-zA-Z](?::\S*)?\s+)*\/\/?[ckr]\s*$/i.test(before)) {
         return 'cmd';
       }
-      return 'none';
+      return null;
     };
-    const opensInnerSingleQuote = (index: number): boolean => {
-      if (index === 0 || !/[A-Za-z0-9_]/.test(command[index - 1])) return true;
-      return /(?:^|[^A-Za-z0-9_])[rRbBuUfF]{1,2}$/.test(command.slice(Math.max(0, index - 3), index));
-    };
-    const cursor = {
-      pos: 0,
-      quote: 'none' as 'none' | 'single' | 'double',
-      innerQuote: 'none' as 'none' | 'single' | 'double',
-      segmentStart: 0,
-      outerShell: 'none' as ShellPayloadKind,
-      outerHasSep: false,
-      wordStart: 0,
-      escaped: false,
-      innerEscaped: false,
-    };
-    const resetCursor = (): void => {
-      cursor.pos = 0;
-      cursor.quote = 'none';
-      cursor.innerQuote = 'none';
-      cursor.segmentStart = 0;
-      cursor.outerShell = 'none';
-      cursor.outerHasSep = false;
-      cursor.wordStart = 0;
-      cursor.escaped = false;
-      cursor.innerEscaped = false;
-    };
-    const commandContext = (end: number): {
-      quote: 'none' | 'single' | 'double';
-      innerQuote: 'none' | 'single' | 'double';
-      outerShell: ShellPayloadKind;
-      embeddedShellUnquoted: boolean;
-      wordStart: number;
-    } => {
-      if (end < cursor.pos) resetCursor();
-      for (; cursor.pos < end; cursor.pos += 1) {
-        const i = cursor.pos;
-        const char = command[i];
-        if (cursor.escaped) {
-          cursor.escaped = false;
-          if (dialect === 'bash' && cursor.quote === 'double' && char === '"') {
-            if (cursor.innerQuote === 'double') cursor.innerQuote = 'none';
-            else if (cursor.innerQuote === 'none') cursor.innerQuote = 'double';
-          }
-          continue;
-        }
-        if (dialect === 'bash' && char === '\\' && (cursor.quote === 'none'
-          || (cursor.quote === 'double' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')))) {
-          cursor.escaped = true;
-          continue;
-        }
-        if (dialect === 'cmd' && char === '^' && cursor.quote === 'none') {
-          cursor.escaped = true;
-          continue;
-        }
-        if (cursor.quote === 'none') {
-          if (/[\s;|&()<>]/.test(char)) cursor.wordStart = i + 1;
-          if (/[;|&(\n]/.test(char)) cursor.segmentStart = i + 1;
-        }
-        if (dialect === 'bash' && cursor.quote === 'none' && char === "'") {
-          cursor.quote = 'single';
-          cursor.outerShell = shellCommandQuoteKind(cursor.segmentStart, i);
-          cursor.innerQuote = 'none';
-          cursor.outerHasSep = false;
-          cursor.innerEscaped = false;
-        } else if (cursor.quote === 'none' && char === '"') {
-          cursor.quote = 'double';
-          cursor.outerShell = shellCommandQuoteKind(cursor.segmentStart, i);
-          cursor.innerQuote = 'none';
-          cursor.outerHasSep = false;
-          cursor.innerEscaped = false;
-        } else if (cursor.quote === 'single' && char === "'") {
-          cursor.quote = 'none';
-          cursor.outerShell = 'none';
-          cursor.innerQuote = 'none';
-          cursor.outerHasSep = false;
-          cursor.innerEscaped = false;
-        } else if (cursor.quote === 'double' && char === '"') {
-          cursor.quote = 'none';
-          cursor.outerShell = 'none';
-          cursor.innerQuote = 'none';
-          cursor.outerHasSep = false;
-          cursor.innerEscaped = false;
-        } else if (cursor.quote !== 'none') {
-          if (cursor.quote === 'single') {
-            if (cursor.innerEscaped) {
-              cursor.innerEscaped = false;
-              continue;
-            }
-            if (cursor.outerShell === 'powershell') {
-              if (cursor.innerQuote === 'double' && char === '`') {
-                cursor.innerEscaped = true;
-                continue;
-              }
-            } else if (char === '\\' && (
-              (cursor.innerQuote === 'double' && /[$\x60"\\\n]/.test(command[i + 1] ?? ''))
-              || (cursor.outerShell === 'posix' && cursor.innerQuote === 'none')
-            )) {
-              cursor.innerEscaped = true;
-              continue;
-            }
-          }
-          if (cursor.quote === 'single' && char === '"') {
-            if (cursor.innerQuote === 'double') cursor.innerQuote = 'none';
-            else if (cursor.innerQuote === 'none') cursor.innerQuote = 'double';
-          } else if (cursor.quote === 'double' && char === "'") {
-            if (cursor.innerQuote === 'single') cursor.innerQuote = 'none';
-            else if (cursor.innerQuote === 'none' && opensInnerSingleQuote(i)) cursor.innerQuote = 'single';
-          } else if (cursor.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
-            cursor.outerHasSep = true;
-          }
+
+    const parseHeredocStart = (input: string, index: number): { heredoc: HeredocState; nextPos: number } | null => {
+      if (input[index] !== '<' || input[index + 1] !== '<' || input[index + 2] === '<') return null;
+      let pos = index + 2;
+      let stripTabs = false;
+      if (input[pos] === '-') {
+        stripTabs = true;
+        pos += 1;
+      }
+      while (pos < input.length && (input[pos] === ' ' || input[pos] === '\t')) pos += 1;
+      let delimiter = '';
+      let quoted = false;
+      while (pos < input.length && !/[\s;|&()<>]/.test(input[pos])) {
+        const ch = input[pos];
+        if (ch === "'" || ch === '"') {
+          quoted = true;
+          const endQuote = input.indexOf(ch, pos + 1);
+          if (endQuote === -1) return null;
+          delimiter += input.slice(pos + 1, endQuote);
+          pos = endQuote + 1;
+        } else if (ch === '\\' && pos + 1 < input.length && input[pos + 1] !== '\n') {
+          quoted = true;
+          delimiter += input[pos + 1];
+          pos += 2;
+        } else {
+          delimiter += ch;
+          pos += 1;
         }
       }
-      return {
-        quote: cursor.quote,
-        innerQuote: cursor.innerQuote,
-        outerShell: cursor.outerShell,
-        embeddedShellUnquoted: cursor.innerQuote === 'none' && cursor.outerShell !== 'none' && cursor.outerHasSep,
-        wordStart: cursor.wordStart,
-      };
+      if (!delimiter) return null;
+      return { heredoc: { delimiter, stripTabs, quoted }, nextPos: pos };
     };
-    const quote = (value: string, context: 'none' | 'single' | 'double'): string => {
-      if (dialect === 'cmd') {
+
+    const decodePayloadToken = (
+      input: string,
+      openIndex: number,
+      outerQuote: 'single' | 'double',
+      outerDialect: CommandDialect,
+    ): { tokenEnd: number; decoded: string; srcOffsets: number[] } | null => {
+      const srcOffsets: number[] = [];
+      let decoded = '';
+      let closeIndex = -1;
+      if (outerDialect === 'bash' && outerQuote === 'single') {
+        closeIndex = input.indexOf("'", openIndex + 1);
+        if (closeIndex === -1) return null;
+        decoded = input.slice(openIndex + 1, closeIndex);
+        for (let i = openIndex + 1; i <= closeIndex; i += 1) srcOffsets.push(i);
+      } else if (outerDialect === 'bash' && outerQuote === 'double') {
+        for (let i = openIndex + 1; i < input.length; ) {
+          const ch = input[i];
+          if (ch === '\\' && /[$\x60"\\\n]/.test(input[i + 1] ?? '')) {
+            if (input[i + 1] === '\n') {
+              i += 2;
+              continue;
+            }
+            srcOffsets.push(i);
+            decoded += input[i + 1];
+            i += 2;
+            continue;
+          }
+          if (ch === '"') {
+            closeIndex = i;
+            break;
+          }
+          srcOffsets.push(i);
+          decoded += ch;
+          i += 1;
+        }
+        if (closeIndex === -1) return null;
+        srcOffsets.push(closeIndex);
+      } else if (outerDialect === 'powershell' && outerQuote === 'single') {
+        for (let i = openIndex + 1; i < input.length; ) {
+          const ch = input[i];
+          if (ch === "'") {
+            if (input[i + 1] === "'") {
+              srcOffsets.push(i);
+              decoded += "'";
+              i += 2;
+              continue;
+            }
+            closeIndex = i;
+            break;
+          }
+          srcOffsets.push(i);
+          decoded += ch;
+          i += 1;
+        }
+        if (closeIndex === -1) return null;
+        srcOffsets.push(closeIndex);
+      } else if (outerDialect === 'powershell' && outerQuote === 'double') {
+        for (let i = openIndex + 1; i < input.length; ) {
+          const ch = input[i];
+          if (ch === '\x60' && /[\x60$"']/.test(input[i + 1] ?? '')) {
+            srcOffsets.push(i);
+            decoded += input[i + 1];
+            i += 2;
+            continue;
+          }
+          if (ch === '"') {
+            if (input[i + 1] === '"') {
+              srcOffsets.push(i);
+              decoded += '"';
+              i += 2;
+              continue;
+            }
+            closeIndex = i;
+            break;
+          }
+          srcOffsets.push(i);
+          decoded += ch;
+          i += 1;
+        }
+        if (closeIndex === -1) return null;
+        srcOffsets.push(closeIndex);
+      } else if (outerDialect === 'cmd' && outerQuote === 'double') {
+        for (let i = openIndex + 1; i < input.length; ) {
+          const ch = input[i];
+          if (ch === '\\' && input[i + 1] === '"') {
+            srcOffsets.push(i);
+            decoded += '"';
+            i += 2;
+            continue;
+          }
+          if (ch === '"') {
+            closeIndex = i;
+            break;
+          }
+          srcOffsets.push(i);
+          decoded += ch;
+          i += 1;
+        }
+        if (closeIndex === -1) return null;
+        srcOffsets.push(closeIndex);
+      } else {
+        return null;
+      }
+      const afterClose = input[closeIndex + 1];
+      if (afterClose !== undefined && !/[\s;|&()<>]/.test(afterClose)) return null;
+      return { tokenEnd: closeIndex + 1, decoded, srcOffsets };
+    };
+
+    const encodeForOuterQuote = (
+      value: string,
+      outerDialect: CommandDialect,
+      outerQuote: 'single' | 'double',
+    ): string => {
+      if (outerDialect === 'cmd') {
+        return value.replace(/%/g, '%%').replace(/"/g, '\\"');
+      }
+      if (outerDialect === 'powershell') {
+        return outerQuote === 'single' ? value.replace(/'/g, "''") : value.replace(/[\x60$"]/g, '\x60$&');
+      }
+      return outerQuote === 'single' ? value.replace(/'/g, "'\\''") : value.replace(/[\\$\x60"]/g, '\\$&');
+    };
+
+    const quoteForDialect = (
+      value: string,
+      currentDialect: CommandDialect,
+      context: QuoteState,
+      heredoc: 'none' | 'quoted' | 'unquoted',
+    ): string => {
+      if (heredoc === 'quoted') return value;
+      if (heredoc === 'unquoted') return value.replace(/[\\$\x60]/g, '\\$&');
+      if (currentDialect === 'cmd') {
         const safe = value.replace(/%/g, '%%');
         return context === 'double' ? safe : /[\s"&|<>^]/.test(safe) ? '"' + safe.replace(/"/g, '\\"') + '"' : safe;
+      }
+      if (currentDialect === 'powershell') {
+        if (context === 'single') return value.replace(/'/g, "''");
+        if (context === 'double') return value.replace(/[\x60$"]/g, '\x60$&');
+        if (/^[A-Za-z0-9_./:\\-]+$/.test(value)) return value;
+        return value.replace(/[\s'"\x60$;&|<>(){}[\]#*?@,]/g, '\x60$&');
       }
       if (/^[A-Za-z0-9_./:-]+$/.test(value)) return value;
       if (context === 'single') return value.replace(/'/g, "'\\''");
@@ -1059,115 +1127,367 @@ export class ExecutorWorkspace {
         ? "'" + value.replace(/'/g, "'\\''") + "'"
         : value;
     };
-    const quoteForInnerShell = (
-      value: string,
-      shell: ShellPayloadKind,
-      innerContext: 'none' | 'single' | 'double',
-    ): string => {
-      if (shell === 'none') return value;
-      if (shell === 'posix') {
-        if (/^[A-Za-z0-9_./:-]+$/.test(value)) return value;
-        if (innerContext === 'single') return value.replace(/'/g, "'\\''");
-        if (innerContext === 'double') return value.replace(/[\\$\x60"]/g, '\\$&');
-        return /[\s'"\x60$;&|<>(){}!*?[\]\\]/.test(value)
-          ? "'" + value.replace(/'/g, "'\\''") + "'"
-          : value;
-      }
-      if (shell === 'powershell') {
-        if (innerContext === 'single') return value.replace(/'/g, "''");
-        if (innerContext === 'double') return value.replace(/[\x60$"]/g, '`$&');
-        return value.replace(/[\s'"\x60$;&|<>(){}[\]#*?@,]/g, '`$&');
-      }
-      const safe = value.replace(/%/g, '%%');
-      if (innerContext === 'double') return safe;
-      return /[\s"&|<>^]/.test(safe) ? '"' + safe.replace(/"/g, '\\"') + '"' : safe;
-    };
-    const inPathList = (index: number): boolean => {
-      const { wordStart } = commandContext(index);
-      const word = command.slice(wordStart, index);
-      const assignment = (dialect === 'cmd' ? /^"?([A-Za-z_][A-Za-z0-9_]*)=/ : /^([A-Za-z_][A-Za-z0-9_]*)\+?=/).exec(word);
-      if (!assignment) return false;
-      const name = dialect === 'cmd' ? assignment[1].toUpperCase() : assignment[1];
-      return /(?:PATH|_DIRS)$/.test(name) || ['PERL5LIB', 'PERLLIB', 'RUBYLIB', 'TEXINPUTS', 'INCLUDE', 'LIB'].includes(name);
-    };
-    const listSeparator = dialect === 'cmd' ? ';' : ':';
-    const closesInnerWord = (
-      afterQuote: string | undefined,
-      outerContext: 'none' | 'single' | 'double',
-      shell: ShellPayloadKind,
-    ): boolean => {
-      if (
-        afterQuote === undefined
-        || (outerContext === 'single' && afterQuote === "'")
-        || (outerContext === 'double' && afterQuote === '"')
-      ) {
-        return true;
-      }
-      if (shell === 'posix') return /[\s/;|&()<>]/.test(afterQuote);
-      return /[\s/\\;|&()<>},:;\]]/.test(afterQuote);
-    };
-    const commandBoundary = (text: string, index: number, start: number): 'separator' | 'punctuation' | null => {
-      const char = text[index];
-      if (char === undefined || char === '/') return 'separator';
-      const { quote: context, innerQuote, outerShell, embeddedShellUnquoted } = commandContext(start);
-      if (char === '\\') {
-        if (dialect === 'bash' && context !== 'none' && innerQuote === 'double' && text[index + 1] === '"') {
-          return closesInnerWord(text[index + 2], context, outerShell) ? 'separator' : null;
+
+    const createScanner = (): ScannerState => ({
+      pos: 0,
+      quote: 'none',
+      segmentStart: 0,
+      wordStart: 0,
+      escaped: false,
+      atLineStart: true,
+      pendingHeredocs: [],
+      activeHeredoc: null,
+    });
+
+    const advanceScanner = (
+      state: ScannerState,
+      input: string,
+      end: number,
+      currentDialect: CommandDialect,
+      onPayload?: (
+        openIndex: number,
+        outerQuote: 'single' | 'double',
+        innerDialect: CommandDialect,
+      ) => number | null,
+    ): void => {
+      while (state.pos < end) {
+        if (state.activeHeredoc) {
+          if (state.atLineStart) {
+            const newlineIdx = input.indexOf('\n', state.pos);
+            const lineEnd = newlineIdx === -1 ? input.length : newlineIdx;
+            const rawLine = input.slice(state.pos, lineEnd).replace(/\r$/, '');
+            const candidate = state.activeHeredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+            if (candidate === state.activeHeredoc.delimiter) {
+              const afterDelimiter = newlineIdx === -1 ? input.length : newlineIdx + 1;
+              if (afterDelimiter > end) return;
+              state.pos = afterDelimiter;
+              state.activeHeredoc = state.pendingHeredocs.shift() ?? null;
+              state.atLineStart = true;
+              state.segmentStart = state.pos;
+              state.wordStart = state.pos;
+              continue;
+            }
+          }
+          const nextNl = input.indexOf('\n', state.pos);
+          if (nextNl === -1 || nextNl >= end) {
+            state.pos = end;
+            state.atLineStart = false;
+            return;
+          }
+          state.pos = nextNl + 1;
+          state.atLineStart = true;
+          continue;
         }
-        return 'separator';
-      }
-      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
-      if ((innerQuote === 'single' && char === "'") || (innerQuote === 'double' && char === '"')) {
-        return closesInnerWord(text[index + 1], context, outerShell) ? 'separator' : null;
-      }
-      if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
-      if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
-      if (char === listSeparator && inPathList(start)) return 'separator';
-      if (context !== 'none' && !embeddedShellUnquoted) return null;
-      return /[\s'"*?\[{};|&()<>]/.test(char) ? 'separator' : null;
-    };
-    let result = '';
-    let end = 0;
-    for (let hit = nextAliasPrefix(command, 0, prefixes, undefined, commandBoundary); hit; hit = nextAliasPrefix(command, end, prefixes, undefined, commandBoundary)) {
-      const { alias, index: start } = hit;
-      const separator = alias.to.includes('\\') ? '\\' : '/';
-      const { quote: context, innerQuote, outerShell, embeddedShellUnquoted } = commandContext(start);
-      const effectiveUnquoted = context === 'none' || embeddedShellUnquoted;
-      const pathList = inPathList(start);
-      const windowsPath = WINDOWS_PATH.test(command.slice(start, hit.end));
-      let suffixEnd = hit.end;
-      const suffixStart = suffixEnd;
-      if ((windowsPath || dialect === 'cmd') && /[/\\]/.test(command[suffixEnd] ?? '')) {
-        for (; suffixEnd < command.length; suffixEnd += 1) {
-          const char = command[suffixEnd];
-          if (char === '\r' || char === '\n') break;
-          const named = command[suffixEnd + 2];
-          if (dialect === 'bash' && windowsPath && char === '\\' && command[suffixEnd + 1] === '\\'
-            && named !== undefined && !/[\\/"'$\x60\r\n]/.test(named)
-            && (!effectiveUnquoted || !/[\s;|&()<>]/.test(named))) {
-            suffixEnd += 1;
+
+        const i = state.pos;
+        const char = input[i];
+        state.atLineStart = char === '\n';
+
+        if (state.escaped) {
+          state.escaped = false;
+          state.pos += 1;
+          continue;
+        }
+
+        if (currentDialect === 'bash') {
+          if (char === '\\' && (state.quote === 'none'
+            || (state.quote === 'double' && /[$\x60"\\\n]/.test(input[i + 1] ?? '')))) {
+            state.escaped = true;
+            state.pos += 1;
             continue;
           }
-          if ((context === 'single' || innerQuote === 'single') && char === "'") break;
-          if ((context === 'double' || innerQuote === 'double') && char === '"') break;
-          if (pathList && char === listSeparator) break;
-          if (effectiveUnquoted && /[\s'"\x60;:|&()<>}\]]/.test(char)) break;
-          if (dialect === 'bash' && context !== 'single'
-            && (/[$\x60]/.test(char) || (char === '\\'
-              && (context === 'double' ? /[$\x60"\\\n]/ : /[\s'"$\x60\\;|&()<>]/).test(command[suffixEnd + 1] ?? '')))) break;
-          if (dialect === 'cmd' && /[%^!]/.test(char)) break;
+          if (state.quote === 'none') {
+            if (char === '\n' && state.pendingHeredocs.length > 0) {
+              state.activeHeredoc = state.pendingHeredocs.shift() ?? null;
+              state.pos += 1;
+              state.atLineStart = true;
+              continue;
+            }
+            if (char === '<') {
+              const parsed = parseHeredocStart(input, i);
+              if (parsed) {
+                if (parsed.nextPos > end) return;
+                state.pendingHeredocs.push(parsed.heredoc);
+                state.pos = parsed.nextPos;
+                state.wordStart = state.pos;
+                continue;
+              }
+            }
+            if (/[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
+            if (/[;|&(\n]/.test(char)) state.segmentStart = i + 1;
+            if (char === "'" || char === '"') {
+              const outerQuote = char === "'" ? 'single' : 'double';
+              if (onPayload) {
+                const innerDialect = shellCommandQuoteKind(input, state.segmentStart, i);
+                if (innerDialect) {
+                  const skippedTo = onPayload(i, outerQuote, innerDialect);
+                  if (skippedTo !== null) {
+                    state.pos = skippedTo;
+                    state.wordStart = state.pos;
+                    continue;
+                  }
+                }
+              }
+              state.quote = outerQuote;
+              state.pos += 1;
+              continue;
+            }
+          } else if ((state.quote === 'single' && char === "'") || (state.quote === 'double' && char === '"')) {
+            state.quote = 'none';
+            state.pos += 1;
+            continue;
+          }
+        } else if (currentDialect === 'powershell') {
+          if (state.quote === 'none') {
+            if (char === '\x60') {
+              state.escaped = true;
+              state.pos += 1;
+              continue;
+            }
+            if (/[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
+            if (/[;|&(\n]/.test(char)) state.segmentStart = i + 1;
+            if (char === "'" || char === '"') {
+              const outerQuote = char === "'" ? 'single' : 'double';
+              if (onPayload) {
+                const innerDialect = shellCommandQuoteKind(input, state.segmentStart, i);
+                if (innerDialect) {
+                  const skippedTo = onPayload(i, outerQuote, innerDialect);
+                  if (skippedTo !== null) {
+                    state.pos = skippedTo;
+                    state.wordStart = state.pos;
+                    continue;
+                  }
+                }
+              }
+              state.quote = outerQuote;
+              state.pos += 1;
+              continue;
+            }
+          } else if (state.quote === 'single') {
+            if (char === "'") {
+              if (input[i + 1] === "'") {
+                if (i + 2 > end) return;
+                state.pos += 2;
+                continue;
+              }
+              state.quote = 'none';
+              state.pos += 1;
+              continue;
+            }
+          } else if (state.quote === 'double') {
+            if (char === '\x60') {
+              state.escaped = true;
+              state.pos += 1;
+              continue;
+            }
+            if (char === '"') {
+              if (input[i + 1] === '"') {
+                if (i + 2 > end) return;
+                state.pos += 2;
+                continue;
+              }
+              state.quote = 'none';
+              state.pos += 1;
+              continue;
+            }
+          }
+        } else {
+          if (char === '^' && state.quote === 'none') {
+            state.escaped = true;
+            state.pos += 1;
+            continue;
+          }
+          if (state.quote === 'none' && /[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
+          if (state.quote === 'none' && /[;|&(\n]/.test(char)) state.segmentStart = i + 1;
+          if (state.quote === 'none' && char === '"') {
+            if (onPayload) {
+              const innerDialect = shellCommandQuoteKind(input, state.segmentStart, i);
+              if (innerDialect) {
+                const skippedTo = onPayload(i, 'double', innerDialect);
+                if (skippedTo !== null) {
+                  state.pos = skippedTo;
+                  state.wordStart = state.pos;
+                  continue;
+                }
+              }
+            }
+            state.quote = 'double';
+          } else if (state.quote === 'double' && char === '"') {
+            state.quote = 'none';
+          }
         }
+        state.pos += 1;
       }
-      const suffixSeparators = windowsPath && dialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
-      const mappedBase = alias.to.replace(/[\\/]+$/, '');
-      const escapedBase = context !== 'none' && outerShell !== 'none'
-        ? quote(quoteForInnerShell(mappedBase, outerShell, innerQuote), context)
-        : quote(mappedBase, context);
-      result += command.slice(end, start) + escapedBase
-        + command.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
-      end = suffixEnd;
+    };
+
+    const mapDialectEdits = (input: string, currentDialect: CommandDialect, depth: number): CommandEdit[] => {
+      const payloadSpans: PayloadSpan[] = [];
+      if (depth < MAX_SHELL_DEPTH) {
+        const spanScanner = createScanner();
+        advanceScanner(spanScanner, input, input.length, currentDialect, (openIndex, outerQuote, innerDialect) => {
+          const decodedToken = decodePayloadToken(input, openIndex, outerQuote, currentDialect);
+          if (!decodedToken) return null;
+          const innerEdits = mapDialectEdits(decodedToken.decoded, innerDialect, depth + 1);
+          const projected = innerEdits.map((edit) => ({
+            start: decodedToken.srcOffsets[edit.start],
+            end: decodedToken.srcOffsets[edit.end],
+            replacement: encodeForOuterQuote(edit.replacement, currentDialect, outerQuote),
+          }));
+          payloadSpans.push({ start: openIndex, end: decodedToken.tokenEnd, edits: projected });
+          return decodedToken.tokenEnd;
+        });
+      }
+
+      let cursor = createScanner();
+      const commandContext = (end: number): {
+        quote: QuoteState;
+        heredoc: 'none' | 'quoted' | 'unquoted';
+        wordStart: number;
+      } => {
+        if (end < cursor.pos) cursor = createScanner();
+        advanceScanner(cursor, input, end, currentDialect);
+        return {
+          quote: cursor.quote,
+          heredoc: cursor.activeHeredoc ? (cursor.activeHeredoc.quoted ? 'quoted' : 'unquoted') : 'none',
+          wordStart: cursor.wordStart,
+        };
+      };
+
+      const inPathList = (index: number): boolean => {
+        const { wordStart } = commandContext(index);
+        const word = input.slice(wordStart, index);
+        const assignment = (currentDialect === 'cmd' ? /^"?([A-Za-z_][A-Za-z0-9_]*)=/ : /^([A-Za-z_][A-Za-z0-9_]*)\+?=/).exec(word);
+        if (!assignment) return false;
+        const name = currentDialect === 'cmd' ? assignment[1].toUpperCase() : assignment[1];
+        return /(?:PATH|_DIRS)$/.test(name) || ['PERL5LIB', 'PERLLIB', 'RUBYLIB', 'TEXINPUTS', 'INCLUDE', 'LIB'].includes(name);
+      };
+      const listSeparator = currentDialect === 'cmd' ? ';' : ':';
+
+      const bashWordEndsAt = (text: string, index: number, inQuoted: boolean, start: number): boolean => {
+        let i = inQuoted ? index + 1 : index;
+        while (i < text.length) {
+          const ch = text[i];
+          if (ch === "'" || ch === '"') {
+            if (text[i + 1] === ch) {
+              i += 2;
+              continue;
+            }
+            return text[i + 1] === '/';
+          }
+          if (/[\s/;|&()<>]/.test(ch)) return true;
+          if (ch === listSeparator && inPathList(start)) return true;
+          return false;
+        }
+        return true;
+      };
+
+      const commandBoundary = (text: string, index: number, start: number): 'separator' | 'punctuation' | null => {
+        const char = text[index];
+        if (char === undefined || char === '/') return 'separator';
+        const { quote: context, heredoc } = commandContext(start);
+        if (heredoc !== 'none') {
+          if (char === '\\' || char === '\r' || char === '\n') return 'separator';
+          if (heredoc === 'unquoted' && /[$\x60]/.test(char)) return 'separator';
+          return null;
+        }
+        if (char === '\\') {
+          if (currentDialect === 'bash' && context === 'none' && !WINDOWS_PATH.test(text.slice(start, index))) {
+            return null;
+          }
+          return 'separator';
+        }
+        if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
+          if (currentDialect === 'bash') return bashWordEndsAt(text, index, true, start) ? 'separator' : null;
+          if (currentDialect === 'powershell' && context === 'single' && text[index + 1] === "'") return null;
+          return 'separator';
+        }
+        if (currentDialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
+        if (currentDialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
+        if (currentDialect === 'powershell' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
+        if (char === listSeparator && inPathList(start)) return 'separator';
+        if (context !== 'none') return null;
+        if (currentDialect === 'bash' && (char === "'" || char === '"')) {
+          return bashWordEndsAt(text, index, false, start) ? 'separator' : null;
+        }
+        return /[\s'"*?\[{};|&()<>]/.test(char) ? 'separator' : null;
+      };
+
+      const edits: CommandEdit[] = [];
+      let spanIndex = 0;
+      let searchFrom = 0;
+      while (searchFrom < input.length) {
+        const hit = nextAliasPrefix(input, searchFrom, prefixes, undefined, commandBoundary);
+        if (!hit) break;
+        const { alias, index: start } = hit;
+        while (spanIndex < payloadSpans.length && payloadSpans[spanIndex].end <= start) {
+          edits.push(...payloadSpans[spanIndex].edits);
+          spanIndex += 1;
+        }
+        if (spanIndex < payloadSpans.length && start >= payloadSpans[spanIndex].start) {
+          edits.push(...payloadSpans[spanIndex].edits);
+          searchFrom = payloadSpans[spanIndex].end;
+          spanIndex += 1;
+          continue;
+        }
+        const separator = alias.to.includes('\\') ? '\\' : '/';
+        const { quote: context, heredoc } = commandContext(start);
+        const pathList = heredoc === 'none' && inPathList(start);
+        const windowsPath = WINDOWS_PATH.test(input.slice(start, hit.end));
+        let suffixEnd = hit.end;
+        const suffixStart = suffixEnd;
+        if ((windowsPath || currentDialect === 'cmd' || currentDialect === 'powershell') && /[/\\]/.test(input[suffixEnd] ?? '')) {
+          for (; suffixEnd < input.length; suffixEnd += 1) {
+            const char = input[suffixEnd];
+            if (char === '\r' || char === '\n') break;
+            if (heredoc !== 'none') {
+              if (heredoc === 'unquoted' && /[$\x60]/.test(char)) break;
+              continue;
+            }
+            const named = input[suffixEnd + 2];
+            if (currentDialect === 'bash' && windowsPath && char === '\\' && input[suffixEnd + 1] === '\\'
+              && named !== undefined && !/[\\/"'$\x60\r\n]/.test(named)
+              && (context !== 'none' || !/[\s;|&()<>]/.test(named))) {
+              suffixEnd += 1;
+              continue;
+            }
+            if (currentDialect === 'powershell' && context === 'single' && char === "'" && input[suffixEnd + 1] === "'") {
+              suffixEnd += 1;
+              continue;
+            }
+            if (context === 'single' && char === "'") break;
+            if (context === 'double' && char === '"') break;
+            if (pathList && char === listSeparator) break;
+            if (context === 'none' && /[\s'"\x60;:|&()<>}\]]/.test(char)) break;
+            if (currentDialect === 'bash' && context !== 'single'
+              && (/[$\x60]/.test(char) || (char === '\\'
+                && (context === 'double' ? /[$\x60"\\\n]/ : /[\s'"$\x60\\;|&()<>]/).test(input[suffixEnd + 1] ?? '')))) break;
+            if (currentDialect === 'powershell' && context !== 'single' && /[$\x60]/.test(char)) break;
+            if (currentDialect === 'cmd' && /[%^!]/.test(char)) break;
+          }
+        }
+        const suffixSeparators = windowsPath && currentDialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
+        const mappedBase = alias.to.replace(/[\\/]+$/, '');
+        const replacement = quoteForDialect(mappedBase, currentDialect, context, heredoc)
+          + input.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
+        edits.push({ start, end: suffixEnd, replacement });
+        searchFrom = suffixEnd;
+      }
+      while (spanIndex < payloadSpans.length) {
+        edits.push(...payloadSpans[spanIndex].edits);
+        spanIndex += 1;
+      }
+      return edits;
+    };
+
+    const edits = mapDialectEdits(command, dialect, 0);
+    if (!edits.length) return command;
+    let result = '';
+    let pos = 0;
+    for (const edit of edits) {
+      result += command.slice(pos, edit.start) + edit.replacement;
+      pos = edit.end;
     }
-    return result + command.slice(end);
+    return result + command.slice(pos);
   }
 
   resolve(input: string, baseDir = this.workingDir): string {
