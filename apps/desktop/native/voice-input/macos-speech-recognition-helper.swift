@@ -410,6 +410,8 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
 
 private final class LegacySfSpeechSession: ActiveSpeechSession, @unchecked Sendable {
   private let sessionId: String
+  private let recognizer: SFSpeechRecognizer
+  private let callbackQueue: OperationQueue
   private let inputFormat: AVAudioFormat
   private let request: SFSpeechAudioBufferRecognitionRequest
   private let lock = NSLock()
@@ -430,6 +432,12 @@ private final class LegacySfSpeechSession: ActiveSpeechSession, @unchecked Senda
       return nil
     }
     self.sessionId = sessionId
+    self.recognizer = recognizer
+    let queue = OperationQueue()
+    queue.name = "com.cindy.speech.legacy"
+    queue.maxConcurrentOperationCount = 1
+    recognizer.queue = queue
+    self.callbackQueue = queue
     self.inputFormat = pcmFormat
     let req = SFSpeechAudioBufferRecognitionRequest()
     req.requiresOnDeviceRecognition = true
@@ -758,9 +766,29 @@ private func runMainLoop() async {
   await coordinator.cancelAll()
 }
 
-let exitSemaphore = DispatchSemaphore(value: 0)
-Task {
-  await runMainLoop()
-  exitSemaphore.signal()
+private final class MainLoopExitState: @unchecked Sendable {
+  private let lock = NSLock()
+  private var exited = false
+
+  var shouldExit: Bool {
+    lock.withLock { exited }
+  }
+
+  func markExit() {
+    lock.withLock { exited = true }
+  }
 }
-exitSemaphore.wait()
+
+private let exitState = MainLoopExitState()
+private let keepAlive = Port()
+RunLoop.main.add(keepAlive, forMode: .default)
+Task.detached {
+  await runMainLoop()
+  DispatchQueue.main.async {
+    exitState.markExit()
+    CFRunLoopStop(CFRunLoopGetMain())
+  }
+}
+while !exitState.shouldExit {
+  RunLoop.main.run(mode: .default, before: .distantFuture)
+}

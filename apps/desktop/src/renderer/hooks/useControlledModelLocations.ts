@@ -98,8 +98,8 @@ function isTerminalLocationsError(error: unknown): boolean {
 }
 
 function evictRouteKey(route: string): void {
-  evictDeviceProviders(route);
-  evictDeviceCapabilities(route);
+  evictDeviceProviders(route, { keepIdle: true });
+  evictDeviceCapabilities(route, { keepIdle: true });
   evictRemotePluginEngines(route);
 }
 
@@ -725,8 +725,8 @@ function createEntry(
     const offPush = link.onRemotePush?.((event) => {
       if (readProviderMetadataContinuity(event.payload)?.remainingMs === 0) {
         if (event.deviceId === deviceId) {
-          evictDeviceProviders(deviceId, { directOnly: true });
-          evictDeviceCapabilities(deviceId, { directOnly: true });
+          evictDeviceProviders(deviceId, { directOnly: true, keepIdle: true });
+          evictDeviceCapabilities(deviceId, { directOnly: true, keepIdle: true });
         } else if (parseModelCatalogKey(event.deviceId)?.taskDeviceId === deviceId) {
           evictRouteKey(event.deviceId);
         } else if (sourceIds.has(event.deviceId)) {

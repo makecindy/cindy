@@ -585,6 +585,9 @@ export function createSetSessionFastMode(ports: {
               agentDeviceId: pendingSelection.targetAgentDeviceId === undefined
                 ? profiles?.baseline.agentDeviceId : pendingSelection.targetAgentDeviceId }
           : profiles?.pendingMutation?.profile ?? profiles?.effective;
+        if (profile?.agentKind === 'acp') {
+          throwIpcError('PRECONDITION_FAILED', 'Ultrafast is unavailable for the selected account and model');
+        }
         const providers = profile?.agentDeviceId
           ? await readUsableAgentDeviceProviders(profile.agentDeviceId, profile.agentKind, profile.model, profile.providerId ?? null)
           : await getDesktopProviderService().listProviders({

@@ -1,3 +1,4 @@
+import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { AgentErrorDetails } from './AgentErrorDetails';
@@ -14,7 +15,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { isProviderSafetyRefusalError, parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import {
   hasBlockingQueueInteractionLock,
@@ -458,10 +459,6 @@ const makeStyles = (colors: ThemeColors) =>
 
 function GeminiRetryCountdown({ resumeAt }: { resumeAt: number }) {
   const { t } = useTranslation();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [resumeAt]);
+  const now = useDeadlineNow(resumeAt);
   return <>{t('chat.geminiRateLimit.retryIn', { seconds: Math.max(0, Math.ceil((resumeAt - now) / 1000)) })}</>;
 }

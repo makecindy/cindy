@@ -170,6 +170,39 @@ describe('model and IM settings native persistence', () => {
     }
     expect(fs.readdirSync(context.root)).toEqual([]);
   });
+  it('projects only the selected desktop route name without adding writable models', async () => {
+    context.managedCloud = false;
+    configureHostSettingsApplication({ databaseWarning() {} });
+    const handler = createDesktopDeviceRemoteSettingsHandler();
+    const selected = { modelId: 'route:chosen', providerId: null };
+    writeSubagentModelSettingsPatch({ claudeCode: selected.modelId, claudeCodeProviderId: null });
+    const file = path.join(context.root, 'owners', 'test-first', 'model-groups.json');
+    const read = async () => {
+      const command = { kind: 'read', domain: 'subagentModel' };
+      const result = settingsWebReadResultSchema.parse(await handler.handle({ op: 'command', command }, 'controller', () => {}));
+      if (!result.ok || result.settings.status !== 'ready' || result.settings.domain !== 'subagentModel') {
+        throw new Error('Expected readable Subagent settings');
+      }
+      expect(result.settings.value.claudeCode).toEqual(selected);
+      return result.settings.choices?.claudeCode;
+    };
+    for (const name of ['Target route', 'Renamed route']) {
+      fs.writeFileSync(file, JSON.stringify({ routes: [
+        { id: 'other', name: 'Other route' },
+        { id: 'chosen', name, note: 'Private note', candidates: [{ agentKind: 'cc', providerId: 'private', model: 'source' }] },
+      ] }));
+      expect(await read()).toEqual([{ value: selected, label: name }]);
+    }
+    expect((await modelSettingsChoices('subagentModel')).claudeCode).toEqual([{ value: route, label: 'Fixture Model · Fixture Provider' }]);
+    await expect(validateModelSettingsChange('subagentModel', {
+      set: { claudeCode: { ...selected, modelId: 'route:other' } }, clear: [],
+    })).rejects.toThrow('MODEL_UNAVAILABLE');
+    fs.writeFileSync(file, '{"routes":[]}');
+    expect(await read()).toEqual([]);
+    fs.writeFileSync(file, '{');
+    expect(await read()).toEqual([]);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{');
+  });
   it.each([
     { models: ['route:gone'] },
     { models: ['route:gone', pin, 'route:kept'] },

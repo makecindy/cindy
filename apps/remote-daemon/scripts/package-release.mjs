@@ -103,7 +103,7 @@ const platformSpec = {
     optional: ['cindy-macos-remote-credentials'],
   },
   win32: {
-    required: ['cindy-remote-media.exe', 'cindy-windows-desktop-input.exe'],
+    required: ['cindy-remote-media.exe', 'cindy-windows-desktop-input.exe', 'cindy-remote-launcher.exe'],
     optional: ['cindy-windows-desktop-host.exe'],
   },
   linux: {

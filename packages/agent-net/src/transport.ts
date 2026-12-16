@@ -22,7 +22,7 @@ import {
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
   SESSION_LANE_PRIORITY as SESSION_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress,
-  type DirectConnectBlocker, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
+  type DirectConnectBlocker, type NetworkChangedOptions, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
   type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
 } from './types.js';
 
@@ -750,6 +750,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     ? new AgentNetWebRtcOverlay({
         runtime: options.webrtcRuntime,
         role: options.webrtcRole ?? 'responder',
+        natProfile: () => computeDiagnostics(),
         onLog: options.onLog,
       })
     : null;
@@ -1168,9 +1169,9 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       });
       return channel;
     },
-    networkChanged() {
+    networkChanged(options?: NetworkChangedOptions) {
       if (closed) return;
-      webrtcOverlay?.networkChanged();
+      webrtcOverlay?.networkChanged({ resetBackoff: options?.resetWebRtcBackoff !== false });
       autoRebindsWithoutInbound = 0;
       autoRebindStreak = 0;
       directCollapseAt = null;
