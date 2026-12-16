@@ -4,6 +4,7 @@ import { randomUUID } from 'expo-crypto';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { useChatClient } from '@/chat/useChatServer';
 import type { ChatActor } from '@/chat/chatServerClient';
+import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { isMobileVoiceCallAudioSupported } from '@/session/mobileRealtimeAudio';
@@ -157,7 +158,8 @@ export function CarPlayCompanionBridge() {
     let lastPublishedMuted: boolean | null = null;
     let lastPublishedSelectedId = '';
     let lastPublishedHadSynthetic = false;
-    let releaseResolveConnection: (() => void) | undefined;
+    let releaseSceneConnection: (() => void) | undefined;
+    const activitySubscriptions = new Map<string, () => void>();
     let releaseRoster: (() => void) | undefined;
     let endWork: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -233,6 +235,7 @@ export function CarPlayCompanionBridge() {
     };
 
     const blocked = (deviceId: string, sessionId: string) =>
+      remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase === 'needs-interaction' ||
       remoteSessionStore.getPendingInteractions(sessionId, deviceId).length > 0 ||
       mobileVoiceCallStore.isQuestionPending(deviceId, sessionId);
 
@@ -256,9 +259,33 @@ export function CarPlayCompanionBridge() {
       return targets;
     };
 
+    const syncActivity = (devices: Set<string>) => {
+      for (const [id, stop] of activitySubscriptions) {
+        if (devices.has(id)) continue;
+        activitySubscriptions.delete(id);
+        stop();
+      }
+      for (const deviceId of devices) {
+        if (activitySubscriptions.has(deviceId)) continue;
+        const { subscribe, unsubscribe } = latest.current;
+        activitySubscriptions.set(deviceId, startFocusedTopicSubscription({
+          deviceId, owner: scope, topic: 'sessions', subscribe, unsubscribe,
+        }));
+      }
+    };
+
     const publishRecent = () => {
-      if (!mounted || !car.setRecent) return;
-      const rows = recentTargets().map(({ row }) => row);
+      if (!mounted) return;
+      const targets = recentTargets();
+      const devices = new Set(targets.map(target => target.deviceId));
+      if (isConnected() && foreground && api.enabled) {
+        if (selected?.homeDeviceId) devices.add(selected.homeDeviceId);
+        const call = mobileVoiceCallStore.getState().target;
+        if (call?.origin === 'carplay') devices.add(call.deviceId);
+      }
+      syncActivity(devices);
+      if (!car.setRecent) return;
+      const rows = targets.map(({ row }) => row);
       const sig = JSON.stringify(rows);
       if (sig === recentSignature) return;
       recentSignature = sig;
@@ -295,7 +322,7 @@ export function CarPlayCompanionBridge() {
     };
 
     presenceRefreshRef.current = () => {
-      if (!isConnected() || actors.length === 0) return;
+      if (!isConnected() || !foreground) return;
       const snap = latest.current.lastPresenceSnapshot;
       if (snap?.deviceId) {
         const snapName = (snap.deviceName || snap.selfName || '').trim();
@@ -350,8 +377,6 @@ export function CarPlayCompanionBridge() {
       timer = undefined;
       endWork?.();
       endWork = undefined;
-      releaseResolveConnection?.();
-      releaseResolveConnection = undefined;
     };
 
     const abort = (options?: { endAnyLiveCall?: boolean }) => {
@@ -434,7 +459,6 @@ export function CarPlayCompanionBridge() {
       }
       resolving = true;
       publish();
-      releaseResolveConnection = latest.current.holdBackgroundConnection?.();
 
       try {
         const grant = await beginBackgroundWork(25_000);
@@ -530,8 +554,6 @@ export function CarPlayCompanionBridge() {
           return;
         }
 
-        const releaseLookupHold = releaseResolveConnection;
-        releaseResolveConnection = undefined;
         resolving = false;
         ownsActiveCall = true;
         const started = mobileVoiceCallStore.startCall({
@@ -542,7 +564,6 @@ export function CarPlayCompanionBridge() {
           sessionId,
           origin: 'carplay',
         });
-        releaseLookupHold?.();
         if (!started) {
           ownsActiveCall = false;
           throw new Error('CARPLAY_HOST_UNAVAILABLE');
@@ -577,7 +598,6 @@ export function CarPlayCompanionBridge() {
         unavailable('connecting');
       }
       const valid = () => isConnected() && run === rosterGeneration;
-      const releaseConnection = latest.current.holdBackgroundConnection?.();
       let endGrant: (() => void) | undefined;
       let expiry: ReturnType<typeof setTimeout> | undefined;
       let finished = false;
@@ -585,7 +605,6 @@ export function CarPlayCompanionBridge() {
         if (!finished) {
           finished = true;
           if (expiry) clearTimeout(expiry);
-          releaseConnection?.();
           endGrant?.();
           if (releaseRoster === release) releaseRoster = undefined;
         }
@@ -741,6 +760,14 @@ export function CarPlayCompanionBridge() {
       }
     });
 
+    const releaseScene = () => {
+      if (recentTimer) clearTimeout(recentTimer);
+      recentTimer = undefined;
+      syncActivity(new Set());
+      releaseSceneConnection?.();
+      releaseSceneConnection = undefined;
+    };
+
     let connectionRevision = 0;
     const connectionChanged = (connection: Connection) => {
       const wasConnected = connected;
@@ -748,6 +775,11 @@ export function CarPlayCompanionBridge() {
       connected = connection.connected;
       foreground = connection.connected && connection.active;
       mobileVoiceCallStore.setCarPlayConnected(connected);
+      if (foreground && api.enabled && ownerCurrent()) {
+        releaseSceneConnection ??= latest.current.holdBackgroundConnection?.();
+      } else {
+        releaseScene();
+      }
 
       if (!connected) {
         ++rosterGeneration;
@@ -767,6 +799,7 @@ export function CarPlayCompanionBridge() {
 
       if (!wasConnected || !wasForeground) {
         const call = mobileVoiceCallStore.getState();
+        publishRecent();
         void refresh({ silent: Boolean(call.target && isLiveCallPhase(call.snapshot.phase)) });
       }
     };
@@ -797,7 +830,7 @@ export function CarPlayCompanionBridge() {
       ++avatarGeneration;
       unsubscribeCall();
       unsubscribeSessions();
-      if (recentTimer) clearTimeout(recentTimer);
+      releaseScene();
       abort();
       commands.remove();
       connection.remove();

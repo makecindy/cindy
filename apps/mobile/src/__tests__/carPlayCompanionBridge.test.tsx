@@ -18,6 +18,9 @@ const h = vi.hoisted(() => ({
   freshPending: [] as unknown[] | null,
   messages: [] as unknown[],
   sessionListeners: new Set<() => void>(),
+  phases: new Map<string, string>(),
+  subscribe: vi.fn(async (_owner: string, _device: string, _topics: string[]) => {}),
+  unsubscribe: vi.fn(async (_owner: string, _device: string, _topics: string[]) => {}),
   initialWindowMetrics: null as { frame: { x: number; y: number; width: number; height: number }; insets: { top: number; right: number; bottom: number; left: number } } | null,
   wrapperProvider: null as null | (() => any),
   setWrapperComponentProvider: vi.fn((provider: () => any) => {
@@ -143,7 +146,8 @@ vi.mock('@/session/remoteSessionStore', () => ({
     getHomeSessions: () => h.recent,
     getVisibleSessions: () => h.recent,
     getPendingInteractions: () => h.pending,
-    isSessionRunning: () => false,
+    getSessionLiveActivity: (id: string, device: string) => ({ phase: h.phases.get(device + ':' + id) }),
+    isSessionRunning: (id: string, device: string) => h.phases.get(device + ':' + id) === 'running',
     subscribe: (listener: () => void) => {
       h.sessionListeners.add(listener);
       return () => h.sessionListeners.delete(listener);
@@ -270,6 +274,8 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
     invoke: h.invoke,
+    subscribe: h.subscribe,
+    unsubscribe: h.unsubscribe,
     presenceVersion: h.presenceVersion,
     lastPresenceSnapshot: h.lastPresenceSnapshot,
     getPresenceAvailability: (deviceId: string) =>
@@ -392,6 +398,7 @@ beforeEach(() => {
   h.pushListeners.clear();
   h.disconnectListeners.clear();
   h.holdReleases = [];
+  h.phases.clear();
   h.audioCallbacks = null;
   h.auth = { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 };
   api.client.actors = async () => h.actors;
@@ -663,6 +670,8 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
           device === 'pc' && ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'end' && args?.[0]?.callId === callId,
       ),
     ).toBe(true);
+    expect(h.holdReleases[0]).not.toHaveBeenCalled();
+    await emitConnection(true, false);
     expect(h.holdReleases.every((release) => release.mock.calls.length === 1)).toBe(true);
     expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
   });
@@ -1226,6 +1235,56 @@ describe('CarPlay recents', () => {
     h.messages = [{ id: 'last', role: 'assistant', content: '## 行程\n第一站是西湖。\n请查看附件。' }];
   });
 
+  it('blocks a car-only call on a matching activity push without an open iPhone task', async () => {
+    h.recent = [];
+    await mountBoth();
+    await emitCommand('start');
+    expect(h.subscribe).toHaveBeenCalledWith(expect.any(String), 'pc', ['sessions']);
+    const notify = async (device: string) => act(async () => {
+      h.phases.set(device + ':sess-cindy', 'needs-interaction');
+      h.sessionListeners.forEach(listener => listener());
+    });
+    await notify('pc-2');
+    expect(h.audioHandle.stop).not.toHaveBeenCalled();
+    await notify('pc');
+    expect(h.pending).toEqual([]);
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'phoneOnly');
+    expect(h.invoke.mock.calls.some(([, channel]) => channel.includes('resolve'))).toBe(false);
+  });
+
+  it('keeps recents current while locked and releases each scene subscription exactly once', async () => {
+    h.appState = 'background';
+    h.phases.set('pc:trip', 'running');
+    const view = await mountBoth();
+    await emitConnection(true, true);
+    expect(h.subscribe).toHaveBeenCalledTimes(1);
+    expect(h.holdReleases).toHaveLength(1);
+    expect(h.holdReleases[0]).not.toHaveBeenCalled();
+    expect(native.setRecent.mock.calls.at(-1)?.[1][0].status).toBe('running');
+    await emitCommand('read:1');
+    expect(native.speak).not.toHaveBeenCalled();
+    await act(async () => {
+      h.phases.set('pc:trip', 'completed');
+      h.sessionListeners.forEach(listener => listener());
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(native.setRecent.mock.calls.at(-1)?.[1][0].status).toBe('conversation');
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledOnce();
+    await emitCommand('readFinished:1');
+    await emitConnection(true, false);
+    expect(h.holdReleases[0]).toHaveBeenCalledOnce();
+    expect(h.unsubscribe).toHaveBeenCalledWith(...h.subscribe.mock.calls[0]);
+    await emitConnection(false, false);
+    expect(h.unsubscribe).toHaveBeenCalledTimes(1);
+    await emitConnection(true, true);
+    expect(h.subscribe).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(h.unsubscribe).toHaveBeenCalledTimes(2);
+    expect(h.holdReleases[1]).toHaveBeenCalledOnce();
+  });
+
   it('shows only compact metadata and continues on the exact computer and original session', async () => {
     await mountBoth();
     expect(native.setRecent).toHaveBeenLastCalledWith(h.scope, [
@@ -1246,13 +1305,14 @@ describe('CarPlay recents', () => {
     expect(h.invoke.mock.calls.some(([, channel]) => channel.includes('resolve'))).toBe(false);
   });
 
-  it('speaks only the latest conclusion on request and releases the connection without opening the mic', async () => {
+  it('speaks only the latest conclusion on request without opening the mic or adding another hold', async () => {
     h.micGranted = false;
     await mountBoth();
     await emitCommand('read:1');
     expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
     expect(h.invoke).toHaveBeenCalledWith('pc', 'local-db:messages:list', ['trip', { limit: 8 }], expect.objectContaining({ noResultCache: true }));
-    expect(h.holdReleases.at(-1)).toHaveBeenCalledOnce();
+    expect(h.holdReleases).toHaveLength(1);
+    expect(h.holdReleases[0]).not.toHaveBeenCalled();
     expect(native.microphoneGranted).not.toHaveBeenCalled();
     expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
     await emitCommand('readFinished:1');
@@ -1321,7 +1381,8 @@ describe('CarPlay recents', () => {
     await emitConnection(true, true);
     await act(async () => { finish(h.messages); });
     expect(native.speak).not.toHaveBeenCalled();
-    expect(h.holdReleases[1]).toHaveBeenCalledOnce();
+    expect(h.holdReleases[0]).toHaveBeenCalledOnce();
+    expect(h.holdReleases[1]).not.toHaveBeenCalled();
   });
 
   it.each(['read:1', 'resume:1', 'start'])('requires phone confirmation on a fresh pending request for %s', async action => {
