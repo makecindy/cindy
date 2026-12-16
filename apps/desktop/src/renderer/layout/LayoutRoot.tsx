@@ -1,6 +1,8 @@
 import {
   memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,6 +24,13 @@ import {
 import { RIGHT_SIDEBAR_MIN_WIDTH } from '../hooks/useRightSidebarResize';
 import { SidebarPresentationContext, useSidebarPresentation } from './sidebarPresentation';
 import { sidebarExpansionWidth } from './sidebarExpansion';
+import {
+  clearAllRightTabsPreferredWidths,
+  readRightTabsPreferredWidth,
+  subscribeRightTabsPreferredWidths,
+  writeRightTabsPreferredWidth,
+  type RightTabsWidthScope,
+} from './rightTabsWidthPrefs';
 import { installGhostDevTools } from '../cindy-brain/ghostDevTools';
 import { ensureGhostPanelsRegistered, useGhostPanelsSync } from '../cindy-brain/ghostPanels';
 import type { InstalledGhost } from '../../shared/ghost';
@@ -208,25 +217,69 @@ interface RootWidthState {
   splitWidths: Record<string, string>;
 }
 
+function effectiveRightTabsTarget(
+  entries: SplitChildEntry[],
+  rightEntry: SplitChildEntry,
+  scope: RightTabsWidthScope,
+  scopedWidth: number | undefined,
+): { share: number; preferredWidth: number | undefined } {
+  if (scope === 'default') {
+    const paneWidth = rightEntry.node.type === 'pane' ? rightEntry.node.preferredWidth : undefined;
+    return { share: rightEntry.share, preferredWidth: paneWidth };
+  }
+  if (scopedWidth !== undefined) {
+    return { share: rightEntry.share, preferredWidth: scopedWidth };
+  }
+  const chatEntry = entries.find((entry) => containsChat(entry.node));
+  const fallbackShare = chatEntry ? (chatEntry.share + rightEntry.share) / 2 : rightEntry.share;
+  return { share: fallbackShare, preferredWidth: undefined };
+}
+
+function rootEntryHorizontalSignatureMatch(
+  prevEntry: SplitChildEntry | undefined,
+  nextEntry: SplitChildEntry,
+): boolean {
+  if (!prevEntry) return false;
+  if (Math.abs(prevEntry.share - nextEntry.share) > 1e-6) return false;
+  const prevPreferred = prevEntry.node.type === 'pane' ? prevEntry.node.preferredWidth : undefined;
+  const nextPreferred = nextEntry.node.type === 'pane' ? nextEntry.node.preferredWidth : undefined;
+  return prevPreferred === nextPreferred;
+}
+
 function computeRootWidths(
-  layout: Layout, live: Record<string, number> | null, anchoredWidth?: number,
+  layout: Layout,
+  live: Record<string, number> | null,
+  anchoredWidth?: number,
+  rightTabsWidthScope: RightTabsWidthScope = 'default',
+  scopedRightTabsWidth?: number,
+  anchoredOtherPanePixels?: Record<string, number>,
 ): RootWidthState {
   const panelWidths: Record<string, string> = {};
   const splitWidths: Record<string, string> = {};
   if (layout.content.type !== 'split' || layout.content.direction !== 'row') {
     return { panelWidths, splitWidths };
   }
-  for (const entry of visibleSplitChildren(layout.content.children)) {
+  const entries = visibleSplitChildren(layout.content.children);
+  for (const entry of entries) {
     const node = entry.node;
     if (containsChat(node)) continue;
-    const share = live?.[node.id] ?? entry.share;
+    const liveShare = live?.[node.id];
+    const isLive = liveShare !== undefined;
+    const isRightTabs = node.type === 'pane' && node.panelKind === 'right-tabs';
+    const rightTarget = !isLive && isRightTabs
+      ? effectiveRightTabsTarget(entries, entry, rightTabsWidthScope, scopedRightTabsWidth)
+      : null;
+    const share = liveShare ?? rightTarget?.share ?? entry.share;
     const min = paneMinPx(node);
-    const savedPixels = !live && node.type === 'pane' ? node.preferredWidth : undefined;
-    const anchoredPixels = anchoredWidth === undefined ? null :
-      Math.max(min, Math.min(savedPixels ?? share * anchoredWidth, anchoredWidth - CHAT_MIN_PX));
+    const savedPixels = !isLive && node.type === 'pane'
+      ? (rightTarget ? rightTarget.preferredWidth : node.preferredWidth)
+      : undefined;
+    const preservedPixels = !isLive && !isRightTabs ? anchoredOtherPanePixels?.[node.id] : undefined;
+    const anchoredPixels = isLive || anchoredWidth === undefined ? null :
+      Math.max(min, Math.min(savedPixels ?? preservedPixels ?? share * anchoredWidth, anchoredWidth - CHAT_MIN_PX));
     const preferred = anchoredPixels === null
       ? savedPixels === undefined ? `${share * 100}cqw` : `${savedPixels}px`
-      : node.type === 'pane' && node.panelKind === 'right-tabs'
+      : isRightTabs
         ? `max(${anchoredPixels}px, calc(100cqw - ${anchoredWidth! - anchoredPixels}px))`
         : `${anchoredPixels}px`;
     const width = `clamp(${min}px, ${preferred}, calc(100cqw - ${CHAT_MIN_PX}px))`;
@@ -401,6 +454,10 @@ interface RootDividerProps extends RootDividerPropsExtra {
   onCommitted: (layout: Layout) => void;
   preserveChatWidth?: boolean;
   nonChatFloorPx?: number;
+  rightTabsCollapsed?: boolean;
+  rightTabsWidthScope?: RightTabsWidthScope;
+  scopedRightTabsWidth?: number;
+  onScopedWidthCommitted?: () => void;
 }
 
 interface RelayPlan {
@@ -448,6 +505,86 @@ function alignExpandedPaneFractions(layout: Layout, available: number): Layout |
   return next;
 }
 
+function alignScopedRightTabsLayout(
+  layout: Layout,
+  available: number,
+  scope: RightTabsWidthScope,
+  scopedWidth: number | undefined,
+): Layout | null {
+  if (
+    scope === 'default' ||
+    layout.content.type !== 'split' ||
+    layout.content.direction !== 'row' ||
+    available <= 0
+  ) {
+    return null;
+  }
+  const ledger = activeSplitLedger(layout.content.children);
+  const chat = ledger.entries.find((entry) => containsChat(entry.node));
+  const rightTabs = ledger.entries.find(
+    (entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs',
+  );
+  if (!chat || !rightTabs) return null;
+  const target = effectiveRightTabsTarget(ledger.entries, rightTabs, scope, scopedWidth);
+  const targetShare = target.preferredWidth !== undefined
+    ? Math.max(NON_CHAT_FLOOR_PX, Math.min(target.preferredWidth, available - CHAT_MIN_PX)) / available
+    : target.share;
+  const pairFraction = chat.fraction + rightTabs.fraction;
+  const desiredRightFraction = Math.max(
+    MIN_SPLIT_CHILD_FRACTION,
+    Math.min(targetShare * ledger.scale, pairFraction - MIN_SPLIT_CHILD_FRACTION),
+  );
+  const desiredChatFraction = pairFraction - desiredRightFraction;
+  if (desiredChatFraction < MIN_SPLIT_CHILD_FRACTION) return null;
+  const next = structuredClone(layout);
+  if (next.content.type !== 'split') return null;
+  next.content.children[rightTabs.treeIndex].fraction = desiredRightFraction;
+  next.content.children[chat.treeIndex].fraction = desiredChatFraction;
+  return next;
+}
+
+function preserveDefaultRightTabsFraction(
+  opLayout: Layout,
+  persistedLayout: Layout,
+  rightTabsRelaySource: boolean,
+): void {
+  if (
+    rightTabsRelaySource ||
+    opLayout.content.type !== 'split' ||
+    opLayout.content.direction !== 'row' ||
+    persistedLayout.content.type !== 'split' ||
+    persistedLayout.content.direction !== 'row'
+  ) {
+    return;
+  }
+  const opChildren = opLayout.content.children;
+  const persistedChildren = persistedLayout.content.children;
+  const opRightIdx = opChildren.findIndex(
+    (child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs',
+  );
+  const persistedRight = persistedChildren.find(
+    (child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs',
+  );
+  const opChatIdx = opChildren.findIndex((child) => containsChat(child.node));
+  if (opRightIdx < 0 || !persistedRight || opChatIdx < 0) return;
+  const pairBudget = opChildren[opRightIdx].fraction + opChildren[opChatIdx].fraction;
+  const targetRight = Math.max(
+    MIN_SPLIT_CHILD_FRACTION,
+    Math.min(persistedRight.fraction, pairBudget - MIN_SPLIT_CHILD_FRACTION),
+  );
+  const targetChat = pairBudget - targetRight;
+  if (targetChat < MIN_SPLIT_CHILD_FRACTION) return;
+  opChildren[opRightIdx].fraction = targetRight;
+  opChildren[opChatIdx].fraction = targetChat;
+  if (opChildren[opRightIdx].node.type === 'pane' && persistedRight.node.type === 'pane') {
+    if (persistedRight.node.preferredWidth === undefined) {
+      delete opChildren[opRightIdx].node.preferredWidth;
+    } else {
+      opChildren[opRightIdx].node.preferredWidth = persistedRight.node.preferredWidth;
+    }
+  }
+}
+
 function RootDivider({
   layout,
   splitId,
@@ -461,6 +598,10 @@ function RootDivider({
   onCommitted,
   preserveChatWidth = false,
   nonChatFloorPx = 0,
+  rightTabsCollapsed = false,
+  rightTabsWidthScope = 'default',
+  scopedRightTabsWidth,
+  onScopedWidthCommitted,
 }: RootDividerProps): ReactNode {
   const [hover, setHover] = useState(false);
   const draggingRef = useRef(false);
@@ -475,7 +616,8 @@ function RootDivider({
     const compressingChat =
       relay !== null && (relay.receiver === right.treeIndex ? treeAmount < 0 : treeAmount > 0);
     try {
-      const current = baseLayout ?? window.electronAPI.layout.getStateSync().layout;
+      const persistedLayout = window.electronAPI.layout.getStateSync().layout;
+      const current = baseLayout ?? persistedLayout;
       const op = compressingChat
         ? transferSplitFractionRelay(
             current,
@@ -488,15 +630,68 @@ function RootDivider({
           ? transferSplitFraction(current, splitId, right.treeIndex, left.treeIndex, treeAmount)
           : transferSplitFraction(current, splitId, left.treeIndex, right.treeIndex, -treeAmount);
       if (!op.applied) return;
-      if (op.layout.content.type === 'split' && op.layout.content.direction === 'row' &&
-          [left, right].some((entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs')) {
-        const available = availableWidthRootRef.current?.getBoundingClientRect().width || availableWidthHint || 0;
-        const entry = activeSplitLedger(op.layout.content.children).entries.find(
-          (item) => item.node.type === 'pane' && item.node.panelKind === 'right-tabs');
-        if (entry?.node.type === 'pane' && available > 0) {
-          const chatMin = effectiveChatMinPx(available, nonChatFloorPx);
-          entry.node.preferredWidth = Math.round(Math.max(NON_CHAT_FLOOR_PX,
-            Math.min(entry.share * available, available - chatMin, 16000)));
+      const involvesRightTabs = [left, right].some(
+        (entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs',
+      );
+      if (op.layout.content.type === 'split' && op.layout.content.direction === 'row') {
+        if (involvesRightTabs) {
+          const available = availableWidthRootRef.current?.getBoundingClientRect().width || availableWidthHint || 0;
+          const entry = activeSplitLedger(op.layout.content.children).entries.find(
+            (item) => item.node.type === 'pane' && item.node.panelKind === 'right-tabs');
+          if (entry?.node.type === 'pane' && available > 0) {
+            const chatMin = effectiveChatMinPx(available, nonChatFloorPx);
+            const nextWidth = Math.round(Math.max(NON_CHAT_FLOOR_PX,
+              Math.min(entry.share * available, available - chatMin, 16000)));
+            if (rightTabsWidthScope === 'default') {
+              entry.node.preferredWidth = nextWidth;
+            } else {
+              writeRightTabsPreferredWidth(rightTabsWidthScope, nextWidth);
+              const isChatRightTabsOnly =
+                [left, right].every(
+                  (item) =>
+                    containsChat(item.node) ||
+                    (item.node.type === 'pane' && item.node.panelKind === 'right-tabs'),
+                ) &&
+                (!compressingChat ||
+                  !relay ||
+                  relay.sources.every((index) => {
+                    const child =
+                      current.content.type === 'split' ? current.content.children[index] : undefined;
+                    return child ? containsChat(child.node) : false;
+                  }));
+              if (isChatRightTabsOnly) {
+                onScopedWidthCommitted?.();
+                return;
+              }
+              preserveDefaultRightTabsFraction(op.layout, persistedLayout, false);
+            }
+          }
+        } else if (rightTabsWidthScope !== 'default') {
+          const rightTabsIndex =
+            current.content.type === 'split'
+              ? current.content.children.findIndex(
+                  (child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs',
+                )
+              : -1;
+          const rightTabsRelaySource =
+            compressingChat && relay !== null && rightTabsIndex >= 0 && relay.sources.includes(rightTabsIndex);
+          if (!rightTabsCollapsed && (scopedRightTabsWidth === undefined || rightTabsRelaySource)) {
+            const available = availableWidthRootRef.current?.getBoundingClientRect().width || availableWidthHint || 0;
+            const entry = activeSplitLedger(op.layout.content.children).entries.find(
+              (item) => item.node.type === 'pane' && item.node.panelKind === 'right-tabs',
+            );
+            if (entry?.node.type === 'pane' && available > 0) {
+              const chatMin = effectiveChatMinPx(available, nonChatFloorPx);
+              const baseWidth = !rightTabsRelaySource
+                ? (measuredPanePx(entry.node) ?? entry.share * available)
+                : entry.share * available;
+              const retainedWidth = Math.round(
+                Math.max(NON_CHAT_FLOOR_PX, Math.min(baseWidth, available - chatMin, 16000)),
+              );
+              writeRightTabsPreferredWidth(rightTabsWidthScope, retainedWidth);
+            }
+          }
+          preserveDefaultRightTabsFraction(op.layout, persistedLayout, rightTabsRelaySource);
         }
       }
       onCommitted(op.layout);
@@ -564,6 +759,7 @@ function RootDivider({
           ? measuredAvailable
           : AVAILABLE_WIDTH_FALLBACK;
     const alignedLayout = (preserveChatWidth ? alignExpandedPaneFractions(layout, available) : null)
+      ?? alignScopedRightTabsLayout(layout, available, rightTabsWidthScope, scopedRightTabsWidth)
       ?? normalizeSubMinFractions(layout, available, isPanelKindVisible);
     const alignedLedger =
       alignedLayout?.content.type === 'split' && alignedLayout.content.direction === 'row'
@@ -655,20 +851,25 @@ function RootDivider({
         : measuredAvailable > 0
           ? measuredAvailable
           : AVAILABLE_WIDTH_FALLBACK;
-    const chatEntry = containsChat(left.node) ? left : containsChat(right.node) ? right : null;
-    const plan = chatEntry
-      ? chatShrinkPlan(chatEntry, chatEntry === left ? right : left, available)
-      : null;
-    const aligned = preserveChatWidth ? alignExpandedPaneFractions(layout, available) : null;
+    const aligned =
+      (preserveChatWidth ? alignExpandedPaneFractions(layout, available) : null) ??
+      alignScopedRightTabsLayout(layout, available, rightTabsWidthScope, scopedRightTabsWidth);
     const alignedEntries = aligned?.content.type === 'split'
       ? activeSplitLedger(aligned.content.children).entries : [];
-    const leftShare = alignedEntries.find((entry) => entry.treeIndex === left.treeIndex)?.share ?? left.share;
-    const rightShare = alignedEntries.find((entry) => entry.treeIndex === right.treeIndex)?.share ?? right.share;
+    const alignedLeft = alignedEntries.find((entry) => entry.treeIndex === left.treeIndex) ?? left;
+    const alignedRight = alignedEntries.find((entry) => entry.treeIndex === right.treeIndex) ?? right;
+    const dragSiblings = alignedEntries.length > 0 ? alignedEntries : visibleSiblings;
+    const chatEntry = containsChat(alignedLeft.node) ? alignedLeft : containsChat(alignedRight.node) ? alignedRight : null;
+    const plan = chatEntry
+      ? chatShrinkPlan(chatEntry, chatEntry === alignedLeft ? alignedRight : alignedLeft, available, dragSiblings)
+      : null;
+    const leftShare = alignedLeft.share;
+    const rightShare = alignedRight.share;
     let d = (leftShare + rightShare) / 2 - leftShare;
     if (plan) {
-      const compressingChat = chatEntry === left ? d < 0 : d > 0;
+      const compressingChat = chatEntry === alignedLeft ? d < 0 : d > 0;
       if (compressingChat) {
-        d = chatEntry === left ? Math.max(d, -plan.room) : Math.min(d, plan.room);
+        d = chatEntry === alignedLeft ? Math.max(d, -plan.room) : Math.min(d, plan.room);
       }
     }
     commit(d, plan?.relay ?? null, aligned ?? undefined);
@@ -845,6 +1046,7 @@ interface LayoutRootProps {
   onInstalledGhostsChange?: (ghosts: InstalledGhost[]) => void;
   suppressNonChatPanels?: boolean;
   rightTabsCollapsed?: boolean;
+  rightTabsWidthScope?: RightTabsWidthScope;
   sidebarExpansionReady?: boolean;
   onRightTabsAutoCollapse?: () => void;
 }
@@ -853,6 +1055,7 @@ export function LayoutRoot({
   onInstalledGhostsChange,
   suppressNonChatPanels = false,
   rightTabsCollapsed = false,
+  rightTabsWidthScope = 'default',
   sidebarExpansionReady = true,
   onRightTabsAutoCollapse,
 }: LayoutRootProps = {}): ReactNode {
@@ -863,11 +1066,50 @@ export function LayoutRoot({
 
   useGhostPanelsSync(onInstalledGhostsChange);
   const ghostSyncVersion = useSyncExternalStore(subscribePanelRegistry, getPanelRegistryVersion);
+  const scopedRightTabsWidth = useSyncExternalStore(
+    subscribeRightTabsPreferredWidths,
+    () => readRightTabsPreferredWidth(rightTabsWidthScope),
+  );
 
   const [layout, setLayout] = useState<Layout>(
     () => window.electronAPI.layout.getStateSync().layout,
   );
-  useEffect(() => window.electronAPI.layout.onChanged(({ layout: next }) => setLayout(next)), []);
+  const [scopedAnchorRevision, setScopedAnchorRevision] = useState(0);
+  const bumpScopedAnchor = useCallback(() => {
+    setScopedAnchorRevision((value) => value + 1);
+  }, []);
+  const scopedOtherPaneGeometryRef = useRef<
+    Partial<
+      Record<
+        Exclude<RightTabsWidthScope, 'default'>,
+        Record<
+          string,
+          {
+            pixels: number;
+            anchorWidth: number;
+            share: number;
+            preferredWidth: number | undefined;
+          }
+        >
+      >
+    >
+  >({});
+  const prevScopedWidthByScopeRef = useRef<
+    Partial<Record<Exclude<RightTabsWidthScope, 'default'>, number | undefined>>
+  >({});
+  const lastResetLayoutRef = useRef<Layout | null>(null);
+  useEffect(
+    () =>
+      window.electronAPI.layout.onChanged(({ layout: next, tabGroupResetToken }) => {
+        if (tabGroupResetToken) {
+          lastResetLayoutRef.current = next;
+          scopedOtherPaneGeometryRef.current = {};
+          clearAllRightTabsPreferredWidths();
+        }
+        setLayout(next);
+      }),
+    [],
+  );
   const layoutRootRef = useRef<HTMLDivElement>(null);
 
   const expansionEntries = layout.content.type === 'split' && layout.content.direction === 'row'
@@ -892,38 +1134,130 @@ export function LayoutRoot({
     rightTabsCollapsed || suppressNonChatPanels,
     sidebarExpansionReady && expandsRight,
     () => sidebarExpansionWidth(layoutRootRef.current?.getBoundingClientRect().width ?? 0,
-      expansionEntries.filter((entry) => !containsChat(entry.node)).map((entry) => ({
-        share: entry.share, min: paneMinPx(entry.node),
-        sidebar: entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs',
-        preferredWidth: entry.node.type === 'pane' ? entry.node.preferredWidth : undefined,
-      }))),
+      expansionEntries.filter((entry) => !containsChat(entry.node)).map((entry) => {
+        const isRightTabs = entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs';
+        const rightTarget = isRightTabs
+          ? effectiveRightTabsTarget(expansionEntries, entry, rightTabsWidthScope, scopedRightTabsWidth)
+          : null;
+        return {
+          share: rightTarget?.share ?? entry.share,
+          min: paneMinPx(entry.node),
+          sidebar: isRightTabs,
+          preferredWidth: rightTarget
+            ? rightTarget.preferredWidth
+            : entry.node.type === 'pane'
+              ? entry.node.preferredWidth
+              : undefined,
+        };
+      })),
     skipNextNativeCollapseRef,
+    rightTabsWidthScope,
   );
-  const rememberSidebarWidth = useRef<() => void>(() => undefined);
-  rememberSidebarWidth.current = () => {
+  const pendingSidebarResizeRef = useRef<{
+    scope: RightTabsWidthScope;
+    roundedWidth: number;
+    alignedLayout: Layout | null;
+  } | null>(null);
+  const pendingResizeFrameRef = useRef<number | null>(null);
+  const prevResizeContextRef = useRef({
+    scope: rightTabsWidthScope,
+    collapsed: rightTabsCollapsed,
+    suppressed: suppressNonChatPanels,
+  });
+  const captureSidebarResizeSnapshot = useRef<
+    () => { scope: RightTabsWidthScope; roundedWidth: number; alignedLayout: Layout | null } | null
+  >(() => null);
+  const commitSidebarResizeSnapshot = useRef<
+    (
+      snapshot: { scope: RightTabsWidthScope; roundedWidth: number; alignedLayout: Layout | null },
+      isCurrentScope: boolean,
+    ) => void
+  >(() => undefined);
+
+  if (
+    pendingResizeFrameRef.current !== null &&
+    (prevResizeContextRef.current.scope !== rightTabsWidthScope ||
+      prevResizeContextRef.current.collapsed !== rightTabsCollapsed ||
+      prevResizeContextRef.current.suppressed !== suppressNonChatPanels)
+  ) {
+    pendingSidebarResizeRef.current =
+      pendingSidebarResizeRef.current ?? captureSidebarResizeSnapshot.current();
+  }
+  prevResizeContextRef.current = {
+    scope: rightTabsWidthScope,
+    collapsed: rightTabsCollapsed,
+    suppressed: suppressNonChatPanels,
+  };
+
+  captureSidebarResizeSnapshot.current = () => {
     if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels ||
-        sidebarPresentation.frozenWidth !== undefined) return;
+        sidebarPresentation.frozenWidth !== undefined) return null;
     const root = layoutRootRef.current;
     const width = root?.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0;
     const chat = root?.querySelector<HTMLElement>('[data-panel-drag-root="chat-main"]');
     if (!root || !chat || chat.getBoundingClientRect().width < CHAT_MIN_PX ||
-        width < NON_CHAT_FLOOR_PX || width > 16000) return;
+        width < NON_CHAT_FLOOR_PX || width > 16000) return null;
+    const roundedWidth = Math.round(width);
+    if (rightTabsWidthScope !== 'default') {
+      return { scope: rightTabsWidthScope, roundedWidth, alignedLayout: null };
+    }
     const latest = window.electronAPI.layout.getStateSync().layout;
     const next = alignExpandedPaneFractions(latest, root.getBoundingClientRect().width) ?? structuredClone(latest);
-    if (next.content.type !== 'split') return;
+    return { scope: 'default', roundedWidth, alignedLayout: next };
+  };
+
+  commitSidebarResizeSnapshot.current = (snapshot, isCurrentScope) => {
+    if (snapshot.scope !== 'default') {
+      writeRightTabsPreferredWidth(snapshot.scope, snapshot.roundedWidth);
+      if (isCurrentScope) bumpScopedAnchor();
+      return;
+    }
+    const next = snapshot.alignedLayout;
+    if (!next || next.content.type !== 'split') return;
     const pane = next.content.children.find((entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs')?.node;
-    if (pane?.type !== 'pane' || pane.preferredWidth === Math.round(width)) return;
-    pane.preferredWidth = Math.round(width);
+    if (pane?.type !== 'pane' || pane.preferredWidth === snapshot.roundedWidth) return;
+    pane.preferredWidth = snapshot.roundedWidth;
     setLayout(next);
     void window.electronAPI.layout.set(next).catch(() => undefined);
   };
+
+  useLayoutEffect(() => {
+    const pending = pendingSidebarResizeRef.current;
+    if (pendingResizeFrameRef.current === null || !pending) return;
+    if (
+      pending.scope === rightTabsWidthScope &&
+      !rightTabsCollapsed &&
+      !suppressNonChatPanels
+    ) {
+      return;
+    }
+    cancelAnimationFrame(pendingResizeFrameRef.current);
+    pendingResizeFrameRef.current = null;
+    pendingSidebarResizeRef.current = null;
+    commitSidebarResizeSnapshot.current(pending, false);
+  }, [rightTabsCollapsed, rightTabsWidthScope, suppressNonChatPanels]);
+
   useEffect(() => {
-    let frame: number | null = null;
     const unsubscribe = window.electronAPI.onSidebarWindowUserResize?.(() => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { frame = null; rememberSidebarWidth.current(); });
+      pendingSidebarResizeRef.current = captureSidebarResizeSnapshot.current();
+      if (pendingResizeFrameRef.current !== null) cancelAnimationFrame(pendingResizeFrameRef.current);
+      const frameId = requestAnimationFrame(() => {
+        if (pendingResizeFrameRef.current !== frameId) return;
+        pendingResizeFrameRef.current = null;
+        const snapshot = captureSidebarResizeSnapshot.current() ?? pendingSidebarResizeRef.current;
+        pendingSidebarResizeRef.current = null;
+        if (snapshot) commitSidebarResizeSnapshot.current(snapshot, true);
+      });
+      pendingResizeFrameRef.current = frameId;
     });
-    return () => { unsubscribe?.(); if (frame !== null) cancelAnimationFrame(frame); };
+    return () => {
+      unsubscribe?.();
+      if (pendingResizeFrameRef.current !== null) {
+        cancelAnimationFrame(pendingResizeFrameRef.current);
+        pendingResizeFrameRef.current = null;
+      }
+      pendingSidebarResizeRef.current = null;
+    };
   }, []);
   const rootStyle = {
     containerType: 'inline-size',
@@ -1031,21 +1365,289 @@ export function LayoutRoot({
   );
 
   const [liveFractions, setLiveFractions] = useState<Record<string, number> | null>(null);
+  const lastHorizontalCommitRef = useRef<Layout | null>(null);
+  const lastColumnCommitRef = useRef<Layout | null>(null);
+  const handleRootDividerCommitted = useCallback((next: Layout) => {
+    lastHorizontalCommitRef.current = next;
+    scopedOtherPaneGeometryRef.current = {};
+    setLayout(next);
+  }, []);
+  const handleColumnDividerCommitted = useCallback((next: Layout) => {
+    lastColumnCommitRef.current = next;
+    setLayout(next);
+  }, []);
   const availableWidthHint = useContentAvailableWidth();
-  const widthAnchor = useRef<{ layout: Layout; expansion: number; width: number } | null>(null);
+  const widthAnchor = useRef<{
+    layout: Layout;
+    expansion: number;
+    scope: RightTabsWidthScope;
+    preferredWidth: number | undefined;
+    anchorRevision: number;
+    width: number;
+    otherPanePixels?: Record<string, number>;
+  } | null>(null);
+  const captureOtherPanePixels = (
+    prevAnchor: NonNullable<typeof widthAnchor.current>,
+    onlyUnchangedFrom?: Map<string, SplitChildEntry>,
+  ): Record<string, number> | undefined => {
+    const otherPanePixels: Record<string, number> = {};
+    let count = 0;
+    for (const entry of expansionEntries) {
+      if (containsChat(entry.node)) continue;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
+      if (onlyUnchangedFrom) {
+        if (!rootEntryHorizontalSignatureMatch(onlyUnchangedFrom.get(entry.node.id), entry)) continue;
+        const retained = prevAnchor.otherPanePixels?.[entry.node.id];
+        if (retained === undefined) continue;
+        otherPanePixels[entry.node.id] = retained;
+        count += 1;
+        continue;
+      }
+      const measured = measuredPanePx(entry.node);
+      const fallback =
+        prevAnchor.otherPanePixels?.[entry.node.id] ??
+        (entry.node.type === 'pane' && entry.node.preferredWidth !== undefined
+          ? entry.node.preferredWidth
+          : entry.share * prevAnchor.width);
+      otherPanePixels[entry.node.id] = measured ?? fallback;
+      count += 1;
+    }
+    return count > 0 ? otherPanePixels : undefined;
+  };
+  const saveScopedOtherPaneGeometry = (
+    scope: RightTabsWidthScope,
+    anchorWidth: number,
+    otherPanePixels: Record<string, number> | undefined,
+  ): void => {
+    if (scope === 'default' || !(anchorWidth > 0)) return;
+    if (!otherPanePixels) {
+      delete scopedOtherPaneGeometryRef.current[scope];
+      return;
+    }
+    const saved: Record<
+      string,
+      {
+        pixels: number;
+        anchorWidth: number;
+        share: number;
+        preferredWidth: number | undefined;
+      }
+    > = {};
+    let count = 0;
+    for (const entry of expansionEntries) {
+      if (containsChat(entry.node)) continue;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
+      const preferredWidth = entry.node.type === 'pane' ? entry.node.preferredWidth : undefined;
+      if (preferredWidth !== undefined) continue;
+      const pixels = otherPanePixels[entry.node.id];
+      if (pixels === undefined) continue;
+      saved[entry.node.id] = {
+        pixels,
+        anchorWidth,
+        share: entry.share,
+        preferredWidth,
+      };
+      count += 1;
+    }
+    if (count > 0) scopedOtherPaneGeometryRef.current[scope] = saved;
+    else delete scopedOtherPaneGeometryRef.current[scope];
+  };
+  const restoreScopedOtherPanePixels = (
+    scope: RightTabsWidthScope,
+    targetWidth: number,
+  ): Record<string, number> | undefined => {
+    if (scope === 'default' || !(targetWidth > 0)) return undefined;
+    const saved = scopedOtherPaneGeometryRef.current[scope];
+    if (!saved) return undefined;
+    const restored: Record<string, number> = {};
+    let count = 0;
+    for (const entry of expansionEntries) {
+      if (containsChat(entry.node)) continue;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
+      const preferredWidth = entry.node.type === 'pane' ? entry.node.preferredWidth : undefined;
+      if (preferredWidth !== undefined) continue;
+      const record = saved[entry.node.id];
+      if (!record || !(record.anchorWidth > 0)) continue;
+      if (
+        Math.abs(record.share - entry.share) > 1e-6 ||
+        record.preferredWidth !== preferredWidth
+      ) {
+        continue;
+      }
+      restored[entry.node.id] =
+        Math.abs(targetWidth - record.anchorWidth) <= 1
+          ? record.pixels
+          : record.pixels * (targetWidth / record.anchorWidth);
+      count += 1;
+    }
+    return count > 0 ? restored : undefined;
+  };
+  if (rightTabsWidthScope !== 'default') {
+    if (
+      prevScopedWidthByScopeRef.current[rightTabsWidthScope] !== undefined &&
+      scopedRightTabsWidth === undefined
+    ) {
+      delete scopedOtherPaneGeometryRef.current[rightTabsWidthScope];
+    }
+    prevScopedWidthByScopeRef.current[rightTabsWidthScope] = scopedRightTabsWidth;
+  }
+  const persistScopedAnchorGeometry = (
+    prevAnchor: NonNullable<typeof widthAnchor.current>,
+    nextScope: RightTabsWidthScope,
+    nextWidth: number,
+    nextOtherPanePixels: Record<string, number> | undefined,
+  ): void => {
+    if (
+      prevAnchor.scope !== nextScope &&
+      prevAnchor.scope !== 'default' &&
+      Math.abs(nextWidth - prevAnchor.width) > 0.5
+    ) {
+      saveScopedOtherPaneGeometry(prevAnchor.scope, nextWidth, nextOtherPanePixels);
+    }
+    if (nextScope === 'default') return;
+    if (prevAnchor.scope === nextScope) {
+      if (scopedRightTabsWidth === undefined && prevAnchor.preferredWidth !== undefined) {
+        delete scopedOtherPaneGeometryRef.current[nextScope];
+      } else {
+        saveScopedOtherPaneGeometry(nextScope, nextWidth, nextOtherPanePixels);
+      }
+      return;
+    }
+    if (!nextOtherPanePixels || !(nextWidth > 0)) return;
+    const hasTransferredDeviation = expansionEntries.some((entry) => {
+      if (containsChat(entry.node)) return false;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') return false;
+      if (entry.node.type === 'pane' && entry.node.preferredWidth !== undefined) return false;
+      const pixels = nextOtherPanePixels[entry.node.id];
+      return pixels !== undefined && Math.abs(pixels - entry.share * nextWidth) > 0.5;
+    });
+    if (hasTransferredDeviation) {
+      saveScopedOtherPaneGeometry(nextScope, nextWidth, nextOtherPanePixels);
+    }
+  };
+  if (
+    rightTabsCollapsed &&
+    sidebarPresentation.frozenWidth !== undefined &&
+    widthAnchor.current !== null &&
+    widthAnchor.current.scope !== 'default' &&
+    Math.abs(sidebarPresentation.frozenWidth - widthAnchor.current.width) > 0.5
+  ) {
+    saveScopedOtherPaneGeometry(
+      widthAnchor.current.scope,
+      sidebarPresentation.frozenWidth,
+      captureOtherPanePixels(widthAnchor.current),
+    );
+  }
   const expandedWidth = sidebarPresentation.expandedWidth;
   if (expandedWidth === undefined) widthAnchor.current = null;
   else if (widthAnchor.current?.expansion !== expandedWidth) {
-    widthAnchor.current = { layout, expansion: expandedWidth, width: expandedWidth };
+    widthAnchor.current = {
+      layout,
+      expansion: expandedWidth,
+      scope: rightTabsWidthScope,
+      preferredWidth: scopedRightTabsWidth,
+      anchorRevision: scopedAnchorRevision,
+      width: expandedWidth,
+      otherPanePixels: restoreScopedOtherPanePixels(rightTabsWidthScope, expandedWidth),
+    };
   } else if (widthAnchor.current.layout !== layout) {
-    widthAnchor.current = { layout, expansion: expandedWidth,
-      width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth };
+    const prevAnchor = widthAnchor.current;
+    const isRootHorizontalCommit = lastHorizontalCommitRef.current === layout;
+    const isColumnCommit = lastColumnCommitRef.current === layout;
+    const isExplicitReset = lastResetLayoutRef.current === layout;
+    const prevRootEntries =
+      prevAnchor.layout.content.type === 'split' && prevAnchor.layout.content.direction === 'row'
+        ? visibleSplitChildren(prevAnchor.layout.content.children)
+        : [];
+    const rootHorizontalUnchanged =
+      !isRootHorizontalCommit &&
+      !isExplicitReset &&
+      prevRootEntries.length === expansionEntries.length &&
+      expansionEntries.every(
+        (entry, index) =>
+          prevRootEntries[index]?.node.id === entry.node.id &&
+          rootEntryHorizontalSignatureMatch(prevRootEntries[index], entry),
+      );
+    const scopeUnchanged =
+      prevAnchor.scope === rightTabsWidthScope &&
+      prevAnchor.preferredWidth === scopedRightTabsWidth &&
+      prevAnchor.anchorRevision === scopedAnchorRevision;
+    if (isColumnCommit && rootHorizontalUnchanged && scopeUnchanged) {
+      widthAnchor.current = {
+        ...prevAnchor,
+        layout,
+      };
+    } else if (isColumnCommit && rootHorizontalUnchanged) {
+      const nextWidth = layoutRootRef.current?.getBoundingClientRect().width || expandedWidth;
+      const nextOtherPanePixels = captureOtherPanePixels(prevAnchor);
+      widthAnchor.current = {
+        layout,
+        expansion: expandedWidth,
+        scope: rightTabsWidthScope,
+        preferredWidth: scopedRightTabsWidth,
+        anchorRevision: scopedAnchorRevision,
+        width: nextWidth,
+        otherPanePixels: nextOtherPanePixels,
+      };
+      persistScopedAnchorGeometry(prevAnchor, rightTabsWidthScope, nextWidth, nextOtherPanePixels);
+    } else {
+      if (isRootHorizontalCommit || isExplicitReset) {
+        scopedOtherPaneGeometryRef.current = {};
+      }
+      const prevEntryById = new Map(prevRootEntries.map((entry) => [entry.node.id, entry]));
+      widthAnchor.current = {
+        layout,
+        expansion: expandedWidth,
+        scope: rightTabsWidthScope,
+        preferredWidth: scopedRightTabsWidth,
+        anchorRevision: scopedAnchorRevision,
+        width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
+        otherPanePixels:
+          isRootHorizontalCommit || isExplicitReset
+            ? undefined
+            : captureOtherPanePixels(prevAnchor, prevEntryById),
+      };
+    }
+  } else if (
+    widthAnchor.current.scope !== rightTabsWidthScope ||
+    widthAnchor.current.preferredWidth !== scopedRightTabsWidth ||
+    widthAnchor.current.anchorRevision !== scopedAnchorRevision
+  ) {
+    const prevAnchor = widthAnchor.current;
+    const nextWidth = layoutRootRef.current?.getBoundingClientRect().width || expandedWidth;
+    const nextOtherPanePixels = captureOtherPanePixels(prevAnchor);
+    widthAnchor.current = {
+      layout,
+      expansion: expandedWidth,
+      scope: rightTabsWidthScope,
+      preferredWidth: scopedRightTabsWidth,
+      anchorRevision: scopedAnchorRevision,
+      width: nextWidth,
+      otherPanePixels: nextOtherPanePixels,
+    };
+    persistScopedAnchorGeometry(prevAnchor, rightTabsWidthScope, nextWidth, nextOtherPanePixels);
   }
   const anchoredWidth = widthAnchor.current?.width;
+  const anchoredOtherPanePixels = widthAnchor.current?.otherPanePixels;
   const rootWidths = useMemo(
-    () => computeRootWidths(layout, liveFractions,
-      liveFractions ? undefined : anchoredWidth),
-    [layout, liveFractions, ghostSyncVersion, anchoredWidth],
+    () =>
+      computeRootWidths(
+        layout,
+        liveFractions,
+        anchoredWidth,
+        rightTabsWidthScope,
+        scopedRightTabsWidth,
+        anchoredOtherPanePixels,
+      ),
+    [
+      layout,
+      liveFractions,
+      ghostSyncVersion,
+      anchoredWidth,
+      rightTabsWidthScope,
+      scopedRightTabsWidth,
+      anchoredOtherPanePixels,
+    ],
   );
 
   useEffect(() => {
@@ -1079,7 +1681,7 @@ export function LayoutRoot({
                   liveFractions={liveFractions}
                   maximizedKind={maximizedKind}
                   onLive={setLiveFractions}
-                  onCommitted={setLayout}
+                  onCommitted={handleColumnDividerCommitted}
                 />
               </div>
             ) : (
@@ -1090,7 +1692,7 @@ export function LayoutRoot({
                   liveFractions={liveFractions}
                   maximizedKind={maximizedKind}
                   onLive={setLiveFractions}
-                  onCommitted={setLayout}
+                  onCommitted={handleColumnDividerCommitted}
                 />
               </div>
             ),
@@ -1135,7 +1737,7 @@ export function LayoutRoot({
               liveFractions={liveFractions}
               maximizedKind={null}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleColumnDividerCommitted}
             />
           </div>,
         );
@@ -1154,12 +1756,20 @@ export function LayoutRoot({
               availableWidthHint={availableWidthHint}
               availableWidthRootRef={layoutRootRef}
               shareScale={ledger.scale}
-              preserveChatWidth={anchoredWidth !== undefined || expansionEntries.some(
-                ({ node }) => node.type === 'pane' && node.preferredWidth !== undefined,
-              )}
+              preserveChatWidth={
+                anchoredWidth !== undefined ||
+                rightTabsWidthScope !== 'default' ||
+                expansionEntries.some(
+                  ({ node }) => node.type === 'pane' && node.preferredWidth !== undefined,
+                )
+              }
               nonChatFloorPx={activeNonChatFloorPx}
+              rightTabsCollapsed={rightTabsCollapsed || suppressNonChatPanels}
+              rightTabsWidthScope={rightTabsWidthScope}
+              scopedRightTabsWidth={scopedRightTabsWidth}
+              onScopedWidthCommitted={bumpScopedAnchor}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleRootDividerCommitted}
             />,
           );
         } else {
@@ -1193,7 +1803,7 @@ export function LayoutRoot({
               maximizedKind={null}
               chatOnly={suppressNonChatPanels}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleColumnDividerCommitted}
             />
           </div>,
         );
@@ -1206,7 +1816,7 @@ export function LayoutRoot({
               liveFractions={liveFractions}
               maximizedKind={null}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleColumnDividerCommitted}
             />
           </div>,
         );
@@ -1219,7 +1829,7 @@ export function LayoutRoot({
             liveFractions={liveFractions}
             maximizedKind={null}
             onLive={setLiveFractions}
-            onCommitted={setLayout}
+            onCommitted={handleColumnDividerCommitted}
           />,
         );
       }
@@ -1233,7 +1843,7 @@ export function LayoutRoot({
         liveFractions={liveFractions}
         maximizedKind={maximizedKind}
         onLive={setLiveFractions}
-        onCommitted={setLayout}
+        onCommitted={handleColumnDividerCommitted}
       />
     );
   }

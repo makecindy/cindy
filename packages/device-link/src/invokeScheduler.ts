@@ -8,6 +8,8 @@ import { diagnosticChannel, diagnosticRef } from './stallDiagnostics.js';
 export interface InvokeDiagnostic {
   channel: string;
   request: string;
+  latestHistory?: boolean;
+  playbackRead?: boolean;
   source?: 'renderer' | 'main' | 'mobile' | 'client';
 }
 
@@ -29,6 +31,7 @@ interface Job {
   diagnostic?: InvokeDiagnostic;
   file: boolean;
   sessionList: boolean;
+  mobileTail: boolean;
   queuedAt: number;
   startedAt?: number;
   start(): void;
@@ -89,7 +92,7 @@ export class InvokeScheduler {
       ? (priority ? "background" : "foreground")
       : priority;
     const background = resolved === "background";
-    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL);
+    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL || diagnostic?.playbackRead === true);
     const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
@@ -116,6 +119,7 @@ export class InvokeScheduler {
       const job: Job = {
         file,
         sessionList,
+        mobileTail: resolved === 'foreground' && diagnostic?.source === 'mobile' && diagnostic.latestHistory === true,
         peerId,
         priority: resolved,
         diagnostic,
@@ -233,6 +237,10 @@ export class InvokeScheduler {
       let index = -1;
       if (state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE) {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
+      }
+      if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1) {
+        const tail = state.jobs.findIndex(job => job.mobileTail);
+        if (tail >= 0 && ![...state.running].some(job => job.mobileTail)) index = tail;
       }
       if (index < 0 && state.active < MAX_ACTIVE) {
         index = state.jobs.findIndex((job) => job.priority === "foreground" && (!job.file || state.files < MAX_FILE_ACTIVE));

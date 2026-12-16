@@ -376,6 +376,8 @@
     "loadingOriginal": "Chargement de l'image originale…",
     "sourceMissing": "L'image source est introuvable sur cet ordinateur. Importez à nouveau le fichier original.",
     "deviceOffline": "L'ordinateur est déconnecté. Reconnectez-le et réessayez.",
+    "agentNetUnavailable": "Vérifiez que l’option Agent-Net est activée sur le téléphone et l’ordinateur, puis reconnectez-les et réessayez.",
+    "checkAgentNet": "Vérifiez Agent-Net",
     "cancelAnnotation": "Annuler l'annotation",
     "cancel": "Annuler",
     "undoLastStroke": "Annuler le dernier trait",

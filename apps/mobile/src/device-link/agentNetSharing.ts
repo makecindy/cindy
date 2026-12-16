@@ -43,6 +43,7 @@ interface State {
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
   transportBackoff: Map<string, { failures: number; retryAt: number; parked?: boolean }>;
   unlistedGuestRoutes: Set<string>;
+  listedGuestTasks: Map<string, unknown>;
   binding?: { client: RoutedDeviceLinkClient; options: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> };
   writes: Promise<void>;
   livePending: Map<string, Promise<Live>>;
@@ -185,7 +186,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(),
       ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
-      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), unlistedGuestRoutes: new Set(), livePending: new Map(), writes: Promise.resolve() };
+      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
   pending = { key, value }; try { return await value; } finally { if (pending?.value === value) pending = null; }
@@ -227,6 +228,7 @@ async function remember(state: State, route: Route, seed?: string): Promise<void
     if (seed) { await setSecureItem(state.storage[route.v] + '.' + route.seedId, seed, { thisDeviceOnly: true }); state.guard(); }
     await saveBook(state, { ...state.book, routes: [...state.book.routes.filter(r => routeKey(r) !== key), route] }, route.v);
     if (!old || old.memberId !== route.memberId || old.seedId !== route.seedId || old.retired !== route.retired) {
+      state.listedGuestTasks.delete(route.resourceId);
       state.transportBackoff.delete(key);
       state.connections.get(key)?.stop(); state.connections.delete(key); state.pins.get(key)?.(); state.pins.delete(key);
       const live = state.live.get(key); live?.lease.close(); live?.socket?.close(); if (live) await live.signer.destroy(); state.live.delete(key);
@@ -297,6 +299,8 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     const sources: Array<{ route?: SharingSource; read(signal: AbortSignal): Promise<unknown> }> =
       [...origins.values()].map(route => ({ route, read: async signal => (await business(state, route)).request(path, { ...options, signal }) }));
     if (mobileAgentNetAllowsLegacy()) sources.push({ read: legacy });
+    const admission = (r: Route) => JSON.stringify([r.memberId ?? null, r.seedId ?? null, r.retired === true]);
+    const requestedAdmissions = new Map(state.book.routes.map(r => [routeKey(r), admission(r)]));
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
     const results: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
     try {
@@ -311,25 +315,34 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     } finally { clearTimeout(timer); controller.abort(); }
     state.guard();
     if (results.every(r => r.status === 'rejected')) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
-    const rows = new Map<string, unknown>(), unavailable: string[] = [];
+    const rows = new Map<string, unknown>(), unavailable = new Set<string>();
     const ownedPrivateTasks = new Map<string, OwnedPrivateTask>();
+    const retainedRows = new Map<string, unknown>();
+    let incomplete = results.some(r => r.status === 'rejected');
     for (let i = 0; i < results.length; i++) {
       const result = results[i], route = sources[i].route;
       if (result.status === 'rejected') {
-        if (route) unavailable.push(...state.book.routes.filter(r => originKey(r) === originKey(route)).map(r => r.resourceId));
+        if (route) for (const r of state.book.routes) if (originKey(r) === originKey(route)) unavailable.add(r.resourceId);
         continue;
       }
-      const items = (result.value as { sharedTasks?: unknown })?.sharedTasks;
+      const page = result.value as { sharedTasks?: unknown; unavailableSharedTaskIds?: unknown; authorityIncomplete?: unknown } | null;
+      const items = page?.sharedTasks;
       if (!Array.isArray(items) || items.length > 10_000) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
+      const pageUnavailable = page?.unavailableSharedTaskIds;
+      if (pageUnavailable !== undefined && (!Array.isArray(pageUnavailable) || pageUnavailable.length > 10_000
+        || pageUnavailable.some(value => typeof value !== 'string'))) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');
+      for (const id of pageUnavailable ?? []) unavailable.add(id);
+      const pageIncomplete = page?.authorityIncomplete === true;
+      incomplete ||= pageIncomplete;
       const accountId = getMobileAuthOwner().accountId;
       const subject = route?.privateMember ? privateMember?.certificate.subject
         : route?.v === 3 ? 'guest:' + (await business(state, route)).options.signer.identity.signingKey
         : route ? agentNetSharingSubject(accountId, getActiveMobileSessionRealm() === 'cn' ? 'cn' : 'global', route.region) : accountId;
-      const originIds = new Set<string>();
+      const originRows = new Map<string, unknown>();
       for (const item of items) {
         const row = item as { sharedTaskId?: unknown; hostDeviceId?: unknown; ownerAccountId?: unknown; sessionId?: unknown }, rid = row?.sharedTaskId;
         if (!id(rid) || rows.has(rid)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-        originIds.add(rid);
+        originRows.set(rid, item);
         if (route?.privateMember && typeof subject === 'string' && row.ownerAccountId === subject && id(row.hostDeviceId)) {
           ownedPrivateTasks.set(rid, { origin: route, subject, hostDeviceId: row.hostDeviceId });
           rows.set(rid, { ...row, ownerAccountId: accountId });
@@ -345,16 +358,27 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
               '/api/device-link/shared-tasks/' + encodeURIComponent(rid), { method: 'GET', signal: AbortSignal.timeout(3000) });
             const member = detail.status === 'active' && detail.guests?.find(g => g.accountId === subject);
             if (!member || !id(member.memberId)) throw new Error('AGENT_NET_SHARING_ADMISSION_REQUIRED');
-            await remember(state, { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
-              memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) }, toBase64Url(getRandomBytes(32)));
-          } catch { unavailable.push(rid); rows.delete(rid); }
+            const admitted: Route = { ...route, v: route.v ?? 2, kind: 'shared-task', resourceId: rid, hostDeviceId: row.hostDeviceId,
+              memberId: member.memberId, seedId: toBase64Url(getRandomBytes(18)) };
+            await remember(state, admitted, toBase64Url(getRandomBytes(32)));
+            requestedAdmissions.set(routeKey(admitted), admission(admitted));
+          } catch { unavailable.add(rid); rows.delete(rid); }
         }
       }
       if (route && !route.privateMember) {
         for (const existing of [...state.book.routes]) {
-          if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)) continue;
+          if (existing.kind !== 'shared-task' || existing.retired || originKey(existing) !== originKey(route)
+            || requestedAdmissions.get(routeKey(existing)) !== admission(existing)) continue;
           const existingKey = routeKey(existing);
-          if (!originIds.has(existing.resourceId)) {
+          const listed = originRows.get(existing.resourceId);
+          if (listed === undefined && pageIncomplete) {
+            unavailable.add(existing.resourceId);
+            const retained = state.listedGuestTasks.get(existing.resourceId);
+            if (retained !== undefined) retainedRows.set(existing.resourceId, retained);
+            continue;
+          }
+          if (listed === undefined) {
+            state.listedGuestTasks.delete(existing.resourceId);
             state.transportBackoff.set(existingKey, {
               failures: MOBILE_SHARING_4XX_BACKOFF_MS.length,
               retryAt: Number.MAX_SAFE_INTEGER,
@@ -369,7 +393,10 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
               void live.signer.destroy();
               state.live.delete(existingKey);
             }
-          } else if (state.transportBackoff.get(existingKey)?.parked) {
+            continue;
+          }
+          state.listedGuestTasks.set(existing.resourceId, listed);
+          if (state.transportBackoff.get(existingKey)?.parked) {
             state.transportBackoff.delete(existingKey);
             state.connections.get(existingKey)?.stop();
             state.connections.delete(existingKey);
@@ -380,6 +407,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
         }
       }
     }
+    for (const [resourceId, row] of retainedRows) if (!rows.has(resourceId)) rows.set(resourceId, row);
     publishOrdinaryOwnedTaskSources();
     for (const [resourceId, task] of ownedPrivateTasks) {
       state.ownedPrivateTasks.delete(resourceId);
@@ -389,7 +417,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
       if (state.ownedPrivateTasks.size <= 10_000) break;
       state.ownedPrivateTasks.delete(resourceId);
     }
-    return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: unavailable, ...(results.some(r => r.status === 'rejected') ? { authorityIncomplete: true } : {}) };
+    return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: [...unavailable], ...(incomplete ? { authorityIncomplete: true } : {}) };
   }
   const match = /^\/api\/device-link\/shared-tasks\/([^/]+)/.exec(path);
   const resourceId = match && decodeURIComponent(match[1]);
