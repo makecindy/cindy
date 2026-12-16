@@ -601,6 +601,34 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       });
     });
 
+    it.each(['asc', 'desc'] as const)('returns one local copy per shared source across %s page sizes and selections', async order => {
+      linkPreviousSession();
+      const sessionIds = ['bot-a-main', 'bot-a-old'];
+      for (const sessionId of sessionIds) {
+        insertLocalMessage({ id: sessionId, sessionId, clientId: 'cloud-history:shared', role: 'user', text: 'shared', createdAt: 1_000 });
+      }
+      insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'shared', seq: '1', role: 'user', text: 'shared', createdAt: 1_000 }],
+          incomplete: false, failed: null, snapshotBefore: '2',
+        })),
+      });
+      const ids = order === 'asc' ? ['bot-a-main', 'anchor'] : ['anchor', 'bot-a-main'];
+      for (const requestedSessionIds of [sessionIds, null]) {
+        const args = baseArgs({ sessionIds, requestedSessionIds, order, limit: 1 });
+        await expect(getMessages({ ...args, limit: 10 })).resolves.toMatchObject({
+          ok: true, page: { items: ids.map(id => ({ id })), hasMore: false },
+        });
+        const first = await getMessages(args);
+        expect(first).toMatchObject({ ok: true, page: { items: [{ id: ids[0] }], hasMore: true } });
+        if (!first.ok) throw new Error('Expected the first page');
+        await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+          ok: true, page: { items: [{ id: ids[1] }], hasMore: false, nextCursor: null },
+        });
+      }
+    });
+
     it('invalidates the room cursor when a previous direct link makes its sources ambiguous even without a session row', async () => {
       const { getMessages } = makeHarness({
         readOwnRoomHistory: vi.fn(async () => ({

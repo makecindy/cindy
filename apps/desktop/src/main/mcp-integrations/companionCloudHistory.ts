@@ -166,10 +166,11 @@ async function readLocalRoomMatches(
   localCandidateIds?: readonly string[],
 ) {
   const localRows: Array<LocalCloudDedupRow & { id: string }> = [];
-  const sources = new Map<string, CloudHistorySessionMeta | null>();
-  const sessionForSource = (id: string) => sources.has(id) ? sources.get(id) : room.fallbackSession;
+  const sources = new Map<string, { session: CloudHistorySessionMeta | null }>();
+  const fallback = room.fallbackSession && { session: room.fallbackSession };
+  const resolveSource = (id: string) => sources.get(id) ?? fallback;
   const sessionList = room.sessionIds;
-  if (sessionList.length === 0 || cloudMessages.length === 0) return { localRows, sessionForSource };
+  if (sessionList.length === 0 || cloudMessages.length === 0) return { localRows, resolveSource };
   const timestamps = [...new Set(cloudMessages.map((m) => m.createdAt))];
   const cloudClientIds = [...new Set(cloudMessages.map((m) => `${COMPANION_HISTORY_CLIENT_PREFIX}${m.id}`))];
   const seen = new Set<string>();
@@ -182,7 +183,8 @@ async function readLocalRoomMatches(
       const session = room.sessions.get(row.sessionId);
       if (sourceId && session) {
         const previous = sources.get(sourceId);
-        sources.set(sourceId, previous === undefined || previous === session ? session : null);
+        if (!previous) sources.set(sourceId, { session });
+        else if (previous.session !== session) previous.session = null;
       }
       const removed = row.rewindAt !== null || row.role === 'message_tombstone';
       if (!removed && (!matchesWindow(row) || (candidates && !candidates.has(row.id)))) continue;
@@ -235,7 +237,7 @@ async function readLocalRoomMatches(
       lt(messages.clientId, DIRECT_CLIENT_PREFIX_END),
     ));
   pushRows(directRows);
-  return { localRows, sessionForSource };
+  return { localRows, resolveSource };
 }
 
 interface CompanionCallerContext {
@@ -470,7 +472,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         createdAt: number;
       }> = [];
       if (ownRoom && ownResult && ownResult.hits.length > 0) {
-        const { localRows, sessionForSource } = await readLocalRoomMatches(
+        const { localRows, resolveSource } = await readLocalRoomMatches(
           db,
           ownRoom,
           ownResult.hits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })),
@@ -480,7 +482,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
         ownHits = ownResult.hits.flatMap(hit => {
-          const session = sessionForSource(hit.messageId);
+          const session = resolveSource(hit.messageId)?.session;
           if (!session || matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
           return [{ ...hit, sessionId: session.id }];
         });
@@ -592,15 +594,15 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
           const matchesWindow = historyWindowMatcher(args);
           const windowMessages = cloudResult.messages.filter(matchesWindow);
-          const { localRows, sessionForSource } = await readLocalRoomMatches(db, ownRoom, windowMessages, matchesWindow);
+          const { localRows, resolveSource } = await readLocalRoomMatches(db, ownRoom, windowMessages, matchesWindow);
           if (!deps.isScopeCurrent(db)) return accountChanged;
           const scopedMessages = windowMessages.flatMap(message => {
-            const session = sessionForSource(message.id);
-            return session ? [{ message, session }] : [];
+            const source = resolveSource(message.id);
+            return source ? [{ message, session: source.session }] : [];
           });
           const snapshotDigest = createHash('sha256')
             .update(JSON.stringify(scopedMessages.map(({ message: { id, seq, createdAt, role }, session }) =>
-              [id, seq, createdAt, role, session.id])))
+              [id, seq, createdAt, role, session?.id])))
             .digest('hex');
           if (roomSnapshot && roomSnapshot[2] !== snapshotDigest) return restartHistory;
 
@@ -643,7 +645,8 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const matcher = buildLocalCloudMessageMatcher(localRows);
           const merged = mergeHistoryMessagesWithCloud({
             localPage,
-            cloudMessages: scopedMessages.filter(({ message }) => !matcher.has(message)),
+            cloudMessages: scopedMessages.flatMap(({ message, session }) =>
+              session && !matcher.has(message) ? [{ message, session }] : []),
             filter: { ...args, cursor },
             cloudIncomplete: cloudResult.incomplete,
             cloudFailed: [],
