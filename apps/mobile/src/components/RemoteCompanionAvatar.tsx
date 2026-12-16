@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import type { RemoteResourceAvatar } from '@cindy/device-link';
 import { botGroupPictureUrl } from '@cindy/maker-shared/botGroupChat';
@@ -22,6 +22,8 @@ const presets: Record<string, number> = {
   'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.webp'),
   'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.webp'),
 };
+
+export const HomeBuddyAvatarRefreshContext = createContext(0);
 
 const MAX_MEMORY_AVATARS = 256;
 interface AvatarRead {
@@ -69,10 +71,12 @@ export function useCachedRemoteAvatarUri({
   uri: string | null;
   onImageError: () => void;
 } {
+  const homeAvatarRefreshKey = useContext(HomeBuddyAvatarRefreshContext);
   const auth = useAuth();
   const { invoke } = useDeviceLinkActions();
   const value = avatar?.value || '';
   const imageUrl = explicitImageUrl || botGroupPictureUrl(value);
+  const refreshKey = !imageUrl && avatar?.kind === 'media' && online ? homeAvatarRefreshKey : 0;
   const realm = getActiveMobileSessionRealm();
   const owner = JSON.stringify([realm, auth.user?.id ?? '']);
   const identity = JSON.stringify([imageUrl ? '' : deviceId, imageUrl || value]);
@@ -86,11 +90,11 @@ export function useCachedRemoteAvatarUri({
   const resolvedUri = image?.request === request && image.failedFile === failedFile ? image.uri
     : !failedFile ? resolvedAvatarUriCache.get(binding) ?? null : null;
   const uri = resolvedUri === currentFailure?.terminalUri ? null : resolvedUri;
-  const rendered = { request, failedFile, uri };
+  const rendered = { request, failedFile, uri, terminalUri: currentFailure?.terminalUri };
   const current = useRef(rendered);
   current.current = rendered;
 
-  useEffect(() => {
+  const readAvatar = useCallback((manualRetryOnly: boolean) => {
     let cancelled = false;
     if (!imageUrl && avatar?.kind !== 'media') return;
     const memHit = !failedFile && resolvedAvatarUriCache.get(binding);
@@ -102,6 +106,7 @@ export function useCachedRemoteAvatarUri({
       !cancelled && current.current.request === request && current.current.failedFile === failedFile
       && getActiveMobileSessionRealm() === realm;
     let entry = inflightAvatarReads.get(request);
+    if (manualRetryOnly && !entry && (current.current.uri || current.current.terminalUri)) return;
     if (!entry || (failedFile && entry.failedFile !== failedFile)) {
       const ownerSnapshot = getMobileAuthOwner();
       const subscribers = new Set<(uri: string) => void>();
@@ -189,6 +194,12 @@ export function useCachedRemoteAvatarUri({
       entry?.subscribers.delete(onUri);
     };
   }, [auth.apiFetch, auth.user?.id, avatar?.kind, binding, deviceId, failedFile, identity, imageUrl, invoke, online, owner, realm, request, value]);
+  const previousRead = useRef<{ read: typeof readAvatar; refreshKey: number } | null>(null);
+  useEffect(() => {
+    const previous = previousRead.current;
+    previousRead.current = { read: readAvatar, refreshKey };
+    return readAvatar(previous?.read === readAvatar && previous.refreshKey !== refreshKey);
+  }, [readAvatar, refreshKey]);
 
   return {
     uri,
