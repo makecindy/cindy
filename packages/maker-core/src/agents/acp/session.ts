@@ -426,6 +426,16 @@ export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
 }
 
+function isAcpInputTokenOverflow(message: string): boolean {
+  const match = /\binput token count exceeds the maximum number of tokens allowed \(([1-9]\d*)\)(?!\s+per\b)(?:;\s*input token count:\s*(-?\d+))?/i.exec(message);
+  if (!match) return false;
+  const limit = Number(match[1]);
+  if (!Number.isSafeInteger(limit)) return false;
+  if (match[2] === undefined) return true;
+  const input = Number(match[2]);
+  return Number.isSafeInteger(input) && input > limit;
+}
+
 function resumeRpcReason(error: AcpRpcError): string {
   if (error.code === ACP_ERROR_RESOURCE_NOT_FOUND) return 'resource-not-found';
   if (error.code === JSONRPC_METHOD_NOT_FOUND) return 'method-not-found';
@@ -2651,17 +2661,17 @@ export class AcpSession {
         },
       };
     }
-    if (error instanceof AcpRpcError && error.method === 'session/prompt'
-      && /\binput token count exceeds the maximum number of tokens allowed \([1-9]\d*\)/i.test(error.peerMessage ?? '')) {
-      return { error: error.message, reason: CONTEXT_OVERFLOW_REASON };
-    }
-    if (error instanceof AcpRpcError && error.method === 'session/prompt'
-      && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
-      return {
-        error: error.message,
-        reason: 'acp-request-failed',
-        signals: { sdkError: 'invalid_request', usageLimit: false },
-      };
+    if (error instanceof AcpRpcError && error.method === 'session/prompt' && error.peerMessage) {
+      if (/\brequest inline media budget exceeded\b/i.test(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { sdkError: 'invalid_request', usageLimit: false },
+        };
+      }
+      if (isAcpInputTokenOverflow(error.peerMessage)) {
+        return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
+      }
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }
