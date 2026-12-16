@@ -1369,8 +1369,10 @@ describe('New Maker 草稿的 wire model id 口径', () => {
     const carryCalls =
       newMakerDraftRouteSource.match(/carryDraftFavoriteAnchorToSession\(/g) ?? [];
     expect(carryCalls.length).toBe(6);
+    expect(newMakerDraftRouteSource).toContain('const sshVendor = normalizeDbAgentKind(sshPreference.agentKind)');
+    expect(newMakerDraftRouteSource).toMatch(/createSession\(\{\s*agentKind: sshVendor,\s*workingDir: target.path,/);
     expect(newMakerDraftRouteSource).toContain(
-      'carryDraftFavoriteAnchorToSession(newSession.id, draftVendor, sshModel, sshProviderId)',
+      'carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId)',
     );
     expect(
       (newMakerDraftRouteSource.match(

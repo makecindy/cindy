@@ -10,6 +10,9 @@ import type { Effort, ProviderView } from '@cindy/model-providers';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort } from '@cindy/model-providers';
 import { isDeviceModelVisible, resolveFastSupported } from '@/lib/providerModels';
 import * as taskDraft from '@/state/newMakerDraft';
+import * as workdirMemory from '@/state/workdirModelMemory';
+import { loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference } from '../sshSessionModelSelection';
+import { sshModel, sshProvider } from './sshModelFixtures';
 import type { RemoteProjectTarget } from '@/components/new-chat/AddRemoteProjectDialog';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { parseDeviceProvidersPayload } from '@/hooks/useDeviceProviders';
@@ -206,7 +209,7 @@ function harness(options: {
     setWtOneOff: vi.fn(), setWtExistingWorktree: vi.fn(), setWtUseMainOnce: vi.fn(),
     setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     confirmedEngineRef: { current: null }, setConfirmedEngine: vi.fn(),
-    prepareLocalWorkdirModelRestore: () => ({ draftFields: {} }),
+    prepareWorkdirModelRestore: () => ({ draftFields: {} }),
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
@@ -231,6 +234,56 @@ function harness(options: {
 }
 
 describe('remote project draft catalog ownership', () => {
+  it.each([
+    { currentHost: null, stored: 'remote-model', expected: 'pi' },
+    { currentHost: 'other-host', stored: 'remote-model', expected: 'pi' },
+    { currentHost: 'target-host', stored: 'remote-model', expected: 'cc' },
+    { currentHost: null, stored: 'retired-model', expected: 'cc' },
+    { currentHost: null, stored: null, expected: 'cc' },
+  ] as const)('adds an SSH project from $currentHost with $stored without saving automatic defaults', async ({
+    currentHost, stored, expected,
+  }) => {
+    const localProviders = [
+      sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
+      sshProvider('source-pi', [sshModel('remote-model')], 'pi'),
+    ];
+    const memory = stored ? { kind: 'builtin', vendor: 'pi', model: stored, providerId: 'source-pi' } : null;
+    const getWorkdirModelChoice = vi.fn(() => memory);
+    const setWorkdirModelChoice = vi.fn();
+    const createSession = vi.fn(async () => ({ id: 'new-session' }));
+    const setSessionRuntime = vi.fn();
+    const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', {
+      ...workdirMemory, normalizeDbAgentKind, dbToMakerAgentKind, getWorkdirModelChoice, setWorkdirModelChoice,
+      loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference,
+      resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
+      draft: { vendor: 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
+      effectiveRemoteHostId: currentHost, effectiveWorkingDir: '/work', effectiveAgentDeviceId: null,
+      workdirModelSelectabilityContext: {
+        availableVendors: new Set(['cc', 'pi']), availableAgentsLoaded: true, providers: localProviders,
+      },
+      localProviders, localProvidersLoading: false, localProvidersLoadFailed: false,
+      capabilityAgentKind: 'claude-code', draftInitialModel: 'draft-model', chatInitialProviderId: 'source-cc',
+      draftInitialEffort: 'low', effectiveFastMode: false, getProviderModelEffort: () => undefined,
+      getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
+      isDeviceLinkDraft: false, getComposerDraft: () => null, NEW_MAKER_DRAFT_KEY: 'new',
+      chatInitialPermissionMode: 'acceptEdits', effectivePlanMode: false, effectiveCollab: { enabled: false },
+      createSession, rememberCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: vi.fn(),
+      makerChatStore: { setSessionRuntime }, setAlternateModel: vi.fn(), resetDraftWorkspaceAfterSend: vi.fn(),
+      navigate: vi.fn(), log: { error: vi.fn() },
+    });
+    await add({ kind: 'ssh', hostId: 'target-host', path: '/work' });
+    expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', workingDir: '/work', agentKind: expected,
+      model: expected === 'pi' ? 'remote-model' : 'draft-model',
+      providerId: expected === 'pi' ? 'source-pi' : 'source-cc',
+      permissionMode: expected === 'pi' ? 'ask' : 'acceptEdits',
+    }));
+    expect(setSessionRuntime).toHaveBeenCalledWith('new-session', expect.objectContaining({
+      remoteHostId: 'target-host', agentKind: dbToMakerAgentKind(expected),
+    }));
+    expect(setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
   it('only evicts the target host direct cache so its routed shared-model catalogs stay warm', async () => {
     const h = harness({ previous: selection('low') });
     await h.add();

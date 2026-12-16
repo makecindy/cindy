@@ -139,7 +139,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -3864,6 +3864,22 @@ describe('homepage submission to Main admission and first-message handoff', () =
       vi.unstubAllGlobals();
     }
   });
+  it('clears an earlier SSH project override when choosing a native Codex model', () => {
+    const rememberLocalWorkdirModelChoice = vi.fn();
+    const patchSshDraftSelection = vi.fn();
+    runInNewContext(executable('handleUnifiedDraftSelect'), {
+      normalizeDbAgentKind, isDeviceLinkDraft: false, usesDeviceCatalog: false,
+      effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
+      localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(), patchDraft: vi.fn(),
+      clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice,
+      switchVendor: vi.fn(), patchSshDraftSelection,
+    })({ vendor: 'codex', modelId: 'native-codex', providerId: 'openai', effort: 'medium', fast: false, favoriteUid: null });
+    expect(patchSshDraftSelection).toHaveBeenCalledExactlyOnceWith({
+      model: 'native-codex', effort: 'medium', fastMode: false,
+    });
+    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith(null);
+  });
   it('blocks a late non-native Codex route before creating an SSH task', async () => {
     const result = await submit({
       agentKind: 'codex', remoteHostId: 'fixture-host',
@@ -5452,7 +5468,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
         isPluginEnginePermissionModeId,
       });
-      const prepareRestore = runInNewContext(executable('prepareLocalWorkdirModelRestore'), {
+      const prepareRestore = runInNewContext(executable('prepareWorkdirModelRestore'), {
         clearPendingLocalWorkdirModelRestore,
         effectiveAgentDeviceId: undefined,
         getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
@@ -5568,7 +5584,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         });
 
       const loadingCtx = makeCtx(false);
-      const prepareRestore = runInNewContext(executable('prepareLocalWorkdirModelRestore'), {
+      const prepareRestore = runInNewContext(executable('prepareWorkdirModelRestore'), {
         clearPendingLocalWorkdirModelRestore,
         effectiveAgentDeviceId: undefined,
         getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
@@ -5698,11 +5714,21 @@ describe('per-workdir model memory end-to-end linkage', () => {
           codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
         },
       } as unknown as ProviderView;
+      const claudeProvider: ProviderView = {
+        id: 'anthropic', name: 'Anthropic', source: 'builtin', connected: true, suspended: false,
+        agents: ['claude-code'],
+        models: {
+          'claude-code': [
+            { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+            { id: 'claude-old-retired', name: 'Retired Claude', efforts: ['high'], defaultEffort: 'high', status: 'retired' },
+          ],
+        },
+      } as unknown as ProviderView;
 
       const ctx: workdirModelMemory.WorkdirModelSelectabilityContext = {
-        providers: [codexProvider],
+        providers: [codexProvider, claudeProvider, provider()],
         providersLoaded: true,
-        availableVendors: new Set(['cc', 'codex']),
+        availableVendors: new Set(['cc', 'codex', 'pi']),
         availableAgentsLoaded: true,
         modelGroupsAllowed: true,
         modelGroupsLoaded: true,
@@ -5737,7 +5763,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
         isPluginEnginePermissionModeId,
       });
-      const prepareRestore = runInNewContext(executable('prepareLocalWorkdirModelRestore'), {
+      const prepareRestore = runInNewContext(executable('prepareWorkdirModelRestore'), {
         clearPendingLocalWorkdirModelRestore,
         effectiveAgentDeviceId: undefined,
         getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
@@ -5772,6 +5798,57 @@ describe('per-workdir model memory end-to-end linkage', () => {
       expect(projectBDraft.sourcePinned).toBe(true);
       expect(projectBDraft.fastModeByModel['gpt-5.4']).toBe(true);
       expect(restoredWorkdirRef.current?.builtin?.favoriteUid).toBe('fav-repo-b');
+
+      workdirModelMemory.setWorkdirModelChoice(repoB, {
+        kind: 'builtin', vendor: 'pi', model: modelId, providerId, effort: 'medium',
+      }, { ownerId: 'owner-1', remoteHostId: 'ssh-pi' });
+      prepareRestore(
+        { deviceId: null, remoteHostId: 'ssh-pi', workingDir: repoB },
+        { deviceChanged: true, workingDirChanged: false },
+      ).afterPatch?.();
+      const sshPiDraft = workdirModelMemory.applyWorkdirDraftModel(draftStore.getDraft(), restoredWorkdirRef.current);
+      expect(sshPiDraft.vendor).toBe('pi');
+      expect(sshPiDraft.lastByVendor.pi).toMatchObject({ model: modelId, providerId, effort: 'medium' });
+      expect(workdirModelMemory.getRestoredWorkdirDraftState(ownerGen.generation, repoB, 'ssh-other')).toBeNull();
+      expect(workdirModelMemory.getRestoredWorkdirDraftState(ownerGen.generation, repoB)).toBeNull();
+
+      const sshAChoice: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'builtin', vendor: 'cc', model: 'claude-sonnet-4-6', providerId: 'anthropic',
+      };
+      const sshBUnavailableChoice: workdirModelMemory.WorkdirModelChoice = {
+        kind: 'builtin', vendor: 'cc', model: 'claude-old-retired', providerId: 'anthropic',
+      };
+      workdirModelMemory.setWorkdirModelChoice(repoB, sshAChoice, {
+        ownerId: 'owner-1', remoteHostId: 'ssh-a',
+      });
+      workdirModelMemory.setWorkdirModelChoice(repoB, sshBUnavailableChoice, {
+        ownerId: 'owner-1', remoteHostId: 'ssh-b',
+      });
+
+      const toSshA = prepareRestore(
+        { deviceId: null, remoteHostId: 'ssh-a', workingDir: repoB },
+        { deviceChanged: true, workingDirChanged: false },
+      );
+      toSshA.afterPatch?.();
+      expect(restoredWorkdirRef.current).toMatchObject({ remoteHostId: 'ssh-a', kind: 'builtin' });
+      expect(workdirModelMemory.applyWorkdirDraftModel(draftStore.getDraft(), restoredWorkdirRef.current).vendor)
+        .toBe('cc');
+
+      const toSshB = prepareRestore(
+        { deviceId: null, remoteHostId: 'ssh-b', workingDir: repoB },
+        { deviceChanged: true, workingDirChanged: false },
+      );
+      toSshB.afterPatch?.();
+      expect(restoredWorkdirRef.current).toBeNull();
+
+      const backToLocal = prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: repoB },
+        { deviceChanged: true, workingDirChanged: false },
+      );
+      backToLocal.afterPatch?.();
+      expect(restoredWorkdirRef.current?.remoteHostId).toBeNull();
+      expect(workdirModelMemory.applyWorkdirDraftModel(draftStore.getDraft(), restoredWorkdirRef.current).vendor)
+        .toBe('codex');
 
       const savedAfterB = draftStore.getDraft();
       expect(savedAfterB.vendor).toBe('cc');

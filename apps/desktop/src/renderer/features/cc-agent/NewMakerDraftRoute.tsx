@@ -458,7 +458,11 @@ import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
 import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
 import { resolveNewMakerDraftEffort, savedDraftModelIssue } from './newMakerDraftModelPrefs';
-import { loadSshSessionModelSelection, SshModelSelectionError } from './sshSessionModelSelection';
+import {
+  loadSshSessionModelSelection,
+  SshModelSelectionError,
+  workdirBuiltinSshModelPreference,
+} from './sshSessionModelSelection';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { useSshCodexDraftSelection } from './useSshCodexDraftSelection';
@@ -823,15 +827,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const localAlternate = alternateModel?.ownerGeneration === dataOwnerGeneration &&
     !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId && !savedDraft.agentDeviceId
     ? alternateModel : null;
-  const currentLocalWorkdirKey =
+  const currentWorkdirKey =
     !savedDraft.deviceLinkDeviceId &&
-    !savedDraft.remoteHostId &&
     !savedDraft.agentDeviceId &&
     savedDraft.workingDir != null
       ? normalizeWorkdirMemoryKey(savedDraft.workingDir)
       : null;
+  const currentWorkdirRemoteHostId = currentWorkdirKey ? savedDraft.remoteHostId ?? null : null;
   const [restoredWorkdirModel, setRestoredWorkdirModelState] = useState<RestoredWorkdirDraftState | null>(
-    () => getRestoredWorkdirDraftState(dataOwnerGeneration, currentLocalWorkdirKey),
+    () => getRestoredWorkdirDraftState(dataOwnerGeneration, currentWorkdirKey, currentWorkdirRemoteHostId),
   );
   const setRestoredWorkdirModel = useCallback((next: RestoredWorkdirDraftState | null) => {
     setRestoredWorkdirDraftState(next);
@@ -841,8 +845,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     !localAlternate &&
     restoredWorkdirModel &&
     restoredWorkdirModel.ownerGeneration === dataOwnerGeneration &&
-    currentLocalWorkdirKey != null &&
-    restoredWorkdirModel.workdirKey === currentLocalWorkdirKey
+    currentWorkdirKey != null &&
+    restoredWorkdirModel.workdirKey === currentWorkdirKey &&
+    restoredWorkdirModel.remoteHostId === currentWorkdirRemoteHostId
       ? restoredWorkdirModel
       : null;
   const draft = applyWorkdirDraftModel(
@@ -1188,13 +1193,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   );
   const taskComputerAcceptsAgentDevicePref =
     taskComputerCapabilities.capabilities?.supportsNewMakerAgentDevicePref === true;
-  const localProjectWorkingDir =
-    !isDeviceLinkDraft && !effectiveRemoteHostId && effectiveWorkingDir
-      ? effectiveWorkingDir
-      : null;
+  const workdirModelMemoryTarget = useMemo(
+    () => !isDeviceLinkDraft && !effectiveAgentDeviceId && effectiveWorkingDir
+      ? { workingDir: effectiveWorkingDir, remoteHostId: effectiveRemoteHostId ?? null }
+      : null,
+    [isDeviceLinkDraft, effectiveAgentDeviceId, effectiveWorkingDir, effectiveRemoteHostId],
+  );
   const dirPickBeforeSignatureRef = useRef<string | null>(null);
   const pendingWorkdirRestoreRef = useRef<{
     workdirKey: string;
+    remoteHostId: string | null;
     ownerGeneration: DataOwnerGeneration;
     choice: WorkdirModelChoice;
   } | null>(null);
@@ -1218,10 +1226,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const rememberLocalWorkdirModelChoice = useCallback(
     (choice: WorkdirModelChoice | null, options?: { keepRestoredOverlay?: boolean }) => {
       clearPendingLocalWorkdirModelRestore(options);
-      if (!localProjectWorkingDir) return;
-      setWorkdirModelChoice(localProjectWorkingDir, choice, { ownerId: dataOwnerId });
+      if (!workdirModelMemoryTarget) return;
+      setWorkdirModelChoice(workdirModelMemoryTarget.workingDir, choice, {
+        ownerId: dataOwnerId,
+        remoteHostId: workdirModelMemoryTarget.remoteHostId,
+      });
     },
-    [clearPendingLocalWorkdirModelRestore, localProjectWorkingDir, dataOwnerId],
+    [clearPendingLocalWorkdirModelRestore, workdirModelMemoryTarget, dataOwnerId],
   );
   const pluginModelsAllowed = !isDeviceLinkDraft && !effectiveRemoteHostId && !effectiveAgentDeviceId && draft.vendor !== 'orca';
   const { models: pluginModels, loaded: pluginModelsLoaded } = usePluginModelsState(pluginModelsAllowed);
@@ -3547,6 +3558,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const buildRestoredWorkdirChoicePlan = useCallback(
     (
       workdirKey: string,
+      remoteHostId: string | null,
       restoredWorkdirChoice: WorkdirModelChoice,
     ): RestoredWorkdirDraftState => {
       if (restoredWorkdirChoice.kind === 'builtin') {
@@ -3554,6 +3566,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return {
           ownerGeneration: dataOwnerGeneration,
           workdirKey,
+          remoteHostId,
           kind: 'builtin',
           builtin,
         };
@@ -3589,6 +3602,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return {
           ownerGeneration: dataOwnerGeneration,
           workdirKey,
+          remoteHostId,
           kind: 'model-group',
           modelGroup: restoredWorkdirChoice.modelGroup,
           pluginModel: null,
@@ -3614,6 +3628,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return {
           ownerGeneration: dataOwnerGeneration,
           workdirKey,
+          remoteHostId,
           kind: 'plugin-model',
           pluginModel: restoredWorkdirChoice.pluginModel,
           modelGroup: null,
@@ -3624,6 +3639,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       return {
         ownerGeneration: dataOwnerGeneration,
         workdirKey,
+        remoteHostId,
         kind: 'plugin-engine',
         pluginEngine: {
           providerId: restoredWorkdirChoice.pluginEngine.providerId,
@@ -3642,7 +3658,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [dataOwnerGeneration, workdirModelSelectabilityContext],
   );
 
-  const prepareLocalWorkdirModelRestore = useCallback(
+  const prepareWorkdirModelRestore = useCallback(
     (
       req: { deviceId: string | null; remoteHostId?: string | null; workingDir: string | null },
       flags: { deviceChanged: boolean; workingDirChanged: boolean },
@@ -3652,15 +3668,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return { draftFields: {} };
       }
       clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
-      const shouldRestoreLocalWorkdirModel =
-        !flags.deviceChanged &&
-        flags.workingDirChanged &&
+      const shouldRestoreWorkdirModel =
         !req.deviceId &&
-        !req.remoteHostId &&
         req.workingDir != null &&
         !effectiveAgentDeviceId;
-      const savedWorkdirChoice = shouldRestoreLocalWorkdirModel
-        ? getWorkdirModelChoice(req.workingDir)
+      const remoteHostId = req.remoteHostId ?? null;
+      const savedWorkdirChoice = shouldRestoreWorkdirModel
+        ? getWorkdirModelChoice(req.workingDir, { remoteHostId })
         : null;
       const workdirKey = req.workingDir ? normalizeWorkdirMemoryKey(req.workingDir) : null;
       if (!savedWorkdirChoice || !workdirKey) {
@@ -3676,6 +3690,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (status === 'loading') {
         pendingWorkdirRestoreRef.current = {
           workdirKey,
+          remoteHostId,
           ownerGeneration: getDataOwnerGeneration(),
           choice: savedWorkdirChoice,
         };
@@ -3693,7 +3708,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       dirPickBeforeSignatureRef.current = shownModelSignature;
       setAlternateModel(null);
-      const restored = buildRestoredWorkdirChoicePlan(workdirKey, savedWorkdirChoice);
+      const restored = buildRestoredWorkdirChoicePlan(workdirKey, remoteHostId, savedWorkdirChoice);
       return {
         draftFields: {},
         afterPatch: () => setRestoredWorkdirModel(restored),
@@ -3714,12 +3729,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     const pending = pendingWorkdirRestoreRef.current;
     if (!pending) return;
     const currentKey =
-      !isDeviceLinkDraft && !effectiveRemoteHostId && !effectiveAgentDeviceId
+      !isDeviceLinkDraft && !effectiveAgentDeviceId
         ? normalizeWorkdirMemoryKey(effectiveWorkingDir)
         : null;
     if (
       !currentKey ||
       currentKey !== pending.workdirKey ||
+      (effectiveRemoteHostId ?? null) !== pending.remoteHostId ||
       !isDataOwnerGenerationCurrent(pending.ownerGeneration)
     ) {
       pendingWorkdirRestoreRef.current = null;
@@ -3736,7 +3752,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (status !== 'selectable') return;
     dirPickBeforeSignatureRef.current = shownModelSignature;
     setAlternateModel(null);
-    setRestoredWorkdirModel(buildRestoredWorkdirChoicePlan(pending.workdirKey, pending.choice));
+    setRestoredWorkdirModel(
+      buildRestoredWorkdirChoicePlan(pending.workdirKey, pending.remoteHostId, pending.choice),
+    );
   }, [
     isDeviceLinkDraft,
     effectiveRemoteHostId,
@@ -3925,7 +3943,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtPreferenceSaving(false);
       }
 
-      const localWorkdirRestore = prepareLocalWorkdirModelRestore(req, {
+      const workdirModelRestore = prepareWorkdirModelRestore(req, {
         deviceChanged,
         workingDirChanged,
       });
@@ -3937,10 +3955,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         explicitNoProject: req.workingDir == null && req.explicitNoProject === true,
         remoteHostId: req.remoteHostId ?? null,
         ...(deviceChanged || req.workingDir == null || req.clearExtraDirs ? { extraDirs: [], writableDirs: [] } : {}),
-        ...localWorkdirRestore.draftFields,
+        ...workdirModelRestore.draftFields,
       });
 
-      localWorkdirRestore.afterPatch?.();
+      workdirModelRestore.afterPatch?.();
     },
     [
       effectiveDeviceLinkDeviceId,
@@ -3948,7 +3966,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       draft.workingDir,
       capabilityAgentKind,
       stripProjectRelativeMentions,
-      prepareLocalWorkdirModelRestore,
+      prepareWorkdirModelRestore,
     ],
   );
 
@@ -4151,10 +4169,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
 
       const sshOwner = getDataOwnerGeneration();
-      const selection = await loadSshSessionModelSelection(target.hostId, {
-        providers: localProviders,
-        loading: localProvidersLoading,
-        loadFailed: localProvidersLoadFailed,
+      const sameSshProject = effectiveRemoteHostId === target.hostId &&
+        normalizeWorkdirMemoryKey(effectiveWorkingDir) === normalizeWorkdirMemoryKey(target.path);
+      const storedWorkdirChoice = getWorkdirModelChoice(target.path, { remoteHostId: target.hostId });
+      const selectableWorkdirChoice =
+        storedWorkdirChoice &&
+        evaluateWorkdirModelChoiceSelectability(storedWorkdirChoice, workdirModelSelectabilityContext) === 'selectable'
+          ? storedWorkdirChoice
+          : null;
+      const sshPreference = workdirBuiltinSshModelPreference(selectableWorkdirChoice, {
         agentKind: capabilityAgentKind,
         preferred: {
           model: draftInitialModel,
@@ -4162,6 +4185,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(draftInitialEffort !== null ? { effort: draftInitialEffort } : {}),
           fastMode: effectiveFastMode,
         },
+      }, !sameSshProject || !draftModelChosenByUser);
+      const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
+      const selection = await loadSshSessionModelSelection(target.hostId, {
+        providers: localProviders,
+        loading: localProvidersLoading,
+        loadFailed: localProvidersLoadFailed,
+        ...sshPreference,
         getPresetEffort: getProviderModelEffort,
       });
       if (!isDataOwnerGenerationCurrent(sshOwner)) return;
@@ -4175,10 +4205,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         !isDeviceLinkDraft && getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride !== undefined;
       try {
         const newSession = await createSession({
-          agentKind: draftVendor,
+          agentKind: sshVendor,
           workingDir: target.path,
           workspaceKind: 'project',
-          permissionMode: chatInitialPermissionMode,
+          permissionMode: sshVendor === draftVendor
+            ? chatInitialPermissionMode
+            : resolveBuiltinVendorPermissionMode(sshVendor, chatInitialPermissionMode),
           model: sshModel,
           effort: sshEffort ?? '',
           fastMode: sshFastMode,
@@ -4197,10 +4229,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (shouldRememberPermission && isDataOwnerGenerationCurrent(sshOwner)) {
           setDraftPermissionMode(chatInitialPermissionMode);
         }
-        carryDraftFavoriteAnchorToSession(newSession.id, draftVendor, sshModel, sshProviderId);
+        carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId);
         if (effectivePlanMode) patchVendorPrefs(draftVendor, { planMode: false });
         makerChatStore.setSessionRuntime(newSession.id, {
-          agentKind: dbToMakerAgentKind(draftVendor),
+          agentKind: dbToMakerAgentKind(sshVendor),
           fastMode: sshFastMode,
           planModeEnabled: effectivePlanMode,
           remoteHostId: target.hostId,
@@ -4269,8 +4301,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localProviders,
       localProvidersLoading,
       localProvidersLoadFailed,
+      workdirModelSelectabilityContext,
+      effectiveRemoteHostId,
+      effectiveWorkingDir,
       effectiveCollab,
       capabilityAgentKind,
+      draftModelChosenByUser,
       effectivePlanMode,
       attachmentState,
       dataOwnerId,
@@ -4869,6 +4905,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (effectiveRemoteHostId && !catalogDeviceId && selection.vendor === 'codex') {
+        if (!selection.fromRecent) rememberLocalWorkdirModelChoice(null);
         patchSshDraftSelection({
           model: selection.modelId,
           effort: selection.effort,
