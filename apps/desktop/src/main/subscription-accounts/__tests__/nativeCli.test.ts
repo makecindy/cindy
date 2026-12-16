@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   oldCancel: vi.fn(),
 }));
 vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: h.catalog }));
-vi.mock('node:child_process', () => ({ spawn: h.spawn }));
+vi.mock('@cindy/maker-core/spawn-owned-codex', () => ({ spawnOwnedCodex: h.spawn }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
     PATH: '/fixture/bin',

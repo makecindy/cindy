@@ -2,7 +2,8 @@ import { canLinkFile } from './codexAuthTestFs.js';
 import { configureOwnerContext } from '../../ownerContext.js';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
-import * as childProcess from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import * as ownedCodex from '@cindy/maker-core/spawn-owned-codex';
 import * as binaries from '../../agent-binaries/index.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +15,7 @@ vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({ hasAttest
 vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ isAgentPluginToolAvailableByInstance: () => false }));
 vi.mock('../../maker-ipc/botAuthorizationHost.js', () => ({ isBotAuthorizationSession: async () => false }));
 
-vi.mock('node:child_process', { spy: true });
+vi.mock('@cindy/maker-core/spawn-owned-codex', { spy: true });
 
 import { haveSameStableFileIdentity } from '../auth-adapters.js';
 import {
@@ -3305,7 +3306,7 @@ it.each([
         binaryPath,
       } as ReturnType<typeof binaries.getCachedBinaryStatus>);
       vi.spyOn(binaries, 'isVettedAgentBinaryPath').mockReturnValue(true);
-      const spawn = vi.spyOn(childProcess, 'spawn').mockImplementation(() => {
+      const spawn = vi.spyOn(ownedCodex, 'spawnOwnedCodex').mockImplementation(() => {
         const child = Object.assign(new EventEmitter(), {
           stdout: new EventEmitter(),
           stderr: new EventEmitter(),
@@ -3319,7 +3320,7 @@ it.each([
           );
           child.emit('exit', 0);
         });
-        return child as childProcess.ChildProcess;
+        return child as ChildProcess;
       });
       if (initial === 'dev' || initial === 'hardlink-locked' || initial === 'late-hardlink') {
         await expect(adapter.triggerLogin({ mode: 'local' })).resolves.toMatchObject({

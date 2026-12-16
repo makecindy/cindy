@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
 }));
 
-vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('../spawn-owned-codex.js', () => ({ spawnOwnedCodex: mocks.spawn }));
 
 import { AppServerClient } from './client.js';
 import { createStdioTransport } from './stdioTransport.js';
