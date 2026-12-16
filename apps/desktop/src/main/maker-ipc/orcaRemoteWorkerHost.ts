@@ -23,6 +23,7 @@ import {
 import type { AgentKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
+import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -127,9 +128,15 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     const modelGroup = request.modelGroup;
     if (modelGroup && request.agentKind === 'acp') fail('INVALID_PARAMS', 'Plugin engines do not support model groups');
     if (request.modelGroup && !deps.modelGroupStart) fail('UNSUPPORTED_CAPABILITY', 'Worker model groups are unavailable');
+    const routeTaskEffort = request.lead.routeTaskEffort;
+    const explicitRouteEffort = isModelGroupTaskEffort(routeTaskEffort) ? routeTaskEffort : undefined;
+    if (modelGroup && routeTaskEffort != null && explicitRouteEffort === undefined) {
+      log.debug('Ignoring unknown Worker route task effort');
+    }
+    const taskEffort = routeTaskEffort === null ? undefined : explicitRouteEffort ?? request.effort;
     const group = request.modelGroup ? await deps.modelGroupStart!.prepare(request.modelGroup, {
       keptModelName: request.model ?? '',
-      ...(request.effort ? { context: { effort: request.effort, taskEffort: true } } : {}),
+      ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } } : {}),
     }) : null;
     assertOwner();
     if (request.modelGroup && !group?.route && !request.model) {

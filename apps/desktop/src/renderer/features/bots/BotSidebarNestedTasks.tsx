@@ -41,7 +41,6 @@ import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWor
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 
 export const MAX_NESTED_VISIBLE = 3;
-export const MAX_NESTED_INLINE_EXPANDED = 8;
 
 export type BotNestedTaskAction = (
   id: string,
@@ -406,8 +405,7 @@ export function BotSidebarNestedTasks({
     });
   };
 
-  const expandedCount = bot ? activeTasks.length : Math.min(activeTasks.length, MAX_NESTED_INLINE_EXPANDED);
-  const visibleTasks = activeTasks.slice(0, showAllInline ? expandedCount : MAX_NESTED_VISIBLE);
+  const visibleTasks = showAllInline ? activeTasks : activeTasks.slice(0, MAX_NESTED_VISIBLE);
   const hasMoreTasks = activeTasks.length > MAX_NESTED_VISIBLE;
 
   return (
@@ -441,7 +439,7 @@ export function BotSidebarNestedTasks({
                   ? t('bots.list.showLess')
                   : bot
                     ? t('bots.workspace.viewAllTasks', { count: activeTasks.length })
-                    : t('bots.workspace.showMoreCount', { count: expandedCount - MAX_NESTED_VISIBLE })}
+                    : t('bots.workspace.showMoreCount', { count: activeTasks.length - MAX_NESTED_VISIBLE })}
               </span>
             </button>
           ) : null}
@@ -545,15 +543,9 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         ? t('bots.workspace.summaryInProgress', { count: workingCount })
         : t('bots.workspace.nestedCount', { count: entries.length });
 
-  const visibleEntries = entries.slice(
-    0,
-    showAllInline ? MAX_NESTED_INLINE_EXPANDED : MAX_NESTED_VISIBLE,
-  );
+  const visibleEntries = showAllInline ? entries : entries.slice(0, MAX_NESTED_VISIBLE);
   const hasMoreEntries = entries.length > MAX_NESTED_VISIBLE;
-  const inlineHiddenCount = Math.max(
-    0,
-    Math.min(entries.length, MAX_NESTED_INLINE_EXPANDED) - MAX_NESTED_VISIBLE,
-  );
+  const inlineHiddenCount = entries.length - MAX_NESTED_VISIBLE;
 
   const openTaskInMain = async (item: BotWorkspaceTaskItem, newWindow = false) => {
     const task = item.session;

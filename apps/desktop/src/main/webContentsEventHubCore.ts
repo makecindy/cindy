@@ -6,6 +6,7 @@ export type WebContentsHubEventName =
   | 'did-start-navigation'
   | 'render-process-gone'
   | 'did-navigate'
+  | 'did-frame-navigate'
   | 'did-stop-loading'
   | 'destroyed';
 
@@ -54,7 +55,7 @@ function isDispatchAttached(
 }
 
 function detachNativeListener(
-  target: WebContentsEventSource,
+  target: Partial<WebContentsEventSource>,
   event: WebContentsHubEventName,
   dispatch: WebContentsEventListener,
 ): void {
@@ -154,14 +155,37 @@ export function onWebContentsEvent(
   };
 }
 
+type OnceEventSource = Partial<WebContentsEventSource> & {
+  once?(event: any, listener: WebContentsEventListener): unknown;
+};
+
+function supportsOn(source: OnceEventSource): source is WebContentsEventSource {
+  return typeof source.on === 'function';
+}
+
 export function onceWebContentsEvent(
-  source: WebContentsEventSource | null | undefined,
+  source: OnceEventSource | null | undefined,
   event: WebContentsHubEventName,
   listener: WebContentsEventListener,
   options?: WebContentsSubscribeOptions,
 ): () => void {
   let dispose: () => void = () => {};
   let fired = false;
+  if (!source) return dispose;
+  if (!supportsOn(source)) {
+    if (typeof source.once !== 'function') return dispose;
+    const invoke = (...args: unknown[]) => {
+      if (fired) return;
+      fired = true;
+      listener(...args);
+    };
+    source.once(event, invoke);
+    return () => {
+      if (fired) return;
+      fired = true;
+      detachNativeListener(source, event, invoke);
+    };
+  }
   dispose = onWebContentsEvent(
     source,
     event,
@@ -173,5 +197,25 @@ export function onceWebContentsEvent(
     },
     options,
   );
+  return dispose;
+}
+
+export function subscribeWebContentsEvents(
+  source: WebContentsEventSource,
+  ...bindings: [event: WebContentsHubEventName, listener: WebContentsEventListener, mode?: 'once'][]
+): () => void {
+  const disposers: Array<() => void> = [];
+  const dispose = () => {
+    for (const off of disposers.splice(0)) off();
+  };
+  try {
+    for (const [event, listener, mode] of bindings) {
+      const subscribe = mode === 'once' ? onceWebContentsEvent : onWebContentsEvent;
+      disposers.push(subscribe(source, event, listener));
+    }
+  } catch (error) {
+    dispose();
+    throw error;
+  }
   return dispose;
 }

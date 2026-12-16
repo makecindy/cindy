@@ -7,6 +7,8 @@ export default {
   real: 'Live ErrorBanner, failed automation banner, historical error card, subagent error notice, ErrorNotice, localized details and redaction',
   notCovered: 'Live scheduler execution, host transport and new-task navigation; covered separately by targeted tests',
   cases: {
+    'claude-login': { about: 'Claude session sign-in recovery in the live banner', viewport: { width: 560, height: 210 } },
+    'claude-login-history': { about: 'Claude session sign-in guidance after reopening a task', viewport: { width: 320, height: 260 } },
     'safety-refusal': { about: 'Provider safety refusal offers Switch model & retry and smart-route switch without same-model Retry', viewport: { width: 640, height: 300 } },
     'safety-refusal-switched': { about: 'Provider safety refusal unlocks Retry after manually switching to another model', viewport: { width: 640, height: 240 } },
     'plugin-resume-timeout': { about: 'A cold ACP resume timeout lets the user retry the retained message' },
@@ -35,6 +37,11 @@ export default {
     'plugin-sign-in-narrow': { about: '2026-11-30: plugin engine sign-in action at 320 px', viewport: { width: 320, height: 540 } },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('claude-login')) {
+      assert.ok(await page.getByText(await ui.t('chat.errorBanner.claudeSessionLoginMismatch'), { exact: true }).isVisible());
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '0');
+      return;
+    }
     if (ui.case === 'safety-refusal') {
       assert.ok(await page.getByText(await ui.t('chat.errorBanner.providerSafetyRefusal'), { exact: true }).isVisible());
       assert.equal(await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).count(), 0);

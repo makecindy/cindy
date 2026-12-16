@@ -46,6 +46,13 @@ export function splitAutoReviewUserReferences(intent: AutoReviewUserIntent): {
   return sharedProjection().splitReferences(intent);
 }
 
+export function withAutoReviewUserReferences(
+  intent: AutoReviewUserIntent,
+  references: unknown,
+): AutoReviewUserIntent {
+  return sharedProjection().withReferences(intent, references);
+}
+
 export function verifiedOwnerRequestText(receipt: unknown): string | undefined {
   return sharedProjection().verifiedOwnerRequestText(receipt);
 }
@@ -125,6 +132,16 @@ export function createAutoReviewIntentProjection() {
       len >= 3 &&
       segments[len - 3] === "cindy-media" &&
       segments[len - 2] === "blobs" &&
+      ATTACHMENT_PATH_SAFE_SEGMENT_RE.test(segments[len - 1]!) &&
+      segments[len - 1]!.includes(".")
+    ) {
+      return true;
+    }
+    if (
+      len >= 4 &&
+      segments[len - 4] === "cindy-media" &&
+      segments[len - 3] === "blobs" &&
+      /^[0-9a-f]{2}$/i.test(segments[len - 2]!) &&
       ATTACHMENT_PATH_SAFE_SEGMENT_RE.test(segments[len - 1]!) &&
       segments[len - 1]!.includes(".")
     ) {

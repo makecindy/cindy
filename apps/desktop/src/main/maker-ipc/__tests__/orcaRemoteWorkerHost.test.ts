@@ -33,8 +33,8 @@ const localModelReaders = {
   discoverVisibleLocalModels: null,
 };
 
-const { archiveLog } = vi.hoisted(() => ({ archiveLog: vi.fn() }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: archiveLog }) }));
+const { archiveLog, debugLog } = vi.hoisted(() => ({ archiveLog: vi.fn(), debugLog: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: archiveLog, debug: debugLog }) }));
 
 function setup(
   options: {
@@ -179,7 +179,13 @@ describe('orca remote worker host', () => {
     expect(deps.withSessionLock).toHaveBeenCalledWith('w_remote_1', expect.any(Function));
   });
 
-  it.each(['pi', 'acp'] as const)('admits and replays a routed %s Worker without resolving twice', async (agentKind) => {
+  it.each([
+    { agentKind: 'pi' as const, routeTaskEffort: 'medium', expected: 'medium' },
+    { agentKind: 'pi' as const, routeTaskEffort: 'future-tier', expected: 'high' },
+    { agentKind: 'pi' as const, routeTaskEffort: null, expected: undefined },
+    { agentKind: 'acp' as const, routeTaskEffort: undefined, expected: 'high' },
+  ])('admits and replays a routed $agentKind Worker once with requested effort $routeTaskEffort', async ({ agentKind, routeTaskEffort, expected }) => {
+    debugLog.mockClear();
     const { deps, sessions } = setup();
     const row = { id: request.sessionId, agentKind, model: 'worker-model',
       providerId: agentKind === 'acp' ? 'acp-plugin:fixture:engine' : 'worker-provider',
@@ -215,13 +221,19 @@ describe('orca remote worker host', () => {
     });
 
     expect(host.caps()).toMatchObject({ modelGroup: true });
-    const first = await host.open({ ...request, modelGroup: 'coding', effort: 'high' });
+    const first = await host.open({ ...request, modelGroup: 'coding', effort: 'high', lead: { ...request.lead, routeTaskEffort } });
     expect(first).toMatchObject({ agentKind, model: row.model, providerId: row.providerId, agentDeviceId: null, effort: 'low' });
-    expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'high', taskEffort: true } }));
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('coding', {
+      keptModelName: '',
+      ...(expected ? { context: { effort: expected, taskEffort: true } } : {}),
+    });
     expect(admit).toHaveBeenCalledTimes(agentKind === 'acp' ? 1 : 0);
     expect(bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ id: row.id }), expect.any(Function), 'group-receipt');
     await expect(host.open({ ...request, modelGroup: 'coding' })).resolves.toEqual(first);
     expect(prepare).toHaveBeenCalledOnce();
+    expect(debugLog.mock.calls).toEqual(
+      routeTaskEffort === 'future-tier' ? [['Ignoring unknown Worker route task effort']] : [],
+    );
   });
 
   it('is idempotent for the same caller and lead', async () => {

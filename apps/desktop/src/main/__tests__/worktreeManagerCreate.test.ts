@@ -320,6 +320,40 @@ describe('createWorktree naming authority', () => {
     ]);
   });
 
+  it('bounds checkout commands so a stalled background fetch cannot hold queue capacity forever', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    const timeouts: number[] = [];
+    const failures: Array<() => void> = [];
+    gitExecMock.mockImplementation((args: string[], cwd?: string, opts?: { timeoutMs?: number }) => {
+      if (args[0] === 'ls-tree') return { stdout: 'AGENTS.md\n', stderr: '' };
+      if (args[0] === 'checkout') {
+        expect(opts?.timeoutMs).toBe(120_000);
+        if (args.includes(':(exclude).sivi') && failures.length < 2) {
+          return new Promise((_resolve, reject) => {
+            failures.push(() => reject(new Error('checkout timed out after process cleanup')));
+            timeouts.push(opts!.timeoutMs!);
+          });
+        }
+      }
+      return previousGit(args, cwd, opts);
+    });
+
+    try {
+      await expect(create('stalled-one', 'stalled-one')).resolves.toMatchObject({ ok: true });
+      await expect(create('stalled-two', 'stalled-two')).resolves.toMatchObject({ ok: true });
+      expect(timeouts).toEqual([120_000, 120_000]);
+      const next = create('after-timeout', 'after-timeout');
+      failures.forEach(fail => fail());
+      await expect(next).resolves.toMatchObject({ ok: true });
+      await manager.ensureBackgroundCheckoutReady('after-timeout');
+      await expect(manager.ensureBackgroundCheckoutReady('stalled-one')).rejects.toThrow('checkout timed out');
+      await expect(manager.ensureBackgroundCheckoutReady('stalled-two')).rejects.toThrow('checkout timed out');
+      expect(checkoutLease.release).toHaveBeenCalledTimes(3);
+    } finally {
+      failures.forEach(fail => fail());
+    }
+  });
+
   it('records the background checkout child and holds its lease until completion', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let finishCheckout!: () => void;

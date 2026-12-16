@@ -9301,6 +9301,93 @@ describe('codex proxy host', () => {
     },
   );
 
+  it('sends ordinary custom Codex OpenAI Chat messages with configured output limits', async () => {
+    const host = await freshCodexProxyHost();
+    const proxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const native = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const upstreamBodies: Record<string, unknown>[] = [];
+    const chatReply = [
+      { id: 'fixture-reply', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' } }] },
+      { id: 'fixture-reply', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 1 } },
+    ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      upstreamBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(chatReply);
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    try {
+      const provider = buildUserProvider({ id: 'output-budget-custom', name: 'Custom Chat', runtimes: {
+        codex: {
+          wireProtocol: 'openai-chat',
+          baseUrl: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`,
+          models: [
+            { id: 'unbounded', name: 'Unbounded', contextWindow: 1_000_000 },
+            { id: 'bounded', name: 'Bounded', contextWindow: 1_000_000, maxOutputTokens: 8_192 },
+            { id: 'small-context', name: 'Small context', contextWindow: 8_192 },
+            { id: 'no-request-budget', name: 'No request budget', contextWindow: 1_000_000, supportsFastMode: true },
+          ],
+        },
+      } });
+      for (const model of provider.models.codex!) model.api = 'openai-completions';
+      setCustomProviders([provider]);
+      setCustomProviderKeyReader(() => 'fixture-key');
+      setSessionProvider('output-budget-session', provider.id);
+      host.registerComposed('output-budget-session', 'output-budget-thread', '');
+      host.setCodexProxyAuthInjection('env-key');
+      mockState.createAnthropicCompatProxy.mockImplementationOnce(proxy.createAnthropicCompatProxy);
+      vi.mocked(createPiProviderFetch).mockImplementation(native.createPiProviderFetch);
+      vi.mocked(handlePiProviderRequest).mockImplementation(native.handlePiProviderRequest);
+      await host.ensureCodexProxyReady();
+
+      const send = async (model: string, maxOutputTokens?: number, serviceTier?: string) => {
+        const response = await fetch(`${host.getCodexProxyEndpoint()}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': 'output-budget-thread' },
+          body: JSON.stringify({
+            model,
+            input: [{ role: 'user', content: 'Say hello.' }],
+            stream: true,
+            ...(maxOutputTokens === undefined ? {} : { max_output_tokens: maxOutputTokens }),
+            ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
+          }),
+        });
+        const text = await response.text();
+        expect(response.status).toBe(200);
+        expect(text).toContain('response.completed');
+        expect(text).toContain('ok');
+      };
+
+      await send('unbounded', 32_000);
+      await send('bounded', 32_000);
+      await send('no-request-budget', undefined, 'priority');
+      await send('small-context', 32_000);
+
+      expect(upstreamBodies[0].max_completion_tokens ?? upstreamBodies[0].max_tokens).toBe(32_000);
+      expect(upstreamBodies[1].max_completion_tokens ?? upstreamBodies[1].max_tokens).toBe(8_192);
+      expect(upstreamBodies[3].max_completion_tokens ?? upstreamBodies[3].max_tokens).toBeGreaterThan(0);
+      expect(upstreamBodies[3].max_completion_tokens ?? upstreamBodies[3].max_tokens).toBeLessThanOrEqual(8_192);
+      expect(upstreamBodies[2]).not.toHaveProperty('max_completion_tokens');
+      expect(upstreamBodies[2]).not.toHaveProperty('max_tokens');
+      expect(upstreamBodies[2].service_tier).toBe('priority');
+    } finally {
+      vi.mocked(createPiProviderFetch).mockReset();
+      vi.mocked(handlePiProviderRequest).mockReset();
+      host.unregister('output-budget-session');
+      clearSessionProvider('output-budget-session');
+      setCustomProviders([]);
+      setCustomProviderKeyReader(() => null);
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
   it('observes non-streaming provider service_tier from upstream responses', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
