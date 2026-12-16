@@ -28,6 +28,7 @@ export default {
     'v5-add': { about: 'Entering Team opens the local computer add popover and restores focus on close' },
     'v5-canvas': { about: 'V5 canvas with a single team connector, both device protocols, and the member settings editor' },
     'add-member': { about: 'Add a Worker, a custom role, or a Buddy from the same picker' },
+    'route-effort': { about: 'Show the selected route effort in the draft and the effective effort on an existing Worker' },
     'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
     'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
     'favorites-storage-unavailable': { about: 'A host storage failure does not look like an empty saved-team list' },
@@ -59,7 +60,8 @@ export default {
     const canvas = dialog.getByTestId('worker-team-canvas');
     const task = settings.locator('textarea');
     const project = settings.getByRole('button', { name: await ui.t('orca.workerProject.label'), exact: true });
-    const worktree = settings.getByRole('button', { name: 'worktree', exact: true });
+    const worktree = settings.getByRole('checkbox', { name: await ui.t('orca.workerProject.newWorktree'), exact: true });
+    const branchPicker = settings.getByRole('button', { name: await ui.t('newChat.branchChip.label'), exact: true });
     const executionDevice = settings.getByRole('combobox', { name: await ui.t('orca.createWorker.executionDeviceLabel'), exact: true });
     const start = async (count) => dialog.getByRole('button', { name: await ui.t('orca.teamView.start', { count }), exact: true });
     const role = (name) => ui.t('orca.createWorker.templates.' + name + '.name');
@@ -638,16 +640,20 @@ export default {
       assert.equal(await task.count(), 1);
       assert.equal(await task.inputValue(), '');
       await project.waitFor();
-      await worktree.click();
+      await settings.getByText(await ui.t('orca.workerProject.shared', { project: 'cindy', branch: 'main' }), { exact: true }).waitFor();
+      assert.equal(await branchPicker.count(), 0);
+      await ui.capture('shared-project');
+      await worktree.check();
+      await branchPicker.click();
       const longRef = 'feature/team-settings-with-a-long-worktree-source-and-no-word-breaks';
-      const branchLabel = await ui.t('orca.workerProject.worktreeFrom', { ref: longRef });
-      const branchOption = page.getByRole('option', { name: branchLabel, exact: true });
+      const branchOption = page.getByRole('option', { name: longRef, exact: true });
       await branchOption.click();
       await branchOption.waitFor({ state: 'hidden' });
-      const worktreeHint = settings.getByText(await ui.t('orca.workerProject.worktreeFromHint'), { exact: true });
+      const worktreeHint = settings.getByText(await ui.t('orca.workerProject.splitWarning', { branch: longRef }), { exact: true });
       await worktreeHint.waitFor();
-      const branchText = worktree.getByText(branchLabel, { exact: true });
-      assert.equal(await branchText.getAttribute('title'), branchLabel);
+      const branchText = branchPicker.getByText(longRef, { exact: true });
+      assert.equal(await branchText.getAttribute('title'), longRef);
+      await ui.capture('worktree-branch');
       const longModel = modelTrigger.getByText(/Fixture Model With An Unusually Long Name/);
       assert.match(await modelTrigger.getAttribute('title'), /Fixture Model With An Unusually Long Name For A Narrow Settings Panel/);
       for (const label of [branchText, longModel]) {
@@ -661,8 +667,8 @@ export default {
           return width && (left < boundary.left - 1 || right > boundary.right + 1) ? [button.getAttribute('aria-label')] : [];
         });
       }), []);
-      await worktree.click();
-      await page.getByRole('button', { name: await ui.t('orca.workerProject.worktreeDirect'), exact: true }).click();
+      await worktree.uncheck();
+      await branchPicker.waitFor({ state: 'hidden' });
       await worktreeHint.waitFor({ state: 'hidden' });
       await ui.capture('local-editor');
       await selectMember('tester');
@@ -684,17 +690,34 @@ export default {
       await picker.getByRole('button', { name: await ui.t('orca.createWorker.addRole'), exact: true }).click();
       const custom = picker.getByRole('textbox', { name: await ui.t('orca.createWorker.roleLabel'), exact: true });
       await custom.fill('Build engineer');
-      await custom.press('Enter');
+      await ui.capture('custom-role-confirmation');
+      await picker.getByRole('button', { name: await ui.t('orca.createWorker.useCustomRole'), exact: true }).click();
       await group.getByRole('button', { name: 'Build engineer', exact: true }).waitFor();
       await add.click();
       await picker.getByText('日程助手', { exact: true }).click();
+      await picker.getByText('整理日程和会议安排。', { exact: true }).waitFor();
+      assert.equal(await group.getByRole('button', { name: '日程助手', exact: true }).count(), 0);
+      await ui.capture('buddy-description-before-adding');
+      await picker.getByRole('button', { name: addLabel, exact: true }).click();
       await group.getByRole('button', { name: '日程助手', exact: true }).waitFor();
+      await settings.getByRole('radio', { name: '日程助手', exact: true, checked: true }).waitFor();
+      await ui.capture('buddy-identity-editor');
       await (await start(4)).click();
       await page.waitForFunction(() => window.orcaTeamView.submitted() !== null);
       const members = await page.evaluate(() => window.orcaTeamView.submitted());
       assert.equal(members[2].values.selectedRole, 'Build engineer');
       assert.equal(members[3].values.selectedBotKey, 'local:planner');
       await ui.capture('new-role-and-buddy');
+      return;
+    }
+
+    if (ui.case === 'route-effort') {
+      const low = await ui.t('effortLevels.low');
+      const high = await ui.t('effortLevels.high');
+      await local.getByRole('button', { name: await role('reviewer'), exact: true })
+        .getByText(new RegExp(low + '$')).waitFor();
+      await local.locator('[data-existing-team-member]').getByText(new RegExp(high + '$')).waitFor();
+      await ui.capture('route-effort');
       return;
     }
 
@@ -726,6 +749,7 @@ export default {
       await add.click();
       const picker = page.getByRole('dialog', { name: addLabel, exact: true });
       await picker.getByRole('radio', { name: buddy, exact: true }).click();
+      await picker.getByRole('button', { name: addLabel, exact: true }).click();
       const buddyCard = group.getByRole('button', { name: buddy, exact: true });
       await buddyCard.getByText(await modelWithEffort('Fixture Buddy', 'low'), { exact: true }).waitFor();
       assert.match(await modelTrigger.getAttribute('aria-label'), /Fixture Buddy/);
@@ -760,6 +784,7 @@ export default {
       assert.equal(await buddyName.getAttribute('title'), name);
       await ui.capture('last-buddy-in-viewport');
       await last.click();
+      await picker.getByRole('button', { name: addLabel, exact: true }).click();
       const buddyCard = group.getByRole('button', { name, exact: true });
       assert.equal(await buddyCard.getByText(name, { exact: true }).getAttribute('title'), name);
       await (await start(2)).click();

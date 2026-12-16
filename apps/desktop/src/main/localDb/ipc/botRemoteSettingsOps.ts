@@ -19,7 +19,7 @@ import { normalizeBotModelChain, parseRemoteBotModelChain, type BotModelRoute } 
 import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import type { BotLifecycleActionRequest } from '../../../shared/botLifecycle.js';
 import type { BotMemoryDeleteInput, BotMemoryUpdateInput } from '../../../shared/botMemory.js';
-import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillSummary } from '../../../shared/botSkill.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillListItem } from '../../../shared/botSkill.js';
 import type { GroupBotSettingsEntry, GroupBotSettingsPatch, GroupBotSettingsView } from '../../../shared/groupBotSettings.js';
 import { groupBotGroupIdSchema, groupBotSettingsPatchSchema } from '../../maker-ipc/groupBotSettingsStore.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
@@ -60,7 +60,7 @@ export interface BotSettingsOpsDeps {
   };
   canonicalSessionId(botId: string): Promise<string | null>;
   capabilities(callerSessionId: string, kind: Kind): Promise<BotCapabilityCatalogEntry[]>;
-  personalSkills(botId: string): Promise<BotSkillSummary[]>;
+  personalSkills(botId: string, options?: { forConfigSync?: boolean }): Promise<BotSkillListItem[]>;
   skills: {
     core(): BotCoreSkill;
     read(botId: string, slug: string): Promise<BotSkillDetail | null>;
@@ -292,13 +292,15 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       return null;
     },
     'capabilities.catalog': async call => {
+      if (call.args.forConfigSync !== undefined && typeof call.args.forConfigSync !== 'boolean') fail('forConfigSync must be a boolean');
+      const forConfigSync = call.args.forConfigSync === true;
       const botId = botOf(call);
       const callerSessionId = await deps.canonicalSessionId(botId);
       call.assertCurrent();
       if (!callerSessionId) throwIpcError('PRECONDITION_FAILED', 'Missing canonical task');
-      const personal = await deps.personalSkills(botId);
+      const personal = forConfigSync ? await deps.personalSkills(botId, { forConfigSync: true }) : await deps.personalSkills(botId);
       const entries = await Promise.all(KINDS.map(async kind => [kind, await deps.capabilities(callerSessionId, kind)] as const));
-      return { personal, entries: Object.fromEntries(entries) };
+      return { personal, entries: Object.fromEntries(entries), ...(forConfigSync ? { personalComplete: !personal.some(skill => skill.unreadable) } : {}) };
     },
     'skills.core': async call => {
       botOf(call);

@@ -87,12 +87,15 @@ export function ErrorTailErrorBanner({
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderName,
   silentEncryptedRetryEnabled,
   onForkStripEncrypted,
   forkStripEncryptedRunning,
+  onContinueInCopy,
   onDiagnose,
   errorReason,
   errorCreatedAt,
+  usageResetAt,
   reconnectHandoff,
   toolLoop,
   outputLimit,
@@ -120,12 +123,15 @@ export function ErrorTailErrorBanner({
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
+  onContinueInCopy?: () => Promise<void>;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   errorReason?: string | null;
   errorCreatedAt?: string | number | null;
+  usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
@@ -146,10 +152,11 @@ export function ErrorTailErrorBanner({
       {
         message: errorText,
         ...(errorReason ? { reason: errorReason } : {}),
+        usageResetAt,
       },
       anchorMs,
     );
-  }, [errorText, errorReason, errorCreatedAt]);
+  }, [errorText, errorReason, errorCreatedAt, usageResetAt]);
 
   return (
     <ErrorBanner
@@ -179,9 +186,11 @@ export function ErrorTailErrorBanner({
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}
       errorSourceProviderId={errorSourceProviderId}
+      errorSourceProviderName={errorSourceProviderName}
       silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
       onForkStripEncrypted={onForkStripEncrypted}
       forkStripEncryptedRunning={forkStripEncryptedRunning}
+      onContinueInCopy={onContinueInCopy}
       onDiagnose={onDiagnose}
       sessionSource={sessionSource}
       className={className}

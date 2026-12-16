@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 import { release } from 'node:os';
@@ -136,8 +137,8 @@ export function registerAppShortcutIpc(): void {
     if (active === true && !recordingResetHooked.has(event.sender)) {
       recordingResetHooked.add(event.sender);
       const reset = () => setRecordingActive(false);
-      event.sender.once('destroyed', reset);
-      event.sender.once('render-process-gone', reset);
+      onceWebContentsEvent(event.sender, 'destroyed', reset);
+      onceWebContentsEvent(event.sender, 'render-process-gone', reset);
     }
   });
 }

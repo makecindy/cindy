@@ -1243,10 +1243,13 @@ export function createMobileMakerTransport({
         firstMessage: expanded as unknown as Record<string, unknown>,
       }]);
     },
-    getCapabilities: (agentKind) => fetchAgentCapabilities(deviceId, agentKind, () => {
-      if (!isCurrent()) throw new Error("Capabilities read superseded");
-      return call("maker:get-capabilities", [agentKind]);
-    }),
+    getCapabilities: (agentKind) => {
+      if (!isCurrent()) return Promise.reject(new Error("Capabilities read superseded"));
+      return fetchAgentCapabilities(deviceId, agentKind, () => {
+        if (!isCurrent()) throw new Error("Capabilities read superseded");
+        return call("maker:get-capabilities", [agentKind]);
+      });
+    },
     listAvailableAgents: () => call('maker:list-available-agents', []),
     listPluginEngines: () =>
       call<unknown>("maker:list-plugin-engines", [])

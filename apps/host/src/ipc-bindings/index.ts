@@ -125,7 +125,8 @@ export type HostIpcBindingsDeps =
   & PluginMarketIpcDeps
   & SkillhubIpcDeps;
 
-export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
+export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps, assembly?: HostAssemblyContext): Record<string, Record<string, HostIpcBinding>> {
+  if (assembly) deps = { ...deps, cachedServerIcon: assembly.captureCachedServerIconOperation };
   return {
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
@@ -182,5 +183,5 @@ export function createHostIpcBindings(
   manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
 ): Record<string, HostIpcBinding> {
   if (!assembly) throw new Error('createHostIpcBindings needs the Host assembly context');
-  return mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps)));
+  return mergeHostIpcBindings(assembleHostFamilies(manifest, assembly, createHostIpcFamilyBindings(deps, assembly)));
 }
