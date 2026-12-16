@@ -101,8 +101,8 @@ enum HoldToTalkExternalAction: String, Equatable, Sendable {
   case interrupted
   case limitReached
 
-  var payload: [String: Any] {
-    ["kind": rawValue]
+  func payload(sessionId: String) -> [String: Any] {
+    ["kind": rawValue, "sessionId": sessionId]
   }
 }
 
@@ -464,14 +464,14 @@ final class HoldToTalkDriver {
   }
 
   func updateExternal(settled: String, pending: String, level: Float, phase: String, sessionId: String? = nil) {
-    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+    if let sessionId, sessionId != activeExternalSessionId {
       return
     }
     current?.updateExternal(settled: settled, pending: pending, level: level, phase: phase)
   }
 
   func dismissExternal(sessionId: String? = nil) {
-    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+    if let sessionId, sessionId != activeExternalSessionId {
       return
     }
     guard let current, current.externalMode else { return }
