@@ -271,7 +271,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     beforeMutation?: () => Promise<void>,
     pendingSelectionAccess?: ReturnType<typeof createSharedTaskPendingSelectionGuard>,
     nextInputChars?: number,
-  ): Promise<{ deferred: boolean; superseded?: boolean }>;
+  ): Promise<{ deferred: boolean; superseded?: boolean; commitSubscriptionHandoff?: () => boolean }>;
   withSessionLock?<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   cancelPendingRemoteStart?(sessionId: string, reason?: Error): void;
   canSwitchCompletedAutomationSession?(sessionId: string, returningToBuiltin: boolean): Promise<boolean>;
@@ -435,6 +435,7 @@ export interface PendingAgentSwitchIntent {
   rememberLocalSelection?: true;
   blockedLocalInputClientId?: string;
   sameAgentSelection?: boolean;
+  reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
   reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
@@ -1361,6 +1362,9 @@ export async function performSessionAgentSwitch(
         ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
         ...(typeof thinking === 'boolean' ? { thinking } : {}),
         sameAgentSelection: true,
+        ...(params.localWindowRequest && targetAgentKind === 'codex' && params.providerId === 'openai'
+          && normalizedProviderId === 'openai' && targetAgentDeviceId === null && !row.remoteHostId
+          ? { reselectBuiltinCodexSource: true as const } : {}),
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
@@ -2371,12 +2375,17 @@ export function applyPendingAgentSwitchIfIdle(
           throw new Error('model selection could not be applied before send');
         }
         await noteLandedUserRouteSelection(deps, sessionId, intent);
+        if (result.commitSubscriptionHandoff) assertSelectionCurrent();
         if (deps.pendingSwitches?.get(sessionId) === intent) {
           await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
+        if (result.commitSubscriptionHandoff &&
+          (deps.pendingSwitches?.get(sessionId) || !result.commitSubscriptionHandoff())) {
+          throw new Error('The task subscription account changed');
+        }
         throwIfAgentSwitchAborted(opts?.signal);
-        if (opts?.bootstrapAfterSwitch && !deps.getLiveSession(sessionId)) {
+        if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff && !deps.getLiveSession(sessionId)) {
           await bootstrapSwitchedSessionWithThinking(deps, sessionId, intent.thinking);
         }
         return;

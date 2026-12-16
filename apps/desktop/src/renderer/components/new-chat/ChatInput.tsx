@@ -236,7 +236,7 @@ import {
   resolveIntentReselectEffort,
   resolveProviderSwitchEffort,
 } from './sourceSwitch';
-import { useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
+import { isMovedCodexSubscriptionAccount, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { PermissionSelector } from './PermissionSelector';
 import { PluginWriteAccessRecovery } from './PluginWriteAccessRecovery';
@@ -1747,6 +1747,8 @@ export function ChatInput({
     sessionId && !catalogDeviceId && !sshHostId ? activeProviderId : null,
     null,
   );
+  const followsMovedCodexAccount = runtimeAgentKind === 'codex'
+    && isMovedCodexSubscriptionAccount(activeProviderId, taskAccount);
   const taskSourceProvider = useMemo(
     () => sessionId && !catalogDeviceId && !sshHostId
       && activeProviderId === (runtimeEffective ? runtimeEffective.providerId : initialProviderId)
@@ -7915,6 +7917,7 @@ export function ChatInput({
                   {
                     effort: atomicEffort,
                     fastMode: restoredFast,
+                    ...(newProviderId === 'openai' ? { taskChoice: true as const } : {}),
                     ...(targetThinking !== undefined ? { thinking: targetThinking } : {}),
                     ...(confirmedContextWindow ? { confirmedContextWindow } : {}),
                   } as {
@@ -7922,6 +7925,7 @@ export function ChatInput({
                     fastMode: boolean | 'ultrafast';
                     thinking?: boolean;
                     confirmedContextWindow?: number;
+                    taskChoice?: true;
                   },
                 );
               },
@@ -8632,7 +8636,7 @@ export function ChatInput({
       silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
       preserveDraftModel={preserveDraftModel}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
-      reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
+      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
