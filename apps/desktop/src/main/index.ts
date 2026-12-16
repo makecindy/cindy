@@ -21,6 +21,7 @@ import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
+import { acquirePendingBetaProfile } from './betaRecoveryAdmission.js';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
 import {
   applyAttachedClientElectronPaths,
@@ -190,7 +191,8 @@ async function startDesktop(): Promise<void> {
     try {
       authenticatedClientSingleton(directory, process.env);
       if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
-      const occupancy = enterLegacyWriter(directory);
+      const recovery = app.isPackaged ? acquirePendingBetaProfile(directory) : undefined;
+      const occupancy = recovery ?? enterLegacyWriter(directory);
       occupied.add(directory);
       process.once('exit', occupancy.release);
     } catch (error) {

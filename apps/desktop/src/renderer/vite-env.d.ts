@@ -4728,6 +4728,7 @@ interface ElectronAPI {
   relaunchForHarnessUpdate: (kind: 'claude-code' | 'codex', preparedVersion?: string) => Promise<{ accepted: true }>;
   /** 打开 beta 前预检:探测 beta manifest 是否可达(HTTP 200)。 */
   probeBetaChannel: () => Promise<{ available: boolean }>;
+  betaRecovery: (action: import('../shared/betaRecovery').BetaRecoveryAction) => Promise<import('../shared/betaRecovery').BetaRecoveryResult>;
   onUpdateChannelSettings: (
     callback: (payload: { enableBeta: boolean; isCustomized?: boolean }) => void,
   ) => () => void;

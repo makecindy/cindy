@@ -3,6 +3,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 
 import { createBetterSqliteDatabase, restrictDbFilePermissions } from './betterSqliteFactory';
+import { betaBackupPinEnabled, findPinnedBetaBackup, parseBackupTimestamp } from './betaBackupPin';
 import { createLogger } from '../logger';
 
 const log = createLogger('backup');
@@ -23,14 +24,31 @@ export interface BackupDbOptions {
   onFailure?: (error: unknown) => void;
 }
 
+function backupTime(backupPath: string): number | null {
+  return parseBackupTimestamp(backupPath.slice(backupPath.lastIndexOf('.bak.') + '.bak.'.length));
+}
+
+function backupDestination(dbFilePath: string): string {
+  const format = (time: number) => `${dbFilePath}.bak.${new Date(time).toISOString().replace(/[:.]/g, '-')}`;
+  const now = Date.now();
+  const candidate = format(now);
+  if (!fs.existsSync(candidate)) return candidate;
+  const { backups, pinned } = readIsoBackupInventory(dbFilePath);
+  if (!pinned && !betaBackupPinEnabled()) return candidate;
+  let latest = now;
+  for (const backup of backups) latest = Math.max(latest, backupTime(backup) ?? now);
+  let destination = format(++latest);
+  while (fs.existsSync(destination)) destination = format(++latest);
+  return destination;
+}
+
 export async function backupDb(
   db: Database.Database,
   dbFilePath: string,
   options?: BackupDbOptions,
 ): Promise<string | 'NO_DB_TO_BACKUP' | null> {
   if (!fs.existsSync(dbFilePath)) return 'NO_DB_TO_BACKUP';
-  const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = `${dbFilePath}.bak.${ts}`;
+  const backupPath = backupDestination(dbFilePath);
   try {
     try {
       const fd = fs.openSync(backupPath, 'w', 0o600);
@@ -66,18 +84,23 @@ export function cleanupFailedBackupArtifacts(backupPath: string): void {
 }
 
 export function listIsoBackups(dbFilePath: string): string[] {
+  return readIsoBackupInventory(dbFilePath).backups;
+}
+
+function readIsoBackupInventory(dbFilePath: string): { backups: string[]; pinned: string | null } {
   const dir = path.dirname(dbFilePath);
   const base = path.basename(dbFilePath);
   let entries: string[];
   try {
     entries = fs.readdirSync(dir);
   } catch {
-    return [];
+    return { backups: [], pinned: null };
   }
-  return entries
+  const backups = entries
     .filter((f) => f.startsWith(`${base}.bak.`) && ISO_BACKUP_PATTERN.test(f))
     .map((f) => path.join(dir, f))
     .sort();
+  return { backups, pinned: findPinnedBetaBackup(dbFilePath, entries) };
 }
 
 const MIN_TOTAL_BACKUP_BUDGET_BYTES = 3 * 1024 ** 3;
@@ -140,7 +163,12 @@ export function pruneIsoBackupsToBudget(
   opts: { maxCount: number; maxTotalBytes: number; keepNewest?: boolean },
 ): string[] {
   const keepNewest = opts.keepNewest !== false;
-  const all = listIsoBackups(dbFilePath);
+  const { backups: all, pinned } = readIsoBackupInventory(dbFilePath);
+  const newest = pinned ? all.findLast(p => backupTime(p) !== null) : all.at(-1);
+  if (pinned) {
+    all.splice(all.indexOf(pinned), 1);
+    all.push(pinned);
+  }
   const removed: string[] = [];
   let keptCount = 0;
   let keptBytes = 0;
@@ -151,10 +179,10 @@ export function pruneIsoBackupsToBudget(
       size = fs.statSync(p).size;
     } catch {
     }
-    const isNewest = i === all.length - 1;
+    const isNewest = p === newest;
     const withinBudget =
       keptCount < opts.maxCount && keptBytes + size <= opts.maxTotalBytes;
-    if ((isNewest && keepNewest) || withinBudget) {
+    if (p === pinned || (isNewest && keepNewest) || withinBudget) {
       keptCount += 1;
       keptBytes += size;
       continue;
