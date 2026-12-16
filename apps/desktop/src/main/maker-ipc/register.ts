@@ -445,9 +445,6 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
-  normalizeAndStampAskUserDecision,
-} from '@cindy/maker-shared/interaction';
-import {
   isSharedPermissionMode,
   permissionModeOrAsk,
   resolvePermissionModeForOptions,
@@ -688,7 +685,7 @@ import {
   sessionQueueOriginForDispatcher,
   type SessionControlRemotePluginCaller,
 } from './sessionControlService.js';
-import { applySessionExecutionPause, runSessionExecutionAction } from './sessionExecutionActions.js';
+import { applySessionExecutionPause, migratedDecisionResolver, runSessionExecutionAction, type MigratedDecisionResolver, type PlanDecisionSource } from './sessionExecutionActions.js';
 import {
   createQueueReorderAdapter,
   type SessionQueueControlResult,
@@ -1854,7 +1851,7 @@ import {
 } from '../model-groups/desktopResolver.js';
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
-import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
+import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
@@ -2069,6 +2066,7 @@ import {
 } from './uiLanguageErrorNote.js';
 import {
   assertResolveInteractionOrigin,
+  attributeSubmittedCard,
   completeSharedProviderTrustDecision,
   isPluginSetupInteractionDecision,
 } from './interactionResolveOrigin.js';
@@ -5704,6 +5702,7 @@ function persistInteractionDecision(
   request: RecoverableInteractionSnapshot,
   decision: InteractionDecision | Record<string, unknown>,
   replyClientId?: string,
+  planCancellationSource?: PlanDecisionSource,
 ): void {
   if (kind !== 'ask_user_question' && kind !== 'plan_review') return;
   onInteractionResolved(
@@ -5718,6 +5717,7 @@ function persistInteractionDecision(
     },
     decision as Record<string, unknown>,
     replyClientId,
+    planCancellationSource,
   );
 }
 
@@ -5747,7 +5747,7 @@ function cancelPendingInteraction(requestId: string, decision: InteractionDecisi
   return resolvePendingInteraction(requestId, decision, true);
 }
 
-function resolvePendingInteraction(requestId: string, decision: InteractionDecision, fromShared = false): boolean {
+function resolvePendingInteraction(requestId: string, decision: InteractionDecision, fromShared = false, planCancellationSource?: PlanDecisionSource): boolean {
   const resolver = pendingInteractionResolvers.get(requestId);
   if (!resolver || (!fromShared && agentInputCoordinatorHolder?.isExecutionPaused(resolver.sessionId))) return false;
   if (decision.kind === 'ask_user_question' && decision.inProgress === true) {
@@ -5785,6 +5785,7 @@ function resolvePendingInteraction(requestId: string, decision: InteractionDecis
     resolver.request,
     decision,
     resolver.asyncReplyClientId,
+    planCancellationSource,
   );
   if (
     resolver.kind === 'ask_user_question' &&
@@ -5840,7 +5841,7 @@ function cleanupPendingAgentInteractionsForSession(sessionId: string, reason: st
     handleAgentIslandInteractionDismissed(sessionId, requestId);
     const decision = defaultDecisionForPending(entry.kind, reason);
     entry.resolve(decision);
-    persistInteractionDecision(sessionId, entry.persistId, entry.kind, entry.request, decision);
+    persistInteractionDecision(sessionId, entry.persistId, entry.kind, entry.request, decision, undefined, 'system');
     dismissRendererInteraction(entry, requestId, reason, 'deny');
   }
   ghostSetupInteractionBridge.cleanupForSession(
@@ -5896,7 +5897,7 @@ export function takePendingInteractionsForSession(sessionId: string): Array<{
   sharedPermission?: SharedPermission;
   requestId: string;
   request: InteractionRequest;
-  resolve: (decision: InteractionDecision) => void;
+  resolve: MigratedDecisionResolver;
 }> {
   const entries = Array.from(pendingInteractionResolvers.entries()).filter(
     ([, entry]) => entry.sessionId === sessionId && !entry.migrated && !entry.sharedPermission,
@@ -5905,7 +5906,7 @@ export function takePendingInteractionsForSession(sessionId: string): Array<{
     sharedPermission?: SharedPermission;
     requestId: string;
     request: InteractionRequest;
-    resolve: (decision: InteractionDecision) => void;
+    resolve: MigratedDecisionResolver;
   }> = [];
   for (const [requestId, entry] of entries) {
     if (entry.kind === 'permission') {
@@ -5920,14 +5921,9 @@ export function takePendingInteractionsForSession(sessionId: string): Array<{
     entry.timeoutId = undefined;
     entry.migrated = true;
     publishWorkerQuestionState(entry);
-    taken.push({ requestId, request: entry.request, resolve: decision => {
-      if (pendingInteractionResolvers.get(requestId) !== entry || entry.deferredDecision) return;
-      if (agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) {
-        entry.deferredDecision = decision;
-        return;
-      }
-      resolvePendingInteraction(requestId, decision);
-    } });
+    taken.push({ requestId, request: entry.request, resolve: migratedDecisionResolver(entry,
+      () => pendingInteractionResolvers.get(requestId) === entry, () => !!agentInputCoordinatorHolder?.isExecutionPaused(sessionId),
+      (decision, source) => resolvePendingInteraction(requestId, decision, false, source)) });
     handleAgentIslandInteractionDismissed(entry.sessionId, requestId);
     broadcastToAllWindows(MAKER_PUSH.INTERACTION_DISMISSED, {
       sessionId: entry.sessionId,
@@ -7126,15 +7122,17 @@ export async function prepareUnhealthySessionForSend(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
+  userInitiatedRecovery = false,
   dailyInput?: { signal?: AbortSignal },
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, dailyInput));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, dailyInput));
 }
 
 async function prepareSessionAccountsAndHistory(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
+  userInitiatedRecovery = false,
   dailyInput?: { signal?: AbortSignal },
 ): Promise<boolean> {
   const accountRecovery = retry ? {
@@ -7160,7 +7158,8 @@ async function prepareSessionAccountsAndHistory(
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
   const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput, dailyInput) ?? false);
+  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
+    userInitiatedRecovery || !!freshInputClientId, dailyInput) ?? false);
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -15601,15 +15600,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           let selectedModelGroupId = explicitModelGroup;
+          let inheritedEffortContext: ReturnType<typeof recoveryContext>;
           if (!selectedModelGroupId && !hasExplicitRouteOverride && row && typeof activeModelGroupBinding === 'function') {
             const parentBinding = await activeModelGroupBinding(dispatcherSessionId, row).catch(() => null);
             if (parentBinding?.selection.type === 'route' && !parentBinding.selection.deviceId) {
               selectedModelGroupId = parentBinding.selection.id;
+              if (executionOverrides?.effort === undefined) {
+                inheritedEffortContext = recoveryContext(parentBinding, { effort: inheritedBase.effort });
+              }
             }
           }
           if (selectedModelGroupId && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
             const prepared = await modelGroupSessionStart.prepare(selectedModelGroupId, {
               keptModelName: inheritedBase.model,
+              ...(inheritedEffortContext ? { context: inheritedEffortContext } : {}),
               ...(meta.remoteHostId ? { sshHostId: meta.remoteHostId } : {}),
             });
             if (explicitModelGroup && !prepared?.route) {
@@ -16707,6 +16711,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           id: targetSessionId,
           agentKind: targetAgentKind,
           workingDir: meta.workDir,
+          workspaceKind: meta.workspaceKind,
+          projectDir: meta.projectDir,
           model: meta.model,
           ...(storedEffort ? { effort: storedEffort as CreateOpts['effort'] } : {}),
           ...(targetAgentKind === 'acp'
@@ -22294,8 +22300,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const sessionExecutionInteractions = {
     pending: pendingInteractionResolvers,
-    resolve: (requestId: string, decision: InteractionDecision) => {
-      resolvePendingInteraction(requestId, decision, true);
+    resolve: (requestId: string, decision: InteractionDecision, source?: PlanDecisionSource) => {
+      resolvePendingInteraction(requestId, decision, true, source);
     },
     resumeTimeout: (requestId: string) => {
       const entry = pendingInteractionResolvers.get(requestId);
@@ -28005,29 +28011,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             normalizedDecision = rest;
           }
         }
-        if (pendingQuestion?.request.kind === 'ask_user_question') {
-          normalizedDecision = normalizeAndStampAskUserDecision(normalizedDecision as InteractionDecision, {
-            sharedTaskAuthor: sharedTask?.author
-              ? {
-                  memberId: sharedTask.author.memberId,
-                  ...(sharedTask.author.displayName ? { displayName: sharedTask.author.displayName } : {}),
-                }
-              : undefined,
-            isSharedTaskActive: isSessionSharedTaskActive(pendingQuestion.sessionId),
-          });
-        }
       }
+      const submitted = attributeSubmittedCard(normalizedDecision as InteractionDecision, () => isTrustedAppRendererEvent(event));
       if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery === 'async') {
         if (agentInputCoordinatorHolder?.isExecutionPaused(pendingQuestion.sessionId)) return { accepted: false };
         const questionSession = maker.getSession(pendingQuestion.sessionId);
-        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, normalizedDecision as InteractionDecision)) return { accepted: false };
+        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, submitted.decision)) return { accepted: false };
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
       if (
         !(await completeSharedProviderTrustDecision({
           requestId,
-          decision: normalizedDecision,
+          decision: submitted.decision,
           sharedTask: Boolean(sharedTask),
           assertTrustedLocalRenderer: () => assertTrustedAppRendererEvent(event),
           getPending: () => pendingInteractionResolvers.get(requestId),
@@ -28036,7 +28032,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ) {
         return { accepted: false };
       }
-      if (resolvePendingInteraction(requestId, normalizedDecision as InteractionDecision)) {
+      if (resolvePendingInteraction(requestId, submitted.decision, false, submitted.planSource)) {
         return { accepted: true };
       }
       if (isPermissionInteractionDecision(decision)) {

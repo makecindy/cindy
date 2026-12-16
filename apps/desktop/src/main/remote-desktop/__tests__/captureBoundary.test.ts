@@ -514,6 +514,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('binds the Windows mute helper for dictation without an active remote session', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const { WindowsHostMute } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const { systemAudioMuteGuard } = await import('../../voice-input/SystemAudioMuteGuard.js');
+  const taskbar = await import('../../windowsTaskbarNative.js');
+  const fallback = vi.spyOn(taskbar, 'muteSystemOutputAndReadPrevious').mockResolvedValue(false);
+  vi.spyOn(taskbar, 'setSystemOutputMuted').mockResolvedValue(undefined);
+  let muted = false;
+  vi.spyOn(WindowsHostMute.prototype, 'muteState', 'get')
+    .mockImplementation(() => muted ? 'requested' : 'idle');
+  const set = vi.spyOn(WindowsHostMute.prototype, 'set').mockImplementation(async enabled => {
+    muted = enabled;
+  });
+  const { resolveDesktopInputBinary } = await import('../inputHost');
+  vi.mocked(resolveDesktopInputBinary).mockClear();
+  await systemAudioMuteGuard.mute(71);
+  await systemAudioMuteGuard.restore(71);
+  expect(resolveDesktopInputBinary).toHaveBeenCalledOnce();
+  expect(set.mock.calls).toEqual([[true], [false]]);
+  expect(fallback).not.toHaveBeenCalled();
+});
+
 it('holds one display blocker while active and releases its exact ID on retirement', async () => {
   const { powerSaveBlocker } = await import('electron');
   const start = vi.spyOn(powerSaveBlocker, 'start').mockReturnValue(73);

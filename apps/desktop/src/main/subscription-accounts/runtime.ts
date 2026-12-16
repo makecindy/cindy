@@ -146,7 +146,7 @@ import {
 } from '../usage/adaptiveQuotaRefresh.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
 import {
-  apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, apiKeySessionAccountNumber,
+  apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
@@ -1930,10 +1930,7 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
         };
       })
     : [];
-  const all = apiItems.length > 0
-    ? poolDispatchOrder(found.ref.providerId, [...groupedNative, ...apiItems])
-    : groupedNative;
-  return all;
+  return poolDispatchOrder(found.ref.providerId, [...groupedNative, ...apiItems]);
 }
 
 export function isSubscriptionPoolAccountCooling(providerId: string, accountId: string, model?: string): boolean {
@@ -2816,15 +2813,14 @@ export async function readSubscriptionSessionAccount(
       return { providerId: provider, state: 'unavailable' };
     return { providerId: provider, state: 'bound', ...routeEcho,
       ...(switchAvailable && sameAccountAlias && api.providerId !== requestedRoute ? { replacementProviderId: api.providerId } : {}),
-      account: { kind: 'apiKey', isDefault: false, number: apiKeySessionAccountNumber(api.id, members.length, apiKeyPoolMembers(api.providerId)),
+      account: { kind: 'apiKey', isDefault: false, number: poolSessionAccountNumber(api.providerId, api.id, members, apiKeyPoolMembers(api.providerId)),
         paused: api.paused, status: blocked ? 'unavailable' : 'ready',
         ...(blocked ? { blocked: true, switchAvailable } : api.paused ? { switchAvailable } : {}) } };
   }
   const config = pool.accounts.find((a) => a.id === binding.accountId);
-  const index = config ? accountSiblings(provider, pool.accounts, config.id).findIndex(a => a.id === config.id) : -1;
   if (disconnectedFor(pool, provider, binding.accountId)) return { providerId: provider, state: 'unavailable' };
   if (
-    !config || index < 0 ||
+    !config ||
     (binding.accountId === 'default' && !defaultAccountBound(provider))
   ) {
     const destination = pinnedLegacyAccountId ? accountProviderId(provider, binding.accountId)
@@ -2854,6 +2850,9 @@ export async function readSubscriptionSessionAccount(
     || (config.id === 'default' && !defaultAccountBound(provider)))
     return { providerId: provider, state: 'unavailable' };
   const destination = accountProviderId(provider, config.id);
+  const number = poolSessionAccountNumber(destination, config.id, providerAccounts(provider, latestPool.accounts, destination),
+    provider === 'openai' ? apiKeyPoolMembers(destination) : []);
+  if (!number) return { providerId: provider, state: 'unavailable' };
   return {
     providerId: provider,
     state: 'bound',
@@ -2862,7 +2861,7 @@ export async function readSubscriptionSessionAccount(
     account: {
       ...(provider === 'openai' ? { kind: 'subscription' as const } : {}),
       isDefault: config.id === 'default',
-      number: index + 1,
+      number,
       ...(info.auth.identity ? { identity: info.auth.identity } : {}),
       ...(info.auth.plan ? { plan: info.auth.plan } : {}),
       ...(info.auth.planTier ? { planTier: info.auth.planTier } : {}),
@@ -2905,7 +2904,7 @@ export async function readSubscriptionPoolUsage(
   if (found.off) return null;
   const { kind: provider, pool, ref } = found;
   const state = currentRuntime();
-  const members = providerAccounts(provider, pool.accounts, ref.providerId)
+  const members = poolDispatchOrder(ref.providerId, providerAccounts(provider, pool.accounts, ref.providerId))
     .filter(account => provider !== 'openai' || !account.paused);
   const fresh = options.fresh === true;
   const infos = await Promise.all(members.map((a) => snapshot(state, provider, a.id, fresh, fresh)));
@@ -3275,7 +3274,7 @@ async function readSubscriptionPoolView(
     configured: readPool(provider) !== null,
     strategy: providerStrategy(ref.providerId, provider, pool),
     ...(taskId ? { boundAccountId: bound ?? null } : {}),
-    accounts: apiAccounts.length ? poolDispatchOrder(providerId, [...visibleAccounts, ...apiAccounts]) : visibleAccounts,
+    accounts: previewDefault ? visibleAccounts : poolDispatchOrder(ref.providerId, [...visibleAccounts, ...apiAccounts]),
     ...(previewDefault
       ? { defaultAdded: defaultLoginAdded(state, provider, accounts.find((account) => account.id === 'default')) }
       : {}),
@@ -3526,7 +3525,8 @@ export async function acquireSubscriptionAccount(
     && apiRouteAdmits(id, model);
   const accountsFor = (accounts: SubscriptionAccountConfig[], owner: string): SubscriptionAccountConfig[] => {
     const native = providerAccounts(provider, accounts, owner);
-    return provider === 'openai' && options.includeApiKeys ? poolDispatchOrder(owner, [...native, ...apiKeyPoolMembers(owner)]) : native;
+    const members = provider === 'openai' && options.includeApiKeys ? [...native, ...apiKeyPoolMembers(owner)] : native;
+    return poolDispatchOrder(owner, members);
   };
   const bindings = keys.map((key) => readAccountBinding(key, provider)).filter(Boolean);
   let binding = bindings[0];

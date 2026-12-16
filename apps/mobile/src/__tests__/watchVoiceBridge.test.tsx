@@ -146,7 +146,8 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 vi.mock('@/carplay/native', () => ({ native: null }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => api }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
-vi.mock('@/device-link/selfHostedRelayRouting', () => ({
+vi.mock('@/device-link/selfHostedRelayRouting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/device-link/selfHostedRelayRouting')>()),
   getActiveSelfHostedRelay: () => h.selfHostedRelay,
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({

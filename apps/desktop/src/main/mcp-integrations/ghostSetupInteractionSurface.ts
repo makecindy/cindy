@@ -8,6 +8,7 @@ const NON_DESKTOP_SETUP_SOURCES = new Set([
   'slack-hook',
   'telegram',
   'wecom',
+  'wecom-hook',
   'imessage',
 ]);
 

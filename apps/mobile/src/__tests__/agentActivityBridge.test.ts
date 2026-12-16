@@ -50,7 +50,11 @@ vi.mock('expo-linking', () => ({ createURL: (path: string, options?: { queryPara
   `cindy://${path}${options ? `?deviceId=${options.queryParams.deviceId}` : ''}` }));
 vi.mock('@/config/env', () => ({ AUTH_REGION: 'global', getActiveMobileSessionRealm: () => 'global',
   getMobileEndpointForRealm: () => 'https://example.test' }));
-vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => null }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({
+  getActiveSelfHostedRelay: () => null,
+  getSelfHostedRelayRouteGeneration: () => 0,
+  subscribeSelfHostedRelayRoute: () => () => undefined,
+}));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: mock.t }),
