@@ -27,6 +27,7 @@ import {
   prepareAttachedClientDataDir,
   type AttachedClientDataLayout,
 } from './attachedClientDataCore.js';
+import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
@@ -62,7 +63,6 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
-import { applyRegExpPolicy } from './process-monitor/v8-regexp-policy.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -74,7 +74,6 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
-  const regExpPolicy = applyRegExpPolicy();
   registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
@@ -141,18 +140,28 @@ async function startDesktop(): Promise<void> {
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
       reset: resetId !== undefined, api: !!process.env.CINDY_HOST_API, unused: !!unusedProfileDirAtLaunch, result,
     });
+    let expectedRelease: CutoverReleaseIdentity | undefined;
     if (verify && CURRENT_CINDY_REGION !== 'dev') {
       const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
-        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, verify, result);
+        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, async () => {
+        const check = await verify();
+        expectedRelease = check.release;
+        return check;
+      }, result);
       if (route === 'coordinate') exit(0);
       managedAttach = route === 'attach';
     }
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
     if (managedAttach && !isHostProfileAdopted(linuxTarget ?? source)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     if (linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source)) {
+      if (!expectedRelease && app.isPackaged && !instanceConfig && CURRENT_CINDY_REGION !== 'dev') {
+        expectedRelease = readPackagedDesktopExpectedRelease(
+          originalFs, process.resourcesPath, app.getVersion(), CURRENT_CINDY_REGION,
+        ) ?? undefined;
+      }
       earlyGpuPolicy = configureGpu(false, linuxTarget ?? source);
       bufferCindyVersionOpenEvents();
-      await attachAdoptedDesktop(linuxTarget ?? source, process.env);
+      await attachAdoptedDesktop(linuxTarget ?? source, process.env, expectedRelease);
       if (linuxPaths && linuxTarget) {
         if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
         app.setPath('userData', linuxTarget);
@@ -406,11 +415,6 @@ async function startDesktop(): Promise<void> {
     );
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
-  }
-  if (regExpPolicy.interpretAll) {
-    log.info('V8 regexp interpreter-only on arm64 to protect the machine-code range (set XDT_REGEXP_NATIVE=1 to opt out)');
-  } else if (regExpPolicy.reason === 'opt-out') {
-    log.info('V8 regexp native compilation kept via XDT_REGEXP_NATIVE=1');
   }
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   if (attachedClientData) {

@@ -30,11 +30,13 @@ export function useSustained(waiting: boolean, afterMs = CLOUD_HOME_UNREACHABLE_
   return waiting && sustained;
 }
 
-export function CloudHomeUnreachableNotice({ deviceName, onSwitch }: { deviceName: string; onSwitch(): void }) {
+export function CloudHomeUnreachableNotice({ deviceName, sendUnreachable = true, onSwitch }: {
+  deviceName: string; sendUnreachable?: boolean; onSwitch(): void;
+}) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   return <View style={styles.card} accessibilityRole="alert" testID="cloudHome.unreachable">
-    <Text style={styles.copy}>{t('devices.cloudCompanion.sendUnreachable', { device: deviceName })}</Text>
+    <Text style={styles.copy}>{t(sendUnreachable ? 'devices.cloudCompanion.sendUnreachable' : 'devices.cloudCompanion.homeUnreachable', { device: deviceName })}</Text>
     <CompanionCardButton primary label={t('devices.cloudCompanion.switchAction')} onPress={onSwitch} testID="cloudHome.unreachable.switch" />
   </View>;
 }

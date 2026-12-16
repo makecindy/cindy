@@ -182,7 +182,7 @@ export function PendingQueueBubble({
           ? 'newChat.pendingQueue.syntheticContinueLabel'
           : 'newChat.pendingQueue.syntheticTriggerLabel',
       )
-    : presentation.isOrca || presentation.isScheduler || presentation.isSession
+    : presentation.isOrca || presentation.isScheduler || presentation.isSession || presentation.isPlugin
       ? (presentation.rangedSourceText ?? presentation.displayText)
       : entry.chatMessage.content;
   const status = (

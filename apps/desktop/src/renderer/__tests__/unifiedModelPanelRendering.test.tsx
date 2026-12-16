@@ -5379,6 +5379,30 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(pressedSub()).toBe('google');
   });
 
+  it('filters a custom connection by MiniMax and selects the original mixed-case ID', async () => {
+    const ids = ['minimax-m4', 'MiniMax-M3.1-Flash', 'kimi-k3', 'glm-5.3', 'gemini-4-pro'];
+    const previous = providersRef.providers;
+    onTestFinished(() => { providersRef.providers = previous; });
+    providersRef.providers = [{
+      id: 'gateway', name: 'Gateway', source: 'user', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, routing: { codex: { wireProtocol: 'openai-chat' } },
+      models: { codex: ids.map((id) => ({ id, name: id, contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' })) },
+    }];
+    const change = vi.fn();
+    renderPanel({ currentProviderId: 'gateway', modelId: 'minimax-m4', vendorKey: 'codex', onProviderChange: change }, { keepInitialRail: true });
+    expect(pressedSub()).toBe('minimax');
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    expect(rowFor('minimax-m4')).toBeTruthy();
+    expect(rowFor('MiniMax-M3.1-Flash')).toBeTruthy();
+
+    const tab = (key: string) => document.querySelector<HTMLElement>(`[data-picker-sub-tab="${key}"]`)!;
+    fireEvent.click(tab(':all'));
+    for (const id of ids) expect(rowFor(id)).toBeTruthy();
+    fireEvent.click(tab('minimax'));
+    await act(async () => { fireEvent.click(rowFor('MiniMax-M3.1-Flash')); });
+    expect(change).toHaveBeenCalledWith('gateway', 'MiniMax-M3.1-Flash', 'high', false);
+  });
+
   it('远端/分享任务打开时定位到对应远端供应商栏', () => {
     const shareProviders = [
       { ...(providersRef.providers as ProviderView[]).find((provider) => provider.id === 'anthropic')!, remoteInvocationEnabled: true },
@@ -6623,4 +6647,18 @@ describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
       expectSingleSizer();
     },
   );
+});
+
+it('requires a default model before copying it to a buddy', () => {
+  const buddy = { id: 'a', name: 'A', avatar: { name: 'A' }, capabilities: { modelChainOverride: null, modelChain: [] } };
+  const save = vi.fn();
+  const view = render(<BuddyModelPanel buddies={[buddy]} defaultChain={[]} onSetBuddy={save} />);
+  const trigger = () => screen.getByLabelText('modelGroups.buddies.addOwn');
+  expect(trigger().hasAttribute('disabled')).toBe(true);
+  expect(screen.getByText('modelGroups.buddies.chooseDefaultFirst')).toBeTruthy();
+  const route: BotModelRoute = { harness: 'codex', providerId: null, model: 'gpt-5.6', effort: 'medium', fastMode: false };
+  view.rerender(<BuddyModelPanel buddies={[buddy]} defaultChain={[route]} onSetBuddy={save} />);
+  expect(trigger().hasAttribute('disabled')).toBe(false);
+  expect(screen.queryByText('modelGroups.buddies.chooseDefaultFirst')).toBeNull();
+  expect(save).not.toHaveBeenCalled();
 });

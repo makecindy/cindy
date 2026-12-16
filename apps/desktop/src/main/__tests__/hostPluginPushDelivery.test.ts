@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
-import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, type HostPluginPushWindow } from '../hostPluginPushDelivery';
+import { SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView } from '../../shared/sessionImport';
+import { deliverHostPluginPush, deliverHostPreferencePush, deliverHostSkillhubRefresh, isHostActiveOwnerPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
 const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
 
@@ -33,6 +34,30 @@ function deliver(windows: Fixture[], overrides: Overrides = {}): number {
 }
 
 describe('deliverHostPluginPush', () => {
+  it('routes import progress only to trusted windows in the active account generation', () => {
+    const channel = SESSION_IMPORT_PROGRESS_CHANNEL;
+    expect(isHostActiveOwnerPush(channel)).toBe(true);
+    expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
+    const payload: ImportJobView = { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] };
+    const main = windowFixture(true);
+    const secondary = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [main, secondary, untrusted];
+    const signedOut = { ...activeOwner, dataOwnerId: null };
+    for (const overrides of [
+      { ownerStamp: undefined },
+      { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' } },
+      { ownerStamp: { ...activeOwner, ownerGeneration: 6 } },
+      { activeOwner: signedOut, ownerStamp: signedOut },
+      { boundaryPending: true },
+    ]) expect(deliver(windows, { channel, payload, ...overrides })).toBe(0);
+    expect(deliver(windows, { channel, payload })).toBe(2);
+    for (const window of [main, secondary]) {
+      expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, payload, activeOwner);
+    }
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
   it('delivers a Host ghost push once to each trusted window of the same owner generation', () => {
     const trusted = [windowFixture(true), windowFixture(true)];
     const untrusted = windowFixture(false);

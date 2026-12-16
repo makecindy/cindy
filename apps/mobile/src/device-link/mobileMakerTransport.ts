@@ -361,13 +361,8 @@ export type MobileActiveSessionSnapshotResult = MobileActiveSessionSnapshot[] | 
   sessions: MobileActiveSessionSnapshot[];
 };
 
-export interface MobileModelPrice {
-  inputUsdPerMtok: number;
-  outputUsdPerMtok: number;
-  costDiscount?: number;
-}
-
-export type MobileModelPricingMap = Record<string, MobileModelPrice>;
+import type { MobileModelPrice, MobileModelPricingMap } from '@/session/coldStartProjectionTypes';
+export type { MobileModelPrice, MobileModelPricingMap } from '@/session/coldStartProjectionTypes';
 
 export interface MobileSessionModelPref {
   sessionId: string;
