@@ -18,6 +18,14 @@ function topicPointer(line: string): string | undefined {
   return item[2] ? `- \`${target}\`` : line;
 }
 
+function reserveLeadingPreference(line: string, available: number) {
+  const bullet = /^[-*+] +/.exec(line)?.[0] ?? '';
+  const text = line.slice(bullet.length);
+  if (!/^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text)) return;
+  if (/^\S+\.md(?:[?#]|\s|$)/i.test(text) || coreCommentState(line) !== 'none') return;
+  return { line, bulletBytes: bullet.length, reservedBytes: Math.ceil(available / 2) };
+}
+
 function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string {
   const notice = [
     `\n\n_(truncated to ${maxBytes} bytes — read ${indexPath} for the full entry)_`,
@@ -29,6 +37,7 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
   let remaining = maxBytes - Buffer.byteLength(notice);
   let prefixEnd = 0;
   let overflow = false;
+  let preference: ReturnType<typeof reserveLeadingPreference>;
   const pointers: string[] = [];
   for (const match of coreLinesOutsideFences(raw, { skipMetadata: true })) {
     const line = match[0];
@@ -41,6 +50,10 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
         continue;
       }
       overflow = true;
+      if (match.index === 0) {
+        preference = reserveLeadingPreference(line, remaining);
+        remaining -= preference?.reservedBytes ?? 0;
+      }
     }
     const pointer = topicPointer(line);
     if (!pointer) continue;
@@ -51,16 +64,10 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
   }
 
   let prefix = raw.slice(0, prefixEnd);
-  if (!prefix && remaining > 0) {
-    const firstLine = raw.split(/[\r\n]/, 1)[0];
-    const bullet = /^[-*+] +/.exec(firstLine)?.[0] ?? '';
-    const text = firstLine.slice(bullet.length);
-    const isNotePath = /^\S+\.md(?:[?#]|\s|$)/i.test(text);
-    if (/^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text) && !isNotePath && coreCommentState(firstLine) === 'none') {
-      const buffer = Buffer.alloc(remaining);
-      const written = buffer.write(firstLine);
-      if (written > bullet.length) prefix = buffer.toString('utf8', 0, written);
-    }
+  if (preference) {
+    const buffer = Buffer.alloc(preference.reservedBytes + remaining);
+    const written = buffer.write(preference.line);
+    if (written > preference.bulletBytes) prefix = buffer.toString('utf8', 0, written);
   }
   return [prefix.trimEnd() + notice, ...pointers].join('\n');
 }

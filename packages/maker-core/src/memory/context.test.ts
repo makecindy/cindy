@@ -92,6 +92,19 @@ describe('project core memory budget', () => {
     }
   });
 
+  it.each(['- Keep releases private. ', '- 发布前请先征求确认。🌿'])('protects %s when hundreds of paths compete for space', async preference => {
+    const paths = Array.from({ length: 300 }, (_, i) => `- topic-${String(i).padStart(3, '0')}.md`);
+    const line = preference + '🌿'.repeat(1500);
+    await writeFile(file, [line, ...paths].join('\n'));
+    const { index } = await loadMemoryContext({ scopeKey: directory, projectDirectory: directory, snapshot: '' });
+    expect(index.startsWith(preference)).toBe(true);
+    expect(index).not.toContain('\uFFFD');
+    expect(Buffer.byteLength(index)).toBeLessThanOrEqual(CORE_MEMORY_INDEX_MAX_BYTES);
+    const tail = index.split('\n').slice(3);
+    expect(tail.length).toBeGreaterThan(0);
+    expect(tail).toEqual(paths.slice(0, tail.length));
+  });
+
   it.each(['`<!--`', '``a ` <!--``', '\\<!--'])('keeps a literal %s and the following preferences and paths', async literal => {
     const prefix = `# Memory\n- Use ${literal} to start template comments.\n- Keep releases private.`;
     await writeFile(file, `${prefix}\n${'x'.repeat(5000)}\n- travel.md`);
