@@ -7,7 +7,11 @@ import {
   type BranchSyncReply,
 } from '../../shared/worktreeBranchSync';
 import { extractIpcError } from '@/utils/ipcError';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { toast } from '@/lib/toast';
+
+const branchSyncStatusCache = createOwnerScopedLruCache<string, BranchSyncStatus>(128);
 
 export function useBranchSync(
   baseRepo: string | undefined,
@@ -18,6 +22,8 @@ export function useBranchSync(
   const key = JSON.stringify([baseRepo, branch, deviceId]);
   const currentKey = useRef(key);
   currentKey.current = key;
+  const ownerForCache = getDataOwnerGeneration();
+  const cachedStatus = baseRepo ? branchSyncStatusCache.get(key, ownerForCache) : undefined;
   const [snapshot, setSnapshot] = useState<{
     key: string;
     status?: BranchSyncStatus;
@@ -26,7 +32,7 @@ export function useBranchSync(
     error?: string;
     missingRemote?: boolean;
     unsupported?: boolean;
-  }>({ key });
+  }>(() => ({ key, ...(cachedStatus ? { status: cachedStatus } : {}) }));
   const request = useRef(0);
   const busy = useRef(false);
   const continuation = useRef<
@@ -61,10 +67,12 @@ export function useBranchSync(
   );
   const refresh = useCallback(async () => {
     if (!baseRepo || busy.current) return;
+    const owner = getDataOwnerGeneration();
     const id = ++request.current;
     try {
       const status = (await invoke(false)) as BranchSyncStatus;
-      if (currentKey.current === key && id === request.current)
+      if (currentKey.current === key && id === request.current && isDataOwnerGenerationCurrent(owner)) {
+        branchSyncStatusCache.set(key, status, owner);
         setSnapshot((old) => ({
           ...old,
           key,
@@ -73,7 +81,9 @@ export function useBranchSync(
               ? { ...status, blocked: 'missing-remote' }
               : status,
         }));
+      }
     } catch (error) {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       if (
         currentKey.current === key &&
         id === request.current &&
@@ -89,6 +99,7 @@ export function useBranchSync(
             ? old
             : {
                 key,
+                ...(old.key === key && old.status ? { status: old.status } : {}),
                 error:
                   extractIpcError(error)?.message ??
                   (error instanceof Error ? error.message : String(error)),
@@ -99,15 +110,16 @@ export function useBranchSync(
   useEffect(() => {
     busy.current = false;
     continuation.current = undefined;
-    setSnapshot({ key });
+    const warm = baseRepo ? branchSyncStatusCache.get(key) : undefined;
+    setSnapshot({ key, ...(warm ? { status: warm } : {}) });
     void refresh();
     return () => {
       ++request.current;
       clearTimeout(hoverTimer.current);
       clearTimeout(doneTimer.current);
     };
-  }, [key, refresh]);
-  const state = snapshot.key === key ? snapshot : { key };
+  }, [key, refresh, baseRepo]);
+  const state = snapshot.key === key ? snapshot : { key, ...(cachedStatus ? { status: cachedStatus } : {}) };
   const status = state.status;
   const canRebaseDiverged =
     status?.blocked === 'diverged' &&

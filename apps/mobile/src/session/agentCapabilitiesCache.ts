@@ -1,5 +1,22 @@
 import { isProviderAccessDeniedError, MetadataSnapshotExpiry, readProviderMetadataContinuity } from '@cindy/device-link';
-import { getColdStartValue, metadataDiskDeadline, putColdStartValue, subscribeColdStart } from './mobileColdStartCache';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import {
+  coldStartRelayKey,
+  getColdStartScope,
+  getColdStartValue,
+  metadataDiskDeadline,
+  putColdStartValue,
+  subscribeColdStart,
+} from './mobileColdStartCache';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 
 type CapabilityListener = (value: MobileAgentCapabilities | null) => void;
@@ -14,6 +31,15 @@ const listeners = new Map<string, Set<CapabilityListener>>();
 const retiring = new Set<string>();
 const inflight = new Map<string, { generation: number; promise: Promise<unknown> }>();
 
+function canUseColdStartCapabilities(): boolean {
+  const scope = getColdStartScope();
+  if (!scope) return false;
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return false;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === coldStartRelayKey(getActiveSelfHostedRelay());
+}
+
 export function isAgentCapabilitiesSupersededError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return message === 'Capabilities read superseded' || message === 'Catalog refresh superseded';
@@ -27,6 +53,8 @@ function fetchAgentCapabilitiesInternal(
 ): Promise<unknown> {
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
   const generation = getAgentCapabilitiesGeneration(deviceId);
+  const owner = getMobileAuthOwner();
+  const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
   deviceGen.set(deviceId, generation);
   const pending = inflight.get(key);
   if (pending) {
@@ -40,7 +68,11 @@ function fetchAgentCapabilitiesInternal(
       });
     }
     return pending.promise.catch(() => undefined).then(() => {
-      if (!isAgentCapabilitiesGenerationCurrent(deviceId, generation)) throw new Error('Capabilities read superseded');
+      if (
+        !isAgentCapabilitiesGenerationCurrent(deviceId, generation)
+        || !isMobileAuthOwnerCurrent(owner)
+        || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
+      ) throw new Error('Capabilities read superseded');
       return fetchAgentCapabilitiesInternal(deviceId, agentKind, fetcher, retriedSuperseded);
     });
   }
@@ -52,9 +84,14 @@ function fetchAgentCapabilitiesInternal(
     return raw;
   }, (error: unknown) => {
     if (inflight.get(key)?.promise === promise) inflight.delete(key);
-    if (isAgentCapabilitiesGenerationCurrent(deviceId, generation) && isProviderAccessDeniedError(error)) {
+    if (
+      isAgentCapabilitiesGenerationCurrent(deviceId, generation)
+      && isMobileAuthOwnerCurrent(owner)
+      && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+      && isProviderAccessDeniedError(error)
+    ) {
       accessRevisions.set(key, (accessRevisions.get(key) ?? 0) + 1);
-      putColdStartValue('capabilities', key, null);
+      if (canUseColdStartCapabilities()) putColdStartValue('capabilities', key, null);
       retireSnapshot(key);
     }
     throw error;
@@ -79,7 +116,10 @@ export function buildAgentCapabilitiesCacheKey(deviceId: string, agentKind: stri
 }
 
 export function getCachedAgentCapabilities(key: string): MobileAgentCapabilities | null {
-  return expiry.valid(key) ? cache.get(key) ?? getColdStartValue('capabilities', key) : null;
+  if (!expiry.valid(key)) return null;
+  const live = cache.get(key);
+  if (live) return live;
+  return canUseColdStartCapabilities() ? getColdStartValue('capabilities', key) : null;
 }
 
 export function isAgentCapabilitiesFresh(key: string): boolean {
@@ -108,7 +148,11 @@ export function subscribeAgentCapabilities(
 ): () => void {
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
   const bucket = listeners.get(key) ?? new Set<CapabilityListener>();
-  const stopDisk = subscribeColdStart(() => { if (!cache.has(key)) listener(getColdStartValue('capabilities', key)); });
+  const stopDisk = subscribeColdStart(() => {
+    if (!cache.has(key)) {
+      listener(canUseColdStartCapabilities() ? getColdStartValue('capabilities', key) : null);
+    }
+  });
   bucket.add(listener);
   listeners.set(key, bucket);
   return () => {
@@ -138,11 +182,13 @@ export function commitAgentCapabilities(
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
   const requestedAt = agentCapabilitiesRequestedAt(raw);
   if (!expiry.remember(key, raw, requestedAt, () => retireSnapshot(key))) {
-    putColdStartValue('capabilities', key, null);
+    if (canUseColdStartCapabilities()) putColdStartValue('capabilities', key, null);
     retireSnapshot(key);
     return false;
   }
-  putColdStartValue('capabilities', key, value, metadataDiskDeadline(raw, requestedAt));
+  if (canUseColdStartCapabilities()) {
+    putColdStartValue('capabilities', key, value, metadataDiskDeadline(raw, requestedAt));
+  }
   cache.set(key, value);
   if (readProviderMetadataContinuity(raw)?.stale) freshKeys.delete(key);
   else freshKeys.add(key);
@@ -181,7 +227,9 @@ export function markAgentCapabilitiesStaleForDevice(deviceId: string, source?: '
 }
 
 export function evictAgentCapabilitiesForDevice(deviceId: string): void {
-  for (const agent of ['claude-code', 'codex', 'pi']) putColdStartValue('capabilities', buildAgentCapabilitiesCacheKey(deviceId, agent), null);
+  if (canUseColdStartCapabilities()) {
+    for (const agent of ['claude-code', 'codex', 'pi']) putColdStartValue('capabilities', buildAgentCapabilitiesCacheKey(deviceId, agent), null);
+  }
   const prefix = `${deviceId} `;
   deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
   for (const key of accessRevisions.keys()) {
@@ -208,3 +256,6 @@ export function resetAgentCapabilitiesCache(): void {
   freshKeys.clear();
   for (const key of cache.keys()) retireSnapshot(key);
 }
+
+subscribeMobileAuthOwner(() => resetAgentCapabilitiesCache());
+subscribeSelfHostedRelayRoute(() => resetAgentCapabilitiesCache());

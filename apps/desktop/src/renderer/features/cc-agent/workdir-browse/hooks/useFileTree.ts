@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import {
   deviceSupportsRevealIgnoredDirs,
@@ -145,6 +146,12 @@ interface DirectoryRefresh {
 }
 
 const stores = new Map<string, FileTreeStore>();
+
+subscribeDataOwnerGeneration(() => {
+  for (const store of [...stores.values()]) {
+    disposeStore(store);
+  }
+});
 
 export function hasFileTreeWatcher(workdir: string, remoteHostId: string | null, deviceId: string | null): boolean {
   for (const tree of stores.values()) {

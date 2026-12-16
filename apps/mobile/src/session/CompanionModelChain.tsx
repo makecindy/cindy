@@ -170,7 +170,7 @@ export function CompanionModelPicker({
   pushRefreshActive?: boolean;
 }) {
   const { user } = useAuth(); const { t } = useTranslation();
-  const catalog = useDeviceProviders(visible ? deviceId : undefined, visible);
+  const catalog = useDeviceProviders(deviceId, visible, undefined, undefined, visible);
   const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
   const keepDeviceIds = useMemo(

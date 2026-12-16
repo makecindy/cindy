@@ -135,6 +135,25 @@ function scopeDeviceId(scope: string): string {
   }
 }
 
+function seedCapsFromCache(
+  deviceId: string,
+  agents: readonly AgentKind[],
+  activeAgentKind: AgentKind,
+  activeCapabilities: MobileAgentCapabilities | null,
+): Partial<Record<AgentKind, MobileAgentCapabilities>> {
+  const seeded: Partial<Record<AgentKind, MobileAgentCapabilities>> = {};
+  if (deviceId) {
+    for (const agent of agents) {
+      const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+      if (cached) seeded[agent] = cached;
+    }
+  }
+  if (activeCapabilities) {
+    seeded[activeAgentKind] = activeCapabilities;
+  }
+  return seeded;
+}
+
 function remoteParameterOverride(
   memory: MobileModelMemoryAccessors | undefined,
   entry: UnifiedModelEntry,
@@ -241,6 +260,7 @@ export interface UnifiedMobilePickerBaseOptions {
     | "selectedFastMode"
   >;
   scope: string;
+  capabilitiesDeviceId?: string | null;
   agents: readonly AgentKind[];
   loadCapabilities(agent: AgentKind, isCurrent: () => boolean): Promise<MobileAgentCapabilities>;
   onSelect(
@@ -599,10 +619,11 @@ function UnifiedModelPickerSheetBody(
     original: MobileModelFavorite;
     effort: PluginEngineEffort | null;
   } | null>(null);
+  const capabilityDeviceId = p.unified.capabilitiesDeviceId ?? (p.unified.remote?.hostDeviceId || scopeDeviceId(p.unified.scope));
   const [notice, setNotice] = useState<string | null>(null);
   const [caps, setCaps] = useState<
     Partial<Record<AgentKind, MobileAgentCapabilities>>
-  >({});
+  >(() => seedCapsFromCache(capabilityDeviceId, p.unified.agents, p.agentKind, p.capabilities));
   const [pendingAction, setPendingAction] = useState<{ modelKey?: string } | null>(null);
   const lock = p.lockRef;
   const opening = useRef(0);
@@ -627,7 +648,6 @@ function UnifiedModelPickerSheetBody(
     pluginEnginesOpenedScopeRef.current = p.unified.scope;
     onPluginEnginesOpenRef.current?.();
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
-  const capabilityDeviceId = p.unified.remote?.hostDeviceId || scopeDeviceId(p.unified.scope);
   const hasHostProviders = p.providers.length > 0;
   const agentsKey = p.unified.agents.join(",");
   const loadCapabilitiesRef = useRef(p.unified.loadCapabilities);
@@ -663,20 +683,12 @@ function UnifiedModelPickerSheetBody(
     setPluginFavoriteEdit(null);
     setNotice(null);
     setError(null);
-    const seededCaps: Partial<Record<AgentKind, MobileAgentCapabilities>> = {};
-    if (capabilityDeviceId) {
-      for (const agent of p.unified.agents) {
-        const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(capabilityDeviceId, agent));
-        if (cached) seededCaps[agent] = cached;
-      }
-    }
-    if (p.capabilities) seededCaps[p.agentKind] = p.capabilities;
-    setCaps(seededCaps);
+    setCaps(seedCapsFromCache(capabilityDeviceId, p.unified.agents, p.agentKind, p.capabilities));
     return () => {
       opening.current += 1;
       clearCapabilityRetryTimers();
     };
-  }, [p.visible, p.unified.scope, rememberRemote, clearCapabilityRetryTimers]);
+  }, [p.visible, p.unified.scope, capabilityDeviceId, rememberRemote, clearCapabilityRetryTimers]);
   useEffect(() => {
     if (!p.visible || !capabilityDeviceId) return;
     const openGen = opening.current;

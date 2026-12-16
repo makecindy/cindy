@@ -3,12 +3,11 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildMobileScheduleInput, createMobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
+import { markAgentCapabilitiesStaleForDevice, resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import {
   AutomationModelPickerSheet,
   automationDraftModelLabel,
 } from '@/scheduler/AutomationModelPickerSheet';
-
-import { markAgentCapabilitiesStaleForDevice } from '@/session/agentCapabilitiesCache';
 
 const h = vi.hoisted(() => {
   const getCapabilities = vi.fn(async () => ({ supportsScheduleAgentDeviceSelection: true }));
@@ -86,6 +85,7 @@ describe('AutomationModelPickerSheet', () => {
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    resetAgentCapabilitiesCache();
     h.picker = null;
     h.resolveHostModelGroup.mockReset();
     host = document.createElement('div');

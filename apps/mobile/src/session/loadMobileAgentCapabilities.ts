@@ -5,6 +5,8 @@ import {
   isTransientRemoteError,
   withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { normalizeMobileAgentCapabilities, type MobileAgentCapabilities } from '@/session/agentCapabilities';
 import {
   buildAgentCapabilitiesCacheKey,
@@ -46,19 +48,25 @@ export async function loadMobileAgentCapabilities(options: {
   const cacheKey = deviceId ? buildAgentCapabilitiesCacheKey(deviceId, agentKind) : null;
   const cached = cacheKey ? getCachedAgentCapabilities(cacheKey) : null;
   if (cached && cacheKey && isAgentCapabilitiesFresh(cacheKey)) return cached;
+  const owner = getMobileAuthOwner();
+  const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
+  const isReadCurrent = () =>
+    (!isCurrent || isCurrent())
+    && isMobileAuthOwnerCurrent(owner)
+    && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration;
 
   try {
     let unwrappedError: unknown;
     const result = await withTransientRemoteRetry(
       async () => {
         unwrappedError = undefined;
-        if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
+        if (!isReadCurrent()) throw new Error('Capabilities read superseded');
         if (deviceId && openLink) await openLink(deviceId);
-        if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
+        if (!isReadCurrent()) throw new Error('Capabilities read superseded');
         const attemptGeneration = deviceId ? getAgentCapabilitiesGeneration(deviceId) : 0;
         try {
           const raw = await getCapabilities(agentKind);
-          if ((isCurrent && !isCurrent()) || (deviceId && getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration)) {
+          if (!isReadCurrent() || (deviceId && getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration)) {
             throw new Error('Capabilities read superseded');
           }
           const capabilities = normalizeMobileAgentCapabilities(raw);
@@ -66,7 +74,7 @@ export async function loadMobileAgentCapabilities(options: {
           if (deviceId) commitAgentCapabilities(deviceId, agentKind, attemptGeneration, capabilities, raw);
           return capabilities;
         } catch (error) {
-          if (isAgentCapabilitiesSupersededError(error) && (!isCurrent || isCurrent())) {
+          if (isAgentCapabilitiesSupersededError(error) && isReadCurrent()) {
             unwrappedError = error;
             throw new Error('LINK_NOT_OPEN');
           }
@@ -75,12 +83,12 @@ export async function loadMobileAgentCapabilities(options: {
       },
       {
         maxAttempts: 3,
-        shouldRetry: () => !isCurrent || isCurrent(),
+        shouldRetry: isReadCurrent,
       },
     ).catch((error) => {
       throw unwrappedError ?? error;
     });
-    if (isCurrent && !isCurrent()) throw new Error('Capabilities read superseded');
+    if (!isReadCurrent()) throw new Error('Capabilities read superseded');
     return result;
   } catch (error) {
     if (
@@ -88,7 +96,7 @@ export async function loadMobileAgentCapabilities(options: {
       && !isAgentCapabilitiesSupersededError(error)
       && cacheKey
       && isRetryableAgentCapabilitiesError(error)
-      && (!isCurrent || isCurrent())
+      && isReadCurrent()
     ) {
       const retained = getCachedAgentCapabilities(cacheKey);
       if (retained) return retained;

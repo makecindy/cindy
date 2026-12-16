@@ -31,6 +31,7 @@ export interface ConfirmDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
+  subject?: string;
   description?: string;
   textClassName?: string;
   descriptionClassName?: string;
@@ -69,6 +70,7 @@ export function ConfirmDialog({
   open: requestedOpen,
   onOpenChange,
   title,
+  subject,
   description: defaultDescription,
   textClassName,
   descriptionClassName,
@@ -218,11 +220,18 @@ export function ConfirmDialog({
             <AlertDialog.Title
               className={cn(
                 'shrink-0 text-lg font-medium text-[var(--confirm-title)]',
+                subject && '[overflow-wrap:anywhere]',
                 showCloseButton && 'pr-9',
                 textClassName,
               )}
             >
               {title}
+              {subject && (
+                <>
+                  {' · '}
+                  <span className="text-[var(--confirm-desc)]">{subject}</span>
+                </>
+              )}
             </AlertDialog.Title>
             {(description || content) && (
               <div

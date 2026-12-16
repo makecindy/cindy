@@ -206,6 +206,52 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+describe('remote source skill completeness', () => {
+  it.each([
+    { label: 'legacy omitted entry', personalComplete: undefined, blocked: false, prune: false },
+    { label: 'strict unreadable entry', personalComplete: false, blocked: true, prune: false },
+    { label: 'complete healthy source', personalComplete: true, blocked: false, prune: true },
+    { label: 'complete empty source', personalComplete: true, blocked: false, prune: true, empty: true },
+    { label: 'legacy empty source', personalComplete: undefined, blocked: false, prune: false, empty: true },
+  ])('preserves target skills for $label unless the source is complete', async ({ personalComplete, blocked, prune, empty }) => {
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({ version: 1, ops: ['profile.get', 'capabilities.catalog', 'skills.read'] });
+    mocks.invokeBotSettings.mockImplementation(async (_device, op) => {
+      if (op === 'profile.get') return { profile: makeLocalBot({ id: 'remote-source' }) };
+      if (op === 'capabilities.catalog') return {
+        personalComplete,
+        personal: empty ? [] : [
+          { slug: 'hand-off', name: 'Hand Off', enabled: false },
+          ...(blocked ? [{ slug: 'kpi-check', name: 'KPI Check', unreadable: true }] : []),
+        ],
+      };
+      if (op === 'skills.read') return { slug: 'hand-off', name: 'Hand Off', description: '', body: 'Pass work along.' };
+      return {};
+    });
+    mocks.updateBotProfile.mockResolvedValue(makeLocalBot());
+    localSkillsList.mockResolvedValue([
+      { slug: 'hand-off', name: 'Hand Off' }, { slug: 'kpi-check', name: 'KPI Check' }, { slug: 'old-report', name: 'Old Report' },
+    ]);
+    const result = await syncBotConfigAcrossDevices({
+      source: { kind: 'remote', bot: { id: 'remote-source', name: 'Source', deviceId: 'desk-b', deviceName: 'Mac', online: true }, cloudSynced: false },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en', localProfiles: mocks.localProfiles,
+    });
+    if (empty) {
+      expect(localSkillsSave).not.toHaveBeenCalled();
+    } else {
+      expect(localSkillsSave).toHaveBeenCalledWith('bot_local_1', expect.objectContaining({ slug: 'hand-off', body: 'Pass work along.' }));
+      expect(localSkillsSetEnabled).toHaveBeenCalledWith('bot_local_1', 'hand-off', false);
+    }
+    expect(localSkillsDelete.mock.calls).toEqual(prune
+      ? [...(empty ? [['bot_local_1', 'hand-off']] : []), ['bot_local_1', 'kpi-check'], ['bot_local_1', 'old-report']]
+      : []);
+    expect(result.failedPersonalSkills).toEqual(blocked ? ['KPI Check'] : []);
+    expect(mocks.invokeBotSettings).toHaveBeenCalledWith('desk-b', 'capabilities.catalog', 'remote-source', { forConfigSync: true });
+    expect(mocks.invokeBotSettings.mock.calls.filter(([, op]) => op === 'skills.read')).toHaveLength(empty ? 0 : 1);
+  });
+});
+
 describe('botConfigSync pure helpers', () => {
   it('strips model routes and keeps only portable capability preferences', () => {
     const portable = sanitizePortableCapabilities(
