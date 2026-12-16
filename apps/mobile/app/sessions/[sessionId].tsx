@@ -3987,6 +3987,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (appliedRouteDraftRef.current === key) return;
     appliedRouteDraftRef.current = key;
     const draftOwner = getMobileAuthOwner();
+    const routeOpenedAt = Date.now();
     setComposerDraftHydrated(false);
     let cancelled = false;
     let finished = false;
@@ -4008,7 +4009,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       recoveredSendAt,
     ])).then(async ([, storedDocument, storedDraft, recoveredSendAt]) => {
       if (cancelled || appliedRouteDraftRef.current !== key || !isMobileAuthOwnerCurrent(draftOwner)) return;
+      const useRouteDraft = !!routeDraft && (storedDocument ? storedDocument.nodes.length === 0 : !storedDraft);
       if (deviceId && (recoveredSendAt !== undefined
+        || useRouteDraft
         || (storedDocument && composerDraftEditedAt(storedDocument) !== undefined)
         || composerDraftEditedAt(composerDocumentRef.current) !== undefined)) {
         await readSyncedComposerDraft(deviceId, sessionId);
@@ -4016,11 +4019,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       finished = true;
       const hydratedQuotes = [...getQuotes(sessionId)];
-      const useRouteDraft = !!routeDraft && storedDocument?.nodes.length === 0;
       const fallbackText = (useRouteDraft ? routeDraft : storedDraft) || routeDraft || '';
       const ordered = resolveOrderedQuoteDraft(sessionId, fallbackText, hydratedQuotes);
       let nextDocument: ComposerDocument;
-      let draftEditedAt = storedDocument && !useRouteDraft ? composerDraftEditedAt(storedDocument) : undefined;
+      let draftEditedAt = useRouteDraft ? routeOpenedAt : storedDocument ? composerDraftEditedAt(storedDocument) : undefined;
       let hydratedQuotesIncluded = false;
       if (storedDocument && !useRouteDraft) {
         nextDocument = storedDocument;
