@@ -11,7 +11,7 @@ import { WindowsHostMute, WindowsMuteHelperMissing } from '../platform/windowsMu
 import { createWindowsMuteLog } from '../platform/windowsMuteDiagnostics.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
 
-function helper(status = 'host-mute-v2\n', code = 0) {
+function helper(status = 'host-mute-v2\n', code = 0, acknowledge = true) {
   const commands: string[] = [];
   const launch = vi.fn(() => {
     const child = Object.assign(new EventEmitter(), {
@@ -22,6 +22,7 @@ function helper(status = 'host-mute-v2\n', code = 0) {
     });
     child.stdin.on('data', (data) => {
       commands.push(data.toString());
+      if (!acknowledge) return;
       child.stdout.write('mut');
       child.stdout.write('ed\r\n');
     });
@@ -169,6 +170,72 @@ describe('Windows standby host mute', () => {
     launch.mock.results[1].value.stdin.emit('error', new Error('late'));
     await enable;
     expect(report).not.toHaveBeenCalled();
+  });
+
+
+  it.each([0, 2])('reports only failed cleanup when cancelling before acknowledgement, exit %s', async code => {
+    const { mute, launch, commands, report } = helper('host-mute-v2\n', code, false);
+    const enable = expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    await Promise.resolve();
+    expect(commands).toEqual(['M']);
+    const close = mute.set(false);
+    launch.mock.results[0].value.stdout.emit('error', new Error('private pipe'));
+    if (code === 0) await close;
+    else await expect(close).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    await enable;
+    expect(mute.muteState).toBe(code === 0 ? 'idle' : 'unconfirmed');
+    expect(report.mock.calls).toEqual(code === 0 ? [] : [['restore', 'NATIVE_FAILURE']]);
+  });
+
+  it('uses the restore deadline when cancellation follows M but precedes the acknowledgement', async () => {
+    vi.useFakeTimers();
+    try {
+      const { mute, launch, commands, report } = helper('host-mute-v2\n', 0, false);
+      const enable = expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(commands).toEqual(['M']);
+      const child = launch.mock.results[0].value;
+      child.stdin.removeAllListeners('end');
+      const closing = expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      child.stdout.write('muted\n');
+      await vi.advanceTimersByTimeAsync(500);
+      await enable;
+      expect(report).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2500);
+      await closing;
+      expect(mute.muteState).toBe('unconfirmed');
+      await expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      child.emit('close', 0);
+      await Promise.resolve();
+      await mute.set(false);
+      expect(mute.muteState).toBe('idle');
+      expect(report.mock.calls).toEqual([['restore', 'TIMEOUT']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([0, 2])('cannot reuse a helper stopping after a pipe failure, exit %s', async code => {
+    const { mute, launch, commands, report } = helper();
+    await mute.set(true);
+    const child = launch.mock.results[0].value;
+    child.stdin.removeAllListeners('end');
+    child.stdout.emit('error', new Error('private pipe'));
+    expect(mute.muteState).toBe('unconfirmed');
+    await expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    expect(commands).toEqual(['M']);
+    child.emit('close', code);
+    await Promise.resolve();
+    if (code === 0) {
+      expect(mute.muteState).toBe('idle');
+      await mute.set(true);
+      expect(commands).toEqual(['M', 'M']);
+      await mute.set(false);
+    } else {
+      await expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      expect(launch).toHaveBeenCalledOnce();
+    }
+    expect(report.mock.calls).toEqual([['active', 'PIPE_ERROR']]);
   });
 
   it('reports a native failure only once during restoration', async () => {

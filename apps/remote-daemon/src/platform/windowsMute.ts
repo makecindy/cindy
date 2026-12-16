@@ -52,11 +52,15 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean, report?: W
   let muted = false;
   let reported = false;
   const record: WindowsMuteFailure = (stage, code) => {
-    if (probe || reported || (stopping && !muted)) return;
+    if (probe || reported || (stopping && !requested)) return;
     reported = true;
     report?.(stage, code);
   };
-  const stage = () => muted ? (stopping ? 'restore' : 'active') : requested ? 'apply' : 'handshake';
+  const stage = () => {
+    if (stopping && requested) return 'restore';
+    if (muted) return 'active';
+    return requested ? 'apply' : 'handshake';
+  };
   const closed = new Promise<boolean>((resolve) => {
     child.once('close', (code) => resolve(code === 0 && (stopping || !requested)));
   });
@@ -71,7 +75,7 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean, report?: W
 
   const ready = new Promise<void>((resolve, reject) => {
     const fail: WindowsMuteFailure = (phase, code) => {
-      record(phase, code);
+      if (!stopping || muted) record(phase, code);
       const missing = code === 'NOT_FOUND' || code === 'INCOMPATIBLE';
       reject(!requested && missing ? new WindowsMuteHelperMissing() : unavailable());
       void stop();
@@ -119,7 +123,11 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean, report?: W
       resolve();
     });
   });
-  return { ready, stop, closed, record, get requested() { return requested; } };
+  return {
+    ready, stop, closed, record,
+    get requested() { return requested; },
+    get stopping() { return stopping; },
+  };
 }
 
 async function waitForRestore(session: ReturnType<typeof start>) {
@@ -152,7 +160,7 @@ export class WindowsHostMute {
   ) {}
 
   get muteState(): 'idle' | 'requested' | 'unconfirmed' {
-    if (this.restoring) return 'unconfirmed';
+    if (this.restoring || (this.active?.requested && this.active.stopping)) return 'unconfirmed';
     return this.active?.requested ? 'requested' : 'idle';
   }
 
@@ -203,7 +211,7 @@ export class WindowsHostMute {
 
     const revision = this.revision;
     if (this.restoring && !(await this.restoring)) throw unavailable();
-    if (revision !== this.revision) throw unavailable();
+    if (revision !== this.revision || this.active?.stopping) throw unavailable();
     if (!this.active) {
       const session = this.open(false);
       this.active = session;

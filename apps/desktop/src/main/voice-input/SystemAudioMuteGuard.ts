@@ -52,13 +52,15 @@ export class SystemAudioMuteGuard {
       await this.enqueue(async () => {
         if (this.shared && this.owners.size === 0) await this.releaseOutput();
         if (this.shared?.muteState === 'unconfirmed') throw new WindowsMuteError();
-        if (this.owners.has(ownerId)) return;
+        const reacquire = this.shared?.muteState === 'idle';
+        if (this.owners.has(ownerId) && !reacquire) return;
         if (process.platform === 'win32' && this.windowsMute && !this.snapshot) {
           try {
-            if (!this.shared) {
-              const shared = await this.windowsMute();
+            if (!this.shared || reacquire) {
+              const shared = this.shared ?? await this.windowsMute();
               try {
                 await shared.set(true);
+                if (shared.muteState && shared.muteState !== 'requested') throw new WindowsMuteError();
               } catch (error) {
                 if (shared.muteState && shared.muteState !== 'idle') this.shared = shared;
                 throw error;
@@ -69,6 +71,7 @@ export class SystemAudioMuteGuard {
             return;
           } catch (error) {
             if (error instanceof WindowsMuteError) throw error;
+            if (reacquire && error instanceof WindowsMuteHelperMissing) throw new WindowsMuteError();
             if (!(error instanceof WindowsMuteHelperMissing)) throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
           }
         }

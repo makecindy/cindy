@@ -521,7 +521,12 @@ it('binds the Windows mute helper for dictation without an active remote session
   const taskbar = await import('../../windowsTaskbarNative.js');
   const fallback = vi.spyOn(taskbar, 'muteSystemOutputAndReadPrevious').mockResolvedValue(false);
   vi.spyOn(taskbar, 'setSystemOutputMuted').mockResolvedValue(undefined);
-  const set = vi.spyOn(WindowsHostMute.prototype, 'set').mockResolvedValue(undefined);
+  let muted = false;
+  vi.spyOn(WindowsHostMute.prototype, 'muteState', 'get')
+    .mockImplementation(() => muted ? 'requested' : 'idle');
+  const set = vi.spyOn(WindowsHostMute.prototype, 'set').mockImplementation(async enabled => {
+    muted = enabled;
+  });
   const { resolveDesktopInputBinary } = await import('../inputHost');
   vi.mocked(resolveDesktopInputBinary).mockClear();
   await systemAudioMuteGuard.mute(71);
