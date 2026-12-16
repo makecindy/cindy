@@ -304,11 +304,15 @@ export function createGroupBotSettingsService(ports: GroupBotSettingsServicePort
       assertCurrent?: () => void,
     ): Promise<GroupBotSettingsView> {
       const patch = { ...rawPatch };
-      if (patch.projectMode === 'project' && patch.projectDir) {
-        const checked = await validateDir(patch.projectDir);
-        assertCurrent?.();
-        if (!checked.ok) throwIpcError('INVALID_PARAMS', '所选项目目录不可用');
-        patch.projectDir = checked.dir;
+      if (patch.projectMode !== undefined || patch.projectDir !== undefined) {
+        const current = readGroupBotSettingsEntry(groupId, botId, root());
+        const merged = normalizeGroupBotSettings({ ...current.settings, ...patch });
+        if (merged.projectMode === 'project' && merged.projectDir) {
+          const checked = await validateDir(merged.projectDir);
+          assertCurrent?.();
+          if (!checked.ok) throwIpcError('INVALID_PARAMS', '所选项目目录不可用');
+          patch.projectDir = checked.dir;
+        }
       }
       assertCurrent?.();
       const entry = saveGroupBotSettingsPatch(groupId, botId, patch, root());

@@ -15,6 +15,7 @@ vi.mock('../botLinkedProjectStoreCore.js', () => ({
 }));
 
 import {
+  createGroupBotSettingsService,
   noteGroupBotOwnerActivity,
   readAllGroupBotSettings,
   readGroupBotSettingsEntry,
@@ -169,5 +170,25 @@ describe('groupBotSettingsStore', () => {
       agentDeviceId: 'remote-box',
       effort: 'medium',
     });
+  });
+
+  it('validates projectDir on partial patches while already in project mode', async () => {
+    const validateProjectDir = vi.fn(async (dir: string) => (
+      dir === '/repos/registered' ? { ok: true as const, dir } : { ok: false as const }
+    ));
+    const service = createGroupBotSettingsService({
+      ownerRoot: () => state.ownerRoot,
+      getGroupProjectDir: async () => null,
+      listVisibleProjectPaths: async () => ['/repos/registered'],
+      validateProjectDir,
+    });
+
+    await service.set(GROUP_ID, BOT_ID, { projectMode: 'project', projectDir: '/repos/registered' });
+    await expect(service.set(GROUP_ID, BOT_ID, { projectDir: '/repos/unregistered' })).rejects.toThrow();
+    expect(readGroupBotSettingsEntry(GROUP_ID, BOT_ID).settings).toMatchObject({
+      projectMode: 'project',
+      projectDir: '/repos/registered',
+    });
+    expect(validateProjectDir).toHaveBeenCalledWith('/repos/unregistered');
   });
 });
