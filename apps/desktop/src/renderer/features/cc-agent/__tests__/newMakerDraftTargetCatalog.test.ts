@@ -236,14 +236,18 @@ function harness(options: {
 describe('remote project draft catalog ownership', () => {
   function sshProject({
     currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
+    piRoute = 'enabled',
   }: {
     currentHost?: string | null; stored?: string | null; loaded?: boolean; effort?: Effort;
     preset?: Effort; fromDevice?: boolean; loadFailed?: boolean;
+    piRoute?: 'enabled' | 'disabled' | 'missing';
   }) {
     const localProviders = [
       sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
       sshProvider('source-pi', [sshModel('remote-model')], 'pi'),
     ];
+    if (piRoute === 'disabled') localProviders[1].routing.pi!.disabled = true;
+    if (piRoute === 'missing') delete localProviders[1].routing.pi;
     const memory = stored ? { kind: 'builtin', vendor: 'pi', model: stored, providerId: 'source-pi', effort } : null;
     const getWorkdirModelChoice = vi.fn(() => memory);
     const setWorkdirModelChoice = vi.fn();
@@ -296,6 +300,18 @@ describe('remote project draft catalog ownership', () => {
       remoteHostId: 'target-host', agentKind: dbToMakerAgentKind(expected),
     }));
     expect(setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'missing'] as const)('keeps the current SSH engine when the saved Pi route is %s', async (piRoute) => {
+    const h = sshProject({ piRoute });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', agentKind: 'cc', providerId: 'source-cc', model: 'draft-model',
+    }));
+    expect(h.setSessionRuntime).toHaveBeenCalledWith('new-session', expect.objectContaining({
+      remoteHostId: 'target-host', agentKind: 'claude-code',
+    }));
+    expect(h.setWorkdirModelChoice).not.toHaveBeenCalled();
   });
 
   it('keeps direct SSH creation pending while the remembered engine roster loads and retries with Pi', async () => {

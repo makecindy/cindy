@@ -5868,6 +5868,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         connected: true,
         suspended: false,
         agents: ['codex'],
+        routing: { codex: { upstream: 'https://example.test', authStrategy: 'api-key-header' } },
         models: {
           codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
         },
@@ -5875,6 +5876,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const claudeProvider: ProviderView = {
         id: 'anthropic', name: 'Anthropic', source: 'builtin', connected: true, suspended: false,
         agents: ['claude-code'],
+        routing: { 'claude-code': { upstream: 'https://example.test', authStrategy: 'api-key-header' } },
         models: {
           'claude-code': [
             { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },

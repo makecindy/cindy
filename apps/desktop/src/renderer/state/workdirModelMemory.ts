@@ -18,7 +18,7 @@ import {
   workingDirComparisonKey,
 } from '../../shared/workingDir';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion';
-import { getModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
+import { connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import type { NewMakerDraft } from './newMakerDraft';
 
 const STORAGE_KEY = 'xdt:workdirModelMemory:v1';
@@ -434,12 +434,8 @@ export function isWorkdirBuiltinChoiceSelectable(
     return false;
   }
   const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(builtin.vendor));
-  const usableProviders = context.providers.filter(
-    (provider) =>
-      provider.connected &&
-      !provider.suspended &&
-      !provider.modelDiscoveryFailure &&
-      provider.agents.includes(agentKind),
+  const usableProviders = connectedProvidersForAgent([...context.providers], agentKind).filter(
+    (provider) => !provider.modelDiscoveryFailure,
   );
   if (builtin.providerId) {
     const provider = usableProviders.find((item) => item.id === builtin.providerId);
