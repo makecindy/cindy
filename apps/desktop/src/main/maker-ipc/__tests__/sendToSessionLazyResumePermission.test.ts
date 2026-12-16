@@ -62,6 +62,9 @@ import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.j
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
+import { createModelGroupSessionStart } from '../../model-groups/sessionStart.js';
+import { recoveryContext } from '../../model-groups/recoveryPick.js';
+import { resolveModelGroupCandidateEffort, type ModelGroupResolveRequest } from '../../../shared/modelGroups.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -246,6 +249,7 @@ function botTaskDispatchHarness(
     getSessionActiveInputClientIds: () => [],
     withPluginTaskService: asyncNoop,
     activeModelGroupBinding: async () => null,
+    recoveryContext,
     modelGroupSessionStart: null,
     pinRoutedLocalSource: asyncNoop,
     markModelGroupSessionTaskEffort: () => false,
@@ -2292,6 +2296,171 @@ describe('idle forwarded request authorization', () => {
       execution: { model: 'gpt-6' },
     });
     expect(conflict).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  });
+});
+
+describe('send_to_session local create in the parent model group', () => {
+  it.each([
+    {
+      name: 'a low parent task effort',
+      parentEffort: 'low',
+      binding: { taskEffort: true as const, taskEffortLevel: 'low' },
+      request: {},
+      expectedEffort: 'low',
+      expectedBindOptions: { taskEffort: true, taskEffortLevel: 'low' },
+    },
+    {
+      name: 'a parent task effort kept only as a flag after a preflight account switch',
+      parentEffort: 'low',
+      binding: { taskEffort: true as const },
+      request: {},
+      expectedEffort: 'low',
+      expectedBindOptions: { taskEffort: true, taskEffortLevel: 'low' },
+    },
+    {
+      name: 'a parent task effort the routed model does not support',
+      parentEffort: 'minimal',
+      binding: { taskEffort: true as const, taskEffortLevel: 'minimal' },
+      request: {},
+      expectedEffort: 'low',
+      expectedBindOptions: { taskEffort: true, taskEffortLevel: 'minimal' },
+    },
+    {
+      name: 'an explicit effort over the parent task effort',
+      parentEffort: 'low',
+      binding: { taskEffort: true as const, taskEffortLevel: 'low' },
+      request: { execution: { effort: 'medium' } },
+      expectedEffort: 'medium',
+      expectedBindOptions: undefined,
+      expectedMarkedEffort: 'medium',
+    },
+    {
+      name: 'a parent following the route effort',
+      parentEffort: 'low',
+      binding: {},
+      request: {},
+      expectedEffort: 'high',
+      expectedBindOptions: undefined,
+    },
+    {
+      name: 'an explicitly requested model group',
+      parentEffort: 'low',
+      binding: { taskEffort: true as const, taskEffortLevel: 'low' },
+      request: { modelGroup: 'review-pool' },
+      expectedEffort: 'high',
+      expectedBindOptions: undefined,
+      expectedGroup: 'review-pool',
+    },
+  ])('creates the inherited model group task with $name', async ({
+    parentEffort, binding, request, expectedEffort, expectedBindOptions, expectedMarkedEffort, expectedGroup,
+  }) => {
+    const parentRow = {
+      id: 'parent-1', title: 'Parent', agentKind: 'codex', model: 'gpt-6', providerId: 'openai',
+      effort: parentEffort, fastMode: false, permissionMode: 'auto', planModeEnabled: false,
+    };
+    const dbChain = {
+      from: () => dbChain,
+      innerJoin: () => dbChain,
+      where: () => dbChain,
+      limit: async () => [parentRow],
+    };
+    const resolveRequests: ModelGroupResolveRequest[] = [];
+    const bind = vi.fn();
+    const modelGroupSessionStart = createModelGroupSessionStart({
+      resolve: async (resolveRequest) => {
+        resolveRequests.push(resolveRequest);
+        return {
+          outcome: 'routed', groupName: 'GPT-6', trace: [], decisionId: 'decision',
+          modelName: 'GPT-6', sourceName: 'OpenAI', why: 'order', quota: null,
+          route: {
+            agentKind: 'codex', providerId: 'openai', model: 'gpt-6', accountId: 'second',
+            effort: resolveModelGroupCandidateEffort({ effort: 'high' }, {}, ['low', 'medium', 'high'], resolveRequest.context),
+          },
+        };
+      },
+      bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key,
+      locale: () => 'en', locationName: () => '', now: () => 0, createToken: () => 'mg-start-token',
+    });
+    const markModelGroupSessionTaskEffort = vi.fn();
+    const pinRoutedLocalSource = vi.fn(async () => undefined);
+    const childBase = {
+      id: 'child-mg', workspaceKind: 'project', workingDir: '/tmp/fixture/parent-1', agentDeviceId: null,
+      permissionMode: 'auto', planModeEnabled: false,
+    };
+    const h = botTaskDispatchHarness({ 'parent-1': parentRow }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => ({ set: () => ({ where: async () => undefined }) }) } }),
+      activeModelGroupBinding: vi.fn(async () => ({
+        selection: { type: 'route' as const, id: 'frontline' },
+        pickedKey: 'codex\u0000openai\u0000gpt-6\u0000first',
+        at: 1,
+        ...binding,
+      })),
+      maker: {
+        getSession: () => undefined,
+        getSessionMeta: async () => ({
+          id: 'parent-1', agentKind: 'codex', model: 'gpt-6',
+          workDir: '/tmp/fixture/parent-1', workspaceKind: 'project',
+        }),
+        getCapabilities: () => ({ availableModels: [{ id: 'gpt-6', efforts: ['low', 'medium', 'high'] }] }),
+      },
+      readClaudeApiKey: () => 'fixture-key',
+      getProviderRoutingContext: async () => ({
+        availability: { codex: [{ id: 'openai', name: 'OpenAI', models: ['gpt-6'], fastModels: [] }] },
+        resolveDefaultProviderIdForModel: () => 'openai',
+      }),
+      worktreeManager: {}, resolveFreshSourceBranch: vi.fn(),
+      modelGroupSessionStart,
+      pinRoutedLocalSource,
+      markModelGroupSessionTaskEffort,
+      openSession: async (
+        input: { body: Record<string, unknown> },
+        create: (row: object, guard: () => Promise<void>) => Promise<unknown>,
+      ) => {
+        const row = {
+          ...childBase, model: input.body.model, providerId: input.body.providerId,
+          effort: input.body.effort ?? null, fastMode: input.body.fastMode,
+        };
+        return { row, value: await create(row, async () => {}) };
+      },
+      broadcastSessionCreated: vi.fn(),
+      refineCreatedTaskTitle: vi.fn(),
+      persistUserTurnMessage: vi.fn(async () => undefined),
+      notifyAgentIslandUserPrompt: vi.fn(),
+      dispatchAgentIslandUserPrompt: vi.fn(),
+      commitAgentIslandUserPrompt: vi.fn(),
+      rollbackAgentIslandUserPrompt: vi.fn(),
+      assertDesktopSendDispatched,
+    });
+    const bootstrapStub = h.scope.bootstrapSession as (opts: Record<string, unknown>) => Promise<unknown>;
+    h.scope.bootstrapSession = async (opts: Record<string, unknown>) => {
+      if (typeof opts.id === 'string' && typeof opts.modelGroupStart === 'string') {
+        modelGroupSessionStart.attach(opts.id, opts.modelGroupStart);
+      }
+      return bootstrapStub(opts);
+    };
+
+    const created = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1', title: 'Child', message: 'Delegate work', ...request,
+    });
+
+    const group = expectedGroup ?? 'frontline';
+    expect(created).toMatchObject({
+      ok: true, targetSessionId: 'child-mg', wakeKind: 'created', modelGroup: group,
+      providerId: 'openai', effort: expectedEffort,
+    });
+    expect(resolveRequests).toHaveLength(1);
+    expect(h.bootstrapped).toHaveLength(1);
+    expect(h.bootstrapped[0]).toMatchObject({ id: 'child-mg', modelGroupStart: 'mg-start-token', effort: expectedEffort });
+    expect(h.sentTo).toEqual([{ sessionId: 'child-mg', planMode: false }]);
+    expect(pinRoutedLocalSource).toHaveBeenCalledWith('child-mg', 'openai', 'second');
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(bind.mock.calls[0]!.slice(0, 2)).toEqual(['child-mg', { type: 'route', id: group }]);
+    expect(bind.mock.calls[0]![3]).toEqual(expectedBindOptions);
+    if (expectedMarkedEffort) {
+      expect(markModelGroupSessionTaskEffort).toHaveBeenCalledExactlyOnceWith('child-mg', expectedMarkedEffort);
+    } else {
+      expect(markModelGroupSessionTaskEffort).not.toHaveBeenCalled();
+    }
   });
 });
 

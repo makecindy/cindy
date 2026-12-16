@@ -1835,6 +1835,7 @@ import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
+  type ModelGroupResolveRequest,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
@@ -1851,6 +1852,7 @@ import {
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
+import { recoveryContext } from '../model-groups/recoveryPick.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
@@ -15594,15 +15596,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           let selectedModelGroupId = explicitModelGroup;
+          let parentRouteContext: ModelGroupResolveRequest['context'];
           if (!selectedModelGroupId && !hasExplicitRouteOverride && row && typeof activeModelGroupBinding === 'function') {
             const parentBinding = await activeModelGroupBinding(dispatcherSessionId, row).catch(() => null);
             if (parentBinding?.selection.type === 'route' && !parentBinding.selection.deviceId) {
               selectedModelGroupId = parentBinding.selection.id;
+              if (executionOverrides?.effort === undefined) {
+                parentRouteContext = recoveryContext(parentBinding, { effort: row.effort });
+              }
             }
           }
           if (selectedModelGroupId && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
             const prepared = await modelGroupSessionStart.prepare(selectedModelGroupId, {
               keptModelName: inheritedBase.model,
+              ...(parentRouteContext ? { context: parentRouteContext } : {}),
               ...(meta.remoteHostId ? { sshHostId: meta.remoteHostId } : {}),
             });
             if (explicitModelGroup && !prepared?.route) {
