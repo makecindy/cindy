@@ -9406,23 +9406,23 @@ assertRouteCurrent();
           });
           return;
         }
-        const attemptDetail = reconnectStallAttempt
-          ? ` Last reconnect attempt: ${reconnectStallAttempt.attempt}/${reconnectStallAttempt.maxAttempts}.`
-          : '';
-        const stalledMessage =
-          `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
-          `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
-          `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
-          (reconnectStallSawServerError ? ' An upstream response failed (server_error).' : '') +
-          (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
-        const emitStalled = (reason: string, message: string): void => {
+        const emitStalled = (): void => {
           if (
             !isReconnectStallCurrent() ||
             threadId !== stalledThreadId ||
             reconnectStallTurnGeneration !== stalledTurnGeneration
           ) return;
+          const attemptDetail = reconnectStallAttempt
+            ? ` Last reconnect attempt: ${reconnectStallAttempt.attempt}/${reconnectStallAttempt.maxAttempts}.`
+            : '';
+          const message =
+            `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
+            `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
+            `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
+            (reconnectStallSawServerError ? ' An upstream response failed (server_error).' : '') +
+            (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
           interruptTurnForProviderFailure({
-            reason,
+            reason: 'codex_reconnect_stalled',
             timeoutMs: CODEX_RECONNECT_STALL_TIMEOUT_MS,
             ignorePendingTools: true,
             allowPendingTurnStart,
@@ -9433,10 +9433,10 @@ assertRouteCurrent();
           });
         };
         if (reconnectUploadPending || compactionReconnectCount > 0) {
-          finishOnNextReconnect = () => emitStalled('codex_reconnect_stalled', stalledMessage);
+          finishOnNextReconnect = emitStalled;
           return;
         }
-        emitStalled('codex_reconnect_stalled', stalledMessage);
+        emitStalled();
       }, slice);
       (reconnectStallTimer as unknown as { unref?: () => void }).unref?.();
     }
@@ -13210,6 +13210,7 @@ assertRouteCurrent();
         if (!params.willRetry) reviewEvent?.(params.threadId, params.turnId, 'end');
         let effectiveParams = params;
         let isTerminalError = params.willRetry !== true;
+        let triggersDeferredTimeout = false;
         const isTransportError = params.scope === 'transport';
         if (isTransportError) {
           subscriptionInvalidatedByTransport = true;
@@ -13324,10 +13325,7 @@ assertRouteCurrent();
             if (reconnectTurnId && compactingTurnIds.has(reconnectTurnId)) compactionReconnectCount += 1;
             if (reconnectStallTurnId === reconnectTurnId && isReconnectStallCurrent()) {
               reconnectUploadPending = false;
-              if (finishOnNextReconnect) {
-                finishDeferredReconnect();
-                return;
-              }
+              triggersDeferredTimeout = !!finishOnNextReconnect;
             }
             armReconnectStall(reconnectTurnId);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
@@ -13348,7 +13346,7 @@ assertRouteCurrent();
           });
           return;
         }
-        if (!isTerminalError && targetsCurrentTurn) {
+        if (!isTerminalError && targetsCurrentTurn && !triggersDeferredTimeout) {
           const rawMessage = params.error?.message ?? '';
           const retrySignals = extractNonSecretErrorSignals(rawMessage);
           const isRateLimitBackoff = retrySignals.errorStatus === 429 || retrySignals.usageLimit;
@@ -13495,6 +13493,7 @@ assertRouteCurrent();
             return progress;
           },
         });
+        if (triggersDeferredTimeout) finishDeferredReconnect();
         if (!isTerminalError) return;
         const terminalTurnId = effectiveParams.turnId || currentTurnId;
         if (turnReplayRetryScheduled) {
