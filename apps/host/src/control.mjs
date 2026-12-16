@@ -103,6 +103,12 @@ export async function requestHostFeishu(profile, action, input) {
   return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
 }
 
+export async function requestHostProviders(profile) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/api/providers', {}, 30_000);
+}
+
 export async function requestHostDiscord(profile, action, input) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
