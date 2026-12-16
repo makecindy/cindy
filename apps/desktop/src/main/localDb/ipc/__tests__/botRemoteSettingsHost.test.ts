@@ -386,3 +386,55 @@ it('projects iMessage connections only to controllers that advertise the channel
     ok: true, value: { connections: [{ id: 'legacy' }, { id: 'local-bridge' }] },
   });
 });
+
+it('serves per-group companion settings operations with strict validation and bot visibility checks', async () => {
+  const groupId = '11111111-1111-4111-8111-111111111111';
+  const entry = {
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: 'Keep answers concise.',
+      allowGuestMemory: true,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [],
+      guestPermission: 'read-only-project' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+  };
+  const view = { ...entry, effectiveProjectDir: '/repos/cindy', availableProjects: [{ path: '/repos/cindy', name: 'cindy' }] };
+  const groupSettings = {
+    list: vi.fn(async () => ({ 'bot-1': entry })),
+    get: vi.fn(async () => view),
+    set: vi.fn(async (_groupId: string, _botId: string, patch: Record<string, unknown>) => ({
+      ...view,
+      settings: { ...view.settings, ...patch },
+    })),
+    resumeGuests: vi.fn(async () => view),
+  };
+  const { call } = setup({ deps: { groupSettings } });
+
+  const caps = await call('caps', undefined, null);
+  expect(caps.ok && caps.value.ops).toEqual(expect.arrayContaining([
+    'groupSettings.list',
+    'groupSettings.get',
+    'groupSettings.set',
+    'groupSettings.resumeGuests',
+  ]));
+
+  expect(await call('groupSettings.list', { groupId: 'not-a-uuid' }, null)).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+  expect(await call('groupSettings.list', { groupId }, null)).toEqual({ ok: true, value: { 'bot-1': entry } });
+  expect(await call('groupSettings.get', { groupId })).toEqual({ ok: true, value: view });
+  expect(await call('groupSettings.set', { groupId, patch: { unknownField: true } })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+  expect(await call('groupSettings.set', { groupId, patch: { systemPrompt: 'Updated' } })).toMatchObject({
+    ok: true,
+    value: { settings: { systemPrompt: 'Updated' } },
+  });
+  expect(await call('groupSettings.resumeGuests', { groupId })).toEqual({ ok: true, value: view });
+
+  const hidden = setup({ visible: false, deps: { groupSettings } });
+  expect(await hidden.call('groupSettings.get', { groupId })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+  expect(await hidden.call('groupSettings.set', { groupId, patch: { allowGuestMemory: false } })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+});
