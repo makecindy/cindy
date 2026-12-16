@@ -18986,6 +18986,7 @@
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
+      "imageOmitted": "Gambar “{{name}}” dilewati karena rusak. Teks Anda tetap disertakan. Kirim gambar lain jika perlu.",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",

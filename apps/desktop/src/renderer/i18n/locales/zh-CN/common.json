@@ -18902,6 +18902,7 @@
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
       "turnPolicyUnsupported": "当前引擎不支持此对话所需的逐条权限确认。请换用其他引擎（如 Codex），再从原对话发送消息。",
       "chooseAnotherModel": "换个模型",
+      "imageOmitted": "图片“{{name}}”已损坏，已跳过。文字已保留，如有需要可重新发送其他图片。",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
       "retryTitle": "重新发送最后一条消息",
