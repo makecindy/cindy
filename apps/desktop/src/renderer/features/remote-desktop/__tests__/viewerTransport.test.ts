@@ -119,6 +119,25 @@ it('blocks inputs across media recovery, including fallback before the next pres
   expect(snapshot).toMatchObject({ controlling: true, ready: true });
 });
 
+it.each(['reconnecting', 'fallback'])('releases held input on %s without waiting for a relay acknowledgement', async (type) => {
+  const request = vi.spyOn(api, 'request');
+  receive({ type: 'streaming' });
+  let acknowledge!: () => void;
+  request.mockImplementationOnce(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+  receive({ type: 'input', sequence: 1, events: [{ kind: 'key', code: 'ArrowLeft', down: true }] });
+  expect(request).toHaveBeenCalledOnce();
+  runtime.receive.mockClear();
+  receive({ type, reason: 'disconnected' });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'control', enabled: false, release: true });
+  receive({ type: 'input', sequence: 3, events: [{ kind: 'release' }] });
+  expect(request.mock.calls.at(-1)?.[1]).toMatchObject({
+    op: 'input', sequence: 3, events: [{ kind: 'release' }],
+  });
+  acknowledge();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ status: 'reconnecting', ready: false, controlling: false });
+});
+
 it('clears the retained image at the reconnect deadline and ignores a late video notification', async () => {
   receive({ type: 'streaming' });
   runtime.receive.mockClear();

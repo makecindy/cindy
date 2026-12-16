@@ -697,7 +697,7 @@ export class DesktopViewerController {
       }
     }
   }
-  private syncControl(): void {
+  private syncControl(releaseOnDisable = false): void {
     const controlling =
       this.state.ready && !this.state.controlPending && this.session.lease?.controlling === true;
     if (controlling === this.state.controlling) return;
@@ -711,7 +711,11 @@ export class DesktopViewerController {
       this.copyTimer = null;
     }
     this.publish({ controlling });
-    this.runtime.receive({ type: 'control', enabled: controlling });
+    this.runtime.receive({
+      type: 'control',
+      enabled: controlling,
+      ...(!controlling && releaseOnDisable ? { release: true } : {}),
+    });
     if (controlling) {
       if (this.state.fittedDisplay) this.scheduleWindowResize();
       else void this.applyRememberedResolution();
@@ -1419,7 +1423,7 @@ export class DesktopViewerController {
   }
   private waitForMedia(): void {
     this.publish({ ready: false, status: 'reconnecting', videoQuality: null });
-    this.syncControl();
+    this.syncControl(true);
   }
   private message(message: Record<string, unknown>): void {
     const lease = this.session.lease;
