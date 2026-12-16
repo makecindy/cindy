@@ -1,11 +1,15 @@
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
+import { randomUUID } from 'expo-crypto';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import { getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
+import { DAY_MS, LAST_ACTIVITY_DAYS } from '@/session/homeDisplaySettings';
+import { activityMsFromIso } from '@/session/homeListPriority';
 import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -21,8 +25,6 @@ import { applyTaskBadge, setTaskBadgeIdentity } from './nativeTaskBadge';
 import { createTaskBadgeSync } from './notificationBadge';
 import { createServerTaskBadgeSync, parseTaskBadgeSnapshot, readNotificationTaskBadge } from './taskBadgeSync';
 import { isPushSupported, readPushEnabled, subscribePushPreferences } from './pushNotifications';
-
-let localBadgeSessionSeq = 0;
 
 interface LocalBadgeDeviceLink {
   status: string;
@@ -70,9 +72,11 @@ function readFilteredBadgeCounts(
         selectedTargets.add(session.deviceLinkDeviceId);
       }
     }
+    let hasReachableTarget = false;
     for (const targetId of selectedTargets) {
       if (isConnecting(targetId)) return undefined;
       if (!isReachableOnline(targetId)) continue;
+      hasReachableTarget = true;
       if (!isSubscribedOnline(targetId)) return undefined;
       const hasCacheSeeded = sessions.some(
         (session) =>
@@ -81,6 +85,7 @@ function readFilteredBadgeCounts(
       );
       if (hasCacheSeeded) return undefined;
     }
+    if (!hasReachableTarget) return undefined;
   } else {
     const deviceIds = new Set<string>();
     for (const session of sessions) {
@@ -238,46 +243,55 @@ export function TaskBadgeBridge() {
   useEffect(() => {
     if (!active || !accountId || !preferencesHydrated || !filtersActive) return;
     const realm = getActiveMobileSessionRealm();
-    const localSession = ++localBadgeSessionSeq;
-    const localScope = `${realm}:${accountId}:local:${localSession}`;
+    const localScope = `${realm}:${accountId}:local:${randomUUID()}`;
     const localAccountId = `local:${accountId}`;
     let disposed = false;
     let enabled = false;
     let preferenceVersion = 0;
     let localVersion = 0;
     let latestCounts: TaskBadgeCounts | undefined;
-    let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
+    let filterWakeTimer: ReturnType<typeof setTimeout> | undefined;
 
     const current = () => !disposed && enabled && AppState.currentState === 'active'
       && getActiveMobileSessionRealm() === realm;
 
-    const clearSnoozeTimer = () => {
-      if (snoozeTimer !== undefined) {
-        clearTimeout(snoozeTimer);
-        snoozeTimer = undefined;
+    const clearFilterWake = () => {
+      if (filterWakeTimer !== undefined) {
+        clearTimeout(filterWakeTimer);
+        filterWakeTimer = undefined;
       }
     };
 
-    const scheduleSnoozeWake = (nowMs: number) => {
-      clearSnoozeTimer();
-      if (!current() || filterContextRef.current.filterScope.taskListMode !== 'inbox') return;
+    const scheduleFilterWake = (nowMs: number) => {
+      clearFilterWake();
+      const { taskListMode, statusFilter, filters } = filterContextRef.current.filterScope;
+      const inbox = taskListMode === 'inbox';
+      const range = filters.lastActivityFilter;
+      if ((!inbox && statusFilter === 'archived') || (!inbox && range === 'all')) return;
       let earliest = Number.POSITIVE_INFINITY;
       for (const session of remoteSessionStore.getHomeSessions()) {
         if (session.status !== 'active') continue;
-        const until = taskSnoozeUntil(session);
-        if (until > nowMs && until < earliest) earliest = until;
+        if (inbox) {
+          const until = taskSnoozeUntil(session);
+          if (until > nowMs) earliest = Math.min(earliest, until);
+        }
+        if (range !== 'all') {
+          const activityAt = activityMsFromIso(getSessionListActivityAt(session) ?? session.createdAt);
+          const expiresAt = activityAt + LAST_ACTIVITY_DAYS[range] * DAY_MS + 1;
+          if (expiresAt > nowMs) earliest = Math.min(earliest, expiresAt);
+        }
       }
       if (!Number.isFinite(earliest)) return;
-      snoozeTimer = setTimeout(() => {
-        snoozeTimer = undefined;
-        void controller.sync(true).catch(() => undefined);
-      }, Math.min(2_147_483_647, Math.max(50, earliest - nowMs + 50)));
+      filterWakeTimer = setTimeout(() => {
+        filterWakeTimer = undefined;
+        void controller.sync().catch(() => undefined);
+      }, Math.min(2_147_483_647, Math.max(50, earliest - nowMs)));
     };
 
     const controller = createTaskBadgeSync(
       () => {
         const nowMs = Date.now();
-        scheduleSnoozeWake(nowMs);
+        scheduleFilterWake(nowMs);
         latestCounts = readFilteredBadgeCounts(accountId, linkRef.current, filterContextRef.current, nowMs);
         return latestCounts?.badgeCount;
       },
@@ -302,6 +316,7 @@ export function TaskBadgeBridge() {
     const refreshPreferences = async () => {
       const version = ++preferenceVersion;
       enabled = false;
+      clearFilterWake();
       const next = await readPushEnabled();
       if (disposed || version !== preferenceVersion) return;
       enabled = next;
@@ -323,7 +338,7 @@ export function TaskBadgeBridge() {
     const preferences = subscribePushPreferences(signedOut => {
       if (signedOut) {
         disposed = true;
-        clearSnoozeTimer();
+        clearFilterWake();
         controller.dispose();
         void setTaskBadgeIdentity('', '').catch(() => undefined);
       } else {
@@ -332,14 +347,14 @@ export function TaskBadgeBridge() {
     });
     const foreground = AppState.addEventListener('change', state => {
       if (state === 'active') void refreshPreferences();
-      else clearSnoozeTimer();
+      else clearFilterWake();
     });
     void refreshPreferences();
 
     return () => {
       disposed = true;
       refreshLocalRef.current = () => {};
-      clearSnoozeTimer();
+      clearFilterWake();
       controller.dispose();
       unsubscribeHome();
       unsubscribeFilterMetadata();
@@ -355,6 +370,7 @@ export function TaskBadgeBridge() {
     link.getConnectionState,
     link.getPresenceAvailability,
     link.getSubscriptionIdentity,
+    link.availabilityVersion,
     link.presenceVersion,
   ]);
 

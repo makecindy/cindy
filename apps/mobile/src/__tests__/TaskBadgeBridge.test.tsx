@@ -7,6 +7,7 @@ import type { RemoteSession } from '@/session/types';
 
 const h = vi.hoisted(() => ({
   badge: vi.fn(async (_count: number) => true),
+  randomUUID: vi.fn(),
   native: {} as { setTaskBadgeIdentity?: (...args: string[]) => Promise<void>; applyTaskBadge?: (summary: string) => Promise<boolean> },
   received: new Set<(notification: unknown) => void>(),
   fetch: vi.fn(),
@@ -21,12 +22,14 @@ const h = vi.hoisted(() => ({
   appState: { currentState: 'active' },
   link: {
     status: 'online',
+    availabilityVersion: 0,
     presenceVersion: 0,
     getConnectionState: vi.fn((_deviceId: string) => ({ status: 'online' })),
     getPresenceAvailability: vi.fn((_deviceId: string) => true),
     getSubscriptionIdentity: vi.fn((_deviceId: string): string | null => 'acknowledged'),
   },
 }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => h.randomUUID() }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   AppState: Object.assign(h.appState, {
@@ -95,6 +98,7 @@ function makeSession(id: string, overrides: Partial<RemoteSession> = {}): Remote
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.randomUUID.mockReset().mockReturnValue('f87c6aa1-46b7-4a4e-87df-1d9dcc5a3186');
   delete h.native.setTaskBadgeIdentity;
   delete h.native.applyTaskBadge;
   h.storage.clear();
@@ -105,6 +109,7 @@ beforeEach(() => {
   h.accountGeneration = 1;
   h.appState.currentState = 'active';
   h.link.status = 'online';
+  h.link.availabilityVersion = 0;
   h.link.presenceVersion = 0;
   h.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
   h.link.getPresenceAvailability.mockImplementation(() => true);
@@ -249,6 +254,28 @@ it('preserves existing badge while offline or cache-seeded under filters, and cl
       });
     });
     expect(h.badge).toHaveBeenLastCalledWith(1);
+    const callsBeforeDisconnect = h.badge.mock.calls.length;
+
+    await act(async () => {
+      h.link.getPresenceAvailability.mockReturnValue(false);
+      h.link.availabilityVersion += 1;
+      root.render(createElement(TaskBadgeBridge));
+    });
+    expect(h.badge).toHaveBeenCalledTimes(callsBeforeDisconnect);
+
+    await act(async () => {
+      h.link.getPresenceAvailability.mockReturnValue(true);
+      h.link.availabilityVersion += 1;
+      const tasks = [makeSession('new-1'), makeSession('new-2')];
+      remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', tasks);
+      for (const task of tasks) {
+        remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+          sessionId: task.id, phase: 'completed', attention: true,
+        });
+      }
+      root.render(createElement(TaskBadgeBridge));
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(2);
 
     h.link.status = 'offline';
     await act(async () => {
@@ -258,6 +285,46 @@ it('preserves existing badge while offline or cache-seeded under filters, and cl
     expect(h.badge).toHaveBeenLastCalledWith(0);
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it('ages waiting items out without store events and recomputes after returning to the foreground', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2026-12-17T11:00:00.000Z'));
+  const root = createRoot(document.createElement('div'));
+  try {
+    await saveHomeViewPreferences({ lastActivityFilter: '1d' });
+    const tasks = [
+      makeSession('older', { lastActivityAt: '2026-12-16T11:00:01.000Z' }),
+      makeSession('newer', { lastActivityAt: '2026-12-16T11:00:02.000Z' }),
+    ];
+    remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', tasks);
+    for (const task of tasks) {
+      remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: task.id, phase: 'needs-interaction', attention: true,
+      });
+    }
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(2);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_100); });
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+
+    await act(async () => {
+      h.appState.currentState = 'background';
+      h.stateListeners.forEach(fn => fn('background'));
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(h.badge.mock.calls).toEqual([[2], [1]]);
+
+    await act(async () => {
+      h.appState.currentState = 'active';
+      h.stateListeners.forEach(fn => fn('active'));
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
   }
 });
 
@@ -282,6 +349,9 @@ it('does not fall back to unfiltered server totals when reading Home preferences
 });
 
 it('isolates Android native badge identity in filtered mode without flashing empty identity across filter toggles', async () => {
+  const firstIdentity = 'f87c6aa1-46b7-4a4e-87df-1d9dcc5a3186';
+  const secondIdentity = '1e9e3e78-8e0f-4530-ad9c-a34b14e598dd';
+  h.randomUUID.mockReturnValueOnce(firstIdentity).mockReturnValueOnce(secondIdentity);
   const setIdentity = vi.fn(async (..._args: string[]) => undefined);
   const applyBadge = vi.fn(async (_summary: string) => true);
   h.native.setTaskBadgeIdentity = setIdentity;
@@ -303,8 +373,7 @@ it('isolates Android native badge identity in filtered mode without flashing emp
     });
     const callsDuringToggle = setIdentity.mock.calls;
     expect(callsDuringToggle.some(([scope, account]) => scope === '' && account === '')).toBe(false);
-    expect(callsDuringToggle.at(-1)?.[0]).toMatch(/^global:owner:local:\d+$/);
-    expect(callsDuringToggle.at(-1)?.[1]).toBe('local:owner');
+    expect(setIdentity).toHaveBeenLastCalledWith(`global:owner:local:${firstIdentity}`, 'local:owner');
     expect(JSON.parse(applyBadge.mock.calls.at(-1)?.[0] ?? '{}')).toMatchObject({
       accountId: 'local:owner',
       version: '1',
@@ -313,6 +382,15 @@ it('isolates Android native badge identity in filtered mode without flashing emp
       badgeCount: 1,
       complete: true,
     });
+
+    await act(async () => h.stateListeners.forEach(fn => fn('active')));
+    expect(setIdentity).toHaveBeenLastCalledWith(`global:owner:local:${firstIdentity}`, 'local:owner');
+    expect(JSON.parse(applyBadge.mock.calls.at(-1)?.[0] ?? '{}').version).toBe('2');
+
+    await act(async () => { await saveHomeViewPreferences({ hideAutomations: false }); });
+    await act(async () => { await saveHomeViewPreferences({ hideAutomations: true }); });
+    expect(setIdentity).toHaveBeenLastCalledWith(`global:owner:local:${secondIdentity}`, 'local:owner');
+    expect(JSON.parse(applyBadge.mock.calls.at(-1)?.[0] ?? '{}').version).toBe('1');
   } finally {
     await act(async () => root.unmount());
   }
