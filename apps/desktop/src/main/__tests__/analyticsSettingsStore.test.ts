@@ -419,3 +419,48 @@ describe('探针在成功写入后刷新（不卡在 invalid）', () => {
     expect(store.isAnalyticsConsentRecordReadable()).toBe(true);
   });
 });
+
+it('keeps the original opt-out through attached startup, consent and a retired window write', async () => {
+  const original = userDataDir;
+  const appDataDir = fs.realpathSync.native(original);
+  const profileDir = path.join(appDataDir, 'Cindy');
+  fs.mkdirSync(profileDir);
+  const businessFile = path.join(profileDir, 'analytics-settings.json');
+  fs.writeFileSync(businessFile, JSON.stringify({ privacyConsentAccepted: false, analyticsEnabled: false }));
+  const store = await importStore();
+  const core = await import('../attachedClientDataCore.js');
+  const layout = core.prepareAttachedClientDataDir({
+    appDataDir, profileDir, region: 'global', platform: 'darwin', sameDirectoryCutover: true,
+  })!;
+  try {
+    core.applyAttachedClientElectronPaths({ setPath(name, value) { if (name === 'userData') userDataDir = value; } }, layout);
+    expect(store.readAnalyticsSettings().analyticsEnabled).toBe(false);
+    expect(store.migrateExistingLoginAsConsented(false)).toBe(false);
+    expect(store.acceptPrivacyConsent()).toMatchObject({ analyticsEnabled: false, privacyConsentAccepted: true });
+    expect(store.migrateExistingLoginAsConsented(true)).toBe(false);
+    expect(store.isAnalyticsAllowed()).toBe(false);
+    expect(await store.readAnalyticsConsentFromDisk()).toBe(true);
+    expect(store.readCompanyTokenReportingPreference()).toBe(false);
+    const saved = fs.readFileSync(businessFile, 'utf8');
+    expect(JSON.parse(saved)).toMatchObject({ analyticsEnabled: false, privacyConsentAccepted: true });
+    let live = true;
+    const late = store.applyHandedOffSetting('enable', () => { if (!live) throw new Error('retired'); });
+    live = false;
+    await expect(late).rejects.toThrow('retired');
+    expect(fs.readFileSync(businessFile, 'utf8')).toBe(saved);
+    expect(fs.existsSync(settingsFile())).toBe(false);
+    const moved = path.join(appDataDir, 'previous');
+    fs.renameSync(profileDir, moved);
+    fs.mkdirSync(profileDir);
+    expect(() => store.setAnalyticsEnabled(true)).toThrow();
+    expect(fs.existsSync(businessFile)).toBe(false);
+    core.resetAttachedClientDataForTest();
+    userDataDir = moved;
+    const reopened = await importStore();
+    expect(reopened.isAnalyticsAllowed()).toBe(false);
+    expect(reopened.readAnalyticsSettings().privacyConsentAccepted).toBe(true);
+  } finally {
+    core.resetAttachedClientDataForTest();
+    userDataDir = original;
+  }
+});

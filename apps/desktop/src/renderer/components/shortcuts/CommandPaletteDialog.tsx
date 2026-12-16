@@ -826,7 +826,7 @@ function CommandPaletteContent({
             if (!project || taskListMode === 'inbox') return;
             if (archived) {
               if (activeProjectKeys.has(project.projectKey)) {
-                requestProjectFocus(project.projectKey);
+                requestProjectFocus(project.projectKey, { onlyIfVisible: true });
               }
             } else {
               requestProjectFocus(project.projectKey, { sessionId: session.id });

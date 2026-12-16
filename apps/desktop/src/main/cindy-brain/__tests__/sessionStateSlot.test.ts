@@ -37,7 +37,7 @@ describe('session state queries', () => {
     sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE sessions (
-        id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT, remote_host_id TEXT,
+        id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT, orca_remote_lead TEXT, remote_host_id TEXT,
         agent_device_id TEXT,
         title TEXT, working_dir TEXT, workspace_kind TEXT, side_chat_close_pending INTEGER,
         snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, updated_at INTEGER

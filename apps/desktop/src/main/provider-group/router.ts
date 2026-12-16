@@ -99,6 +99,7 @@ export interface ProviderGroupRouter {
   coolingUntil(providerId: string, memberKey: string, model?: string): number | null;
   markTried(sessionId: string, memberKey: string): ReadonlySet<string>;
   triedThisTurn(sessionId: string): ReadonlySet<string>;
+  releaseReservation?(sessionId: string): void;
   resetTurn(sessionId: string): void;
 }
 
@@ -535,6 +536,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       return currentTried(sessionId) ?? new Set<string>();
     },
 
+    releaseReservation(sessionId) { provisional.delete(sessionId); },
     resetTurn(sessionId) {
       tried.delete(sessionId);
     },

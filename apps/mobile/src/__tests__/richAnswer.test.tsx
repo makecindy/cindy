@@ -9,8 +9,12 @@ import { buildConversationShareSvgLayout } from '@/session/conversationShareSvgL
 import { lightColors } from '@/theme/tokens';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
 
+const layoutView = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({
-  View: ({ children }: any) => <div>{children}</div>,
+  View: ({ children, style, onLayout }: any) => {
+    if (onLayout) layoutView(Object.assign({}, ...[style].flat(Infinity)), onLayout);
+    return <div>{children}</div>;
+  },
   Pressable: ({ children, onPress, disabled }: any) => <button disabled={disabled} onClick={onPress}>{children}</button>,
   Switch: () => null,
   StyleSheet: { create: (styles: unknown) => styles },
@@ -197,6 +201,56 @@ it('keeps committed text visible while malformed suffixes grow without remountin
     expect(container.textContent).toContain('message.richAnswer.incomplete');
   }
   expect(container.textContent).toContain('Later findings');
+});
+
+async function renderLayout(kind: 'row' | 'grid', props: Record<string, unknown>, count = 2, hideLast = false) {
+  const nodes = [
+    { id: 'header', kind, props },
+    ...Array.from({ length: count }, (_, i) => ({
+      id: `item-${i}`, kind: i ? 'badge' : 'text', parent: 'header',
+      props: { text: 'Request', value: 'Approved', hidden: hideLast && i === count - 1 },
+    })),
+    { id: 'amount', kind: 'heading', props: { text: '¥128,000' } },
+  ];
+  const source = nodes.map((node, i) => JSON.stringify({ version: 1, seq: i + 1, op: 'create', ...node })).join('\n') + '\n';
+  layoutView.mockClear();
+  await act(async () => root.render(createElement(RichAnswer, { source, stateKey: 'header', complete: true, renderMarkdown: text => text })));
+  const layout = () => layoutView.mock.calls.findLast(([style]) => style.flexWrap);
+  return async (width: number) => {
+    await act(async () => layout()![1]({ nativeEvent: { layout: { width } } }));
+    return layout()![0];
+  };
+}
+
+it('lets a fixed header grow when its badge moves to a new line, then restores its height', async () => {
+  const resize = await renderLayout('row', { weights: [4, 1], style: { height: 28, gap: 4 } });
+  expect(await resize(601)).toMatchObject({ height: 28 });
+  expect(await resize(600)).toMatchObject({ height: 'auto', minHeight: 28, gap: 4 });
+  const restored = await resize(601);
+  expect(restored).toMatchObject({ height: 28 });
+  expect(restored).not.toHaveProperty('minHeight');
+});
+
+it('preserves explicit height bounds when a mobile grid needs an extra line', async () => {
+  const resize = await renderLayout('grid', { columns: 3, mobileColumns: 2, style: { height: 28, minHeight: 36, maxHeight: 96 } }, 3);
+  expect(await resize(298)).toMatchObject({ height: 'auto', minHeight: 36, maxHeight: 96 });
+});
+
+it.each([
+  { props: { mobileColumns: 2 } },
+  { props: { columns: 3, mobileColumns: 2 }, count: 4 },
+  { props: { layout: 'aside' } },
+  { props: { weights: [4, 1] }, hideLast: true },
+  { style: { flexDirection: 'column' } },
+  { style: { flexWrap: 'nowrap' } },
+  { style: { height: '50%' } },
+  { style: { height: 0 } },
+  { style: { minHeight: '30%' } },
+  { style: { maxHeight: 24 } },
+])('keeps the original height for $props $style', async ({ props, style, count, hideLast }) => {
+  const original = { height: 28, ...style };
+  const resize = await renderLayout('row', { ...props, style: original }, count, hideLast);
+  expect(await resize(298)).toMatchObject(original);
 });
 
 it('keeps each repeated item available inside row and grid layouts', async () => {

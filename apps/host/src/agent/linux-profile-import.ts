@@ -261,7 +261,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
       const entries: ImportEntry[] = [];
       const names = new Set((await readdir(source)).sort());
       for (const name of names) {
-        if (isSourceTransient(name)) {
+        if (isSourceTransient(name) || name === 'host-api-token') {
           const transientPath = join(source, name);
           const stat = await lstat(transientPath, { bigint: true });
           if (stat.isDirectory()) await snapshotEntry(transientPath, undefined, check);

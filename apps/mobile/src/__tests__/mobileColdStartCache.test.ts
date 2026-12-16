@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { accountVaultKey } from '@cindy/auth-client';
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { clearAllDeviceProviders, fetchDeviceProviders, fetchDeviceProvidersFresh, getCachedDeviceProviders } from '@/device-link/deviceProvidersCache';
@@ -29,6 +30,7 @@ const payload = { providers: [{ id: 'source', name: 'Studio', source: 'user', ag
 } as unknown as DeviceProvidersPayload;
 
 async function start(account = owner, relay = 'official') {
+  setMobileAuthOwner(account ? 'member' : null, account === other ? 'cn' : 'global');
   await activateColdStartScope('', '');
   clearAllDeviceProviders(); resetAgentCapabilitiesCache(); clearNewSessionHostDefaults();
   await activateColdStartScope(account, relay);
@@ -71,6 +73,17 @@ it('opens the picker from scrubbed disk rows, still requires fresh submit, and i
   await fetchDeviceProvidersFresh(device, refresh);
   expect(refresh).toHaveBeenCalledOnce();
   expect(getCachedDeviceProviders(device)?.providers).toEqual([]);
+});
+
+it('does not serve or write persisted capabilities while no account is signed in', async () => {
+  const caps = { availableModels: [model], effortLevels: [], permissionModes: [], hasFastMode: true, planModeSupported: true };
+  commitAgentCapabilities(device, agent, getAgentCapabilitiesGeneration(device), caps, payload);
+  await flushColdStartCache();
+  await start();
+  expect(getCachedAgentCapabilities(capabilitiesKey)?.availableModels[0].id).toBe(model.id);
+  resetAgentCapabilitiesCache();
+  setMobileAuthOwner(null);
+  expect(getCachedAgentCapabilities(capabilitiesKey)).toBeNull();
 });
 
 it('recovers the latest snapshot at the next flush after a temporary storage failure', async () => {

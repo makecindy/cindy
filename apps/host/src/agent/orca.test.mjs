@@ -288,7 +288,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   setSessionOpeningModelAdmission(async body => ({ ...body, model: body.model ?? model.id,
     providerId: body.providerId ?? provider.id }));
   const insert = (id, opts = {}) => db.drizzle.insert(sessions).values({
-    id, title: opts.title ?? id, status: 'active', source: 'desktop',
+    id, title: opts.title ?? id, status: 'active', source: opts.source ?? 'desktop',
     workingDir: opts.workingDir ?? profile,
     ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
     workspaceKind: opts.workspaceKind ?? 'project',
@@ -302,6 +302,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const url = `ws://127.0.0.1:${server.address().port}`;
   const clients = new Set();
   let runtime;
+  let handoffProviders = [provider];
+  const workerCatalogReads = [];
+  const workerRuntimeAdmissions = [];
   t.after(async () => {
     for (const item of clients) item.client.stop();
     await runtime?.stop();
@@ -459,16 +462,28 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const worktree = createHostWorktreeLifecycle(profile);
     host = createHostDeviceLink({ getOrca: () => orca, profileDir: profile, worktree,
       sessionHandoff: isSelfDeviceId => createHostSessionHandoff({ input, worktree, isSelfDeviceId,
-        readProviders: async () => [provider], agents: () => ['codex'], hasCindyAiApiKey: () => true,
+        readProviders: async () => handoffProviders, agents: () => ['codex'], hasCindyAiApiKey: () => true,
         assertProviderExecutionSupported() {}, broadcastCreated() {} }),
-      remoteWorker: request => createHostRemoteWorker({ input, modelGroups: {
-        async prepare(id) {
-          if (id !== 'local-group' && id !== 'remote-group')
-            throw new Error('[NOT_FOUND] Model group not available in this fixture');
-          return { token: id, route: { agentKind: 'codex', model: replacementModel.id, providerId: provider.id,
-            agentDeviceId: id === 'local-group' ? null : 'ios' } };
+      remoteWorker: request => createHostRemoteWorker({
+        input,
+        modelGroups: {
+          async prepare(id) {
+            if (id !== 'local-group' && id !== 'remote-group')
+              throw new Error('[NOT_FOUND] Model group not available in this fixture');
+            return { token: id, route: { agentKind: 'codex', model: replacementModel.id, providerId: provider.id,
+              agentDeviceId: id === 'local-group' ? null : 'ios' } };
+          },
         },
-      }, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {}, publish: hub.publish }, request),
+        assertProviderExecutionSupported() {},
+        async admitLocalRoute({ id, providerId }) { workerRuntimeAdmissions.push({ id, providerId }); },
+        publish: hub.publish,
+      }, {
+        ...request,
+        readModels(options) {
+          workerCatalogReads.push(options);
+          return request.readModels(options);
+        },
+      }),
       inputDelivery: input.inputDelivery,
       listAccountDeviceViews: async () => ({ devices: ['host', 'desktop', 'ios'].map(id => ({
         deviceId: id, name: id, platform: id === 'ios' ? 'ios' : 'darwin', appVersion: 'test',
@@ -489,6 +504,20 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
   runtime = await start();
+  await t.test('task model discovery allows local companions while Orca dispatch remains restricted', async () => {
+    await insert('catalog-companion', { source: 'bot' });
+    await insert('catalog-plugin', { source: 'plugin' });
+    await insert('catalog-shared', { source: 'shared' });
+    const options = { agent: 'codex', callerSessionId: 'catalog-companion' };
+    const result = await runtime.mcp.listTaskModels(options);
+    assert.equal(result.ok, true);
+    assert.ok(result.codex.some(entry => entry.id === model.id));
+    assert.equal((await runtime.mcp.deps.listAvailableModels(options)).ok, false);
+    for (const callerSessionId of ['catalog-plugin', 'catalog-shared']) {
+      const denied = await runtime.mcp.listTaskModels({ ...options, callerSessionId });
+      assert.equal(denied.errorCode, 'PERMISSION_DENIED');
+    }
+  });
   await t.test('delayed Orca and MCP completions keep the producing account and database', async t => {
     await insert('member-test-lead');
     await insert('member-test-worker');
@@ -764,6 +793,39 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const catalog = await call(desktop, ORCA_REMOTE_WORKER_MODELS_CHANNEL, { agent: 'codex' });
     assert.ok(catalog.codex.some(item => item.id === model.id));
     assert.equal(catalog.modelCatalogInvalidations, undefined);
+    const alternate = { ...provider, id: 'visible-alternate' };
+    handoffProviders = [{ ...provider, hidden: true }, alternate];
+    try {
+      const visible = await call(desktop, ORCA_REMOTE_WORKER_MODELS_CHANNEL, { agent: 'codex' });
+      assert.equal(visible.codex.find(item => item.id === model.id)?.defaultProviderId, alternate.id);
+      for (const [id, source, expected] of [
+        ['implicit-visible-worker', undefined, alternate.id],
+        ['explicit-hidden-worker', provider.id, provider.id],
+      ]) {
+        const readsBefore = workerCatalogReads.length;
+        const admissionsBefore = workerRuntimeAdmissions.length;
+        await call(desktop, ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: id, providerId: source });
+        assert.deepEqual(workerCatalogReads.slice(readsBefore), source === undefined
+          ? [{ agent: 'codex', snapshotOnly: true, omitLocations: true }] : []);
+        assert.deepEqual(workerRuntimeAdmissions.slice(admissionsBefore), [{ id, providerId: expected }]);
+        assert.equal((await runtime.maker.getSessionMeta(id)).providerId, expected);
+        assert.equal(runtime.maker.getSession(id).options.providerId, expected);
+        await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId: id });
+      }
+      handoffProviders = handoffProviders.map(candidate => ({ ...candidate, hidden: true }));
+      const id = 'all-hidden-worker';
+      const readsBefore = workerCatalogReads.length;
+      const admissionsBefore = workerRuntimeAdmissions.length;
+      const rejected = await desktop.invoke(ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: id, providerId: undefined });
+      assert.equal(rejected.ok, false);
+      assert.match(rejected.error.message, /PROVIDER_ROUTE_UNAVAILABLE/);
+      assert.deepEqual(workerCatalogReads.slice(readsBefore), [{ agent: 'codex', snapshotOnly: true, omitLocations: true }]);
+      assert.equal(workerRuntimeAdmissions.length, admissionsBefore);
+      assert.equal(await runtime.maker.getSessionMeta(id), null);
+      assert.equal(runtime.maker.getSession(id), null);
+    } finally {
+      handoffProviders = [provider];
+    }
     for (const [id, options, reason] of [
       ['invalid-directory', { workingDir: path.join(profile, 'missing') }, /directory|路径|目录/i],
       ['external-agent', { agentDeviceId: 'ios' }, /UNSUPPORTED_CAPABILITY/],
@@ -1279,6 +1341,48 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   assert.equal((await approval).ok, true);
   assert.equal(await dismissedAs(nextPending.requestId), 'allow');
   assert.equal(JSON.parse(await fs.readFile(path.join(profile, 'orca-worker-creation.json'), 'utf8')), 'bypassPermissions');
+
+  await t.test('an unattended Host starts and adds saved-team members that inherit authorized Full access', async () => {
+    const id = 'saved-team-with-no-confirmation-channel', instance = 'saved-team-test-instance';
+    await insert(id);
+    assert.equal(runtime.host.hasOrcaConfirmationChannel(id), false);
+    const mcp = createHostOrcaMcp({
+      orca: runtime.orca,
+      savedTeams: {
+        service: createOrcaSavedTeamsJsonService({
+          profileDir: profile, owner: () => ({ dataOwnerId: ownerId, ownerGeneration: 1 }), canImport: false, onChange() {},
+        }),
+        captureAccountInput: (sessionId, sessionInstanceId) => ({
+          isCurrent: () => sessionId === id && sessionInstanceId === instance,
+          captureGroupAccess: async () => null,
+        }),
+        confirmDelete: async () => false,
+      },
+    });
+    const run = (name, args) => fromAgent(mcp, id, name, args, instance);
+    const member = { role: 'reviewer', agent: 'codex', model: model.id, provider_id: provider.id };
+    const save = async options => {
+      const result = await run('save_team', { name: 'Review', members: [{ ...member, ...options }] });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      return { saved_team_id: result.saved_team.saved_team_id };
+    };
+    const inherited = await save({ follows_worker_permission_default: true });
+    const started = await run('start_team', inherited);
+    assert.equal(started.success_count, 1, JSON.stringify(started));
+    assert.equal(started.worker_permission_mode, 'bypassPermissions');
+    const added = await run('create_workers', inherited);
+    assert.equal(added.success_count, 1, JSON.stringify(added));
+    const explicit = await save({ worker_permission_mode: 'bypassPermissions' });
+    const rejected = await run('create_workers', explicit);
+    assert.equal(rejected.errorCode, 'USER_CANCELLED', JSON.stringify(rejected));
+    assert.deepEqual(runtime.orca.pendingConfirmations(id), []);
+
+    const workers = sql.prepare(`SELECT sessions.id, sessions.permission_mode FROM orca_workers
+      JOIN sessions ON sessions.id = orca_workers.session_id WHERE orca_workers.team_id = ?`).all(started.team_id);
+    assert.deepEqual(workers.map(worker => worker.permission_mode), ['bypassPermissions', 'bypassPermissions']);
+    for (const worker of workers) await until(() => !runtime.input.isTurnRunning(worker.id));
+    await runtime.orca.endTeam(id);
+  });
 
   const preferenceChannel = 'maker:worker-permission-preference';
   const preferencePath = path.join(profile, 'orca-worker-creation.json');

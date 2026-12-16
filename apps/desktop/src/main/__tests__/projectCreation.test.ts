@@ -66,6 +66,55 @@ it.each([
 ])('rejects non-repository or credential-bearing input %s', (input) => {
   expect(parseProjectRepository(input)).toBeNull();
 });
+it('reserves the previewed child under the selected parent for this import only', async () => {
+  const parent = path.join(root, 'selected');
+  await mkdir(parent);
+  await mkdir(path.join(parent, 'Demo'));
+  const preview = await inspectProjectFolder('Demo', parent);
+  const confirmImport = vi.fn(async () => {});
+  const input = { name: 'Demo', repositoryUrl: 'https://example.com/team/demo.git', importParent: parent,
+    previewPath: preview.availablePath, confirmImport };
+  const reserved = await reserveNewProject(input, () => {}, deps());
+  expect(reserved.directory).toBe(path.join(parent, 'Demo-2'));
+  expect(confirmImport).toHaveBeenCalledWith(input.repositoryUrl, reserved.directory);
+  await expect(reserveNewProject(input, () => {}, deps())).rejects.toThrow();
+  expect(await readdir(parent)).toEqual(['Demo', 'Demo-2']);
+  await reserved.cleanup();
+  await expect(reserveNewProject({ ...input, confirmImport: async () => { throw new Error('cancelled'); } },
+    () => {}, deps())).rejects.toThrow('cancelled');
+  expect(await readdir(parent)).toEqual(['Demo']);
+  const next = await reserveNewProject({ name: 'Demo' }, () => {}, deps());
+  expect(next.directory).toBe(path.join(root, 'Demo'));
+  await next.cleanup();
+});
+
+it('only tries to create the repository folder under a filesystem root', async () => {
+  const volume = path.parse(root).root;
+  const d = { ...deps(), root: async () => volume };
+  const denied = Object.assign(new Error('permission denied'), { code: 'EPERM' });
+  const create = vi.spyOn(fs, 'mkdir').mockRejectedValue(denied);
+  try {
+    await expect(
+      prepareNewProject({ repositoryUrl: 'https://git.example.com/demo.git' }, () => {}, d),
+    ).rejects.toBe(denied);
+    expect(create.mock.calls).toEqual([[path.join(volume, 'demo')]]);
+    expect(d.git).not.toHaveBeenCalled();
+  } finally {
+    create.mockRestore();
+  }
+});
+it('creates missing project parent directories before reserving the repository folder', async () => {
+  const parent = path.join(root, 'missing', 'projects');
+  const reserved = await reserveNewProject(
+    { repositoryUrl: 'https://git.example.com/demo.git' },
+    () => {},
+    { ...deps(), root: async () => parent },
+  );
+  expect(reserved.directory).toBe(path.join(parent, 'demo'));
+  expect(await readdir(parent)).toEqual(['demo']);
+  await reserved.cleanup();
+  expect(await readdir(parent)).toEqual([]);
+});
 it('allocates non-conflicting directories atomically without replacing existing contents', async () => {
   await mkdir(path.join(root, 'Demo'));
   await writeFile(path.join(root, 'Demo', 'keep'), 'mine');

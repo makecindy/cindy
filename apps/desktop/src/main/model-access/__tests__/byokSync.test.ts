@@ -133,6 +133,42 @@ describe('enterprise BYOK sync', () => {
     expect(h.fetch).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps cached routes usable during a throttled picker refresh and after a network failure', async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    const directoryResponse = deferred<ReturnType<typeof directory>>();
+    try {
+      h.fetch.mockResolvedValueOnce(directory()).mockResolvedValueOnce(credentials());
+      await h.sync.sync();
+      await vi.advanceTimersByTimeAsync(59_999);
+      await h.sync.sync(60_000);
+      await h.sync.sync(300_000);
+      expect(h.fetch).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      h.fetch.mockReturnValueOnce(directoryResponse.promise);
+      const refresh = h.sync.sync(60_000);
+      await Promise.resolve();
+      expect(h.fetch).toHaveBeenCalledTimes(3);
+      expect(h.active()).toHaveLength(1);
+      expect(h.sync.sync(60_000)).toBe(refresh);
+      expect(h.sync.sync(300_000)).toBe(refresh);
+      directoryResponse.resolve(directory([provider('byok-b')], '2'));
+      h.fetch.mockResolvedValueOnce(credentials(['byok-b']));
+      await refresh;
+      expect(h.active().map(({ provider }) => provider.id)).toEqual(['byok-b']);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      h.fetch.mockRejectedValueOnce(new Error('offline'));
+      await h.sync.sync(60_000);
+      await h.sync.sync(60_000);
+      expect(h.fetch).toHaveBeenCalledTimes(5);
+      expect(h.active().map(({ provider }) => provider.id)).toEqual(['byok-b']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never combines a new connection revision with an old key', async () => {
     const h = setup();
     h.fetch.mockResolvedValueOnce(directory()).mockResolvedValueOnce(credentials());

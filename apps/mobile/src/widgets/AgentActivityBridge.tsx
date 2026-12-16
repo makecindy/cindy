@@ -45,6 +45,7 @@ export function AgentActivityBridge() {
     user,
     accountGeneration,
     getAccessToken,
+    refreshAccessToken,
   } = useAuth();
   const link = useDeviceLink();
   const linkRef = useRef(link);
@@ -243,6 +244,7 @@ export function AgentActivityBridge() {
       accountScope: scope,
       paused,
       getAccessToken,
+      refreshAccessToken,
       urlScheme: Linking.createURL("/").split(":")[0],
       labels: {
         attention: t("devices.companions.avatarStatus.awaiting"),

@@ -35,6 +35,7 @@ function createHarness(opts: HarnessOptions = {}) {
   const sendToAgent = opts.sendToAgent ?? defaultSend;
   const emitProjection = opts.emitProjection ?? vi.fn();
   const coordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent,
     steerToAgent: vi.fn(async () => {}),
     abortSession: vi.fn(async () => {}),

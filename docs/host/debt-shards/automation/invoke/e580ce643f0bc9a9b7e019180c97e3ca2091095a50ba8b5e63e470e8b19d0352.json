@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:schedule:webhook-set-secret",
+  "row": "| `maker:schedule:webhook-set-secret` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

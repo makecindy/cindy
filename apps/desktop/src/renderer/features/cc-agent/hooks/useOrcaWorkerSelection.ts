@@ -8,6 +8,7 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
+import { archiveOrcaWorker } from '../workerArchive';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   parseConversationSearchJump,
@@ -325,13 +326,7 @@ export function useOrcaWorkerSelection({
 
   const handleArchiveWorker = useCallback(
     (workerId: string) => {
-      void orcaWorkflowsFor(leadSessionId)
-        .archiveWorker(leadSessionId, workerId)
-        .then(() => refresh())
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
-        });
+      void archiveOrcaWorker(leadSessionId, workerId, refresh);
     },
     [leadSessionId, refresh],
   );
