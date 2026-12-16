@@ -162,7 +162,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   root = createRoot(document.createElement('div'));
   let currentPasteHandlers = pasteHandlers;
   const renderDocument = (document: ComposerDocument, maxHeight = 264) => act(() => root!.render(createElement(ComposerRichInput, {
-    ref, document, hidden, editable, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
+    ref, document, hidden, editable, preserveEditsBeforeSendClear: true, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
     accessibilityLabel: 'input', placeholder: '', height: 40, maxHeight, onHeightChange,
     theme: { background: '#fff', border: '#aaa', chip: '#ddd', focus: '#555', placeholder: '#777', text: '#111', textSecondary: '#333' },
   })));
@@ -174,6 +174,167 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   };
   return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
 }
+
+it('uses the WebView send capture for A and acknowledges only the current editor document', async () => {
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const sent = textComposerDocument('完整的 A');
+  const current = textComposerDocument('完整的 A正在输入 B');
+  const latest = textComposerDocument('B 最新');
+  const captureDraftForSend = vi.fn((requestId: number) => {
+    send({ type: 'snapshot', requestId, documentId: page.id, document: current, editRevision: 2,
+      sendDocument: sent, sendRevision: 1, pendingPaste: false });
+  });
+  const detachDraftAfterEdits = vi.fn((requestId: number) => {
+    send({ type: 'snapshot', requestId, documentId: page.id, document: latest, editRevision: 4, pendingPaste: false });
+  });
+  Object.assign(page, { captureDraftForSend, detachDraftAfterEdits });
+  const captured = await ref.current!.captureDraftForSend!(123, () => true);
+  expect(captured.document).toEqual(sent);
+  expect(captureDraftForSend).toHaveBeenCalledExactlyOnceWith(expect.any(Number), 123);
+  expect(onChangeDocument).toHaveBeenLastCalledWith(current);
+  await expect(captured.detach()).resolves.toBe(true);
+  expect(detachDraftAfterEdits).toHaveBeenCalledExactlyOnceWith(expect.any(Number), sent, page.id, 1, 123, expect.any(Number));
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+  send({ type: 'change', documentId: page.id, document: current, editRevision: 3 });
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+});
+
+it.each([false, true])('reconciles a WebView detach with no timely receipt, executed=%s', async (executed) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const sent = textComposerDocument('message A');
+  const latest = textComposerDocument('latest B');
+  const editor = executed ? latest : textComposerDocument('message Alatest B');
+  let requestId = 0;
+  const detachDraftAfterEdits = vi.fn((id: number) => { requestId = id; });
+  const reconcileDraftDetach = vi.fn((id: number) => {
+    expect(id).toBe(requestId);
+    send({ type: 'snapshot', requestId: id, documentId: page.id, document: editor, editRevision: 2,
+      pendingPaste: !executed });
+  });
+  Object.assign(page, { detachDraftAfterEdits, reconcileDraftDetach });
+  const result = ref.current!.captureDraftDetachForSend!(sent, Date.now())();
+  send({ type: 'change', documentId: page.id, document: editor, editRevision: 2 });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(reconcileDraftDetach).toHaveBeenCalledOnce();
+  await expect(result).resolves.toBe(executed);
+  send({ type: 'snapshot', requestId, documentId: page.id, document: textComposerDocument('obsolete'),
+    editRevision: 1, pendingPaste: false });
+  expect(onChangeDocument).toHaveBeenLastCalledWith(editor);
+});
+
+it.each(['snapshot', 'change', 'negative-snapshot'] as const)('resolves a late detach with a newer editor request still pending via %s', async (proof) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A');
+  const latest = textComposerDocument('B latest');
+  let detachedRequestId = 0;
+  Object.assign(page, {
+    captureDraftForSend: (requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+      document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }),
+    detachDraftAfterEdits: (requestId: number) => { detachedRequestId = requestId; },
+    reconcileDraftDetach: () => {},
+  });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const onLateDetach = vi.fn();
+  const outcome = captured.detachWithOutcome!(onLateDetach);
+  await vi.advanceTimersByTimeAsync(6000);
+  await expect(outcome).resolves.toBe('unknown');
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send({ type: 'change', documentId: page.id, document: latest, editRevision: 4 });
+  page.snapshot.mockImplementation(() => {});
+  const pendingRead = ref.current!.flushDocument!();
+  void pendingRead.catch(() => {});
+  const negative = proof === 'negative-snapshot';
+  const delayed = { type: proof === 'change' ? 'change' : 'snapshot', documentId: page.id, editRevision: 2,
+    document: textComposerDocument(negative ? 'A plus an old B' : 'B old'),
+    ...(proof === 'change' ? { detachedRequestId } : { requestId: detachedRequestId, pendingPaste: negative }),
+  };
+  send({ ...delayed, documentId: page.id + 1 });
+  send({ ...delayed, requestId: detachedRequestId + 100, detachedRequestId: detachedRequestId + 100 });
+  send({ ...delayed, document: null });
+  send({ ...delayed, type: 'snapshot', requestId: detachedRequestId, pendingPaste: negative, editRevision: undefined });
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send(delayed);
+  send(delayed);
+  expect(onLateDetach).toHaveBeenCalledExactlyOnceWith(negative ? 'not-detached' : 'detached');
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+  send({ type: 'snapshot', requestId: page.snapshot.mock.lastCall![0], documentId: page.id,
+    document: latest, editRevision: 4, pendingPaste: false });
+  await expect(pendingRead).resolves.toEqual(latest);
+});
+
+it.each(['', 'B latest'])('confirms a timed-out detach from a fresh capture and preserves %j', async (text) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A');
+  const current = textComposerDocument(text);
+  const captureDraftForSend = vi.fn((requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+    document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }));
+  const detachDraftAfterEdits = vi.fn((_requestId: number) => {});
+  Object.assign(page, { captureDraftForSend, detachDraftAfterEdits, reconcileDraftDetach: () => {} });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const order: string[] = [];
+  const onLateDetach = vi.fn(() => {
+    expect(onChangeDocument).toHaveBeenLastCalledWith(current);
+    order.push('confirmed');
+  });
+  const outcome = captured.detachWithOutcome!(onLateDetach);
+  await vi.advanceTimersByTimeAsync(6000);
+  await expect(outcome).resolves.toBe('unknown');
+  const [detachedRequestId] = detachDraftAfterEdits.mock.lastCall!;
+  captureDraftForSend.mockImplementation(() => {});
+  const next = ref.current!.captureDraftForSend!(Date.now(), () => true).then(value => {
+    order.push('captured');
+    return value;
+  });
+  const [requestId] = captureDraftForSend.mock.lastCall!;
+  const snapshot = { type: 'snapshot', requestId, documentId: page.id, document: current, editRevision: 3,
+    sendDocument: current, sendRevision: 3, pendingPaste: false, detachedRequestId };
+  send({ ...snapshot, requestId: requestId + 100 });
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send(snapshot);
+  send(snapshot);
+  await expect(next).resolves.toMatchObject({ document: current });
+  expect(onLateDetach).toHaveBeenCalledExactlyOnceWith('detached');
+  expect(order).toEqual(['confirmed', 'captured']);
+});
+
+it.each([false, true])('reports an actual WebView rebuild for a detach, after both timers=%s', async (timedOut) => {
+  vi.useFakeTimers();
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A from click');
+  let detachId = 0;
+  Object.assign(page, {
+    captureDraftForSend: (requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+      document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }),
+    detachDraftAfterEdits: (requestId: number) => { detachId = requestId; },
+    reconcileDraftDetach: () => {},
+  });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const onLateDetach = vi.fn();
+  const result = captured.detachWithOutcome!(onLateDetach);
+  if (timedOut) {
+    await vi.advanceTimersByTimeAsync(6000);
+    await expect(result).resolves.toBe('unknown');
+  }
+  const oldMessage = bridge.onMessage;
+  const oldTermination = bridge.onContentProcessDidTerminate;
+  const oldDocumentId = page.id;
+  act(() => { oldTermination(); oldTermination(); });
+  expect(bridge.mounts).toBe(2);
+  await expect(result).resolves.toBe(timedOut ? 'unknown' : 'webview-rebuilt');
+  if (timedOut) expect(onLateDetach).toHaveBeenCalledExactlyOnceWith('webview-rebuilt');
+  else expect(onLateDetach).not.toHaveBeenCalled();
+  act(() => oldMessage({ nativeEvent: { data: JSON.stringify({ type: 'snapshot', requestId: detachId,
+    documentId: oldDocumentId, document: textComposerDocument(''), editRevision: 2, pendingPaste: false }) } }));
+  expect(onLateDetach).toHaveBeenCalledTimes(timedOut ? 1 : 0);
+});
 
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
   const { ref, page, send, onChangeDocument, renderDocument } = mount();
@@ -307,7 +468,7 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     expect(onChangeDocument).not.toHaveBeenCalled();
     expect(composerDocumentRef.current).toEqual(restored);
     expect(source.getSnapshot().document).toEqual(restored);
-    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored);
+    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored, undefined);
     expect(saveComposerDraft).toHaveBeenCalledExactlyOnceWith('task', composerDocumentProjectedText(restored));
     expect(publish).not.toHaveBeenCalled();
     expect(bridge.requestFocus).not.toHaveBeenCalled();
@@ -315,7 +476,7 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     const continued = textComposerDocument('unsent personal draft continued');
     send({ type: 'change', documentId: page.id, document: continued });
     expect(composerDocumentRef.current).toEqual(continued);
-    expect(saveComposerDocumentDraft).toHaveBeenLastCalledWith('task', continued);
+    expect(saveComposerDocumentDraft).toHaveBeenLastCalledWith('task', continued, undefined);
   } finally {
     unsubscribe();
   }
@@ -946,7 +1107,7 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
   if (scenario === 'cancelled') {
     expect(saveComposerDocumentDraft).not.toHaveBeenCalled();
   } else {
-    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored);
+    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored, undefined);
     expect(page.document).toEqual(restored);
     if (scenario !== 'not-cleared') {
       send({ type: 'change', documentId: oldId, document: later });
