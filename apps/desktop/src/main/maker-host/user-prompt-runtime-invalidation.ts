@@ -89,6 +89,7 @@ async function runUserPromptInvalidation(
   });
   let coldMarkersCleared = 0;
   let coldSweepFailed = false;
+  let coldSweepBlockingError: unknown = null;
   const markerSweep = (async () => {
     try {
       const markerCandidates = await listCodexSessionsWithProductPromptMarker();
@@ -105,12 +106,19 @@ async function runUserPromptInvalidation(
             && !meta.reviewMode
             && maker.isIsolatedBotSession?.(id) !== true
           ) {
-            assertCurrent?.();
-            await writeCodexHistoryHasProductPrompt(id, false);
+            try {
+              assertCurrent?.();
+              await writeCodexHistoryHasProductPrompt(id, false);
+            } catch {
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              assertCurrent?.();
+              await writeCodexHistoryHasProductPrompt(id, false);
+            }
             coldMarkersCleared += 1;
           }
         } catch (error) {
           markerFailures.add(id);
+          coldSweepBlockingError ??= error;
           log.warn(
             `failed to clear cold codex product-prompt marker for ${id}`,
             error instanceof Error ? { error: error.message } : { error: String(error) },
@@ -119,13 +127,17 @@ async function runUserPromptInvalidation(
       }
     } catch (error) {
       coldSweepFailed = true;
+      coldSweepBlockingError ??= error;
       log.warn(
         'failed to list cold codex product-prompt markers',
         error instanceof Error ? { error: error.message } : { error: String(error) },
       );
     }
   })();
-  lastColdMarkerSweep = markerSweep;
+  const coldSweepGate = markerSweep.then(() => {
+    if (coldSweepBlockingError) throw coldSweepBlockingError;
+  });
+  lastColdMarkerSweep = coldSweepGate;
   const metadataFailures = new Set<string>();
   const eligibleFlags = await Promise.all(
     candidates.map(async (session: Session) => {

@@ -280,18 +280,42 @@ describe('invalidateLocalUserPromptRuntimes', () => {
       releaseMarkerList = resolve;
     });
     listCodexMarker.mockImplementationOnce(() => markerListGate);
-    writeCodexMarker.mockRejectedValueOnce(new Error('late marker write failed'));
+    writeCodexMarker.mockRejectedValue(new Error('late marker write failed'));
     const runPromise = invalidateLocalUserPromptRuntimes(fakeMaker([]));
     await new Promise((resolve) => setTimeout(resolve, 0));
     releaseMarkerList(['cold-1']);
     const result = await runPromise;
     expect(result.failedSessionIds).toEqual(['cold-1']);
+    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('late marker write failed');
+  });
+
+  it('冷会话 marker 清扫重试后仍失败时，阻塞冷恢复并上报失败（Codex P2）', async () => {
+    listCodexMarker.mockResolvedValueOnce(['cold-1']);
+    writeCodexMarker.mockRejectedValue(new Error('marker write failed'));
+    const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    expect(result.failedSessionIds).toEqual(['cold-1']);
+    expect(result.coldMarkersCleared).toBe(0);
+    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('marker write failed');
+    expect(writeCodexMarker).toHaveBeenCalledWith('cold-1', false);
+    expect(writeCodexMarker.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('冷会话 marker 清扫瞬时失败后重试成功时，放行冷恢复（Codex P2）', async () => {
+    listCodexMarker.mockResolvedValueOnce(['cold-1']);
+    writeCodexMarker
+      .mockRejectedValueOnce(new Error('transient marker write failed'))
+      .mockResolvedValueOnce(undefined);
+    const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    expect(result.failedSessionIds).toEqual([]);
+    expect(result.coldMarkersCleared).toBe(1);
+    await expect(whenColdCodexMarkerSweepSettled()).resolves.toBeUndefined();
   });
 
   it('清单读取失败时上报 coldSweepFailed，不当成功收尾（评审 Codex P2）', async () => {
     listCodexMarker.mockRejectedValueOnce(new Error('marker list unavailable'));
     const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
     expect(result.coldSweepFailed).toBe(true);
+    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('marker list unavailable');
   });
 
   it('清单读取正常时 coldSweepFailed 为 false', async () => {

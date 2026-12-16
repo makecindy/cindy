@@ -2507,7 +2507,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
     let promptPatch: { userPrompt?: string; startupUserPromptRevision?: string } = {};
-    if (this.deps.readCurrentUserPrompt) {
+    if (this.deps.readCurrentUserPrompt && effectiveAgentKind !== 'acp' && !agentDeviceId) {
       await this.deps.waitForStartupPromptSweep?.();
       try {
         promptPatch = await this.readStartupPromptPatch();
@@ -2861,8 +2861,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         || (await session.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
       ) {
         this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
-        await this.deps.waitForStartupPromptSweep?.();
-        const refreshedPromptPatch = await this.readStartupPromptPatch();
+        let refreshedPromptPatch: { userPrompt?: string; startupUserPromptRevision?: string } = {};
+        if (this.deps.readCurrentUserPrompt && session.agentKind !== 'acp' && !session.agentDeviceId && !session.remoteHostId) {
+          await this.deps.waitForStartupPromptSweep?.();
+          refreshedPromptPatch = await this.readStartupPromptPatch();
+        }
         session = await this.createSession({
           ...createSessionOpts,
           ...refreshedPromptPatch,

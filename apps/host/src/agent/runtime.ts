@@ -975,6 +975,19 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     toolLoopReviewer: autoReview.toolLoopReviewer,
     makerMemory: options.makerMemory,
   }));
+  maker.onStaleStartupPromptRetired = (session) => {
+    if (session.agentKind !== 'codex') return;
+    const clearMarker = () => writeCodexHistoryHasProductPrompt(session.id, false);
+    return clearMarker()
+      .catch(() => new Promise<void>((resolve) => { setTimeout(resolve, 500); }).then(clearMarker))
+      .catch((err: unknown) => {
+        LOGGER.warn(
+          'codex cold-recovery marker clear failed after stale-start retirement',
+          { sessionId: session.id, error: String(err) },
+        );
+        throw err;
+      });
+  };
   const listPluginEngineSkills = createPluginEngineSkillLister({
     listManagedSkills: () => options.getManagedSkills?.() ?? Promise.resolve([]),
     scanCustomizations: (_engine, scanOpts) => scanPiCustomizations(scanOpts),

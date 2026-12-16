@@ -2836,17 +2836,18 @@ export function createTurnRunner(
         setSessionFastMode(sessionId, startOverride.fastMode ?? row.fastMode ?? false);
       }
       rebuildingRuntimeCloses.add(current ?? previous);
+      let rebuiltPromptPatch: { userPrompt: string; startupUserPromptRevision: string } | undefined;
       if (agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
         await whenColdCodexMarkerSweepSettled();
+        const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
+        if (latestPrompt.status === 'read-failed') {
+          throw new Error('IM_REBUILD_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
+        }
+        rebuiltPromptPatch = {
+          userPrompt: latestPrompt.userPrompt,
+          startupUserPromptRevision: latestPrompt.revision,
+        };
       }
-      const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
-      if (latestPrompt.status === 'read-failed') {
-        throw new Error('IM_REBUILD_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
-      }
-      const rebuiltPromptPatch: { userPrompt: string; startupUserPromptRevision: string } = {
-        userPrompt: latestPrompt.userPrompt,
-        startupUserPromptRevision: latestPrompt.revision,
-      };
       current = await runtime.createSession({
         id: sessionId,
         agentKind,
@@ -2859,7 +2860,7 @@ export function createTurnRunner(
         agentDeviceId: row.agentDeviceId ?? undefined,
         remoteHostId: row.remoteHostId ?? undefined,
         resumeSessionId: row.sdkSessionId ?? undefined,
-        ...rebuiltPromptPatch,
+        ...(rebuiltPromptPatch ?? {}),
         ...startOverride,
         vendorOptions: ownsChannelOutput(state)
           ? adapter.buildVendorOptions(userId, state.scopeKey)
