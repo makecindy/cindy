@@ -287,6 +287,58 @@ it('preserves the original website and ACME webroot through certificate rotation
   expect(h.files.has(`${root}/state.json`)).toBe(false);
 });
 
+it('exempts HTTP-01 from a conditional HTTPS redirect across redeploy and removal (#20929)', () => {
+  const redirect = 'return 301 https://$host$request_uri;';
+  const original = originalSite.replace(redirect, `if ($http_x_forwarded_proto != "https") { ${redirect} }`);
+  h.files.set(site, original);
+  prepare();
+  const staged = h.files.get(site)!;
+  expect(staged).toContain('if ($uri ~ "^/[.]well-known/acme-challenge/")');
+  expect(staged).toContain(redirect);
+  material('key-one');
+  manageNginx('activate');
+  manageNginx('commit');
+  prepare();
+  expect(h.files.get(site)).toBe(staged);
+  manageNginx('activate');
+  manageNginx('commit');
+  manageNginx('remove');
+  expect(h.files.get(site)).toBe(original);
+});
+
+it('refuses to rewrite a conditional redirect with additional effects before applying patches', () => {
+  const original = 'server { listen 80; if ($http_x_forwarded_proto != https) { set $flag 1; return 301 https://$host$request_uri; } }';
+  h.files.set(site, original);
+  expect(() => prepare()).toThrow(/conditional redirect/);
+  expect(h.files.get(site)).toBe(original);
+  expect(h.files.get(main)).toBe(originalMain);
+});
+
+it('keeps unrelated conditions intact and exempts only relay APIs in the cloned TLS site', () => {
+  const unrelated = 'if ($arg_preview) { return 301 /preview; }';
+  const original = `server { listen 80; ${unrelated} if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; } }`;
+  const result = plan(new Map([[main, originalMain], [site, original]]));
+  expect(result.patches.find((patch) => patch.file === site)?.after).toContain(unrelated);
+  expect(result.tlsServer).toContain(unrelated);
+  expect(result.tlsServer).toContain('if ($uri ~ "^/api/(?:device-link|agent-net)/")');
+  expect(result.tlsServer).not.toContain('acme-challenge');
+});
+
+it('refuses to clear numbered captures used by a conditional redirect', () => {
+  h.files.set(site, `server { listen 80;
+    if ($host ~ ^([^.]+)) { set $tenant $1; }
+    if ($http_x_forwarded_proto != https) { return 301 https://$host/$1; }
+  }`);
+  expect(() => prepare()).toThrow(/conditional redirect/);
+});
+
+it('rejects an existing variable used by the conditional redirect guard', () => {
+  h.files.set(site, `server { listen 80; set $cindy_relay_forwarded_proto original;
+    if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }
+  }`);
+  expect(() => prepare()).toThrow(/conditional redirect/);
+});
+
 it('keeps HTTP validation working when one server block listens on both 80 and 443', () => {
   h.files.set(
     site,

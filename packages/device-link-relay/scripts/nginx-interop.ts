@@ -180,6 +180,43 @@ async function inside() {
     cli('rollback');
     await challenge.close();
     challenge = undefined;
+    const redirectSite = `server { listen 80 default_server;
+      if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }
+      location / { return 200 "website-home"; }
+    }`;
+    fs.writeFileSync(site, redirectSite);
+    command('nginx', ['-t']);
+    await restartFixture();
+    const conditional = prepare();
+    challenge = await startChallengeServer({
+      host: '127.0.0.1',
+      port: conditional.challengePort,
+      challenges: new Map([['redirect-test', 'redirect-proof']]),
+    });
+    const request = (uri: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1${uri}`, { redirect: 'manual', headers });
+    await retry(
+      () => request('/.well-known/acme-challenge/redirect-test').then((r) => r.text()),
+      (value) => value === 'redirect-proof',
+      'conditional redirect HTTP-01',
+    );
+    for (const uri of ['/ordinary?x=1', '/xwell-known/acme-challenge/redirect-test']) {
+      const response = await request(uri);
+      assert.equal(response.status, 301);
+      assert.equal(response.headers.get('location'), `https://127.0.0.1${uri}`);
+    }
+    assert.equal((await request('/', { 'X-Forwarded-Proto': 'http' })).status, 301);
+    assert.equal(await request('/', { 'X-Forwarded-Proto': 'https' }).then((r) => r.text()), 'website-home');
+    await challenge.close();
+    challenge = undefined;
+    saveMaterial();
+    relay = await startRelayServer({ dataDir, host: '127.0.0.1', port: conditional.port, tls: material, publicUrl: 'https://127.0.0.1' });
+    cli('activate');
+    await retry(() => get('/api/device-link/relay/info'), (value) => value.status === 200, 'conditional redirect relay API');
+    assert.equal((await get('/ordinary')).status, 301);
+    cli('rollback');
+    assert.equal(fs.readFileSync(site, 'utf8'), redirectSite);
+    await relay.close();
+    relay = undefined;
     fs.writeFileSync(site, initialSite);
     command('nginx', ['-t']);
     await restartFixture();
