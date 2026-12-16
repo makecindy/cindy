@@ -35,6 +35,7 @@ export interface ConfigureGpuRenderingPolicyOptions {
   disableHardwareAcceleration: () => void;
   repairBackup?: boolean;
   userDataDir?: string;
+  fallbackUserDataDirs?: readonly string[];
   appVersion?: string;
 }
 
@@ -163,17 +164,27 @@ export function configureGpuRenderingPolicy(
     hardwareAccelerationDisabled = true;
     fallbackReason = 'env';
   } else if (envDisableHw !== '0') {
-    const persisted = readPersistedGpuRenderingPolicy(userDataDir, options.repairBackup);
-    if (persisted?.disableHardwareAcceleration) {
+    const candidateDirs = [userDataDir, ...(options.fallbackUserDataDirs ?? [])];
+    for (const dir of candidateDirs) {
+      if (!dir) continue;
+      const persisted = readPersistedGpuRenderingPolicy(dir, options.repairBackup);
+      if (!persisted) continue;
+      if (!persisted.disableHardwareAcceleration) {
+        if (persisted.reason === 'user') break;
+        continue;
+      }
       if (persisted.reason === 'user') {
         hardwareAccelerationDisabled = true;
         fallbackReason = 'user';
-      } else if (
+        break;
+      }
+      if (
         persisted.reason === 'gpu-crash-loop' &&
         (!appVersion || !persisted.appVersion || persisted.appVersion === appVersion)
       ) {
         hardwareAccelerationDisabled = true;
         fallbackReason = 'gpu-crash-loop';
+        break;
       }
     }
   }

@@ -20,7 +20,7 @@ describe('isolated-on-production-profile startup refuse', () => {
       'exit(1);',
     ].join(' '));
     expect(acquire).not.toContain('error.message');
-    expect(entry).toMatch(/prepareCindyVersionStartup\(acquireStartupProfile\)[\s\S]+?acquireStartupProfile\(devFlags\.userDataDirOverride \?\? app\.getPath\('userData'\)\)/);
+    expect(entry).toMatch(/prepareCindyVersionStartup\(acquireStartupProfile\)[\s\S]+?acquireStartupProfile\(devFlags\.userDataDirOverride \?\? currentBusinessUserDataDir\(\)\)/);
   });
 
   it('main process fail-closes before applying userData or isolated deviceId', () => {
