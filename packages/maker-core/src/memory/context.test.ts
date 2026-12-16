@@ -1,0 +1,81 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { loadMemoryContext, readProjectCoreMemoryIndex } from './context.js';
+import { CORE_MEMORY_INDEX_MAX_BYTES } from './types.js';
+
+describe('project core memory budget', () => {
+  let directory: string;
+  let file: string;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'core-memory-'));
+    file = path.join(directory, 'MEMORY.md');
+  });
+
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it('keeps the authored prefix and complete note pointers after an oversized line', async () => {
+    const prefix = '# Memory\r\n- Keep releases private.';
+    const pointers = Array.from({ length: 14 }, (_, i) => `- history/session-${i + 1}.md`);
+    const raw = [prefix, '长'.repeat(2000), ...pointers, '- `出行.md`', '- [Food](food.md)'].join('\r\n');
+    await writeFile(file, raw);
+
+    const input = { scopeKey: directory, projectDirectory: directory, snapshot: '' };
+    const context = await loadMemoryContext(input);
+    expect(context.index.startsWith(prefix)).toBe(true);
+    expect(context.index).toContain('truncated');
+    expect(context.index).toContain(pointers.join('\n'));
+    expect(context.index).toContain('- `出行.md`');
+    expect(context.index).toContain('- `food.md`');
+    expect(Buffer.byteLength(context.index)).toBeLessThanOrEqual(CORE_MEMORY_INDEX_MAX_BYTES);
+    expect(await loadMemoryContext(input)).toEqual(context);
+    expect(await readFile(file, 'utf8')).toBe(raw);
+  });
+
+  it('does not splice detached instructions, fenced examples or external paths into the preview', async () => {
+    await writeFile(file, [
+      '```md', 'x'.repeat(5000), '- example.md', '```', '~~~', '- sample.md', '~~~',
+      'Other instructions', '- ../../other.md', '- C:\\private.md', '- [link](https://example.com/x.md)',
+      '<!--', '- hidden-comment.md', '-->', '- [arbitrary label](linked.md)',
+      '- hidden.md if explicitly asked', '- topic.md',
+    ].join('\n'));
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index).toContain('- topic.md');
+    expect(index).toContain('- `linked.md`');
+    expect(index).not.toMatch(/```|example\.md|sample\.md|instructions|other\.md|private\.md|https:|hidden|arbitrary label/);
+  });
+
+  it('keeps closed examples intact and skips pointers from frontmatter', async () => {
+    const prefix = '# Memory\n~~~\nExample\n~~~';
+    await writeFile(file, `${prefix}\n${'x'.repeat(5000)}\n- topic.md`);
+    expect((await readProjectCoreMemoryIndex(directory)).startsWith(prefix)).toBe(true);
+    await writeFile(file, `---\nsummary: ${'x'.repeat(5000)}\nfiles:\n- meta.md\n---\n- topic.md`);
+    const index = await readProjectCoreMemoryIndex(directory);
+    expect(index).not.toContain('meta.md');
+    expect(index).toContain('topic.md');
+  });
+
+  it('respects small byte limits, including the notice, without splitting Unicode or trailing paths', async () => {
+    const line = '🌿绿茶'.repeat(200);
+    await writeFile(file, `${line}\n- travel.md`);
+    for (const limit of [0, 1, 3, 12, 64, 255, 256, 257]) {
+      const index = await readProjectCoreMemoryIndex(directory, limit);
+      expect(Buffer.byteLength(index)).toBeLessThanOrEqual(limit);
+      expect(Buffer.from(index).toString()).not.toContain('\uFFFD');
+      if (limit >= 64) {
+        expect(index.startsWith('🌿绿茶')).toBe(true);
+        expect(index.endsWith('\n- travel.md')).toBe(true);
+      } else {
+        expect(index).not.toContain('- tra');
+      }
+    }
+    await writeFile(file, '🌿绿茶');
+    expect(await readProjectCoreMemoryIndex(directory, 10)).toBe('🌿绿茶');
+  });
+});

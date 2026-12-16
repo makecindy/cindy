@@ -867,7 +867,7 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
-function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+export function* coreLinesOutsideFences(body: string) {
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
     const line = match[0];
@@ -875,6 +875,7 @@ function findCoreHeading(body: string): { start: number; end: number; indent: st
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
         fence = null;
+        yield match;
       }
       continue;
     }
@@ -882,6 +883,13 @@ function findCoreHeading(body: string): { start: number; end: number; indent: st
       fence = marker[1];
       continue;
     }
+    yield match;
+  }
+}
+
+function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+  for (const match of coreLinesOutsideFences(body)) {
+    const line = match[0];
     const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
     const title = heading?.[2]?.trim();
     if (heading && title) {
