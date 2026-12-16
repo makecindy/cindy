@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { loadImageSourceBase64 } from '@/lib/annotationBurnIn';
+import { hasWebpAnimation } from '@/lib/webpAnimation';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
   PORTRAIT_SIGNATURE_SIZE,
@@ -19,6 +20,7 @@ const IDENTITY_KEY_MAX_LENGTH = 128;
 const HOST_READ_PROTOCOLS: ReadonlySet<string> = new Set(['cindy-media:', 'cindy-remote-media:', 'data:']);
 const DIRECT_READ_PROTOCOLS: ReadonlySet<string> = new Set(['blob:']);
 
+type PortraitSource = Blob | 'skip-fingerprint' | null;
 type PortraitTableLoader = () => Promise<PortraitFingerprintTable>;
 
 const defaultTableLoader: PortraitTableLoader = () =>
@@ -69,7 +71,7 @@ function identityKey(artwork: string): string {
 
 const pendingIdentities = new Map<string, Promise<PortraitMatch | null>>();
 const settledIdentities = new Map<string, PortraitMatch | null>();
-const pendingArtworkReads = new Map<string, Promise<Blob | null>>();
+const pendingArtworkReads = new Map<string, Promise<PortraitSource>>();
 
 function readSettledIdentity(key: string): PortraitMatch | null | undefined {
   if (!settledIdentities.has(key)) return undefined;
@@ -93,19 +95,27 @@ function writeSettledIdentity(key: string, match: PortraitMatch | null): void {
   }
 }
 
-async function readArtworkBlob(artwork: string): Promise<Blob | null> {
+async function readArtworkBlob(artwork: string): Promise<PortraitSource> {
   const url = artworkUrl(artwork);
   if (!url) return null;
+  let bytes: Uint8Array<ArrayBuffer>;
+  let mimeType: string;
   if (readsDirectly(url)) {
     const response = await fetch(artwork);
-    return response.ok ? response.blob() : null;
+    if (!response.ok) return null;
+    bytes = new Uint8Array(await response.arrayBuffer());
+    mimeType = response.headers.get('Content-Type') ?? '';
+  } else {
+    if (!HOST_READ_PROTOCOLS.has(url.protocol)) return null;
+    const source = await loadImageSourceBase64(artwork);
+    bytes = Uint8Array.from(atob(source.base64), (char) => char.charCodeAt(0));
+    mimeType = source.mimeType;
   }
-  if (!HOST_READ_PROTOCOLS.has(url.protocol)) return null;
-  const { base64, mimeType } = await loadImageSourceBase64(artwork);
-  return new Blob([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], { type: mimeType });
+  if (await hasWebpAnimation(bytes) !== false) return 'skip-fingerprint';
+  return new Blob([bytes], { type: mimeType });
 }
 
-function readArtworkBlobShared(artwork: string): Promise<Blob | null> {
+function readArtworkBlobShared(artwork: string): Promise<PortraitSource> {
   const key = identityKey(artwork);
   const known = pendingArtworkReads.get(key);
   if (known) return known;
@@ -118,9 +128,7 @@ function readArtworkBlobShared(artwork: string): Promise<Blob | null> {
   return pending;
 }
 
-async function readPortraitSample(artwork: string): Promise<Uint8ClampedArray | null> {
-  const blob = await readArtworkBlobShared(artwork);
-  if (!blob) return null;
+async function readPortraitSample(blob: Blob): Promise<Uint8ClampedArray | null> {
   const bitmap = await createImageBitmap(blob, {
     resizeWidth: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
     resizeHeight: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
@@ -151,7 +159,7 @@ async function readArtworkPixels(
   artwork: string,
 ): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
   const blob = await readArtworkBlobShared(artwork);
-  if (!blob) return null;
+  if (!blob || blob === 'skip-fingerprint') return null;
   const bitmap = await createImageBitmap(blob);
   try {
     const { width, height } = bitmap;
@@ -188,7 +196,9 @@ async function resolvePortraitIdentity(artwork: string): Promise<PortraitRead> {
   let sample: Uint8ClampedArray | null;
   let table: PortraitFingerprintTable;
   try {
-    sample = await readPortraitSample(artwork);
+    const blob = await readArtworkBlobShared(artwork);
+    if (!blob || blob === 'skip-fingerprint') return { settled: blob === 'skip-fingerprint', match: null };
+    sample = await readPortraitSample(blob);
     if (!sample) return { settled: false, match: null };
     table = await loadPortraitFingerprintTable();
   } catch {

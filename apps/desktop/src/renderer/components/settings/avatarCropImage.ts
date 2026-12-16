@@ -1,3 +1,4 @@
+import { hasWebpAnimation } from '@/lib/webpAnimation';
 import {
   avatarCropDrawRect,
   avatarOutputSize,
@@ -29,8 +30,7 @@ function decodeAvatarDataUrl(dataUrl: string) {
   const binary = atob(dataUrl.slice(comma + 1));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  const webpBytes = binary.startsWith('RIFF') && binary.startsWith('WEBP', 8) ? bytes : undefined;
-  return { blob: new Blob([bytes], { type: mime }), webpBytes };
+  return { blob: new Blob([bytes], { type: mime }), bytes };
 }
 
 export function fitAvatarSourceSize(size: AvatarImageSize, maxEdge = AVATAR_SOURCE_MAX_EDGE) {
@@ -53,24 +53,13 @@ function probeAvatarImageSize(blob: Blob): Promise<AvatarImageSize> {
   }).finally(() => URL.revokeObjectURL(url));
 }
 
-async function hasWebpAnimation(bytes: Uint8Array<ArrayBuffer>): Promise<boolean> {
-  if (typeof ImageDecoder === 'undefined') return false;
-  const decoder = new ImageDecoder({ data: bytes, type: 'image/webp' });
-  try {
-    await decoder.tracks.ready;
-    return (decoder.tracks.selectedTrack?.frameCount ?? 0) > 1;
-  } finally {
-    decoder.close();
-  }
-}
-
 export async function loadAvatarSource(
   dataUrl: string,
   options?: { detectAnimation?: boolean },
 ): Promise<AvatarSource> {
-  const { blob, webpBytes } = decodeAvatarDataUrl(dataUrl);
-  const animatedWebp = options?.detectAnimation && webpBytes && await hasWebpAnimation(webpBytes)
-    ? { dataUrl: dataUrl.replace(/^data:[^;,]+/, 'data:image/webp'), byteLength: webpBytes.byteLength }
+  const { blob, bytes } = decodeAvatarDataUrl(dataUrl);
+  const animatedWebp = options?.detectAnimation && await hasWebpAnimation(bytes)
+    ? { dataUrl: dataUrl.replace(/^data:[^;,]+/, 'data:image/webp'), byteLength: bytes.byteLength }
     : undefined;
   const bitmap = await decodeResizedImage(blob, AVATAR_SOURCE_MAX_EDGE);
   return { bitmap, size: { width: bitmap.width, height: bitmap.height }, animatedWebp };
