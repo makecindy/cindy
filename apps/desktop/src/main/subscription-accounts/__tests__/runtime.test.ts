@@ -9877,6 +9877,7 @@ describe('shared subscription recovery through controller and account allocation
           return;
         }
         if (supersededDuringOpen || stopAfterIdWrite) {
+          const queuesDuringQuotaReopen = nextInputDuringOpen && phase === 'reconnect';
           const firstSend = send.mock.results[0].value as Promise<unknown>;
           const settled = Promise.allSettled([firstSend]);
           try {
@@ -9886,7 +9887,10 @@ describe('shared subscription recovery through controller and account allocation
             if (stopAfterIdWrite) expect(row.sdkSessionId).not.toBe(oldNative);
             if (nextInputDuringOpen) {
               enqueue('next-input', 'Send the next input.');
-              await settled;
+              if (queuesDuringQuotaReopen) {
+                expect(coordinator.getProjection(task).pendingQueue.map(item => item.clientId)).toEqual(['next-input']);
+                expect(sendCalls).toBe(1);
+              } else await settled;
             } else if (boundary !== 'stop-during-open') {
               await expect(stopAllHandlers.get(MAKER_INVOKE.STOP_SESSION_BACKGROUND_TASKS)!(null, task)).resolves.toEqual({ ok: true });
             } else {
@@ -9894,6 +9898,20 @@ describe('shared subscription recovery through controller and account allocation
             }
           } finally {
             finishReplacementOpen();
+          }
+          if (queuesDuringQuotaReopen) {
+            await expect(firstSend).resolves.toMatchObject({ dispatched: true });
+            await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+            await expect(send.mock.results[1].value).resolves.toMatchObject({ dispatched: true });
+            expect(received.slice(1)).toEqual([
+              expect.objectContaining({ content: expect.stringContaining('Continue.') }),
+              expect.objectContaining({ content: 'Send the next input.' }),
+            ]);
+            expect(opens).toHaveLength(3);
+            expect(sendCalls).toBe(3);
+            expect(persisted).toEqual(['after-idle', 'next-input']);
+            expect(coordinator.getProjection(task).pendingQueue).toEqual([]);
+            return;
           }
           await settled;
           expect(live).toBeUndefined();

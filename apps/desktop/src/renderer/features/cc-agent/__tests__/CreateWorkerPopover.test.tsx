@@ -38,7 +38,7 @@ import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Profiler, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Tooltip } from '@/components/ui/tooltip';
 import userEvent from '@testing-library/user-event';
 import { renderToString } from 'react-dom/server';
@@ -7025,6 +7025,60 @@ describe('CreateWorkerPopover execution device', () => {
         expect(onCreate.mock.calls[0]![0]).not.toHaveProperty(field);
     },
   );
+
+  it.each(['Lead computer', 'account generation'])('hides the old execution devices when changing %s', async (change) => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const ownerId = 'execution-source-owner';
+    setDataOwnerGeneration(ownerId);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      setDataOwnerGeneration(null);
+    });
+
+    const previous = { devices: [{ deviceId: 'old-worker-host', name: 'Old worker computer', supported: true }] };
+    const next = { devices: [{ deviceId: 'new-worker-host', name: 'New worker computer', supported: true }] };
+    const pending = Promise.withResolvers<typeof next>();
+    listExecutionDevices.mockResolvedValueOnce(previous).mockReturnValue(pending.promise);
+    const invoke = vi.fn(async (_deviceId: string, channel: string) =>
+      channel === 'maker:orca:execution-devices' ? listExecutionDevices() : undefined);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+
+    const teamEnable = { leadName: 'Lead', newTask: { draftKey: 'execution-source' }, onSubmit: vi.fn() };
+    const onClose = vi.fn();
+    const onCreate = vi.fn();
+    const commits: string[] = [];
+    const captureCanvas = () => {
+      const canvas = screen.queryByTestId('worker-team-canvas');
+      if (canvas) commits.push(canvas.textContent ?? '');
+    };
+    const planner = (deviceId: string) => (
+      <Profiler id="execution-source" onRender={captureCanvas}>
+        <CreateWorkerPopover open forceInitialTeamMode executionDevicesEnabled deviceId={deviceId}
+          onClose={onClose} onCreate={onCreate} teamEnable={teamEnable} />
+      </Profiler>
+    );
+    const view = render(planner('first-lead-host'));
+    const oldDevice = { name: 'Old worker computer orca.createWorker.deviceOnline' };
+    await screen.findByRole('button', oldDevice);
+    commits.length = 0;
+
+    const switchedComputer = change === 'Lead computer';
+    const nextHost = switchedComputer ? 'next-lead-host' : 'first-lead-host';
+    if (switchedComputer) view.rerender(planner(nextHost));
+    else act(() => setDataOwnerGeneration(ownerId));
+
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    expect(canvas.getByText('bots.cloud.loadingDevices')).toBeTruthy();
+    expect(canvas.queryByRole('button', oldDevice)).toBeNull();
+    expect(commits[0]).toContain('bots.cloud.loadingDevices');
+    expect(commits.join('\n')).not.toContain('Old worker computer');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:execution-devices'))
+      .toEqual([['first-lead-host', 'maker:orca:execution-devices', []], [nextHost, 'maker:orca:execution-devices', []]]);
+
+    await act(async () => pending.resolve(next));
+    expect(canvas.getByRole('button', { name: 'New worker computer orca.createWorker.deviceOnline' })).toBeTruthy();
+    expect(canvas.queryByRole('button', oldDevice)).toBeNull();
+  });
 
   it('keeps detached sidebar creation identical to the legacy form without project reads', async () => {
     const legacyCreate = vi.fn();

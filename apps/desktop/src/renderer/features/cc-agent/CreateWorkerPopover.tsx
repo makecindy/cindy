@@ -629,9 +629,16 @@ function CreateWorkerPopoverForm({
   const submittingRef = useRef(false);
   const roleInputRef = useRef<HTMLInputElement>(null);
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
-  const [executionOptions, setExecutionOptions] = useState<{
-    devices: ExecutionDeviceOption[]; remoteWorkerModel?: OrcaRemoteWorkerDefault;
+  const linkedDevices = useDeviceLinkDeviceList();
+  const executionDirectoryKey = linkedDevices?.filter(({ isSelf, online, remoteControlEnabled, controlEnabled }) =>
+    !isSelf && online && remoteControlEnabled && controlEnabled).map(({ deviceId }) => deviceId).sort().join(',');
+  const executionOptionsSource = JSON.stringify([owner.dataOwnerId, owner.generation, leadDeviceId, executionDirectoryKey]);
+  const [loadedExecutionOptions, setExecutionOptions] = useState<{
+    source: string;
+    devices: ExecutionDeviceOption[];
+    remoteWorkerModel?: OrcaRemoteWorkerDefault;
   } | null>(null);
+  const executionOptions = loadedExecutionOptions?.source === executionOptionsSource ? loadedExecutionOptions : null;
   const executionDevices = teamMember?.context.devices ?? executionOptions?.devices ?? EMPTY_EXECUTION_DEVICES;
   const remoteWorkerModel = teamMember?.context.remoteWorkerModel ?? executionOptions?.remoteWorkerModel;
   const [executionAgentDevices, setExecutionAgentDevices] = useState<{
@@ -801,9 +808,6 @@ function CreateWorkerPopoverForm({
   const hostCaps = useAgentCapabilities(open && leadDeviceId ? 'claude-code' : null, leadDeviceId);
   const newLocalTeam = Boolean(teamEnable?.newTask && !leadSessionId && !leadDeviceId && !sshRemote && !isSidebarWindow());
   const newLocalTeamCapabilities = useCachedLocalWorkerHostCapabilities(open && showTeam && newLocalTeam);
-  const linkedDevices = useDeviceLinkDeviceList();
-  const executionDirectoryKey = linkedDevices?.filter(({ isSelf, online, remoteControlEnabled, controlEnabled }) =>
-    !isSelf && online && remoteControlEnabled && controlEnabled).map(({ deviceId }) => deviceId).sort().join(',');
   const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId, 'push');
   const leadComputer = linkedDevices?.find(device => device.deviceId === leadDeviceId);
   const draftProject = teamMember?.context.draftLeadProject;
@@ -1253,17 +1257,18 @@ function CreateWorkerPopoverForm({
     ])
       .then(([value, settings]) => {
         if (!disposed) setExecutionOptions({
+          source: executionOptionsSource,
           devices: parseExecutionDevices(value),
           remoteWorkerModel: parseOrcaCollaborationSettings(settings).remoteWorkerModel,
         });
       })
       .catch(() => {
-        if (!disposed) setExecutionOptions({ devices: EMPTY_EXECUTION_DEVICES });
+        if (!disposed) setExecutionOptions({ source: executionOptionsSource, devices: EMPTY_EXECUTION_DEVICES });
       });
     return () => {
       disposed = true;
     };
-  }, [editingTeamMember, executionDevicesEnabled, executionDirectoryKey, leadDeviceId, open]);
+  }, [editingTeamMember, executionDevicesEnabled, executionOptionsSource, leadDeviceId, open]);
 
   useEffect(() => {
     if (!open || inactiveTeamMember || !executionDeviceId || executionDeviceUnavailable || executionRunsHere || !executionDevice?.supportsAgentDevice) return;
