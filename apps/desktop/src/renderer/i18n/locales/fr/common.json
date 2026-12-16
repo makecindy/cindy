@@ -14365,6 +14365,8 @@
         "stop": "Arrêter",
         "stopping": "Arrêt en cours…",
         "queued": "En attente de démarrage…",
+        "replyTo": "Réponse à {{person}}",
+        "replyingTo": "Répond à {{person}}",
         "stopMine": "Arrêter les miennes",
         "stopAll": "Tout arrêter",
         "stopAllHint": "Inclut les demandes des autres participants"
@@ -14748,7 +14750,6 @@
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
         "earlierOmitted": "(Messages plus anciens omis)",
-        "actingFor": "{{name}} · pour {{person}}",
         "checkout": {
           "preparing": "(Cindy) Le projet {{repo}} de ce groupe est en cours de téléchargement dans ce dossier sur cet ordinateur et devrait être prêt d'ici quelques minutes. D'ici là, le dossier peut être vide : réponds tout de suite s'il s'agit seulement de discuter ; pour un travail qui a besoin du code, attends que les fichiers du projet soient là.",
           "gitMissing": "(Cindy) Le projet {{repo}} du groupe n'est pas encore sur cet ordinateur : git n'est pas installé ici. {{guide}} Une fois installé, mentionnez à nouveau @Cindy et Cindy téléchargera le projet pour y travailler.",
@@ -17993,7 +17994,6 @@
     "branchChip": {
       "label": "Branche",
       "loading": "Chargement des branches…",
-      "empty": "Aucune branche disponible. Cliquez pour actualiser",
       "loadFailed": "Échec du chargement des branches : cliquez pour réessayer",
       "empty": "Aucune branche disponible. Cliquez pour actualiser",
       "currentTooltip": "Branche actuelle",
@@ -19105,7 +19105,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Dernier intervalle de génération. Hors outils et attentes.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Entrées non mises en cache, plus toutes les sorties de ce tour. Les lectures et écritures du cache sont exclues."
     },
     "shareImage": {
       "entry": "Partager en image",

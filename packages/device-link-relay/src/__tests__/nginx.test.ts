@@ -347,6 +347,57 @@ it('refuses to clear numbered captures used by a conditional redirect', () => {
   expect(() => prepare()).toThrow(/conditional redirect/);
 });
 
+const tenantCapture = 'if ($host ~ ^([^.]+)) { set $saved $1; }';
+const tenantLocation = 'location /catalog { return 200 "tenant=$1"; }';
+const includedLocation = 'location /catalog { include snippets/catalog.conf; }';
+
+it.each([
+  ['HTTP before', '80', `${tenantLocation} ${conditionalRedirect}`, false],
+  ['HTTP after', '80', `${conditionalRedirect} ${tenantLocation}`, false],
+  ['include before', '80', `${includedLocation} ${conditionalRedirect}`, false],
+  ['include after', '80', `${conditionalRedirect} ${includedLocation}`, false],
+  ['include range', '80', `location /catalog { include snippets/tenant[0-9].conf; } ${conditionalRedirect}`, false],
+  ['inherited root', '80', `root /var/www/$1; ${conditionalRedirect}`, false],
+  ['existing TLS', '443 ssl', `${includedLocation} ${conditionalRedirect}`, true],
+  ['cloned TLS', '443 ssl', `${includedLocation} ${conditionalRedirect}`, false],
+] as const)('rejects a late numbered capture before applying a conditional redirect (%s)', (_, listen, rules, existingCertificate) => {
+  h.files.set(site, `server { listen ${listen}; ${tenantCapture} ${rules} }`);
+  h.files.set('/etc/nginx/snippets/catalog.conf', 'include snippets/catalog/*.conf;');
+  h.files.set('/etc/nginx/snippets/catalog/result.conf', 'return 200 "tenant=$1";');
+  h.files.set('/etc/nginx/snippets/tenant1.conf', 'return 200 "tenant=$1";');
+  const before = new Map(h.files);
+  expect(() => prepare(existingCertificate)).toThrow('Cannot safely preserve the Nginx conditional redirect');
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('preserves captures saved before a redirect and ignores comments and unrelated sites', () => {
+  const source = `server { listen 80 default_server; ${tenantCapture}
+    ${includedLocation}
+    ${conditionalRedirect}
+    # $1 is already saved
+  }
+  server { listen 80; server_name other.example.test; location / { include snippets/catalog/other/result.conf; } }`;
+  h.files.set(site, source);
+  h.files.set('/etc/nginx/snippets/catalog.conf', 'include snippets/catalog/*.conf;');
+  h.files.set('/etc/nginx/snippets/catalog/result.conf', 'return 200 "tenant=$saved";');
+  h.files.set('/etc/nginx/snippets/catalog/other/result.conf', 'return 200 "tenant=$1";');
+  expect(prepare().existingCertificate).toBe(false);
+  expect(h.files.get(site)).toContain('if ($uri ~ "^/[.]well-known/acme-challenge/")');
+  expect(h.files.get(site)).toContain(includedLocation);
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+});
+
+it('detects recursive includes across nested location blocks when checking captures', () => {
+  h.files.set(site, `server { listen 80; ${includedLocation} ${conditionalRedirect} }`);
+  h.files.set('/etc/nginx/snippets/catalog.conf', 'location /catalog/sub { include snippets/catalog.conf; }');
+  expect(() => prepare()).toThrow('Recursive Nginx include');
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
 it('rejects a conditional redirect when the preserved HTTP-01 fallback uses a numbered capture', () => {
   const source = originalSite
     .replace('return 301 https://$host$request_uri;', `if ($host ~ ^([^.]+)) { set $tenant $1; } ${conditionalRedirect}`)
