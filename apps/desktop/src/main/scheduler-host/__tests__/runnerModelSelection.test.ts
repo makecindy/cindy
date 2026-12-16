@@ -1,4 +1,6 @@
+import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 
@@ -15,6 +17,7 @@ vi.mock('original-fs', async () => {
 
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
 import type { FireContext, Logger, Notifier, Schedule } from '@cindy/maker-scheduler';
+import { ProjectAutomationLoader } from '../project-automation-loader.js';
 import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
@@ -466,6 +469,135 @@ describe('MakerScheduleRunner model selection', () => {
       const { selections, resolveInheritedModel } = await fireBound(false, false);
       expect(resolveInheritedModel).toHaveBeenCalledOnce();
       expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-buddy' }));
+    });
+
+    it('re-selects the group when the route refresh introduces one before dispatch', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = picked();
+      const resolveInheritedModel = vi.fn(async () => ({
+        agentKind: 'codex' as const, modelAgentKind: 'codex' as const,
+        model: 'gpt-fallback', providerId: 'other-provider', modelGroup: 'daily',
+      }));
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-current', workDir: '/work' }, {
+        modelGroupStart,
+        resolveInheritedModel,
+        resolveModelSelection: async (choice) => choice,
+      });
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        source: 'project', projectConfigId: 'buddy-routine', agentKind: 'codex',
+      })) as { model: string; modelGroupStart?: string };
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { scheduled: true, keptModelName: 'gpt-fallback', localOnly: false });
+      expect(opts.model).toBe('gpt-picked');
+      expect(opts.modelGroupStart).toBe('tok-1');
+    });
+
+    it('keeps the refreshed fallback when the introduced group has nothing to pick', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = { prepare: vi.fn(async () => ({ token: 'tok-kept' })), canRoute: vi.fn(async () => false), exists: vi.fn(async () => true) };
+      const resolveInheritedModel = vi.fn(async () => ({
+        agentKind: 'codex' as const, modelAgentKind: 'codex' as const,
+        model: 'gpt-fallback', providerId: 'other-provider', modelGroup: 'daily',
+      }));
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-current', workDir: '/work' }, {
+        modelGroupStart,
+        resolveInheritedModel,
+        resolveModelSelection: async (choice) => choice,
+      });
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        source: 'project', projectConfigId: 'buddy-routine', agentKind: 'codex',
+      })) as { model: string; modelGroupStart?: string };
+      expect(opts.model).toBe('gpt-fallback');
+      expect(opts.modelGroupStart).toBe('tok-kept');
+    });
+
+    it('re-selects the introduced group through the real project loader when a save lands during the run', async () => {
+      const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-runner-overlap-'));
+      const fileKey = (file: string) => path.resolve(file);
+      const filePath = fileKey(path.join(dir, '.cindy', 'automations', 'schedules.json'));
+      const files = new Map([[filePath, JSON.stringify({ version: 1, schedules: [] })]]);
+      const stored = new Map<string, Schedule>();
+      let entered!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      let delayed = true;
+      const storage = {
+        list: async () => [...stored.values()].map((item) => ({ ...item })),
+        get: async (id: string) => stored.has(id) ? { ...stored.get(id)! } : null,
+        insert: async (schedule: Schedule) => { stored.set(schedule.id, { ...schedule }); return schedule; },
+        update: async (id: string, patch: Partial<Schedule>) => {
+          if (delayed) { delayed = false; entered(); await pending; }
+          const current = stored.get(id);
+          if (!current) return null;
+          const updated = { ...current, ...patch };
+          stored.set(id, updated);
+          return updated;
+        },
+        delete: async (id: string) => { stored.delete(id); },
+      };
+      let nextId = 0;
+      const scheduler = new Scheduler({
+        storage: storage as unknown as ConstructorParameters<typeof Scheduler>[0]['storage'],
+        runner: { fire: vi.fn() },
+        generateId: () => 'schedule-' + (++nextId),
+      });
+      const loader = new ProjectAutomationLoader({
+        scheduler,
+        storage: storage as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({
+          select: () => ({ from: () => ({ where: () => [] }) }),
+          insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+        }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+        getTeammateProjectState: async (folder: string) => fileKey(folder) === fileKey(dir) ? 'active' as const : null,
+      });
+      try {
+        vi.spyOn(fs, 'stat').mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+        vi.spyOn(fs, 'readFile').mockImplementation(async (file) => {
+          const content = files.get(fileKey(String(file)));
+          if (content === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+          return content;
+        });
+        vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+        vi.spyOn(fs, 'writeFile').mockImplementation(async (file, content) => { files.set(fileKey(String(file)), String(content)); });
+        vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          files.set(fileKey(String(to)), files.get(fileKey(String(from)))!);
+          files.delete(fileKey(String(from)));
+        });
+        vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
+
+        const config = { id: 'buddy-routine', name: 'Buddy', prompt: 'do the thing', cronExpr: '0 9 * * *', followTeammateModel: true };
+        await loader.upsertSchedule(dir, config);
+        const [snapshot] = await scheduler.list();
+
+        const h = createSessionHarness();
+        const modelGroupStart = picked();
+        const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-current', workDir: '/work' }, {
+          modelGroupStart,
+          resolveInheritedModel: (schedule, signal) => resolveTeammateScheduleModel(schedule, {
+            follows: (folder, id) => loader.followsTeammateModel(folder, id),
+            readRoute: () => loader.readModelRouteForRun(schedule, signal),
+            isOwnProject: async () => true,
+            primaryModel: async () => ({ harness: 'codex', model: 'buddy-model', providerId: 'buddy-provider', effort: '', fastMode: false }),
+          }),
+          resolveModelSelection: async (choice) => choice,
+        });
+
+        const save = loader.updateScheduleModelRoute(snapshot.id, async () => ({
+          modelGroup: 'daily', model: 'gpt-fallback', modelAgentKind: 'codex' as const, providerId: 'other-provider',
+        }), undefined, () => {});
+        const completion = fireToCompletion(harness, h, baseSchedule({ ...snapshot }));
+        await started;
+        release();
+        await save;
+        const opts = await completion as { model: string; modelGroupStart?: string };
+        expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { scheduled: true, keptModelName: 'gpt-fallback', localOnly: false });
+        expect(opts.model).toBe('gpt-picked');
+        expect(opts.modelGroupStart).toBe('tok-1');
+      } finally {
+        vi.restoreAllMocks();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
     });
 
     it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {

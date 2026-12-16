@@ -1567,6 +1567,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (inherited) schedule = { ...schedule, ...inherited };
     }
 
+    let boundGroupCovered = false;
     const boundGroupId = !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
       ? schedule.modelGroup?.trim()
       : undefined;
@@ -1576,6 +1577,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'credential switch setup');
       if (liveTarget) boundTarget = liveTarget;
       if (liveTarget && liveTarget.status !== 'deleted' && liveTarget.status !== 'archived') {
+        boundGroupCovered = true;
         if (this.deps.resolveBoundModelGroup) {
           let boundResolution: BoundScheduleModelGroupResolution | null = null;
           try {
@@ -1635,6 +1637,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
 
+    const introducedGroup = !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
+      && !!this.deps.modelGroupStart && !!schedule.modelGroup?.trim() && !savedDefinition.modelGroup?.trim()
+      && !holder.modelGroupStart && !boundGroupCovered;
+    if (introducedGroup) {
+      schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
+    }
 
     const billingProvider = schedule.providerId || boundTarget?.providerId;
     const billingModel = schedule.model || boundTarget?.model;
