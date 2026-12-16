@@ -1,0 +1,16 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.cindy.lightbox'
+version = '0.1.0'
+
+android {
+  namespace 'app.cindy.lightbox'
+  defaultConfig { minSdkVersion 24 }
+}
+
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+}

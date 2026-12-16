@@ -14,14 +14,15 @@ vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null 
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('expo-modules-core', () => ({
-  requireOptionalNativeModule: () => null,
-  requireNativeViewManager: () => () => null,
+  requireOptionalNativeModule: (name: string) => name === 'CindyLightbox' ? { regionAvailable: true } : null,
+  requireNativeViewManager: () => ({ fileUri }: { fileUri: string }) => createElement('div', { 'data-region': fileUri }),
 }));
 
 const runtime = vi.hoisted(() => ({
   alerts: [] as unknown[][],
   accountGeneration: 1,
   userId: undefined as string | null | undefined,
+  cachePath: vi.fn<(uri: string) => Promise<string | null>>(),
   clearMemoryCache: vi.fn(async () => true),
   clearDiskCache: vi.fn(async () => true),
   imageEvents: new Map<string, { onLoad?: (event: unknown) => void; onError?: () => void }>(),
@@ -99,6 +100,7 @@ vi.mock('expo-image', async () => {
       });
     },
     {
+      getCachePathAsync: runtime.cachePath,
       clearMemoryCache: () => runtime.clearMemoryCache(),
       clearDiskCache: () => runtime.clearDiskCache(),
     },
@@ -195,6 +197,7 @@ beforeEach(() => {
   runtime.userId = undefined;
   runtime.alerts = [];
   runtime.imageEvents.clear();
+  runtime.cachePath.mockReset().mockResolvedValue(null);
   runtime.clearMemoryCache.mockClear();
   runtime.clearDiskCache.mockClear();
   openBrowserAsync.mockClear();
@@ -256,6 +259,23 @@ describe('Chat Server group image attachments (#5875)', () => {
     await click(container.querySelector(`img[src="${signedImageUrl}#old-2"]`)?.closest('[data-testid="message.mediaPreviewButton"]'));
     expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['latest', 'old-1', 'old-2', 'old-2']);
     expect(container.querySelector('[data-testid="message.imageLightbox"] img')?.getAttribute('src')).toBe(`${signedImageUrl}#old-2`);
+  });
+
+  it('reads detail only from the authorized full image cache and removes it on close', async () => {
+    const thumbnail = signedImageUrl + '&thumbnail=1';
+    const resolveServerMedia = vi.fn()
+      .mockResolvedValueOnce({ ...serverAttachment, category: 'image', thumbnail: true, url: thumbnail })
+      .mockResolvedValueOnce({ ...serverAttachment, category: 'image', url: signedImageUrl });
+    const container = await render({ resolveServerMedia });
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(thumbnail);
+    runtime.cachePath.mockResolvedValueOnce('/cache/full');
+    await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+    await act(async () => runtime.imageEvents.get(signedImageUrl)!.onLoad?.({ source: { width: 130, height: 2400 } }));
+    expect(runtime.cachePath).toHaveBeenCalledExactlyOnceWith(signedImageUrl);
+    expect(container.querySelector('[data-region]')?.getAttribute('data-region')).toBe('file:///cache/full');
+    expect(resolveServerMedia).toHaveBeenCalledTimes(2);
+    await click(container.querySelector('[data-testid="message.imageLightboxCloseButton"]'));
+    expect(container.querySelector('[data-region]')).toBeNull();
   });
 
   it('shows an authorized HTTPS image in the real lightbox, re-authorizing on every tap', async () => {
@@ -733,6 +753,9 @@ describe('computer-hosted group image attachments', () => {
       expect(resolveMedia).toHaveBeenCalledWith(expect.not.objectContaining({ thumbnail: true }), expect.anything());
       const viewer = container.querySelector('[data-testid="message.imageLightbox"]');
       expect(viewer?.querySelector(`img[src="${originalUrl}"]`)).not.toBeNull();
+      act(() => runtime.imageEvents.get(originalUrl)!.onLoad?.({ source: { width: 130, height: 2400 } }));
+      expect(viewer?.querySelector('[data-region]')?.getAttribute('data-region')).toBe(originalUrl);
+      expect(runtime.cachePath).not.toHaveBeenCalled();
       expect(container.textContent).not.toContain(loadFailedKey);
     },
   );
