@@ -406,15 +406,19 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   watchRouteWait = false;
   await assertPending(cancelledFirePromise, 'the run entered the project operation lock wait');
   const fileBeforeWrite = await fs.readFile(automationsPath, 'utf8');
+  const hostRowBeforeWrite = structuredClone(await engine.get(first.id));
+  const dispatchedCountBeforeWrite = dispatchedTurns.length;
+  assert.ok(hostRowBeforeWrite);
+  assert.equal(hostRowBeforeWrite.effort, undefined, 'the waiting writer has a distinct Host row value to commit');
+  const firstConfigBeforeWrite = (JSON.parse(fileBeforeWrite) as { schedules: Array<{ id: string; effort?: string }> })
+    .schedules.find(schedule => schedule.id === 'first');
+  assert.equal(firstConfigBeforeWrite?.effort, undefined, 'the waiting writer has a distinct file value to commit');
   writeWaitExpected = true;
   const waitingWrite = hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
     async () => ({ effort: 'high' }), undefined);
   await writeWait;
   writeWaitExpected = false;
   await assertPending(waitingWrite, 'the Host MCP writer waits behind the held project lock');
-  assert.equal((await engine.get(first.id))?.effort, undefined, 'the host row did not change before lock release');
-  assert.equal(await fs.readFile(automationsPath, 'utf8'), fileBeforeWrite,
-    'the competing file write did not finish before lock release');
   const pauseStartedAt = Date.now();
   const pausePromise = engine.pause(cancelled.id);
   let cancellationWaitError: unknown;
@@ -423,6 +427,12 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
     assert.equal(holderReleased, false, 'cancellation completed while the lock holder was still active');
     await completeBefore(cancelledFirePromise, 250, 'cancelled run did not exit before holder release');
     assert.equal(holderReleased, false, 'runNow exited before releasing the held project lock');
+    assert.equal(await fs.readFile(automationsPath, 'utf8'), fileBeforeWrite,
+      'the project file did not change before lock release');
+    assert.deepEqual(await engine.get(first.id), hostRowBeforeWrite,
+      'the Host row did not change before lock release');
+    assert.equal(dispatchedTurns.length, dispatchedCountBeforeWrite,
+      'the cancelled run did not dispatch before lock release');
   } catch (error) {
     cancellationWaitError = error;
   } finally {
@@ -445,6 +455,8 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   assert.equal((await engine.get(first.id))?.effort, 'high', 'effort-only reconcile updated the host row');
   const cancelledRun = await waitForRun(engine as never, cancelled.id, cancelledFire.runId);
   assert.notEqual(cancelledRun.status, 'success', 'paused run did not dispatch successfully');
+  assert.equal(dispatchedTurns.length, dispatchedCountBeforeWrite,
+    'the cancelled run did not dispatch after lock release');
 
   const otherDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-other-dir-'));
   t.after(async () => {
@@ -470,6 +482,7 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
     },
     effortRoute: { file: effortContent.schedules.find(schedule => schedule.id === 'first')?.effort, host: (await engine.get(first.id))?.effort },
     sourceRoute: { file: providerConfig?.providerId, host: (await engine.get(first.id))?.providerId },
-    cancelledRun: { status: cancelledRun.status, cancellationElapsedMs, lockReleasedBeforeCancellation: false },
+    cancelledRun: { status: cancelledRun.status, cancellationElapsedMs, lockReleasedBeforeCancellation: false,
+      fileHostDispatchStableUntilCancellation: true, noDispatchAfterRelease: dispatchedTurns.length === dispatchedCountBeforeWrite },
   }));
 });
