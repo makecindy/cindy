@@ -5496,8 +5496,10 @@ export default async function cindyBridge(piApi: any) {
       : Array.isArray(payload.input) ? 'input'
       : Array.isArray(payload.contents) ? 'contents' : null;
     if (!key) return payload;
-    const rejectedAliases = new Set<string>();
-    for (const id of rejectedIds) for (const alias of rejectedToolCallIdVariants(id)) rejectedAliases.add(alias);
+    const rejectedRecordedIds: string[] = [];
+    const rejectedComparableIds: string[] = [];
+    const rejectedAliasIndex = new Map<string, Set<string>>();
+    const rejectedAliasHashIndex = new Map<string, Set<string>>();
     const resultText = (entry: any): { text: string; evidenceField?: boolean } | undefined => {
       if (typeof entry?.content === 'string') return { text: entry.content };
       if (typeof entry?.output === 'string') return { text: entry.output };
@@ -5549,21 +5551,48 @@ export default async function cindyBridge(piApi: any) {
       const longer = a.length <= b.length ? b : a;
       return shorter.length >= 24 && longer.startsWith(shorter);
     };
+    for (const recorded of rejectedIds) {
+      rejectedRecordedIds.push(recorded);
+      rejectedComparableIds.push(comparableToolCallId(recorded));
+      const recordedHashes = rejectedHashes?.get(recorded);
+      for (const alias of rejectedToolCallIdVariants(recorded)) {
+        let owners = rejectedAliasIndex.get(alias);
+        if (!owners) rejectedAliasIndex.set(alias, owners = new Set());
+        owners.add(recorded);
+        if (recordedHashes?.size) {
+          let bucket = rejectedAliasHashIndex.get(alias);
+          if (!bucket) rejectedAliasHashIndex.set(alias, bucket = new Set());
+          for (const hash of recordedHashes) bucket.add(hash);
+        }
+      }
+    }
+    const sharesTruncatedComparableId = (left: string, right: string): boolean => {
+      if (left === right) return true;
+      const shorter = left.length <= right.length ? left : right;
+      const longer = left.length <= right.length ? right : left;
+      return shorter.length >= 24 && longer.startsWith(shorter);
+    };
     const matchesRejectedId = (id: string): boolean => {
-      if (rejectedAliases.has(id)) return true;
-      for (const alias of rejectedToolCallIdVariants(id)) if (rejectedAliases.has(alias)) return true;
-      for (const recorded of rejectedIds) if (sharesTruncatedId(recorded, id)) return true;
+      for (const alias of rejectedToolCallIdVariants(id)) if (rejectedAliasIndex.has(alias)) return true;
+      const comparable = comparableToolCallId(id);
+      for (const recordedComparable of rejectedComparableIds) {
+        if (sharesTruncatedComparableId(comparable, recordedComparable)) return true;
+      }
       return false;
     };
-    const hashesForId = (source: Map<string, Set<string>> | undefined, id: string): Set<string> | undefined => {
-      if (!source || !source.size) return undefined;
-      const idVariants = new Set(rejectedToolCallIdVariants(id));
+    const hashesForId = (id: string): Set<string> | undefined => {
+      if (!rejectedHashes || !rejectedHashes.size) return undefined;
       const hashes = new Set<string>();
-      for (const recorded of rejectedIds) {
-        const sameId = recorded === id || sharesTruncatedId(recorded, id)
-          || rejectedToolCallIdVariants(recorded).some((alias) => idVariants.has(alias));
-        if (!sameId) continue;
-        for (const hash of source.get(recorded) ?? []) hashes.add(hash);
+      for (const alias of rejectedToolCallIdVariants(id)) {
+        const bucket = rejectedAliasHashIndex.get(alias);
+        if (bucket) for (const hash of bucket) hashes.add(hash);
+      }
+      if (!hashes.size) {
+        const comparable = comparableToolCallId(id);
+        for (let recordedIndex = 0; recordedIndex < rejectedComparableIds.length; recordedIndex++) {
+          if (!sharesTruncatedComparableId(comparable, rejectedComparableIds[recordedIndex])) continue;
+          for (const hash of rejectedHashes.get(rejectedRecordedIds[recordedIndex]) ?? []) hashes.add(hash);
+        }
       }
       return hashes.size ? hashes : undefined;
     };
@@ -5618,9 +5647,9 @@ export default async function cindyBridge(piApi: any) {
     }
     const statusOwner = (id: string): string | undefined => {
       if (!statuses) return undefined;
-      if (statuses.has(id)) return id;
       const owners = statusAliasOwners.get(id);
       if (owners) return owners.size === 1 ? [...owners][0] : undefined;
+      if (statuses.has(id)) return id;
       const candidates = [...statuses.keys()].filter((nativeId) => sharesTruncatedId(nativeId, id));
       return candidates.length === 1 ? candidates[0] : undefined;
     };
@@ -5656,13 +5685,16 @@ export default async function cindyBridge(piApi: any) {
       const front = queue && queue.length ? queue.shift() : undefined;
       if (!front) return true;
       const info = resultText(entry);
-      const resultHash = info === undefined ? '' : shortToolCallHash(info.text.trim());
-      const recordedHashes = hashesForId(rejectedHashes, id);
-      const rejectionEvidence = info === undefined
-        || (info.evidenceField === false ? false
-          : recordedHashes ? recordedHashes.has(resultHash)
-          : isValidatorRejectionText(info.text, front.name));
-      front.drop = status ?? rejectionEvidence;
+      let drop = status;
+      if (drop === undefined) {
+        const resultHash = info === undefined ? '' : shortToolCallHash(info.text.trim());
+        const recordedHashes = hashesForId(id);
+        drop = info === undefined
+          || (info.evidenceField === false ? false
+            : recordedHashes ? recordedHashes.has(resultHash)
+            : isValidatorRejectionText(info.text, front.name));
+      }
+      front.drop = drop;
       if (front.drop) {
         markRemoval(front.array, front.index);
         noteRecovery(front.batchKey, front.topIndex, topIndex, rejectedToolCallRecoveryText(front.name, info?.text));

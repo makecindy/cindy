@@ -107,6 +107,53 @@ it('strips Fast control paths from shell environments without mutating the runne
   expect(input.CINDY_PI_TASK_SYSTEM_PROMPT_FILE).toBe('/fixture/task-system-prompt.md');
 });
 
+it('checks alias ownership before exact status keys after compaction (codex P2)', async () => {
+  const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+    ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  await live.fire('tool_execution_end', { isError: false, toolCallId: 'call_x', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: 'CODEMODE_OK_12150' }] } }, ctx);
+  await live.fire('tool_execution_end', { isError: true, toolCallId: 'call+x', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: validation }] } }, ctx);
+  const out = await live.fire('before_provider_request', { payload: { messages: [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: 'call_x', type: 'function', function: { name: 'codemode' } },
+    ] },
+    { role: 'tool', tool_call_id: 'call_x', content: validation },
+  ] } }, ctx);
+  const wire = JSON.stringify(out);
+  expect(wire).not.toContain('call_x');
+  expect(wire).not.toContain('CODEMODE_OK_12150');
+  expectRejectedToolCallRecovery(wire);
+});
+
+it('keeps pairing work bounded across a long rejection history (codex P2)', async () => {
+  const validation = (index: number) => `Validation failed for tool "codemode": bad ${index}\n\nReceived arguments:\n{}`;
+  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+    ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  const messages: any[] = [{ role: 'user', content: 'go' }];
+  for (let index = 0; index < 3000; index++) {
+    const toolCallId = `call_bad_${index}`;
+    await live.fire('tool_execution_end', { isError: true, toolCallId, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: validation(index) }] } }, ctx);
+    messages.push({ role: 'assistant', content: null, tool_calls: [
+      { id: toolCallId, type: 'function', function: { name: 'codemode' } },
+    ] });
+    messages.push({ role: 'tool', tool_call_id: toolCallId, content: validation(index) });
+  }
+  const payload = { messages };
+  const started = performance.now();
+  const out = await live.fire('before_provider_request', { payload }, ctx);
+  const elapsed = performance.now() - started;
+  const wire = JSON.stringify(out);
+  expect(wire).not.toContain('call_bad_2999');
+  expect(wire).not.toContain('call_bad_0');
+  expect(elapsed).toBeLessThan(1500);
+}, 20000);
+
 it('keeps text-only policy local and ordinary tools independent of host UI failures', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const helperStart = source.indexOf('let textOnlyTurnActive = false');
