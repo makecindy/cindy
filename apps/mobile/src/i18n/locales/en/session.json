@@ -159,11 +159,22 @@
     "retry": "Reload Session",
     "back": "Go Back"
   },
+  "recovery": {
+    "partial": "Some options couldn’t load",
+    "listFailed": "Couldn’t load the list",
+    "checking": "Checking retry status…",
+    "followingPaused": "Later messages are paused",
+    "retained": "Not sent · Message kept",
+    "creation": "Session not created · Message kept",
+    "reviewAutomation": "View automation",
+    "runUnconfirmed": "No response from the computer yet. The automation may have started. Check the run history first.",
+    "runAgain": "The last run is unconfirmed. Running again could start a duplicate. Continue?"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "The model list could not be confirmed. Your selected model has been kept. Refresh the model list and try again.",
     "actionScheduled": "Authorization expired for this action. The next run is still scheduled.",
     "actionExpired": "Session authorization expired for this action. Check the latest automation run.",
-    "modelRebuildRetry": "The instruction was not sent. Open the automation on your computer and choose “Run now” to retry.",
+    "modelRebuildRetry": "The instruction wasn’t sent after the model switch. Open the automation and tap “Run now” to retry.",
     "modelOverloaded": "The selected model service was temporarily at capacity, so an automatic run could not finish.",
     "actionRecovered": "Authorization expired for this action. A later run of the same automation succeeded.",
     "text": "An automatic run failed.",

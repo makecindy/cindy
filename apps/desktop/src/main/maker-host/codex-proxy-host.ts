@@ -37,7 +37,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { compactOversizedCodexExec, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -4536,7 +4536,8 @@ async function createCodexProxyHandle(
         const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
         const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
         const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
-        const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
+        const replay = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
+        const next = compactOversizedCodexExec(replay ?? body) ?? replay;
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
         const fullReplay = isFullCodexWebSocketReplay(body);
         let recordUsage: ((body: unknown) => void) | undefined;

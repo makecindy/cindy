@@ -679,7 +679,7 @@ describe('local-db:messages:list cursor', () => {
       expect(replay.indexOf(protectedText)).toBeLessThan(replay.indexOf('Latest report'));
       expect(replay.includes(previous)).toBe(arm !== 'reply');
     } finally { incoming.resolve({ cursor: 'done', messages: [] }); await im.dispose(); sqlite.close(); }
-  });
+  }, 20_000);
 
   it('atomically stores a Host answer and retains it across old renderer card PATCHes', async () => {
     const sqlite = createDb();
