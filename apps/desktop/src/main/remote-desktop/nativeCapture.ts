@@ -452,13 +452,11 @@ export class NativeDesktopCapture {
     this.stop();
     this.excludedWindows = next;
   }
-  private onlyWindow = '';
+  private onlyWindow: number | null = null;
   setWindow(id: number | null): void {
-    const next =
-      id && Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff ? `window:${id}` : '';
-    if (next === this.onlyWindow) return;
+    if (id === this.onlyWindow) return;
     this.stop();
-    this.onlyWindow = next;
+    this.onlyWindow = id;
   }
   get privacyReady(): boolean {
     return !!this.excludedWindows && this.confirmedExclusion === this.excludedWindows;
@@ -600,6 +598,15 @@ export class NativeDesktopCapture {
     settings?: RemoteDesktopVideoSettings,
     request?: { unchanged: true; keyframe?: boolean },
   ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null> {
+    const windowId = this.onlyWindow;
+    if (
+      windowId !== null &&
+      (process.platform !== 'darwin' ||
+        !overlay ||
+        !Number.isSafeInteger(windowId) ||
+        windowId <= 0 ||
+        windowId > 0xffff_ffff)
+    ) return null;
     const profile = desktopVideoProfile(settings);
     const fps = desktopVideoFramerate(settings);
     if (process.platform === 'win32') {
@@ -663,7 +670,6 @@ export class NativeDesktopCapture {
     )
       return null;
     if (this.busy) return null;
-    if (this.onlyWindow && (linux || !overlay)) return null;
     if (this.display && this.display !== display) this.stop();
     const restartDelay = this.child ? 0 : this.retryAt - Date.now();
     if (restartDelay > 0 && request && !request.keyframe) return null;
@@ -676,7 +682,7 @@ export class NativeDesktopCapture {
       }
       const cold = !this.child;
       if (!this.child) {
-        const usesMacSc = !linux && Boolean(this.onlyWindow || this.excludedWindows);
+        const usesMacSc = !linux && Boolean(windowId || this.excludedWindows);
         const startChild = async (): Promise<ChildProcessWithoutNullStreams | null> => {
           if (generation !== this.generation) return null;
           const x11Display = x11 ? await resolveX11CaptureDisplay(display) : null;
@@ -726,7 +732,7 @@ export class NativeDesktopCapture {
                 String(profile.physicalMaxEdge),
                 String(profile.maxFrameBytes),
               ];
-          if (!linux && this.onlyWindow) args.push(this.onlyWindow);
+          if (windowId !== null) args.push(`window:${windowId}`);
           else if (!linux && this.excludedWindows) args.push(this.excludedWindows);
           else if (x11Display && this.excludedWindows) args.push(`exclude:${this.excludedWindows}`);
           const child = spawn(executable, args, { stdio: 'pipe' });

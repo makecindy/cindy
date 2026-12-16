@@ -147,7 +147,7 @@ import {
   supportsLinuxPrivacy,
 } from './linuxPrivacy';
 import { LinuxWindowActions, supportsOmarchyMenu } from './linuxWindowActions';
-import { systemAudioMuteGuard } from '../voice-input/SystemAudioMuteGuard.js';
+import { bindWindowsMuteHelper, systemAudioMuteGuard } from '../voice-input/SystemAudioMuteGuard.js';
 import {
   readWindowsDesktopSupport,
   configureWindowsDesktopSupport,
@@ -587,6 +587,7 @@ const input = new DesktopInputHost(
   (points) => controlledOverlay.viewerPointer(points),
   process.platform === 'darwin' ? (id, serial) => remoteDesktop.windowFocused(id, serial) : undefined,
 );
+bindWindowsMuteHelper(() => resolveDesktopInputBinary());
 const clipboardCounter = new ClipboardCounter(resolveDesktopInputBinary);
 let videoPaused = false;
 function pauseVideo(): boolean {

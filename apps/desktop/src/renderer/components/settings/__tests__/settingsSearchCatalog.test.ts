@@ -56,6 +56,22 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
+  it('only indexes the official WeCom card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialWecomVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialWecomVisible,
+        });
+        const results = searchSettings(documents, '企业微信组织');
+        if (mode === 'cloud' && officialWecomVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-wecom']);
+        } else {
+          expect(results).toEqual([]);
+        }
+        expect(searchSettings(documents, '企业微信').map(({ entry }) => entry.id)).toContain('imBot.wecom');
+      }
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -724,6 +740,7 @@ describe('settings search catalog', () => {
         mode: 'cloud',
         membershipKind: 'personal',
         canAccessCloudInstances: true,
+        officialWecomVisible: true,
       });
       for (const query of ['领取', 'claim']) {
         expect(searchSettings(documents, query).some(

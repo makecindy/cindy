@@ -74,8 +74,8 @@ import {
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { DeviceLinkError, isSharedTaskPeer, SHARED_TASK_HOST_CHANNEL, type DeviceView, type PresenceSnapshot, type SharedTaskHostState } from '@cindy/device-link';
-import { useSharedTasks } from '@/device-link/useSharedTasks';
-import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole, type SharedHomeRow } from '@/session/sharedHomeGroup';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { splitSharedHomeGroup, type SharedHomeRole, type SharedHomeRow } from '@/session/sharedHomeGroup';
 import {
   Archive,
   ArchiveRestore,
@@ -455,7 +455,7 @@ import {
   subscribeMobileRemoteReadReplay,
   subscribeMobileReplayedScheduleReads,
 } from '@/session/remoteReadReplay';
-import type { OfflineInboxReplayRejectReason } from '@cindy/maker-shared/offline-inbox-intent';
+import { useOfflineInboxReplayNotice } from './useOfflineInboxReplayNotice';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { useModalFadeLifecycle } from '@/session/useModalFadeLifecycle';
 import type { RemoteSession } from '@/session/types';
@@ -647,7 +647,7 @@ export function MobileHome(props: MobileHomeProps) {
 }
 
 function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
-  const ownedSharedTasks = useSharedTasks();
+  const { tasks: ownedSharedTasks, sessions: ownedSharedSessions } = useContext(OwnedSharedTasksContext);
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
   const selectedWallpaper = useWallpaper(embedded ? 'effective' : 'app');
@@ -1047,7 +1047,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
   const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
-  const ownedSharedSessions = useMemo(() => indexOwnedSharedHomeSessions(ownedSharedTasks), [ownedSharedTasks]);
   useLayoutEffect(() => {
     if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
     publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
@@ -1218,6 +1217,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [reconcileDeviceViews, softInvalidateDeviceMirror]);
 
+  const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice();
   const triggerOfflineInboxReplayForDevice = useCallback((
     deviceId: string,
     expectedAccountGeneration: number,
@@ -1339,29 +1339,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           if (!isWorktreeChannelNotAllowedError(err)) throw err;
         });
       },
-      notifyRejected: (intent, reason: OfflineInboxReplayRejectReason) => {
-        if (reason === 'complete-failed') {
-          Alert.alert(t('devices.list.alert.actionFailed'));
-          return;
-        }
-        const title = intent.sessionTitle || t('session.menu.unnamedTitle');
-        const key =
-          reason === 'dirty-worktree'
-            ? 'devices.list.menu.inbox.offlineCompleteRejectedDirty'
-            : reason === 'new-activity'
-              ? 'devices.list.menu.inbox.offlineCompleteRejectedNewActivity'
-              : reason === 'running'
-                ? 'devices.list.menu.inbox.offlineCompleteRejectedRunning'
-                : reason === 'attached'
-                  ? 'devices.list.menu.inbox.offlineCompleteRejectedAttached'
-                  : 'devices.list.menu.inbox.offlineCompleteRejectedPreflight';
-        Alert.alert(t('devices.list.alert.actionFailed'), t(key, { title }));
-      },
-      notifySnoozeFailed: () => {
-        Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.menu.inbox.snoozeFailed'));
-      },
+      notifyRejected: reportReplayNotice,
+      notifySnoozeFailed: intent => reportReplayNotice(intent, 'snooze-failed'),
+      requestReseed: targetDeviceId => remoteSessionStore.requestReseed(targetDeviceId),
     });
-  }, [homeCacheUserId, invoke, isCurrentHomeSyncTarget, t]);
+  }, [homeCacheUserId, invoke, isCurrentHomeSyncTarget, reportReplayNotice]);
 
   const refreshDeviceScheduleIndex = useCallback((
     deviceId: string,
@@ -4910,7 +4892,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     </WallpaperContext.Provider>
   );
   const homeListOverlays = (<>
-
+      {replayNotice && active && screenFocused && homeAppActive ? (
+        <View pointerEvents="none" style={[styles.replayNotice, {
+          bottom: insets.bottom + (newSessionInSystemBar || newSessionInHeader ? spacing.lg : LEGACY_HOME_LIST_BOTTOM_RESERVE),
+        }]}>
+          <Text accessibilityLiveRegion="polite" style={styles.replayNoticeText} testID="home.offlineInboxNotice">
+            {replayNotice}
+          </Text>
+        </View>
+      ) : null}
 
       {projectDrag ? (
         <ProjectDragOverlay
@@ -7548,6 +7538,22 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   },
   deviceMenuPanelCenter: {
     alignSelf: 'center',
+  },
+  replayNotice: {
+    position: 'absolute',
+    alignSelf: 'center',
+    maxWidth: '92%',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderRadius: radius.container,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: colors.surfaceElevated,
+  },
+  replayNoticeText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   connectionRow: {
     alignSelf: 'flex-start',
