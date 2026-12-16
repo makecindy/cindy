@@ -116,15 +116,38 @@ describe('read-only beta recovery planning', () => {
     }
   });
 
-  it('rejects mismatched companion identities and never borrows a different database backup', async () => {
-    fixture(file, 1);
+  it('never borrows another owner’s backup when an older release needs an empty database', async () => {
+    fixture(file, 2);
     fixture(path.join(root, 'cindy-else.db.bak.2026-12-02T10-00-00-000Z'), 1);
-    const stored = structuredClone(manifest);
-    stored.migrations[0].scriptHash = 'unexpected';
-    fs.writeFileSync(migrationRuntimeManifestPath(file), JSON.stringify(stored));
     await expect(planBetaRecovery(root, 1)).resolves.toEqual([
       { database: path.basename(file), mode: 'empty', restoredAt: null },
     ]);
+  });
+
+  it.each(['mismatched', 'missing', 'duplicate'])('rejects a %s required migration before offering a destructive switch', async problem => {
+    fixture(file, 2);
+    const stored = structuredClone(manifest);
+    if (problem === 'mismatched') stored.migrations[1].scriptHash = 'unexpected';
+    if (problem === 'missing') stored.migrations.length = 1;
+    if (problem === 'duplicate') stored.migrations.push(stored.migrations[0]);
+    const sidecar = migrationRuntimeManifestPath(file);
+    const original = JSON.stringify(stored);
+    fs.writeFileSync(sidecar, original);
+    await expect(planBetaRecovery(root, 1)).rejects.toThrow('BETA_RECOVERY_UNVERIFIED_MANIFEST');
+    fixture(file + '.bak.2026-12-02T10-00-00-000Z', 0);
+    await expect(planBetaRecovery(root, 1)).rejects.toThrow('BETA_RECOVERY_UNVERIFIED_MANIFEST');
+    expect(fs.readFileSync(sidecar, 'utf8')).toBe(original);
+  });
+
+  it('accepts the known 0062 companion repair without rewriting the manifest during preview', async () => {
+    fixture(file, 62);
+    const stored = structuredClone(manifest);
+    stored.migrations[62].scriptHash = '0ea82003cac0419a4a483b0afc1743d6fdba0b50085104720d5b2561e721072d';
+    const sidecar = migrationRuntimeManifestPath(file);
+    const original = JSON.stringify(stored);
+    fs.writeFileSync(sidecar, original);
+    await expect(planBetaOwner(file, 62)).resolves.toMatchObject({ mode: 'current' });
+    expect(fs.readFileSync(sidecar, 'utf8')).toBe(original);
   });
 
   it('blocks non-private files and unsafe sidecars before SQLite opens', async () => {

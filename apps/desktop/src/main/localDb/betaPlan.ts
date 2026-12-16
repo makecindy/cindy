@@ -8,6 +8,7 @@ import { assertBetaMaintenanceIdle } from './betaMaintenance';
 import {
   createMigrationRuntimeManifest,
   migrationRuntimeManifestPath,
+  runtimeIdentityMatches,
   type MigrationRuntimeIdentity,
 } from './migrationRunner';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
@@ -87,10 +88,12 @@ function verifiedPrefix(file: string, expected: MigrationRuntimeIdentity[]): Mig
   }
   if (stored?.version !== 1 || !Number.isSafeInteger(stored.legacyBaselineVersion) ||
       !Array.isArray(stored.migrations)) throw new Error('BETA_RECOVERY_UNVERIFIED_MANIFEST');
-  const mismatch = expected.findIndex(({ seq, fileName, sqlHash, scriptHash }) => {
-    const actual = stored.migrations[seq];
-    return actual?.seq !== seq || actual.fileName !== fileName || actual.sqlHash !== sqlHash ||
-      actual.scriptHash !== scriptHash;
+  if (stored.migrations.some((entry: MigrationRuntimeIdentity, index: number) => entry?.seq !== index)) {
+    throw new Error('BETA_RECOVERY_UNVERIFIED_MANIFEST');
+  }
+  const mismatch = expected.findIndex(canonical => {
+    const actual = stored.migrations[canonical.seq];
+    return !actual || !runtimeIdentityMatches(actual, canonical);
   });
   return mismatch < 0 ? expected : expected.slice(0, mismatch);
 }
@@ -119,6 +122,7 @@ async function planOwner(
   const file = path.join(root, database);
   const migrations = verifiedPrefix(file, expected);
   if (await compatible(file, schema, migrations, false)) return { database, mode: 'current', restoredAt: null };
+  if (migrations.length <= schema) throw new Error('BETA_RECOVERY_UNVERIFIED_MANIFEST');
   for (const backup of names) {
     const restoredAt = backupTime(backup, database);
     if (restoredAt === null) continue;
