@@ -1160,6 +1160,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
           key={scope}
           name={name}
           target="cloud"
+          canOpenRemoteDesktop={device?.remoteDesktopEnabled !== false}
           plugins={
             Plugins &&
             ((active) => (
