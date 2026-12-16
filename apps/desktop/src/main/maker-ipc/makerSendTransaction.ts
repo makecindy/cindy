@@ -340,6 +340,7 @@ export interface MakerSendTransactionSession {
   getPluginEngineCommandNames?(): readonly string[];
   hasRecyclableProjectResourceDrift?(): boolean;
   hasPendingSoftRetirement?(): boolean;
+  closeAfterCurrentTurn?(opts?: { soft?: boolean }): Promise<'closed' | 'deferred'>;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
 }
 
