@@ -36,7 +36,7 @@ import * as store from './worktreeStore';
 import { physicalWorktreeKey, withWorktreeResourceLock, withWorktreeResourceLocks } from './resourceLock';
 import {
   assertManagedResourcePath, assertWorktreeGitIdentity, isUnprovableLegacyDirectoryIdentity, WorktreeGitLockError,
-  detectWorktreeGitLock, formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+  detectWorktreeGitLock, formatDirectoryIdentity, gitMetadataStatus, isSameDirectoryIdentity,
 } from './resourceSafety';
 import { subscribeWorktreeRecycleEvents } from './recycleEvents';
 import { reapAbandonedWorktreeRuntimeLeases, retryPendingWorktreeRuntimeLeaseReleases } from './runtimeLeases';
@@ -114,11 +114,12 @@ function candidateForGitLockRelabel(record: WorktreeRecycleRecord): boolean {
     && typeof record.directoryIdentity === 'string';
 }
 
-async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
+async function isSparseOrSubmoduleWorktree(meta: WorktreeMeta): Promise<boolean> {
+  const worktreePath = meta.path;
   try {
     const stat = await fs.lstat(worktreePath);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    await fs.lstat(path.join(worktreePath, '.git'));
+    if (await gitMetadataStatus(worktreePath, { baseRepo: meta.baseRepo, linkOnly: true }) !== 'present') return false;
   } catch {
     return false;
   }
@@ -356,7 +357,7 @@ export class WorktreeRecycleMaintenance {
           const record = await readRecycleRecord(candidate.meta.path);
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
             || !candidateForSparseOrSubmoduleRetry(record)) return;
-          if (!(await isSparseOrSubmoduleWorktree(record.meta.path))) return;
+          if (!(await isSparseOrSubmoduleWorktree(record.meta))) return;
           record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
           record.reason = undefined;
           record.attempts = 0;
@@ -448,7 +449,8 @@ export class WorktreeRecycleMaintenance {
             record.attempts = 0;
             record.nextAttemptAt = 0;
             record.emptiedTreeRetry = true;
-          } else if (hasGenericRecycleFailure(record) && !(await gitMetadataUsable(record.meta.path))) {
+          } else if (hasGenericRecycleFailure(record) &&
+            await gitMetadataStatus(record.meta.path, { baseRepo: record.meta.baseRepo }) === 'missing') {
             record.reason = 'git-metadata-missing';
           } else return;
           await writeRecycleRecord(record);
@@ -1354,7 +1356,7 @@ async function classifyRecycleFailure(meta: WorktreeMeta, record: WorktreeRecycl
   const reason = recycleFailureReason(error);
   if (record.phase === 'removing' || (reason !== 'ENOENT' && reason !== 'recycle-failed')) return reason;
   try {
-    return await gitMetadataUsable(meta.path) ? reason : 'git-metadata-missing';
+    return await gitMetadataStatus(meta.path, { baseRepo: meta.baseRepo }) === 'missing' ? 'git-metadata-missing' : reason;
   } catch {
     return reason;
   }
