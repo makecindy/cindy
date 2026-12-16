@@ -34,6 +34,7 @@ import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../.
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
+import { CONTEXT_OVERFLOW_REASON } from '../shared/context-overflow-error.js';
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
@@ -423,6 +424,16 @@ export class AcpRequiredMcpUnavailableError extends Error {
 
 export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
+}
+
+function isAcpInputTokenOverflow(message: string): boolean {
+  const match = /(?:^|\bINVALID_ARGUMENT \(code 400\): )The input token count exceeds the maximum number of tokens allowed \((\d+)\)(?:; input token count: (\d+))?\.?$/i.exec(message);
+  if (!match) return false;
+  const limit = Number(match[1]);
+  if (!Number.isSafeInteger(limit) || limit <= 0) return false;
+  if (match[2] === undefined) return true;
+  const input = Number(match[2]);
+  return Number.isSafeInteger(input) && input > limit;
 }
 
 function resumeRpcReason(error: AcpRpcError): string {
@@ -2650,13 +2661,17 @@ export class AcpSession {
         },
       };
     }
-    if (error instanceof AcpRpcError && error.method === 'session/prompt'
-      && /\brequest inline media budget exceeded\b/i.test(error.peerMessage ?? '')) {
-      return {
-        error: error.message,
-        reason: 'acp-request-failed',
-        signals: { sdkError: 'invalid_request', usageLimit: false },
-      };
+    if (error instanceof AcpRpcError && error.method === 'session/prompt' && error.peerMessage) {
+      if (/\brequest inline media budget exceeded\b/i.test(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { sdkError: 'invalid_request', usageLimit: false },
+        };
+      }
+      if (isAcpInputTokenOverflow(error.peerMessage)) {
+        return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
+      }
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }

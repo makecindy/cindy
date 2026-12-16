@@ -2370,6 +2370,34 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  const inputOverflow = 'INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1024); input token count: 1025.';
+
+  it.each([
+    [inputOverflow, 'context-overflow'],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', 'context-overflow'],
+    ['INVALID_ARGUMENT (code 400): invalid tool arguments', 'acp-request-failed'],
+    [inputOverflow.replace('input token count exceeds', 'output token count exceeds'), 'acp-request-failed'],
+    [inputOverflow.replace('tokens allowed', 'tokens allowed per minute'), 'acp-request-failed'],
+    [inputOverflow.replace('1025', '1024'), 'acp-request-failed'],
+    [inputOverflow.replace('(1024)', '(0)'), 'acp-request-failed'],
+    [`request inline media budget exceeded: ${inputOverflow}`, 'acp-request-failed'],
+  ])('classifies one terminal ACP prompt failure without retrying: %s', async (message, reason) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true, reason,
+      ...(reason === 'context-overflow' ? { usageLimit: false } : {}),
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2389,6 +2417,11 @@ describe('AcpSession stop and failure', () => {
   });
 
   it.each([
+    {
+      kind: 'usage-limit',
+      message: inputOverflow,
+      expected: { reason: 'acp-usage-limit', message: inputOverflow, usageLimit: true },
+    },
     {
       kind: 'usage-limit',
       resetsAt: 1_900_000_000_000,
