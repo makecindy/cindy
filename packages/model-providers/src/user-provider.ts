@@ -1,4 +1,5 @@
 import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
+import { isImplicitEmbeddingModel } from './classification.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -311,6 +312,7 @@ function toCatalogModel(
     registryEfforts !== undefined ||
     resolved.efforts !== undefined;
   const projected = applyModelMetadata(model, resolved);
+  if (isImplicitEmbeddingModel(projected)) projected.mode = 'embedding';
   return effortsDeclared ? projected : { ...projected, effortsUnknown: true };
 }
 

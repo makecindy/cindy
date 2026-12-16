@@ -7,20 +7,24 @@ import { existingDrawerConversationState, isTaskListConversation, taskListDestin
 export function useTaskListNavigation({ sidebar, runNavigation }: {
   sidebar: boolean;
   runNavigation?: (action: () => void) => void;
-}): (href: Href) => void {
+}): ReturnType<typeof useGuardedPush> {
   const router = useRouter();
   const handleHref = useContext(SessionDrawerNavigationContext);
   const switchWithoutAnimation = useContext(TaskListTransitionContext);
-  const navigate = useCallback<GuardedNavigationAction>((href, navigation) => {
+  const navigate = useCallback<GuardedNavigationAction>((href, navigation, onAccepted) => {
     const sidebarSwitch = sidebar && isTaskListConversation(href);
     const destination = taskListDestination(href, sidebarSwitch);
-    if (handleHref?.(destination)) return;
+    if (handleHref?.(destination)) {
+      onAccepted?.();
+      return;
+    }
     if (sidebarSwitch) navigation.setOptions({ animation: 'none' });
     const dispatch = () => {
       if (navigation.isFocused() === false) return;
       const existing = sidebarSwitch ? existingDrawerConversationState(navigation.getState(), destination) : null;
       if (existing) navigation.dispatch({ type: 'RESET', payload: existing });
       else router.push(destination);
+      onAccepted?.();
     };
     if (sidebarSwitch && switchWithoutAnimation) switchWithoutAnimation(dispatch);
     else dispatch();
@@ -28,8 +32,9 @@ export function useTaskListNavigation({ sidebar, runNavigation }: {
   const push = useGuardedPush(navigate);
   const host = useRef(runNavigation);
   host.current = runNavigation;
-  return useCallback((href: Href) => {
-    if (host.current) host.current(() => push(href));
-    else push(href);
+  return useCallback((href: Href, onAccepted?: () => void) => {
+    const dispatch = () => push(href, onAccepted);
+    if (host.current) host.current(dispatch);
+    else dispatch();
   }, [push]);
 }

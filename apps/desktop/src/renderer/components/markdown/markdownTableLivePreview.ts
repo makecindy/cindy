@@ -161,7 +161,7 @@ function isMarkdownTableSeparator(text: unknown): boolean {
   if (typeof text !== 'string') return false;
   const cells = splitMarkdownTableRow(text).map((cell) => cell.trim());
   if (cells.length < 2) return false;
-  return cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+  return cells.every((cell) => /^:?-+:?$/.test(cell));
 }
 
 export function collectMarkdownTableHiddenRanges(
@@ -205,8 +205,8 @@ function complementOfCellTextRanges(
   const firstLine = doc.lineAt(block.from).number;
   const lastLine = doc.lineAt(block.to).number;
   for (let number = firstLine; number <= lastLine; number++) {
+    if (number === firstLine + 1) continue;
     const line = doc.line(number);
-    if (isMarkdownTableSeparator(line.text)) continue;
     const cells = splitMarkdownTableRowWithRanges(line.text, line.from);
     for (let index = 0; index < cells.length; index++) {
       const cell = cells[index];

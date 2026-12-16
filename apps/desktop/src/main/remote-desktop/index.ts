@@ -19,6 +19,7 @@ import {
 import { macPermissionAppPath } from '../../shared/macControlPermission.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
@@ -146,7 +147,7 @@ import {
   supportsLinuxPrivacy,
 } from './linuxPrivacy';
 import { LinuxWindowActions, supportsOmarchyMenu } from './linuxWindowActions';
-import { systemAudioMuteGuard } from '../voice-input/SystemAudioMuteGuard.js';
+import { bindWindowsMuteHelper, systemAudioMuteGuard } from '../voice-input/SystemAudioMuteGuard.js';
 import {
   readWindowsDesktopSupport,
   configureWindowsDesktopSupport,
@@ -582,6 +583,7 @@ const input = new DesktopInputHost(
   (points) => controlledOverlay.viewerPointer(points),
   process.platform === 'darwin' ? (id, serial) => remoteDesktop.windowFocused(id, serial) : undefined,
 );
+bindWindowsMuteHelper(() => resolveDesktopInputBinary());
 const clipboardCounter = new ClipboardCounter(resolveDesktopInputBinary);
 let videoPaused = false;
 function pauseVideo(): boolean {
@@ -2337,7 +2339,7 @@ export function registerRemoteDesktopIpc(
         return {
           screenRecording: access.capture ? 'granted' : 'missing',
           accessibility: access.control ? 'granted' : 'missing',
-          appBundlePath: path.join(app.getPath('userData'), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
+          appBundlePath: path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
           permissionAppName: 'Cindy Remote Daemon',
           separateWindowRetries: access.capture && access.control ? [] : permissions.separateWindowRetries,
         };

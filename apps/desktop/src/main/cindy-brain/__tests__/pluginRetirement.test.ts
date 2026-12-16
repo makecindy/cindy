@@ -1,5 +1,6 @@
 import { createGhostProductionCallbacks, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { projectGhostRoster } from '../../../../../host/src/plugins/roster-changed.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { GhostConfirmDialogBridge } from '../ghostConfirmDialogBridge.js';
 import { GhostFormDialogBridge } from '../ghostFormDialogBridge.js';
@@ -49,7 +50,7 @@ describe('instance retirement', () => {
       log: { warn() {} }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
-      startResident() {}, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
+      startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
     });
     const old = fixture.retirement.begin('anonymous');
     fixture.pauseForDesktop('held');

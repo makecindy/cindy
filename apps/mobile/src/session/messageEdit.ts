@@ -54,11 +54,12 @@ export function buildMessageEditAttachments(
 }
 
 export const MESSAGE_EDIT_RUNNING_RETRY = { attempts: 20, delayMs: 750 } as const;
+export const MESSAGE_EDIT_STOP_OPTIONS = { keepQueue: true, pauseQueue: true } as const;
 
 export async function commitMessageEditRewind<T>(input: {
   rewindCommit: (opts: { requireLatestUser: true; allowFileRestore?: false }) => Promise<T>;
   allowFileRestore?: false;
-  requestStop?: (opts: { keepQueue: true; pauseQueue: true }) => Promise<unknown>;
+  requestStop?: () => Promise<unknown>;
   hasPendingInput?: () => boolean;
   stillCurrent?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
@@ -79,7 +80,7 @@ export async function commitMessageEditRewind<T>(input: {
       if (!isMessageEditErrorCode(err, 'SESSION_RUNNING') || attempt >= attempts) throw err;
       if (input.stillCurrent && !input.stillCurrent()) throw err;
       if (attempt === 0) {
-        void input.requestStop?.({ keepQueue: true, pauseQueue: true }).catch(() => undefined);
+        void input.requestStop?.().catch(() => undefined);
       }
       await sleep(delayMs);
       if (input.stillCurrent && !input.stillCurrent()) throw err;

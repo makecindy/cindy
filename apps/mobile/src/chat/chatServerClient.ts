@@ -361,7 +361,7 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
   const last = botGroupListMessage(snapshot?.messages ?? [])
     ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
-  const ownerMembers = room.kind === 'direct' ? [] : members;
+  const ownerMembers = room.kind === 'direct' ? [] : room.assistant === false ? members.filter(member => member.assistant !== true) : members;
   const subtitle = members.map(member => memberName(member, ownerMembers, selfId)).join(' · ');
   const builtPreview = last ? buildChatRowPreview(last, room, members, ownerMembers, selfId) : null;
   const preview = builtPreview ? builtPreview.preview : '';
@@ -466,7 +466,7 @@ export function chatGroupView(
     ...(serverPage.messageUpdates ? { messageUpdates: chatShownMessages(serverPage.messageUpdates, serverPage.snapshot.members, selfId) } : {}),
     ...(serverPage.previewMessages ? { previewMessages: chatShownMessages(serverPage.previewMessages, serverPage.snapshot.members, selfId) } : {}) };
   const { room, members } = page.snapshot;
-  const ownerMembers = room.kind === 'direct' ? [] : members;
+  const ownerMembers = room.kind === 'direct' ? [] : room.assistant === false ? members.filter(member => member.assistant !== true) : members;
   const active = members.filter(member => member.state === 'joined');
   const selfMember = active.find(member => member.id === selfId);
   const viewerRole = selfMember?.role ?? null;

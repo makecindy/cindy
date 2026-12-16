@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { captureRemoteInputStop } from '@/session/remoteInputStop';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
   buildMessageEditAttachments,
   commitMessageEditRewind,
+  MESSAGE_EDIT_STOP_OPTIONS,
   mergeMessageEditDraft,
   messageEditErrorText,
 } from '@/session/messageEdit';
@@ -14,6 +17,8 @@ import {
 } from '@/session/composerDocument';
 
 describe('commitMessageEditRewind', () => {
+  afterEach(() => remoteSessionStore.clear());
+
   it('stops the running turn only at send time, waits it out and binds the latest-message guard', async () => {
     const running = Object.assign(new Error('turn still running'), { code: 'SESSION_RUNNING' });
     const rewindCommit = vi.fn()
@@ -29,7 +34,7 @@ describe('commitMessageEditRewind', () => {
       sleep: async () => undefined,
     })).resolves.toEqual({ id: 's1' });
 
-    expect(requestStop).toHaveBeenCalledExactlyOnceWith({ keepQueue: true, pauseQueue: true });
+    expect(requestStop).toHaveBeenCalledExactlyOnceWith();
     expect(rewindCommit).toHaveBeenCalledTimes(3);
     expect(rewindCommit).toHaveBeenLastCalledWith({ requireLatestUser: true, allowFileRestore: false });
   });
@@ -41,9 +46,13 @@ describe('commitMessageEditRewind', () => {
       .mockResolvedValueOnce({ sessionId: 's1', pendingQueue: [], queuePaused: false })
       .mockResolvedValueOnce({ id: 's1' });
     const maker = createMobileMakerTransport({ deviceId: 'device', invoke: invoke as RemoteInvoke });
+    remoteSessionStore.applyRemotePush('device', 'maker:input:projection', {
+      sessionId: 's1', pendingQueue: [], clearBoundaryMs: 100,
+    }, 1);
+    const requestStop = captureRemoteInputStop(maker.input, 'device', 's1', MESSAGE_EDIT_STOP_OPTIONS);
     const result = await commitMessageEditRewind({
       rewindCommit: opts => maker.rewindCommit('s1', 'A', opts),
-      requestStop: opts => maker.input.stop('s1', opts),
+      requestStop,
       hasPendingInput: () => pending,
       sleep: async () => { pending = visible; },
     });
@@ -52,7 +61,7 @@ describe('commitMessageEditRewind', () => {
     expect(invoke.mock.calls).toEqual([
       rewind,
       ['device', 'maker:input:stop', ['s1', {
-        keepQueue: true, pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/),
+        keepQueue: true, pauseQueue: true, expectedClearBoundaryMs: 100, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/),
       }]],
       ...(visible ? [] : [rewind]),
     ]);

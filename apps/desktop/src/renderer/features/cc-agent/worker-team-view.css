@@ -27,8 +27,29 @@
 }
 
 .worker-team-settings [data-testid='worker-permission-mode'] button[aria-haspopup],
+.worker-team-settings button[data-model-field],
 .worker-team-settings button[role='combobox'] {
   border-radius: calc(var(--radius-xl) - var(--radius-offset-sm));
+}
+
+.worker-team-settings :is([data-testid='worker-permission-mode'] button[aria-haspopup], button[data-model-field], button[data-worker-project-field]) {
+  column-gap: 0.5rem;
+  padding-inline: 0.75rem;
+}
+
+.worker-team-settings :is([data-testid='worker-permission-mode'] button[aria-haspopup], button[data-worker-project-field]) > svg:first-child,
+.worker-team-settings button[data-model-field] > :is(svg:first-child, [data-composer-engine-mark], [data-plugin-engine-trigger]) {
+  flex: 0 0 0.875rem;
+  inline-size: 0.875rem;
+}
+
+.worker-team-settings button[data-model-field] > :is([data-composer-engine-mark], [data-plugin-engine-trigger]) > :first-child {
+  margin-inline: 0;
+}
+
+.worker-team-settings button[data-model-field] > :is([data-composer-engine-mark], [data-plugin-engine-trigger]) > svg {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
 @property --worker-team-flow-columns {
@@ -156,17 +177,8 @@
   gap: var(--member-gap);
 }
 
-.worker-team-device-members button {
-  scroll-margin-bottom: 56px;
-}
-
 .worker-team-device-add {
   display: grid;
-  position: sticky;
-  bottom: calc(-1 * var(--canvas-inset, 0px));
-  margin-block: -8px;
-  padding-block: 8px;
-  background: var(--device-background);
 }
 
 .worker-team-lead[data-team-creating='true'],

@@ -1,13 +1,26 @@
 import { isScopedPeer } from '@cindy/device-link';
-import type { InteractionRequest } from '@cindy/maker-core';
+import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import {
   hasProviderShareCredentialTrustShare,
   isProviderShareCredentialTrustShare,
 } from '../../shared/providerShareCredentialConsent.js';
 import { isValidGhostGrantConfirmDecision } from '../cindy-brain/ghostGrantConfirmBridge.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
+import { normalizeAndStampAskUserDecision } from '@cindy/maker-shared/interaction';
+import type { PlanDecisionSource } from './sessionExecutionActions.js';
 import { runRegisteredSharedProviderTrustAction } from '../remote-agent/controller/sharedProviderTrustActions.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+
+export function attributeSubmittedCard(decision: InteractionDecision, trustedRenderer: () => boolean): {
+  decision: InteractionDecision; planSource?: PlanDecisionSource;
+} {
+  if (decision?.kind !== 'ask_user_question' && decision?.kind !== 'plan_review') return { decision };
+  const context = getDeviceLinkInvokeContext();
+  const sharedTaskAuthor = context?.sharedTask?.author;
+  const isVerifiedOwner = !context && trustedRenderer();
+  if (decision.kind === 'plan_review') return { decision, planSource: sharedTaskAuthor ? 'shared_member' : isVerifiedOwner ? 'user' : 'unverified' };
+  return { decision: normalizeAndStampAskUserDecision(decision, { sharedTaskAuthor, isVerifiedOwner }) };
+}
 
 export function isPluginSetupInteractionDecision(
   decision: unknown,

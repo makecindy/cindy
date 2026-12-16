@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { createHostService, HOST_PATHS_ALLOWED_WHILE_HELD } from './service.mjs';
 import { createHostWriteAdmission } from './agent/profile-hold.ts';
+import { configureHostOwner } from './agent/claude-auth.mjs';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
+import { setBroadcastTapListener, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.ts';
+import { createModelGroupHandlers } from '../../desktop/src/main/model-groups/handlersCore.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 
 const HELD = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held for this test';
 
@@ -139,9 +147,56 @@ test('while held, every other path is refused, typed, before its handler runs; o
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
 });
 
+test('a Host local smart routing save emits one shared-setter notification per account', async (t) => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-model-groups-service-'));
+  const pushes = [];
+  let serviceAnnouncements = 0;
+  setBroadcastTapListener((channel, payload, ownerStamp) => {
+    pushes.push({ channel, payload, ownerStamp });
+    return true;
+  });
+  t.after(() => {
+    setBroadcastTapListener(null);
+    configureHostOwner({ userDataDir, ownerId: null });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  });
+
+  const modelGroups = createModelGroupHandlers({
+    runtime: () => ({}),
+    isDeviceLink: () => false,
+    deviceLinkOrigin: () => undefined,
+    readSessionTarget: async () => null,
+    readTaskAccount: () => undefined,
+    routeNotePorts: {},
+  });
+  const invoke = createHostService({
+    readOwnerStamp: () => getActiveDataOwnerPushStamp(),
+    modelGroups,
+    modelGroupsChanged: (ownerStamp) => {
+      serviceAnnouncements += 1;
+      tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerStamp);
+    },
+  });
+  const expected = [];
+  for (const ownerId of ['owner-a', 'owner-b']) {
+    configureHostOwner({ userDataDir, ownerId });
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    expected.push({ channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {}, ownerStamp });
+    const saved = await invoke('/api/model-groups/set', { config: { routes: [] } });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.body.routes, []);
+  }
+
+  assert.deepEqual(pushes, expected);
+  assert.equal(serviceAnnouncements, 0);
+});
+
 test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
   const calls = [];
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   const invoke = createHostService({
+    readOwnerStamp: () => owner,
+    modelGroupsChanged: () => { assert.fail('remote saves notify in DeviceLink'); },
     modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
   });
   for (const revision of [undefined, '', 7]) {

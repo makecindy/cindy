@@ -1,3 +1,5 @@
+import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
+import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
@@ -15,7 +17,6 @@ import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
-import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
@@ -264,9 +265,7 @@ import {
   AT_RESOURCE_QUERY_DEBOUNCE_MS,
   buildComposerPaletteCacheKey,
   readAtResourceScanCache,
-  readSlashCommandCacheEntry,
   writeAtResourceScanCache,
-  writeSlashCommandCache,
 } from '@/session/composerPaletteCache';
 import {
   buildAgentCapabilitiesCacheKey,
@@ -334,7 +333,6 @@ import {
   insertAtResource,
   insertSlashCommand,
   composerSlashInvocationName,
-  mergeSlashCommands,
 } from '@/session/composerPalette';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { beginNewSessionBackgroundDelivery } from '@/session/newSessionBackgroundDelivery';
@@ -581,6 +579,14 @@ import {
 } from '@/session/newSessionWorktree';
 import { useMobileBranchSync } from '@/session/useMobileBranchSync';
 import { useMobileCheckout } from '@/session/useMobileCheckout';
+import {
+  captureWorktreeRepoCacheScope,
+  getCachedWorktreeBranches,
+  getCachedWorktreeDetectCwd,
+  invalidateWorktreeRepoCache,
+  putCachedWorktreeBranches,
+  putCachedWorktreeDetectCwd,
+} from '@/session/worktreeRepoCache';
 import { WorktreeBranchSheet } from '@/session/WorktreeBranchSheet';
 import { WorktreeCheckoutConflictSheet } from '@/session/WorktreeCheckoutConflictSheet';
 import {
@@ -1532,13 +1538,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ? executionMakerForDevice(catalogDeviceId)
       : maker).getCapabilities(agent), [executionMakerForDevice, maker]);
   const capabilitiesForSelection = useModelPickerCapabilities(modelSheetOpen, selectedDeviceId, readNewSessionCapabilities);
-  const loadNewSessionCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+  const loadNewSessionCapabilities = useCallback((agent: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
     deviceId: selectedDeviceIdRef.current,
     agentKind: agent,
     openLink,
     getCapabilities: (kind) => maker.getCapabilities(kind as AgentKind),
   }), [maker, openLink]);
-  const loadCollabCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+  const loadCollabCapabilities = useCallback((agent: AgentKind, isCurrent: () => boolean) => loadMobileAgentCapabilities({
+    isCurrent,
     deviceId: collabWorkerDeviceId,
     agentKind: agent,
     openLink,
@@ -2109,6 +2117,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   } = useNewSessionWorktreeSync({
     selectedDeviceId,
     worktreeModeByProject: newSessionPreferences?.worktreeModeByProject,
+    canDeferWorktree: worktreeCanDefer,
     saveProjectWorktreeMode: (key, mode) => {
       setNewSessionPreferences((previous) => previous ? {
         ...previous,
@@ -2155,6 +2164,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const handleCheckoutBranchSwitched = useCallback((branch: string) => {
     const nextBranch = branch.trim();
     if (!nextBranch) return;
+    invalidateWorktreeRepoCache(selectedDeviceId, worktreeBranchBaseRepo || null);
     if (worktreeBranchSheetOpenRef.current) {
       loadWorktreeBranchesRef.current(true);
     } else {
@@ -2171,7 +2181,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       worktreeEligibilityRef.current = nextEligibility;
       return { ...prev, eligibility: nextEligibility };
     });
-  }, []);
+  }, [selectedDeviceId, worktreeBranchBaseRepo]);
   const worktreeCheckout = useMobileCheckout({
     invoke,
     deviceId: selectedDeviceId,
@@ -2275,7 +2285,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const deviceSelectorDisabled = creating || voiceIsProcessing || !deviceHasChoices;
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
-  const keyboardState = useMobileKeyboardState();
+  const keyboardState = useMobileKeyboardState(pluginScreenFocused);
   const windowDimensions = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
   const permissionSheetHeights = useMemo(
@@ -3559,14 +3569,32 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       hasWorkingDir: cwd.length > 0,
       online: deviceLinkStatus === 'online',
     });
-    worktreeEligibilityRef.current = initialEligibility;
-    setWorktreeProbe({ target, eligibility: initialEligibility });
+    const cachedDetect = selectedDeviceId && cwd && deviceLinkStatus === 'online'
+      ? getCachedWorktreeDetectCwd(selectedDeviceId, cwd)
+      : null;
+    if (cachedDetect) {
+      const cachedEligibility = resolveWorktreeEligibility(cachedDetect, cwd);
+      worktreeEligibilityRef.current = cachedEligibility;
+      setWorktreeProbe({
+        target,
+        eligibility: cachedEligibility,
+        supportsRecoveryKeyDiscard: cachedDetect.supportsRecoveryKeyDiscard === true,
+        supportsCheckout: cachedDetect.supportsCheckout === true,
+        supportsOnDemand: cachedDetect.supportsOnDemand === true,
+        recommendOnDemand: cachedDetect.recommendOnDemand === true,
+      });
+    } else {
+      worktreeEligibilityRef.current = initialEligibility;
+      setWorktreeProbe({ target, eligibility: initialEligibility });
+    }
     if (!selectedDeviceId || !cwd || deviceLinkStatus !== 'online') return undefined;
+    const cacheScope = captureWorktreeRepoCacheScope();
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.worktree.detectCwd(cwd);
     }, { maxAttempts: 2 })
       .then((result) => {
+        putCachedWorktreeDetectCwd(cacheScope, selectedDeviceId, cwd, result);
         if (cancelled || seq !== worktreeDetectSeqRef.current) return;
         const eligibility = resolveWorktreeEligibility(result, cwd);
         worktreeEligibilityRef.current = eligibility;
@@ -3828,7 +3856,29 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ) return;
 
     const seq = ++worktreeBranchListSeqRef.current;
-    setWorktreeBranchList({ target, branches: [], loading: true, failed: false });
+    const cachedBranches = getCachedWorktreeBranches(selectedDeviceId, worktreeEligibility.baseRepo);
+    const preserved = currentMatches && worktreeBranchList.branches.length > 0
+      ? {
+          branches: worktreeBranchList.branches,
+          remoteDefaultBranch: worktreeBranchList.remoteDefaultBranch,
+          remoteBranches: worktreeBranchList.remoteBranches,
+        }
+      : cachedBranches
+        ? {
+            branches: cachedBranches.branches,
+            remoteDefaultBranch: cachedBranches.remoteDefaultBranch,
+            remoteBranches: cachedBranches.remoteBranches,
+          }
+        : null;
+    setWorktreeBranchList({
+      target,
+      branches: preserved?.branches ?? [],
+      remoteDefaultBranch: preserved?.remoteDefaultBranch,
+      remoteBranches: preserved?.remoteBranches,
+      loading: true,
+      failed: false,
+    });
+    const cacheScope = captureWorktreeRepoCacheScope();
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.worktree.listBranches(worktreeEligibility.baseRepo);
@@ -3851,6 +3901,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           typeof result.remoteDefaultBranch === 'string' && result.remoteDefaultBranch.trim()
             ? result.remoteDefaultBranch.trim()
             : undefined;
+        putCachedWorktreeBranches(cacheScope, selectedDeviceId, worktreeEligibility.baseRepo, {
+          branches,
+          remoteDefaultBranch,
+          remoteBranches: result.remoteBranches,
+        });
         setWorktreeBranchList({
           target,
           branches,
@@ -3868,7 +3923,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           requestTarget: target,
           latestTarget,
         })) return;
-        setWorktreeBranchList({ target, branches: [], loading: false, failed: true });
+        setWorktreeBranchList({
+          target,
+          branches: preserved?.branches ?? [],
+          remoteDefaultBranch: preserved?.remoteDefaultBranch,
+          remoteBranches: preserved?.remoteBranches,
+          loading: false,
+          failed: !(preserved && preserved.branches.length > 0),
+        });
       });
   }, [
     draft.workingDir,
@@ -6875,7 +6937,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     <SafeAreaView edges={paneLayout.persistent
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
-      <ChatSnowfall />
       {Platform.OS === 'ios' && paneLayout.persistent ? (
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
       ) : Platform.OS === 'ios' ? (
@@ -7128,41 +7189,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       </Pressable>
                     </View>
                   </View>
-                  {worktreeCanDefer && worktreeChecked ? (
-                    <>
-                      <View style={styles.worktreeModeRow}>
-                        {[true, false].map((defer) => {
-                          const active = defer === worktreeOnDemand;
-                          return (
-                            <Pressable
-                              key={String(defer)}
-                              testID={defer ? 'newSession.worktreeOnDemand' : 'newSession.worktreeImmediate'}
-                              accessibilityRole="radio"
-                              accessibilityState={{ checked: active, disabled: worktreeToggleEffectiveDisabled }}
-                              disabled={worktreeToggleEffectiveDisabled}
-                              onPress={() => selectWorktreeMode(defer)}
-                              style={({ pressed }) => [
-                                styles.worktreeModeButton,
-                                active && styles.worktreeModeActive,
-                                pressed && styles.pressed,
-                                worktreeToggleEffectiveDisabled && styles.disabled,
-                              ]}
-                            >
-                              <Text style={[styles.worktreeToggleLabel, active && styles.worktreeModeActiveLabel]}>
-                                {defer ? t('session.new.isolateOnDemand') : t('session.new.isolateNow')}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                      <Text style={[styles.worktreeCaption, readingSurface]}>
-                        {worktreeOnDemand ? t('session.new.onDemandHint') : t('session.new.immediateHint')}
-                      </Text>
-                      {worktreeProbe?.recommendOnDemand ? (
-                        <Text style={[styles.worktreeCaption, readingSurface]}>{t('session.new.slowProjectHint')}</Text>
-                      ) : null}
-                    </>
-                  ) : null}
                   {worktreeControlCaptionKey ? (
                     <Text style={[styles.worktreeCaption, readingSurface]} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
@@ -7483,7 +7509,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               />
             </View>
           {composerDock.enabled ? (
-            <DockKeyboardBottomSpacer restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap} />
+            <DockKeyboardBottomSpacer active={pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap} />
           ) : null}
           {!nativeSelectionSheet && workspacePickerOpen && workspacePickerFrame ? (
             <View style={[styles.workspacePickerPanel, workspacePickerFrame]} testID="newSession.workspacePickerPanel">
@@ -7822,6 +7848,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onSnapChange={setWorktreeBranchSheetSnap}
         bottomInset={safeAreaInsets.bottom}
         worktreeEnabled={worktreeChecked}
+        creationMode={worktreeChecked && worktreeCanDefer ? {
+          onDemand: worktreeOnDemand,
+          disabled: worktreeToggleEffectiveDisabled,
+          onChange: selectWorktreeMode,
+          hint: [
+            worktreeOnDemand ? t('session.new.onDemandHint') : t('session.new.immediateHint'),
+            !worktreeOnDemand && worktreeProbe?.recommendOnDemand ? t('session.new.slowProjectHint') : null,
+          ].filter(Boolean).join('\n'),
+        } : undefined}
         supportsCheckout={worktreeHostSupportsCheckout}
         activeBranch={displayedWorktreeBranch}
         remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
@@ -8050,46 +8085,6 @@ function RemoteDirectoryRow({
   );
 }
 
-function NewComposerPaletteFrame({
-  children,
-  emptyText,
-  errorText,
-  loading,
-  testID,
-}: {
-  children: ReactNode;
-  emptyText: string;
-  errorText: string | null;
-  loading: boolean;
-  testID: string;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const { colors } = useTheme();
-  const { t } = useTranslation();
-  const hasRows = Array.isArray(children) ? children.length > 0 : !!children;
-  return (
-    <ScrollView
-      style={styles.palettePanel}
-      contentContainerStyle={styles.paletteContent}
-      keyboardShouldPersistTaps="handled"
-      nestedScrollEnabled
-      testID={testID}
-    >
-      {loading ? (
-        <View style={styles.paletteStatusRow}>
-          <ActivityIndicator color={colors.textSecondary} />
-          <Text style={styles.paletteStatusText}>{t('session.common.paletteLoading')}</Text>
-        </View>
-      ) : errorText ? (
-        <Text style={styles.paletteStatusText}>{errorText}</Text>
-      ) : hasRows ? (
-        children
-      ) : (
-        <Text style={styles.paletteStatusText}>{emptyText}</Text>
-      )}
-    </ScrollView>
-  );
-}
 
 function NewComposerPaletteRow({
   accessibilityLabel,
@@ -8158,12 +8153,14 @@ function NewSessionComposerPalette({
   const { t } = useTranslation();
   const [slashCommands, setLocalSlashCommands] = useState<MobileSlashCommand[]>([]);
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
-  const [slashPaletteError, setSlashPaletteError] = useState<string | null>(null);
+  const [slashFailed, setSlashFailed] = useState(false);
+  const [slashRetry, setSlashRetry] = useState(0);
+  const [atRetry, setAtRetry] = useState(0);
+  const partialSlash = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
   const [atResources, setAtResources] = useState<MobileAtResourceItem[]>([]);
   const [atPaletteLoading, setAtPaletteLoading] = useState(false);
-  const [atPaletteError, setAtPaletteError] = useState<string | null>(null);
+  const [atFailed, setAtFailed] = useState(false);
   const [atResourcesTruncated, setAtResourcesTruncated] = useState(false);
-  const slashLoadSeqRef = useRef(0);
   const atLoadSeqRef = useRef(0);
 
   const setSlashCommands = useCallback((next: MobileSlashCommand[]) => {
@@ -8189,13 +8186,12 @@ function NewSessionComposerPalette({
 
   useEffect(() => {
     if (!selectedDeviceId || composerTrigger.kind !== 'slash') {
-      slashLoadSeqRef.current += 1;
+      partialSlash.current = null;
       setSlashCommands([]);
       setSlashPaletteLoading(false);
-      setSlashPaletteError(null);
+      setSlashFailed(false);
       return;
     }
-    const seq = ++slashLoadSeqRef.current;
     pendingGoalSkillRef.current = null;
     const isPluginSlash = activePluginEngine !== null;
     const pluginSlashRemote = isPluginSlash && !!(activePluginEngine.engine as { deviceId?: string }).deviceId;
@@ -8206,71 +8202,22 @@ function NewSessionComposerPalette({
       pluginSlashRemote ? 'acp:remote' : agentKind,
       trimmedWorkingDir,
     );
-    const cachedEntry = readSlashCommandCacheEntry(paletteCacheKey);
-    const cachedCommands = cachedEntry?.commands ?? null;
-    if (cachedCommands) {
-      setSlashCommands([...cachedCommands]);
-      setSlashPaletteLoading(false);
-      if (cachedEntry?.fresh) {
-        setSlashPaletteError(null);
-        return;
-      }
-    } else {
-      setSlashPaletteLoading(true);
-    }
-    setSlashPaletteError(null);
-    void withTransientRemoteRetry(async () => {
-      await openLink(selectedDeviceId);
-      const emptyCommands: Awaited<ReturnType<typeof maker.listAgentCommands>> = { success: true, commands: [] };
-      const emptySkills: Awaited<ReturnType<typeof maker.listAgentSkills>> = { success: true, skills: [] };
-      const [builtins, skills] = await Promise.all([
-        agentKind === 'acp'
-          ? Promise.resolve(emptyCommands)
-          : maker.listAgentCommands(agentKind),
-        pluginSlashRemote
-          ? Promise.resolve(emptySkills)
-          : maker.listAgentSkills(agentKind, {
-              ...(trimmedWorkingDir ? { workingDir: trimmedWorkingDir } : {}),
-              forceReload: false,
-            }).catch((error: unknown) => {
-              if (isPluginSlash) return emptySkills;
-              throw error;
-            }),
-      ]);
-      return { builtins, skills };
-    })
-      .then(({ builtins, skills }) => {
-        if (slashLoadSeqRef.current !== seq) return;
-        const builtinCommands = builtins.success && Array.isArray(builtins.commands)
-          ? builtins.commands
-          : [];
-        const skillCommands = skills.success && Array.isArray(skills.skills)
-          ? skills.skills
-          : [];
-        const merged = mergeSlashCommands(builtinCommands, skillCommands);
-        const partialError = !builtins.success ? (builtins.error ?? 'slash command list failed')
-          : !skills.success ? (skills.error ?? 'skill list failed')
-            : null;
-        if (!partialError) {
-          setSlashCommands(merged);
-          writeSlashCommandCache(paletteCacheKey, merged);
-          setSlashPaletteError(null);
-        } else if (!cachedCommands) {
-          setSlashCommands(merged);
-          setSlashPaletteError(partialError);
-        }
-      })
-      .catch((err) => {
-        if (slashLoadSeqRef.current !== seq) return;
-        if (!cachedCommands) {
-          setSlashCommands([]);
-          setSlashPaletteError(formatRemoteError(err));
-        }
-      })
-      .finally(() => {
-        if (slashLoadSeqRef.current === seq) setSlashPaletteLoading(false);
-      });
-  }, [composerTrigger.kind, selectedDeviceId, activePluginEngine, draftAgentKind, workingDir, workspaceKind, maker, openLink, pendingGoalSkillRef, setSlashCommands]);
+    return startSlashPaletteLoad({
+      key: paletteCacheKey,
+      partial: partialSlash,
+      connect: () => openLink(selectedDeviceId),
+      sources: {
+        commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind),
+        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+          ...(trimmedWorkingDir ? { workingDir: trimmedWorkingDir } : {}),
+          forceReload: false,
+        }),
+      },
+      setItems: setSlashCommands,
+      setLoading: setSlashPaletteLoading,
+      setFailed: setSlashFailed,
+    });
+  }, [slashRetry, composerTrigger.kind, selectedDeviceId, activePluginEngine, draftAgentKind, workingDir, workspaceKind, maker, openLink, pendingGoalSkillRef, setSlashCommands]);
 
   useEffect(() => {
     const trimmedWorkingDir = workspaceKind === 'project' ? workingDir.trim() : '';
@@ -8278,7 +8225,7 @@ function NewSessionComposerPalette({
       atLoadSeqRef.current += 1;
       setAtResources([]);
       setAtPaletteLoading(false);
-      setAtPaletteError(null);
+      setAtFailed(false);
       setAtResourcesTruncated(false);
       return;
     }
@@ -8289,7 +8236,7 @@ function NewSessionComposerPalette({
     if (cachedScan) {
       setAtResources([...cachedScan.result.items]);
       setAtResourcesTruncated(cachedScan.result.truncated);
-      setAtPaletteError(null);
+      setAtFailed(false);
       if (cachedScan.fresh && !cachedScan.result.truncated) {
         atLoadSeqRef.current += 1;
         setAtPaletteLoading(false);
@@ -8298,8 +8245,12 @@ function NewSessionComposerPalette({
     }
     const remoteQuery = cachedScan?.result.truncated ? query || undefined : undefined;
     const seq = ++atLoadSeqRef.current;
+    if (!cachedScan) {
+      setAtResources([]);
+      setAtResourcesTruncated(false);
+    }
     setAtPaletteLoading(!cachedScan);
-    setAtPaletteError(null);
+    setAtFailed(false);
     const timer = setTimeout(() => {
       void withTransientRemoteRetry(async () => {
         await openLink(selectedDeviceId);
@@ -8315,15 +8266,15 @@ function NewSessionComposerPalette({
             if (!cachedScan) {
               setAtResources([]);
               setAtResourcesTruncated(false);
-              setAtPaletteError(result.error ?? 'resource scan failed');
             }
+            setAtFailed(true);
             return;
           }
           const items = Array.isArray(result.items) ? result.items : [];
           const truncated = result.truncated === true;
           setAtResources(items);
           setAtResourcesTruncated(truncated);
-          setAtPaletteError(null);
+          setAtFailed(false);
           if (!remoteQuery) {
             writeAtResourceScanCache(paletteCacheKey, { items, truncated });
             if (truncated && query) {
@@ -8337,28 +8288,28 @@ function NewSessionComposerPalette({
               })
                 .then((followup) => {
                   if (atLoadSeqRef.current !== seq) return;
-                  if (!followup.success) return;
+                  if (!followup.success) { setAtFailed(true); return; }
                   setAtResources(Array.isArray(followup.items) ? followup.items : []);
                   setAtResourcesTruncated(followup.truncated === true);
                 })
-                .catch(() => undefined);
+                .catch(() => { if (atLoadSeqRef.current === seq) setAtFailed(true); });
             }
           }
         })
-        .catch((err) => {
+        .catch(() => {
           if (atLoadSeqRef.current !== seq) return;
           if (!cachedScan) {
             setAtResources([]);
             setAtResourcesTruncated(false);
-            setAtPaletteError(formatRemoteError(err));
           }
+          setAtFailed(true);
         })
         .finally(() => {
           if (atLoadSeqRef.current === seq) setAtPaletteLoading(false);
         });
     }, query === '' ? 0 : AT_RESOURCE_QUERY_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [composerTrigger.kind, composerAtQuery, selectedDeviceId, draftAgentKind, workingDir, workspaceKind, maker, openLink]);
+    return () => { clearTimeout(timer); atLoadSeqRef.current += 1; };
+  }, [atRetry, composerTrigger.kind, composerAtQuery, selectedDeviceId, draftAgentKind, workingDir, workspaceKind, maker, openLink]);
 
   return (
     <>
@@ -8373,9 +8324,10 @@ function NewSessionComposerPalette({
         testID="newSession.pluginPalette"
       />
       {composerTrigger.kind === 'slash' ? (
-        <NewComposerPaletteFrame
+        <ComposerPalettePanel
           emptyText={t('session.common.noMatchingCommands')}
-          errorText={slashPaletteError}
+          failed={slashFailed}
+          onRetry={() => setSlashRetry(value => value + 1)}
           loading={slashPaletteLoading}
           testID="newSession.slashPalette"
         >
@@ -8389,12 +8341,13 @@ function NewSessionComposerPalette({
               testID="newSession.slashCommandRow"
             />
           ))}
-        </NewComposerPaletteFrame>
+        </ComposerPalettePanel>
       ) : null}
       {composerTrigger.kind === 'at' ? (
-        <NewComposerPaletteFrame
+        <ComposerPalettePanel
           emptyText={atResourcesTruncated ? t('session.common.keepTypingToNarrow') : t('session.common.noMatchingResources')}
-          errorText={atPaletteError}
+          failed={atFailed}
+          onRetry={() => setAtRetry(value => value + 1)}
           loading={atPaletteLoading}
           testID="newSession.atPalette"
         >
@@ -8408,7 +8361,7 @@ function NewSessionComposerPalette({
               testID="newSession.atResourceRow"
             />
           ))}
-        </NewComposerPaletteFrame>
+        </ComposerPalettePanel>
       ) : null}
     </>
   );
@@ -8668,7 +8621,10 @@ function NewSessionComposerInput({
     }),
     tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
     inputFocused: firstMessageInputFocused,
-    onHoldStart: handleHoldToTalkStart,
+    onHoldStart: () => {
+      composerPillOpen.finishOpening();
+      handleHoldToTalkStart();
+    },
     onAction: handleHoldToTalkAction,
     onShortPress: composerPillOpen.onCollapsedPress ?? (() => firstMessageInputRef.current?.focus()),
     hybridDriver: holdToTalkHybridDriver,
@@ -8951,7 +8907,6 @@ function NewSessionComposerInput({
           voicePlacement={composerVoicePlacement}
           floatingVoiceButton={voiceUiAvailable ? renderComposerVoiceButton : undefined}
         />
-        <ChatSnowcap />
       </View>
     </>
   );
@@ -9270,28 +9225,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     height: 16,
     width: StyleSheet.hairlineWidth,
   },
-  worktreeModeRow: {
-    flexDirection: 'row',
-    gap: spacing.xs,
-    paddingHorizontal: spacing.sm,
-  },
-  worktreeModeButton: {
-    alignItems: 'center',
-    borderColor: colors.border,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    flex: 1,
-    justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: spacing.sm,
-  },
-  worktreeModeActive: {
-    backgroundColor: colors.cta,
-    borderColor: colors.cta,
-  },
-  worktreeModeActiveLabel: {
-    color: colors.ctaText,
-  },
   worktreeToggleRow: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -9537,18 +9470,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   composerCard: {
     gap: 6,
   },
-  palettePanel: {
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexShrink: 1,
-    maxHeight: 220,
-  },
-  paletteContent: {
-    gap: spacing.xs,
-    padding: spacing.sm,
-  },
   paletteRow: {
     alignItems: 'center',
     borderBottomWidth: 0,
@@ -9571,19 +9492,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     maxWidth: 160,
-  },
-  paletteStatusRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-    minHeight: 40,
-  },
-  paletteStatusText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
   },
   voicePillFill: { overflow: 'hidden', width: '100%' },
   composerIconButton: {

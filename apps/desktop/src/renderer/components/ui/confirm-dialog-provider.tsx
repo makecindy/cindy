@@ -12,6 +12,7 @@ import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 export interface ConfirmOptions {
   title: string;
+  subject?: ConfirmDialogProps['subject'];
   description?: string;
   textClassName?: string;
   content?: ReactNode;
@@ -339,6 +340,7 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
         zIndex={zIndex}
         restoreFocusTarget={restoreFocus ? slot.returnFocusTarget : undefined}
         title={currentItem.options.title}
+        subject={currentItem.options.subject}
         description={currentItem.options.description}
         textClassName={currentItem.options.textClassName}
         content={currentItem.options.content}

@@ -1,4 +1,5 @@
 import { imBotSettings } from './ImBotSection.settings-search';
+import { isProviderCardVisible } from './imBotVisibility';
 
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
@@ -21,6 +22,7 @@ import { CompanionXAssignment } from './CompanionXAssignment';
 import {
   HOOK_BIND_REASON_ALREADY_BOUND,
   HOOK_BIND_REASON_APP_CHANGED,
+  HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED,
   HOOK_BIND_REASON_NOT_INSTALLED,
   HOOK_CHAT_WORKSPACE_ALIAS,
   slackHookInstallUrl,
@@ -31,7 +33,7 @@ import {
   type SlackHookView,
 } from '../../../shared/hookControlIpc';
 
-type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord';
+type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
 import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePrefsEditor';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
 import { ImChannelSettingsCard } from './ImChannelSettingsCard';
@@ -46,7 +48,7 @@ import {
   TelegramBehaviorSettings,
 } from './TelegramBehaviorSettings';
 
-export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord';
+export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
 
 export type OfficialImSummary = Partial<Record<CindyImCard, {
   visible: boolean;
@@ -178,7 +180,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const { entry, activation } = useSettingsSearchNavigation();
   const personalAccount = useOptionalAuthUser()?.membershipKind === 'personal';
   const [hook, setHook] = useState<SlackHookView | null>(null);
-  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord'] as const).find(
+  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom'] as const).find(
     (card) => entry?.targetId === 'cindy-im-' + card || entry?.fallbackTargetId === 'cindy-im-' + card,
   ) ?? null;
   const [expandedCard, setExpandedCard] = useState<CindyImCard | null>(companion ? 'x' : targetCard);
@@ -513,8 +515,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     }
   };
 
-  const handleCopyBindCode = async (provider: 'feishu' | 'discord') => {
-    const code = hook?.[provider].binding?.bindCode;
+  const handleCopyBindCode = async (provider: 'feishu' | 'discord' | 'wecom') => {
+    const code = (hook?.[provider] as ProviderHookView | undefined)?.binding?.bindCode;
     if (!code) return;
     try {
       await navigator.clipboard.writeText(code);
@@ -689,7 +691,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     const binding = view.binding;
     const actions = binding?.actions ?? [];
     const state = binding?.state ?? 'none';
-    const visible = view.url.length > 0 || view.capabilityPending || view.available || view.enabled;
+    const visible = isProviderCardVisible(view);
     const confirmed = state === 'confirmed';
     const inProgress = view.enabled && (state === 'pending' || state === 'awaiting_confirmation');
     const canStartLink =
@@ -742,7 +744,11 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               binding?.reason === HOOK_BIND_REASON_APP_CHANGED
             ?
               t('settings.remoteControl.hook.feishu.status.appChanged')
-            : t(`settings.remoteControl.hook.${provider}.status.${state}`)
+            : provider === 'wecom' && state === 'failed' && binding?.reason === HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED
+              ? t(personalAccount
+                ? 'settings.remoteControl.hook.wecom.status.personalAccount'
+                : 'settings.remoteControl.hook.wecom.status.botNotConfigured')
+              : t(`settings.remoteControl.hook.${provider}.status.${state}`)
         : null;
     const errorText =
       view.lastError === 'not logged in'
@@ -768,15 +774,16 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     : hook.binding?.state === 'confirmed';
 
   const discordView = hook.discord as ProviderHookView | undefined;
+  const wecomView = hook.wecom as ProviderHookView | undefined;
   const projectsDefaultApplies =
-    hook.telegram.enabled || hook.feishu.enabled || discordView?.enabled === true ||
+    hook.telegram.enabled || hook.feishu.enabled || discordView?.enabled === true || wecomView?.enabled === true ||
     (hook.x.enabled && !hook.x.companionBotId);
   const pluginsShareProjects = !companion && imPlugins.length > 0;
   const projectsSectionVisible = !companion && (hook.enabled || projectsDefaultApplies || pluginsShareProjects);
   const tablePicksDefault = projectsDefaultApplies && show !== 'projects';
   const sharedDefaultWorkspace =
     hook.feishu.defaultWorkspace ?? hook.telegram.defaultWorkspace ?? hook.x.defaultWorkspace ??
-    discordView?.defaultWorkspace ?? null;
+    discordView?.defaultWorkspace ?? wecomView?.defaultWorkspace ?? null;
   const setSharedDefaultWorkspace = (alias: string | null) =>
     void setProviderDefaultWorkspace('feishu', alias);
 
@@ -1065,7 +1072,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     </div>;
   };
 
-  const renderBindCode = (provider: 'feishu' | 'discord', binding: ProviderBindingView, actions: string[]) => (
+  const renderBindCode = (provider: 'feishu' | 'discord' | 'wecom', binding: ProviderBindingView, actions: string[]) => (
     <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--border-default)] p-2.5">
       <span className="text-11 text-[var(--text-tertiary)]">
         {t(`settings.remoteControl.hook.${provider}.bindCode.label`)}
@@ -1516,7 +1523,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       ? imBotSettings.cindyTelegram
       : provider === 'feishu'
         ? imBotSettings.cindyFeishu
-        : provider === 'discord' ? imBotSettings.cindyDiscord : imBotSettings.cindyX;
+        : provider === 'discord'
+          ? imBotSettings.cindyDiscord
+          : provider === 'wecom' ? imBotSettings.cindyWecom : imBotSettings.cindyX;
     const view = hook[provider] as ProviderHookView | undefined;
     if (view === undefined) return null;
     const cs = providerCardState(provider, view);
@@ -1532,7 +1541,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               ? 'settings.tina.prefs.providerFeishu'
               : provider === 'discord'
                 ? 'settings.tina.prefs.providerDiscord'
-                : 'settings.tina.prefs.providerX',
+                : provider === 'wecom'
+                  ? 'settings.tina.prefs.providerWecom'
+                  : 'settings.tina.prefs.providerX',
         )}
         description={t(`settings.remoteControl.hook.${provider}.description`)}
         routeSummary={companion ? null : cs.bindingLine}
@@ -1596,8 +1607,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
           {provider === 'feishu' && cs.confirmed && !storeAccounts && view.binding ? workingDeviceHint(view.binding) : null}
 
-          {provider === 'discord' && view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
-            ? renderBindCode('discord', cs.binding, cs.actions)
+          {(provider === 'discord' || provider === 'wecom') && view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
+            ? renderBindCode(provider, cs.binding, cs.actions)
             : null}
 
           {view.enabled && view.available ? (
@@ -1783,7 +1794,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     slack: { visible: true, enabled: hook.enabled, linked: toggleChecked, tone: slackBadge.tone, label: slackBadge.label,
       companionBotId: hook.companionBotId ?? null },
   };
-  for (const provider of ['telegram', 'feishu', 'discord', 'x'] as const) {
+  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'x'] as const) {
     const view = hook[provider] as ProviderHookView | undefined;
     if (!view) continue;
     const cs = providerCardState(provider, view);
@@ -1800,7 +1811,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     const enabled = show === 'slack' ? hook.enabled : (hook[show] as ProviderHookView | undefined)?.enabled === true;
     const replyTarget = officialReplyTarget(show);
     const replySetting = {
-      slack: 'cindySlack', telegram: 'cindyTelegram', feishu: 'cindyFeishu', discord: 'cindyDiscord', x: 'cindyX',
+      slack: 'cindySlack', telegram: 'cindyTelegram', feishu: 'cindyFeishu', discord: 'cindyDiscord', wecom: 'cindyWecom', x: 'cindyX',
     } as const;
     const showReply = enabled && replyTarget.supported;
     const showProject = enabled && show !== 'slack' && !replyTarget.companionBotId;
@@ -1839,6 +1850,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       {!companion ? renderProviderCard('telegram') : null}
       {!companion ? renderProviderCard('feishu') : null}
       {!companion ? renderProviderCard('discord') : null}
+      {!companion ? renderProviderCard('wecom') : null}
       {renderProviderCard('x')}
 
       {projectsSectionVisible ? renderProjectsSection() : null}
