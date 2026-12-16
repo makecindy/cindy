@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import Database from 'better-sqlite3';
-import { getTableColumns, getTableName } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
-import { botProfileVersions, botProfiles, messages, scheduleRuns, scheduleSessionLatestRuns, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { recordProjectRoot } from '../../../desktop/src/main/projectDirectoryStore.js';
-import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { configureHostOwner } from './claude-auth.mjs';
 import { admitHostProfile } from './handover-admission.js';
 import { createHostScheduler } from './scheduler.ts';
@@ -23,22 +25,41 @@ import { batchThreeSources } from '../assembly/wiring/services.js';
 
 const OWNER = 'owner-project-operation';
 
-function createTableFromSchema(sqlite: Database.Database, table: Parameters<typeof getTableName>[0]) {
-  const columns = Object.values(getTableColumns(table))
-    .map(column => '"' + column.name + '" ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : ''))
-    .join(', ');
-  sqlite.exec('CREATE TABLE IF NOT EXISTS "' + getTableName(table) + '" (' + columns + ')');
+
+
+const catalogModel = (id: string) => ({ id, mode: 'chat', efforts: ['low', 'medium', 'high'], supportsFastMode: false });
+const catalogProviders = [
+  { id: 'pinned-provider', name: 'Pinned', connected: true, source: 'user', agents: ['codex'], routing: { codex: {} as never },
+    models: { codex: [catalogModel('pinned-model')] } },
+  { id: 'buddy-provider', name: 'Buddy', connected: true, source: 'user', agents: ['codex'], routing: { codex: {} as never },
+    models: { codex: [catalogModel('buddy-model'), catalogModel('pinned-model')] } },
+] as never;
+
+async function waitForRun(engine: { listRuns: (scheduleId: string) => Promise<Array<{ id: string; status?: string }>> }, scheduleId: string, runId: string) {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const run = (await engine.listRuns(scheduleId)).find(entry => entry.id === runId);
+    if (run && run.status !== 'pending' && run.status !== 'running') return run;
+    if (Date.now() > deadline) throw new Error('run did not settle: ' + scheduleId);
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
 }
 
 test('Host MCP model-route updates and pre-run readbacks share the project operation lock', async (t) => {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-project-op-')));
-  const profile = path.join(root, 'profile');
-  const importSource = path.join(root, 'imports');
-  await fs.mkdir(profile, { recursive: true });
-  await fs.mkdir(importSource, { recursive: true });
+  const root = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-project-op-')));
   t.after(async () => {
     await fs.rm(root, { recursive: true, force: true });
   });
+  const priorAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = root;
+  t.after(() => {
+    if (priorAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = priorAppData;
+  });
+  const profile = path.join(root, 'CindyHost', 'global');
+  const importSource = path.join(root, 'source');
+  await fs.mkdir(profile, { recursive: true });
+  await fs.mkdir(importSource, { recursive: true });
 
   const held = { reason: null as string | null, generation: 0 };
   const occupancy = await admitHostProfile(profile, root, {
@@ -53,37 +74,42 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   const admission = occupancy.admission;
   assert.ok(admission);
 
+  configureAppDataDir(root);
   configureUserDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: OWNER });
   t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
 
-  const sqlite = new Database(path.join(profile, 'scheduler.db'));
-  for (const table of [sessions, messages, schedules, scheduleRuns, scheduleSessionLatestRuns, botProfiles, botProfileVersions]) {
-    createTableFromSchema(sqlite, table);
-  }
-  const db = drizzle(sqlite);
-  setCurrentDbClient({ sqlite, drizzle: db } as never, OWNER);
+  const layout = hostRuntimeLayout();
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const opened = await openOwnerDatabase({
+    userDataDir: profile, ownerId: OWNER, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const client = createDbClientForHandle(opened);
+  setCurrentDbClient(client, OWNER);
   t.after(() => {
-    clearCurrentDbClient();
-    sqlite.close();
+    clearCurrentDbClient(client);
+    opened.db.close();
   });
 
   const now = Date.now();
-  sqlite.prepare(
-    "INSERT INTO bot_profiles (id, display_name, status, current_version, hidden_at) VALUES (?, 'buddy', 'active', 1, NULL)",
-  ).run('buddy-1');
-  sqlite.prepare(
+  opened.db.prepare(
+    "INSERT INTO bot_profiles (id, display_name, status, current_version, hidden_at, created_at, updated_at) VALUES (?, 'buddy', 'active', 1, NULL, ?, ?)",
+  ).run('buddy-1', now, now);
+  opened.db.prepare(
     "INSERT INTO bot_profile_versions (id, bot_id, version, identity_source, capabilities_json, created_at) VALUES (?, 'buddy-1', 1, '', '{\"projectMode\": true}', ?)",
   ).run('buddy-1-v1', now);
 
   const projectDir = path.join(ownerScopedUserDataPath(), 'bots', 'buddy-1', 'workspace');
   await fs.mkdir(projectDir, { recursive: true });
   await fs.mkdir(path.join(projectDir, '.cindy', 'automations'), { recursive: true });
-  await fs.writeFile(path.join(projectDir, '.cindy', 'automations', 'schedules.json'), JSON.stringify({
+  const automationsPath = path.join(projectDir, '.cindy', 'automations', 'schedules.json');
+  await fs.writeFile(automationsPath, JSON.stringify({
     version: 1,
     schedules: [
       { id: 'first', name: 'First', prompt: 'run checks', cronExpr: '0 9 * * *', followTeammateModel: true },
       { id: 'second', name: 'Second', prompt: 'run checks', cronExpr: '0 10 * * *' },
+      { id: 'third', name: 'Third', prompt: 'run checks', cronExpr: '0 12 * * *', followTeammateModel: true },
     ],
   }, null, 2) + '\n');
   const projectIdentity = await captureProjectRoot(projectDir);
@@ -144,6 +170,7 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   (await owners.beginStartup())({ current: () => true, im: { official: unused }, rotate: unused, third, batch: { realm: 'global', ssh: null } as never });
   t.after(owners.retire);
 
+  const dispatchedModels: string[] = [];
   const hostScheduler = createHostScheduler({
     profileHold: () => held.reason,
     profileHoldGeneration: () => held.generation,
@@ -156,26 +183,32 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
       ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
       log: { debug() {}, info() {}, warn() {} },
     })),
-    listProviders: async () => [{
-      id: 'pinned-provider', name: 'Pinned', connected: true, source: 'user' as const, agents: ['codex'], routing: { codex: {} as never },
-      models: { codex: [{ id: 'pinned-model', mode: 'chat', efforts: ['low', 'medium', 'high'], supportsFastMode: false }] },
-    } as never],
+    listProviders: async () => catalogProviders,
     agents: () => ['codex'],
-    bootstrapSession: async (opts) => ({
-      id: opts.id ?? '',
-      agentKind: 'codex',
-      model: 'buddy-model',
-      workDir: opts.workingDir,
-      remoteHostId: null,
-      isTurnRunning: () => false,
-      onEvent: () => () => {},
-      abort: async () => {},
-      close: async () => {},
-    } as never),
+    bootstrapSession: async (opts) => {
+      dispatchedModels.push(String(opts.model));
+      opened.db.prepare(
+        "INSERT INTO sessions (id, title, agent_kind, model, working_dir, workspace_kind, status, source, permission_mode, plan_mode_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(opts.id, '[Schedule]', 'codex', opts.model, opts.workingDir, 'project', 'active', 'scheduler', 'ask', 0, Date.now(), Date.now());
+      return {
+        id: opts.id ?? '',
+        agentKind: 'codex',
+        model: opts.model,
+        workDir: opts.workingDir,
+        remoteHostId: null,
+        isTurnRunning: () => false,
+        onEvent: () => () => {},
+        abort: async () => {},
+        close: async () => {},
+      } as never;
+    },
     onSessionCreated: () => {},
     broadcastSessionPatched: () => {},
     publish: () => {},
-    logger: {},
+    logger: {
+      trace() {}, debug() {}, info() {}, error() {}, fatal() {},
+      warn: (message: unknown, detail: unknown) => console.log('HOSTWARN', JSON.stringify(message), JSON.stringify(detail)),
+    } as never,
     quietArchive: {
       lastUserActionAt: () => null,
       isBusy: () => false,
@@ -187,7 +220,10 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
       hasQueuedPrompt: () => false,
       isPromptTracked: () => false,
       removeQueuedPrompt: () => {},
-      enqueuePrompt: async () => ({ clientId: 'queued-1' }),
+      enqueuePrompt: async (req) => {
+        await req.onAccepted?.();
+        return { clientId: 'queued-1' };
+      },
     }),
     modelGroupStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
     resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
@@ -225,45 +261,81 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
     closeSession: async () => {},
     recyclePiRuntimeIfResourcesDrifted: async () => false,
   };
-  await hostScheduler.start({ maker: maker as never, getDb: () => db as never });
+  await hostScheduler.start({ maker: maker as never, getDb: () => client.drizzle });
   t.after(async () => {
     await hostScheduler.stop();
   });
 
   const engine = hostScheduler.mcp.getScheduler();
-  const created = await engine.create({
-    name: 'first', prompt: 'run checks', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
-    source: 'project', projectConfigId: 'first', workingDir: projectDir,
+  const createSchedule = async (configId: string, name: string, cron: string) => engine.create({
+    name, prompt: 'run checks', kind: 'cron', cronExpr: cron, timezone: 'UTC',
+    source: 'project', projectConfigId: configId, workingDir: projectDir,
     agentKind: 'codex', workspaceKind: 'project', useWorktree: false,
     notify: { desktop: false, feishu: false },
   } as never);
 
-  await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, created.id,
+  const first = await createSchedule('first', 'first', '0 9 * * *');
+  await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
     async () => ({ modelGroup: 'daily' }), undefined);
-  const fileContent = await fs.readFile(path.join(projectDir, '.cindy', 'automations', 'schedules.json'), 'utf8');
-  assert.ok(fileContent.includes('"modelGroup": "daily"'), 'group written through the real Host lock');
+  const groupContent = await fs.readFile(automationsPath, 'utf8');
+  assert.ok(groupContent.includes('"modelGroup": "daily"'), 'group written through the real Host lock');
+  const groupRow = await engine.get(first.id);
+  assert.ok(groupRow?.modelGroup === 'daily', 'group visible in the host row');
 
-  const second = await engine.create({
-    name: 'second', prompt: 'run checks', kind: 'cron', cronExpr: '0 10 * * *', timezone: 'UTC',
-    source: 'project', projectConfigId: 'second', workingDir: projectDir,
-    agentKind: 'codex', workspaceKind: 'project', useWorktree: false,
-    notify: { desktop: false, feishu: false },
-  } as never);
+  const lockStat = lstatSync(projectDir, { bigint: true });
+  const lockKey = createHash('sha256').update(lockStat.dev + ':' + lockStat.ino).digest('hex');
+  const lockPath = path.join(ownerScopedUserDataPath(), 'project-operation-locks', lockKey + '.lock');
+  let entered!: () => void;
+  let release!: () => void;
+  const heldGate = new Promise<void>((resolve) => { entered = resolve; });
+  const releaseGate = new Promise<void>((resolve) => { release = resolve; });
+  const holder = withCrossProcessLock(lockPath, { label: 'test-project-operation-hold' }, async status => {
+    if (!status.held) throw new Error('lock busy');
+    entered();
+    await releaseGate;
+  });
+  await heldGate;
+  const followFirePromise = engine.runNow(first.id);
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.ok(dispatchedModels.length === 0, 'readback waits on the held project lock');
+  release();
+  const followFire = await followFirePromise;
+  await waitForRun(engine as never, first.id, followFire.runId);
+  assert.deepEqual(dispatchedModels, ['buddy-model'], 'a follow buddy run dispatches the inherited buddy route');
+  await holder;
 
+  await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
+    async () => ({ model: 'pinned-model', modelAgentKind: 'codex' as const, providerId: 'pinned-provider' }), undefined);
+  const savedFire = await engine.runNow(first.id);
+  await waitForRun(engine as never, first.id, savedFire.runId);
+  assert.deepEqual(dispatchedModels, ['buddy-model', 'pinned-model'], 'the read re-resolves the saved explicit route');
+  assert.equal((await engine.get(first.id))?.model, 'pinned-model', 'the saved route is committed to the host row');
+
+  const second = await createSchedule('second', 'second', '0 10 * * *');
   const [modelUpdate, timeSave] = await Promise.all([
-    hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, created.id,
-      async () => ({ model: 'pinned-model', modelAgentKind: 'codex' as const, providerId: 'pinned-provider' }), undefined),
+    hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
+      async () => ({ effort: 'high' }), undefined),
     hostScheduler.companionAutomationLoader().upsertSchedule(projectDir, {
       id: 'second', name: 'Second', prompt: 'run checks', cronExpr: '0 11 * * *',
     }),
   ]);
   assert.ok(modelUpdate);
   assert.ok(timeSave.updated > 0 || timeSave.inserted > 0);
-  const afterContent = await fs.readFile(path.join(projectDir, '.cindy', 'automations', 'schedules.json'), 'utf8');
-  assert.ok(afterContent.includes('"model": "pinned-model"'), 'model update survived');
-  assert.ok(afterContent.includes('"cronExpr": "0 11 * * *"'), 'time save survived');
+  const concurrentContent = await fs.readFile(automationsPath, 'utf8');
+  assert.ok(concurrentContent.includes('"model": "pinned-model"'), 'model update survived');
+  assert.ok(concurrentContent.includes('"cronExpr": "0 11 * * *"'), 'time save survived');
 
-  const fire = await engine.runNow(created.id);
-  const run = (await engine.listRuns(created.id)).find(entry => entry.id === fire.runId);
-  assert.ok(!String(run?.errorMsg ?? '').includes('Project operation unavailable'), String(run?.errorMsg));
+  await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
+    async () => ({ effort: 'high' }), undefined);
+  const effortContent = await fs.readFile(automationsPath, 'utf8');
+  assert.ok(effortContent.includes('"effort": "high"'), 'effort-only update written to the project file');
+  assert.equal((await engine.get(first.id))?.effort, 'high', 'effort-only update kept in the host row');
+
+  await hostScheduler.mcp.updateProjectScheduleModelRoute!(engine, first.id,
+    async () => ({ providerId: 'buddy-provider' }), undefined);
+  const providerContent = await fs.readFile(automationsPath, 'utf8');
+  assert.ok(providerContent.includes('"providerId": "buddy-provider"'), 'source-only update written to the project file');
+  assert.equal((await engine.get(first.id))?.providerId, 'buddy-provider', 'source-only update kept in the host row');
+
+
 });
