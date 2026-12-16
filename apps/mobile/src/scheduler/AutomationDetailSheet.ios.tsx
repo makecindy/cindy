@@ -242,6 +242,7 @@ function AutomationDetailNativeSections({
   runsLoadingMore = false,
   hasMoreRuns = false,
   runsError,
+  runNotice,
   busy,
   hideHeaderTitle,
   rowBackground,
@@ -409,6 +410,11 @@ function AutomationDetailNativeSections({
           >
             {summary.subtitle}
           </Text>
+          {runNotice ? (
+            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.textPrimary)]}>
+              {runNotice}
+            </Text>
+          ) : null}
           {summary.detail ? (
             <Text
               modifiers={[

@@ -1,5 +1,6 @@
 import './boot-env.js';
 import './boot-settings.js';
+import './boot-cli.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
@@ -490,7 +491,7 @@ import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientCon
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
-import { formatHostHelp, formatUnknownCommand, resolveHelpRequest } from './cli-help.ts';
+import { formatUnknownCommand } from './cli-help.ts';
 import { runProvidersCommand } from './providers-cli.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
@@ -512,7 +513,6 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 }
 
 const command = process.argv[2];
-const helpRequest = resolveHelpRequest(process.argv.slice(2));
 
 async function parseRemoteCommand(command: string, rest: string[]): Promise<{ action: string; deviceId?: string; extra?: Record<string, string> }> {
   const fail = () => { throw new Error("Invalid remote command. Run 'cindy-host help remote' for usage."); };
@@ -551,23 +551,11 @@ async function readStatusSkillProjectionBoundary(processStatus: { running: boole
   return readSkillProjectionBoundaryStatus(owner);
 }
 
-if (!helpRequest) {
-  try {
-    resolveHostRegion();
-  } catch (error) {
-    console.error(`cindy-host: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(1);
-  }
-}
-const proxyWarmup = !helpRequest && (command === undefined || command === 'serve' || command === 'login' || command === 'pi')
+const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
-if (helpRequest) {
-  const help = formatHostHelp(helpRequest.topic);
-  (help.exitCode === 0 ? console.log : console.error)(help.text);
-  process.exitCode = help.exitCode;
-} else if (command === 'providers') {
+if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
     stderr: text => console.error(text),
