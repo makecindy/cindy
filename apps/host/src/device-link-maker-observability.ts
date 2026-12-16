@@ -6,13 +6,12 @@ import {
 import type { AgentKind, Catalog } from '@cindy/model-providers';
 import type { BackgroundTaskOutputTailResult } from '../../desktop/src/shared/backgroundTaskOutput.js';
 import type { Session } from '../../desktop/src/renderer/lib/ccAgent.types.js';
-import { dbToMakerAgentKind } from '../../desktop/src/shared/agentKindConversion.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
-import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
 import {
   normalizeSessionContextWindowBoundsRoute,
   type SessionContextWindowBounds,
 } from '../../desktop/src/shared/sessionContextWindowBounds.js';
+import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import {
   MAX_CONTEXT_WINDOW_BUDGET,
   MIN_CONTEXT_WINDOW_BUDGET,
@@ -26,14 +25,8 @@ import { readSessionSource } from '../../desktop/src/main/localDb/sessionDispatc
 import { withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
-import { getActiveCatalog } from '../../desktop/src/main/maker-host/active-catalog.js';
 import { getClaudeSessionBackgroundActivity } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { getMemorySettingsStore, readMemorySettings } from '../../desktop/src/main/maker-host/memory-settings-store.js';
-import {
-  isSessionContextWindowBudgetCustomized,
-  readSessionContextWindowBudget,
-} from '../../desktop/src/main/maker-host/session-context-budget-store.js';
-import { getSessionProvider } from '../../desktop/src/main/maker-host/session-provider-store.js';
 import { MAKER_INVOKE } from '../../desktop/src/main/maker-ipc/channels.js';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import {
@@ -195,34 +188,13 @@ export function registerHostMakerObservabilityChannels(
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       throwIpcError('INVALID_PARAMS', 'sessionId required');
     }
+    if (!ports.resolveSessionContextWindowBounds) return null;
     const requestedRoute = normalizeSessionContextWindowBoundsRoute(route);
-    const [row] = await getDbClient().drizzle
-      .select({
-        agentKind: sessions.agentKind,
-        model: sessions.model,
-        providerId: sessions.providerId,
-      })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
+    const resolved = await readHostSessionContextWindowRoute(
+      sessionId, requestedRoute, ports.resolveSessionContextWindowBounds,
+    );
     ctx.assertCurrent();
-    if (!requestedRoute && isPluginEngineKind(row?.agentKind)) return null;
-    const agent = requestedRoute
-      ? requestedRoute.agent!
-      : dbToMakerAgentKind(row?.agentKind);
-    const providerId = requestedRoute
-      ? (requestedRoute.providerId ?? null)
-      : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
-    const modelId = requestedRoute?.model ?? row?.model ?? null;
-    if (!modelId || !ports.resolveSessionContextWindowBounds) return null;
-    return ports.resolveSessionContextWindowBounds({
-      catalog: getActiveCatalog(),
-      agent,
-      providerId,
-      modelId,
-      budget: readSessionContextWindowBudget(sessionId),
-      budgetCustomized: isSessionContextWindowBudgetCustomized(sessionId),
-    });
+    return resolved?.bounds ?? null;
   });
 
   ctx.register(MAKER_INVOKE.SIDE_CHAT_LIST, async ([sourceSessionId]) => {

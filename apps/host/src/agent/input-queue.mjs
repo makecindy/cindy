@@ -1355,13 +1355,10 @@ export function createInputQueue(deps) {
           }
           const result = await coordinator.compact(id, storedSessionOptions(stored), {
             ...(userName !== undefined ? { userName } : {}),
-            beforeMutation: async (reconciledCreateOpts) => {
+            beforeMutation: async () => {
               assertCurrent();
               refuseWhileHeld();
               await beforeMutation?.();
-              if (reconciledCreateOpts && reconciledCreateOpts.agentKind !== 'claude-code') {
-                throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
-              }
               const latest = await deps.readSession(id);
               assertCurrent();
               refuseWhileHeld();
@@ -1463,7 +1460,15 @@ export function createInputQueue(deps) {
           await check(); assertCurrent();
         } catch (err) {
           if (!previous && session) {
-            await deps.getMaker()?.closeSessionIfCurrent?.(session, 'requested', { onlyIfIdle: true }).catch(() => {});
+            try {
+              const closed = await executor.closeRuntime(id, session);
+              if (closed === false) log.warn('restore failure cleanup deferred', { sessionId: id });
+            } catch (error) {
+              log.warn('restore failure cleanup failed', {
+                sessionId: id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
           }
           throw err;
         }

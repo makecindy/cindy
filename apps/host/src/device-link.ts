@@ -1488,19 +1488,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     publish: deps.publish,
     updateSessionBudget: async (sessionId, budget, assertAccess) => {
       const caller = getDeviceLinkInvokeContext();
+      if (!caller || !assertAccess) throwIpcError('PERMISSION_DENIED', 'Device-link caller context is required');
       const run = () => call('/api/sessions/update', { sessionId, patch: { contextWindowBudget: budget } });
-      if (caller && assertAccess) {
-        await runDeviceLinkInvokeContext({ ...caller, assertSessionWriteAccess: assertAccess }, run);
-        return;
-      }
-      await run();
+      await runDeviceLinkInvokeContext({ ...caller, assertSessionWriteAccess: assertAccess }, run);
     },
   }, {
     ...deps.makerObservability,
-    getLiveSession: deps.makerObservability?.getLiveSession
-      ?? (deps.piSubagent?.getLiveSession
-        ? (sessionId => deps.piSubagent.getLiveSession(sessionId) as ReturnType<NonNullable<HostMakerObservabilityPorts['getLiveSession']>>)
-        : undefined),
+    getLiveSession: deps.makerObservability?.getLiveSession,
   });
   registry.register('maker:create-session', async ([input]) => {
     const body = requireObject(input);
