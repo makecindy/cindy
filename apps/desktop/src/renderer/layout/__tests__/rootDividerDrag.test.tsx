@@ -1279,4 +1279,134 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       'clamp(120px, 50cqw, calc(100cqw - 400px))',
     );
   });
+
+  it('伙伴窗口扩宽后展开态切换到已有缓存宽度的群聊，收起再展开群聊仍保持转移过来的第三方面板像素宽', async () => {
+    const viewport = window.innerWidth;
+    let bounds = { x: 0, y: 0, width: 800, height: 800 };
+    const setBounds = vi.fn((next: typeof bounds) => {
+      bounds = next;
+      window.innerWidth = next.width;
+    });
+    const native = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds,
+    } as unknown as BrowserWindow;
+    const controller = new SidebarWindowExpansion();
+    let nativeResized: () => void = () => undefined;
+    window.innerWidth = bounds.width;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = async (width, _shrink, _adopt, scope, scopeOnly) => {
+      if (scopeOnly === true) {
+        controller.setScope(native, scope ?? 'default');
+        return 0;
+      }
+      return controller.update(native, width, { x: 0, y: 0, width: 3000, height: 1200 }, undefined, scope);
+    };
+
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      { fraction: 0.4, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:left">
+          <WidthProbe kind="ghost:left" />
+        </div>
+      ),
+    });
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    writeRightTabsPreferredWidth('group', 520);
+
+    try {
+      const rendered = render(renderScoped('group', true, 800));
+      const root = screen.getByTestId('layout-root-content');
+      root.getBoundingClientRect = () => ({ width: bounds.width }) as DOMRect;
+      const flushFrames = () => {
+        act(() => {
+          frames.splice(0).forEach((callback) => callback(0));
+        });
+      };
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1452);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('partner', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1252);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      bounds = { ...bounds, width: 1452 };
+      window.innerWidth = 1452;
+      controller.recordUserResize(native);
+      mockPaneWidth('ghost:left', 250.4);
+      mockPaneWidth('chat-main', 639.6);
+      mockPaneWidth('right-tabs', 560);
+      act(() => nativeResized());
+      flushFrames();
+
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', true, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(800);
+
+      await act(async () => {
+        rendered.rerender(renderScoped('group', false, 800));
+      });
+      flushFrames();
+      expect(bounds.width).toBe(1452);
+      expect(setCalls).toHaveLength(0);
+      expect((currentLayout.content as SplitNode).children[0].fraction).toBe(0.2);
+      expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+        'clamp(120px, 250.4px, calc(100cqw - 400px))',
+      );
+    } finally {
+      raf.mockRestore();
+      window.innerWidth = viewport;
+    }
+  });
 });

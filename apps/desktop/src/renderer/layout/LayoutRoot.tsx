@@ -1416,6 +1416,40 @@ export function LayoutRoot({
     }
     prevScopedWidthByScopeRef.current[rightTabsWidthScope] = scopedRightTabsWidth;
   }
+  const persistScopedAnchorGeometry = (
+    prevAnchor: NonNullable<typeof widthAnchor.current>,
+    nextScope: RightTabsWidthScope,
+    nextWidth: number,
+    nextOtherPanePixels: Record<string, number> | undefined,
+  ): void => {
+    if (
+      prevAnchor.scope !== nextScope &&
+      prevAnchor.scope !== 'default' &&
+      Math.abs(nextWidth - prevAnchor.width) > 0.5
+    ) {
+      saveScopedOtherPaneGeometry(prevAnchor.scope, nextWidth, nextOtherPanePixels);
+    }
+    if (nextScope === 'default') return;
+    if (prevAnchor.scope === nextScope) {
+      if (scopedRightTabsWidth === undefined && prevAnchor.preferredWidth !== undefined) {
+        delete scopedOtherPaneGeometryRef.current[nextScope];
+      } else {
+        saveScopedOtherPaneGeometry(nextScope, nextWidth, nextOtherPanePixels);
+      }
+      return;
+    }
+    if (!nextOtherPanePixels || !(nextWidth > 0)) return;
+    const hasTransferredDeviation = expansionEntries.some((entry) => {
+      if (containsChat(entry.node)) return false;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') return false;
+      if (entry.node.type === 'pane' && entry.node.preferredWidth !== undefined) return false;
+      const pixels = nextOtherPanePixels[entry.node.id];
+      return pixels !== undefined && Math.abs(pixels - entry.share * nextWidth) > 0.5;
+    });
+    if (hasTransferredDeviation) {
+      saveScopedOtherPaneGeometry(nextScope, nextWidth, nextOtherPanePixels);
+    }
+  };
   if (
     rightTabsCollapsed &&
     sidebarPresentation.frozenWidth !== undefined &&
@@ -1480,13 +1514,7 @@ export function LayoutRoot({
         width: nextWidth,
         otherPanePixels: nextOtherPanePixels,
       };
-      if (prevAnchor.scope === rightTabsWidthScope && rightTabsWidthScope !== 'default') {
-        if (scopedRightTabsWidth === undefined && prevAnchor.preferredWidth !== undefined) {
-          delete scopedOtherPaneGeometryRef.current[rightTabsWidthScope];
-        } else {
-          saveScopedOtherPaneGeometry(rightTabsWidthScope, nextWidth, nextOtherPanePixels);
-        }
-      }
+      persistScopedAnchorGeometry(prevAnchor, rightTabsWidthScope, nextWidth, nextOtherPanePixels);
     } else {
       if (isRootHorizontalCommit || isExplicitReset) {
         scopedOtherPaneGeometryRef.current = {};
@@ -1522,13 +1550,7 @@ export function LayoutRoot({
       width: nextWidth,
       otherPanePixels: nextOtherPanePixels,
     };
-    if (prevAnchor.scope === rightTabsWidthScope && rightTabsWidthScope !== 'default') {
-      if (scopedRightTabsWidth === undefined && prevAnchor.preferredWidth !== undefined) {
-        delete scopedOtherPaneGeometryRef.current[rightTabsWidthScope];
-      } else {
-        saveScopedOtherPaneGeometry(rightTabsWidthScope, nextWidth, nextOtherPanePixels);
-      }
-    }
+    persistScopedAnchorGeometry(prevAnchor, rightTabsWidthScope, nextWidth, nextOtherPanePixels);
   }
   const anchoredWidth = widthAnchor.current?.width;
   const anchoredOtherPanePixels = widthAnchor.current?.otherPanePixels;
