@@ -285,14 +285,13 @@ export function buildWatchApprovalsAndSessions(input: {
         ) ?? input.actors.find((a) => a.externalId === companionBotId)
       : undefined;
 
-    const preview = input.getPreview(session).trim();
-    const conclusion = condenseWatchConclusion(preview);
+    const conclusion = condenseWatchConclusion(input.getPreview(session));
     projectedSessions.push({
       id: session.id,
       deviceId,
       ...(hostName ? { hostName } : {}),
       title,
-      preview: preview.slice(0, 240),
+      preview: conclusion,
       status,
       updatedAtMs,
       pendingApprovalCount: sessionApprovalCount,

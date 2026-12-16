@@ -58,7 +58,8 @@ function safePath(value: unknown): value is string {
 
 function cleanConclusionLine(raw: string): string | null {
   const trimmed = raw.trim();
-  if (trimmed.startsWith('|') || /^(?:[-*_=]\s*){3,}$/.test(trimmed)) return null;
+  if (/^(?: {4}|\t)/.test(raw) || /[|\t]/.test(trimmed) || /^(?:[-*_=]\s*){3,}$/.test(trimmed)) return null;
+  if (/^(?:\x60[^\x60]+\x60|(?:const|let|var|func|function|def|import|class)\s+[\w$]+.*|[{}[\]].*)$/.test(trimmed)) return null;
   const line = trimmed
     .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d{1,2}[.)]\s+)+/, '')
     .replace(/\*\*|__|~~|`/g, '')
@@ -68,9 +69,11 @@ function cleanConclusionLine(raw: string): string | null {
 }
 
 export function condenseWatchConclusion(raw: string, limit = WATCH_CONCLUSION_LIMIT): string {
+  if (limit < 1) return '';
   const rows = raw
     .replace(/\r\n/g, '\n')
     .replace(/```[\s\S]*?(?:```|$)/g, '\n')
+    .replace(/~~~[\s\S]*?(?:~~~|$)/g, '\n')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/<[^>\n]+>/g, '')

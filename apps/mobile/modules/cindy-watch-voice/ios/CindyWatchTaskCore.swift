@@ -69,8 +69,10 @@ enum CindyWatchConclusion {
   static let limit = 50
 
   static func condense(_ raw: String, limit: Int = CindyWatchConclusion.limit) -> String {
+    guard limit > 0 else { return "" }
     var text = raw.replacingOccurrences(of: "\r\n", with: "\n")
     text = replace(text, "(?s)```.*?(```|\\z)", "\n")
+    text = replace(text, "(?s)~~~.*?(~~~|\\z)", "\n")
     text = replace(text, "!\\[[^\\]]*\\]\\([^)]*\\)", "")
     text = replace(text, "\\[([^\\]]+)\\]\\([^)]*\\)", "$1")
     text = replace(text, "<[^>\\n]+>", "")
@@ -84,7 +86,9 @@ enum CindyWatchConclusion {
 
   private static func cleanLine(_ raw: String) -> String? {
     var line = raw.trimmingCharacters(in: .whitespaces)
-    if line.hasPrefix("|") || matches(line, "^([-*_=]\\s*){3,}$") { return nil }
+    if raw.hasPrefix("    ") || raw.hasPrefix("\t") || line.contains("|") || line.contains("\t") { return nil }
+    if matches(line, #"^(`[^`]+`|(?:const|let|var|func|function|def|import|class)\s+[\w$]+.*|[{}\[\]].*)$"#) { return nil }
+    if matches(line, "^([-*_=]\\s*){3,}$") { return nil }
     line = replace(line, "^(#{1,6}\\s+|>\\s*|[-*+]\\s+|\\d{1,2}[.)]\\s+)+", "")
     line = replace(line, "\\*\\*|__|~~|`", "")
     line = replace(line, "\\s+", " ").trimmingCharacters(in: .whitespaces)
