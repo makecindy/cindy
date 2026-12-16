@@ -1299,12 +1299,9 @@ describe('team favorites', () => {
     expect(canvas.getByText('Existing worker')).toBeTruthy();
   });
 
-  it.each([
-    { dev: false, flag: '1' },
-    { dev: true, flag: undefined },
-  ])('hides favorites in dev=$dev with flag=$flag even when the host supports them', async ({ dev, flag }) => {
-    vi.stubEnv('DEV', dev);
-    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+  it('hides favorites in a production build with team mode disabled even when the host supports them', async () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
     setUpFavoriteStorage();
     await makeFavorite('Existing favorite');
     openFavorites();

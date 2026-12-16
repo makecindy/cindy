@@ -696,11 +696,11 @@ describe('CreateWorkerPopover', () => {
   });
 
   it.each([
-    [false, 'global', '1', false],
-    [false, 'cn', '1', false],
-    [false, 'dev', undefined, false],
-    [false, 'dev', '1', true],
-    [true, 'global', undefined, false],
+    [false, 'global', undefined, true],
+    [false, 'cn', undefined, true],
+    [false, 'dev', undefined, true],
+    [false, 'global', '0', false],
+    [false, 'cn', '0', false],
     [true, 'global', '0', false],
     [true, 'global', '1', true],
   ] as const)('offers the team switch for the expected build (DEV %s, region %s, switch %s)', async (dev, region, flag, available) => {
