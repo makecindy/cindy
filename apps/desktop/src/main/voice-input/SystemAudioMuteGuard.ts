@@ -2,6 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 
 import {
   WindowsHostMute,
+  WindowsMuteError,
+  throttleWindowsMuteFailures,
   WindowsMuteHelperMissing,
 } from '../../../../remote-daemon/src/platform/windowsMute.js';
 import { createLogger } from '../logger.js';
@@ -11,6 +13,12 @@ import {
 } from '../windowsTaskbarNative.js';
 
 const log = createLogger('voice-input:system-audio');
+
+const reportWindowsMuteFailure = throttleWindowsMuteFailures((stage, code) => {
+  log.warn('Windows host mute failed', { operation: 'hostMute', stage, code });
+});
+
+type SharedMute = Pick<WindowsHostMute, 'set'> & Partial<Pick<WindowsHostMute, 'muteState'>>;
 
 type AudioMuteOwner = number | 'remote-desktop' | symbol;
 
@@ -25,13 +33,13 @@ const SUPPORTS_MUTE =
   process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux';
 
 export class SystemAudioMuteGuard {
-  private shared?: Pick<WindowsHostMute, 'set'>;
+  private shared?: SharedMute;
   private readonly owners = new Set<AudioMuteOwner>();
   private snapshot: AudioSnapshot | null = null;
   private pendingMutes = 0;
   private tail: Promise<void> = Promise.resolve();
 
-  constructor(private readonly windowsMute?: () => Promise<Pick<WindowsHostMute, 'set'>>) {}
+  constructor(private readonly windowsMute?: () => Promise<SharedMute>) {}
 
   get hasPendingOrActiveMute(): boolean {
     return !!this.shared || this.pendingMutes > 0 || this.owners.size > 0 || this.snapshot !== null;
@@ -42,17 +50,25 @@ export class SystemAudioMuteGuard {
     this.pendingMutes++;
     try {
       await this.enqueue(async () => {
+        if (this.shared && this.owners.size === 0) await this.releaseOutput();
+        if (this.shared?.muteState === 'unconfirmed') throw new WindowsMuteError();
         if (this.owners.has(ownerId)) return;
         if (process.platform === 'win32' && this.windowsMute && !this.snapshot) {
           try {
             if (!this.shared) {
               const shared = await this.windowsMute();
-              await shared.set(true);
+              try {
+                await shared.set(true);
+              } catch (error) {
+                if (shared.muteState && shared.muteState !== 'idle') this.shared = shared;
+                throw error;
+              }
               this.shared = shared;
             }
             this.owners.add(ownerId);
             return;
           } catch (error) {
+            if (error instanceof WindowsMuteError) throw error;
             if (!(error instanceof WindowsMuteHelperMissing)) throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
           }
         }
@@ -99,11 +115,11 @@ export class SystemAudioMuteGuard {
       const shared = this.shared;
       try {
         await shared.set(false);
-      } catch {
+      } catch (error) {
+        if (error instanceof WindowsMuteError) throw error;
         throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
-      } finally {
-        this.shared = undefined;
       }
+      this.shared = undefined;
       return;
     }
     const snapshot = this.snapshot;
@@ -124,6 +140,7 @@ export class SystemAudioMuteGuard {
   private enqueue(job: () => Promise<void>): Promise<void> {
     const next = this.tail.then(job, job);
     this.tail = next.catch((error) => {
+      if (error instanceof WindowsMuteError) return;
       const code = error instanceof Error && error.message === 'DESKTOP_HOST_MUTE_UNAVAILABLE'
         ? 'DESKTOP_HOST_MUTE_UNAVAILABLE'
         : 'SYSTEM_AUDIO_UNAVAILABLE';
@@ -141,10 +158,14 @@ export function bindWindowsMuteHelper(resolveBinary: () => Promise<string>): voi
 
 export const systemAudioMuteGuard = new SystemAudioMuteGuard(async () => {
   if (!resolveWindowsInput) throw new WindowsMuteHelperMissing();
-  const binary = await resolveWindowsInput().catch(() => {
+  let binary: string;
+  try {
+    binary = await resolveWindowsInput();
+  } catch {
+    reportWindowsMuteFailure('launch', 'START_FAILED');
     throw new WindowsMuteHelperMissing();
-  });
-  return new WindowsHostMute(() => binary);
+  }
+  return new WindowsHostMute(() => binary, undefined, reportWindowsMuteFailure);
 });
 
 async function muteOutputAndReadSnapshot(record: (snapshot: AudioSnapshot) => void): Promise<void> {

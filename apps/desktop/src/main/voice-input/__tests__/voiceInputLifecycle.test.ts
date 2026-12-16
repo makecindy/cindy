@@ -292,6 +292,13 @@ describe('registered main dictation lifecycle (#6656)', () => {
     await vi.waitFor(() => expect(m.muted).toBe(false));
     expect(m.providers.at(-1)!.dispose).toHaveBeenCalledOnce();
   });
+  it('does not log the detailed Windows helper failure a second time at the IPC boundary', async () => {
+    const { WindowsMuteError } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+    m.restore.mockRejectedValueOnce(new WindowsMuteError());
+    const result = await invoke('restore-system-audio', windowEvent(), { recordingId: 'restore-fault' });
+    expect(result).toEqual({ ok: false, error: 'DESKTOP_HOST_MUTE_UNAVAILABLE' });
+    expect(m.logWarn).not.toHaveBeenCalledWith('system audio restore failed', expect.anything());
+  });
   it('reports failed scoped restoration and retains the lease for retry', async () => {
     const event = windowEvent();
     await invoke('mute-system-audio', event, { recordingId: 'retry' });

@@ -255,6 +255,84 @@ describe('Windows standby host mute', () => {
     }
   });
 
+
+  it('retains a failed restore across concurrent closes and refuses an unverified new mute', async () => {
+    const { mute, commands, launch, report } = helper('host-mute-v2\n', 2);
+    await mute.set(true);
+    const calls = [mute.set(false), mute.set(false), mute.set(true)];
+    await Promise.all(calls.map(pending => expect(pending).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE')));
+    await expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    await expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    expect(launch).toHaveBeenCalledOnce();
+    expect(commands).toEqual(['M']);
+    expect(report.mock.calls).toEqual([['restore', 'NATIVE_FAILURE']]);
+  });
+
+  it('shares one deadline and only accepts a successful late close as recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const { mute, launch, report, commands } = helper();
+      await mute.set(true);
+      const child = launch.mock.results[0].value;
+      child.stdin.removeAllListeners('end');
+      const first = expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      await vi.advanceTimersByTimeAsync(2900);
+      const second = expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.all([first, second]);
+      await expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      await expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      expect(commands).toEqual(['M']);
+      child.emit('close', 0);
+      await Promise.resolve();
+      await mute.set(false);
+      await Promise.all([mute.set(true), mute.set(true)]);
+      await mute.set(false);
+      expect(commands).toEqual(['M', 'M']);
+      expect(report.mock.calls).toEqual([['restore', 'TIMEOUT']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([null, 0, 2])('does not forget an unexpected active exit (%s)', async (code) => {
+    const { mute, launch, report } = helper();
+    await mute.set(true);
+    launch.mock.results[0].value.emit('close', code);
+    await Promise.resolve();
+    await expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    await expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    expect(launch).toHaveBeenCalledOnce();
+    expect(report.mock.calls).toEqual([['active', code === 2 ? 'NATIVE_FAILURE' : 'UNEXPECTED_EXIT']]);
+  });
+
+  it('retires a revoked lease after failure even when cleanup cannot prove restoration', async () => {
+    const { mute, report } = helper('host-mute-v2\n', 2);
+    const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] as string[] };
+    const service = new RemoteDesktopService({
+      getSettings: () => settings,
+      adapter: {
+        platform: 'win32',
+        hostMute: mute,
+        canControl: async () => true,
+        listDisplays: async () => [{ id: '1', name: 'display', width: 800, height: 600 }],
+      },
+    });
+    const request = (body: unknown) => service.handleRequest('test-peer', body);
+    try {
+      const { lease } = await request({ op: 'start', displayId: '1', control: true }) as RemoteDesktopLease;
+      await request({ op: 'hostMute', enabled: true, lease });
+      await expect(request({ op: 'hostMute', enabled: false, lease })).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      settings.revokedControllers.push('test-peer');
+      service.controller.tick();
+      expect(service.controller.state).toBeNull();
+      await expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      expect(report.mock.calls).toEqual([['restore', 'NATIVE_FAILURE']]);
+    } finally {
+      service.dispose();
+    }
+  });
+
   it('requires control and restores on control loss, stop and revocation', async () => {
     const { mute, launch, commands } = helper();
     const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] as string[] };

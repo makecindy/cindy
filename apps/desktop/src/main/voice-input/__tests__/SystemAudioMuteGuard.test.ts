@@ -171,7 +171,9 @@ it('keeps dictation available before binding and when resolving the helper fails
   await guard.restoreAll();
   expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledTimes(2);
   expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false], [false]]);
-  expect(audio.warn).not.toHaveBeenCalled();
+  expect(audio.warn.mock.calls).toEqual([
+    ['Windows host mute failed', { operation: 'hostMute', stage: 'launch', code: 'START_FAILED' }],
+  ]);
 });
 
 it('redacts unexpected helper errors for callers and the guard logger', async () => {
@@ -184,4 +186,36 @@ it('redacts unexpected helper errors for callers and the guard logger', async ()
     ['system audio mute job failed', { error: 'DESKTOP_HOST_MUTE_UNAVAILABLE' }],
   ]);
   expect(audio.muteSystemOutputAndReadPrevious).not.toHaveBeenCalled();
+});
+
+it('preserves failed restoration across repeated cleanup and new owners until success', async () => {
+  const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
+  const { WindowsMuteError } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const set = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new WindowsMuteError());
+  const create = vi.fn(async () => ({ set }));
+  const guard = new SystemAudioMuteGuard(create);
+  await guard.mute(1);
+  await expect(guard.restore(1)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  await expect(guard.restoreAll()).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  await expect(guard.mute(2)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  expect(create).toHaveBeenCalledOnce();
+  expect(guard.hasPendingOrActiveMute).toBe(true);
+  expect(set.mock.calls).toEqual([[true], [false], [false], [false]]);
+  expect(audio.warn).not.toHaveBeenCalled();
+  expect(audio.setSystemOutputMuted).not.toHaveBeenCalled();
+  set.mockResolvedValue(undefined);
+  await guard.restoreAll();
+  expect(guard.hasPendingOrActiveMute).toBe(false);
+  await guard.mute(2);
+  await guard.restore(2);
+  expect(create).toHaveBeenCalledTimes(2);
+});
+
+it('throttles launch diagnostics across production helpers and hides the original exception', async () => {
+  const { systemAudioMuteGuard: guard, bindWindowsMuteHelper } = await import('../SystemAudioMuteGuard');
+  bindWindowsMuteHelper(async () => 'private\0helper.exe');
+  for (const owner of [1, 2]) await expect(guard.mute(owner)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  expect(audio.warn.mock.calls).toEqual([
+    ['Windows host mute failed', { operation: 'hostMute', stage: 'launch', code: 'START_FAILED' }],
+  ]);
 });

@@ -1,6 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from 'node:child_process';
 
-const unavailable = () => new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
+export class WindowsMuteError extends Error {
+  constructor() {
+    super('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  }
+}
+
+const unavailable = () => new WindowsMuteError();
 export class WindowsMuteHelperMissing extends Error {
   constructor() {
     super('DESKTOP_HOST_MUTE_UNAVAILABLE');
@@ -19,6 +25,18 @@ export type WindowsMuteFailure = (
   code: 'NOT_FOUND' | 'ACCESS_DENIED' | 'START_FAILED' | 'PIPE_ERROR' | 'TIMEOUT'
     | 'INCOMPATIBLE' | 'INVALID_REPLY' | 'NATIVE_FAILURE' | 'UNEXPECTED_EXIT',
 ) => void;
+
+export function throttleWindowsMuteFailures(report: WindowsMuteFailure): WindowsMuteFailure {
+  const previous = new Map<string, number>();
+  return (stage, code) => {
+    const key = stage + ':' + code;
+    const now = Date.now();
+    const last = previous.get(key);
+    if (last !== undefined && now >= last && now - last < 60_000) return;
+    previous.set(key, now);
+    report(stage, code);
+  };
+}
 
 function launchCode(error: unknown) {
   const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
@@ -40,7 +58,7 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean, report?: W
   };
   const stage = () => muted ? (stopping ? 'restore' : 'active') : requested ? 'apply' : 'handshake';
   const closed = new Promise<boolean>((resolve) => {
-    child.once('close', (code) => resolve(code === 0));
+    child.once('close', (code) => resolve(code === 0 && (stopping || !requested)));
   });
 
   function stop() {
@@ -101,13 +119,13 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean, report?: W
       resolve();
     });
   });
-  return { ready, stop, closed, record };
+  return { ready, stop, closed, record, get requested() { return requested; } };
 }
 
 async function waitForRestore(session: ReturnType<typeof start>) {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    const success = await Promise.race([
+    return await Promise.race([
       session.closed,
       new Promise<false>((resolve) => {
         timeout = setTimeout(() => {
@@ -116,7 +134,6 @@ async function waitForRestore(session: ReturnType<typeof start>) {
         }, TIMEOUT_MS);
       }),
     ]);
-    if (!success) throw unavailable();
   } finally {
     clearTimeout(timeout);
   }
@@ -125,7 +142,7 @@ async function waitForRestore(session: ReturnType<typeof start>) {
 export class WindowsHostMute {
   private probing?: Promise<boolean>;
   private active?: ReturnType<typeof start>;
-  private restoring?: ReturnType<typeof start>;
+  private restoring?: Promise<boolean>;
   private revision = 0;
 
   constructor(
@@ -133,6 +150,11 @@ export class WindowsHostMute {
     private readonly launch: Launch = spawn,
     private readonly report?: WindowsMuteFailure,
   ) {}
+
+  get muteState(): 'idle' | 'requested' | 'unconfirmed' {
+    if (this.restoring) return 'unconfirmed';
+    return this.active?.requested ? 'requested' : 'idle';
+  }
 
   private open(probe: boolean) {
     let child: ChildProcessWithoutNullStreams;
@@ -168,23 +190,27 @@ export class WindowsHostMute {
       if (this.active) {
         const closing = this.active;
         this.active = undefined;
-        this.restoring = closing;
-        void closing.stop().then(() => {
-          if (this.restoring === closing) this.restoring = undefined;
+        void closing.stop();
+        const result = waitForRestore(closing);
+        this.restoring = result;
+        void closing.closed.then(success => {
+          if (this.restoring === result && (success || !closing.requested)) this.restoring = undefined;
         });
       }
-      if (this.restoring) await waitForRestore(this.restoring);
+      if (this.restoring && !(await this.restoring)) throw unavailable();
       return;
     }
 
     const revision = this.revision;
-    if (this.restoring) await waitForRestore(this.restoring);
+    if (this.restoring && !(await this.restoring)) throw unavailable();
     if (revision !== this.revision) throw unavailable();
     if (!this.active) {
       const session = this.open(false);
       this.active = session;
-      void session.closed.then(() => {
-        if (this.active === session) this.active = undefined;
+      void session.closed.then(success => {
+        if (this.active !== session) return;
+        this.active = undefined;
+        if (session.requested && !success) this.restoring = Promise.resolve(false);
       });
     }
     return this.active.ready;

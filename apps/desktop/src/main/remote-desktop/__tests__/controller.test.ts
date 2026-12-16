@@ -4,9 +4,10 @@ import { enumerateDesktopSources } from '../captureSource';
 import type { RemoteDesktopIceReply, RemoteDesktopLease } from '@cindy/device-link';
 import { createHash } from 'node:crypto';
 
+const diagnosticWarn = vi.hoisted(() => vi.fn());
 const diagnosticLog = vi.hoisted(() => vi.fn());
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: diagnosticLog, warn: vi.fn() }),
+  createLogger: () => ({ debug: diagnosticLog, warn: diagnosticWarn }),
 }));
 
 function harness() {
@@ -2034,6 +2035,22 @@ it.each(['control', 'failure'] as const)(
     expect(h.deps.stopVideo).not.toHaveBeenCalled();
   },
 );
+it('retires the lease after a reported mute failure without a duplicate safety warning', async () => {
+  const { WindowsMuteError } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const h = harness();
+  const { lease } = await h.start();
+  await h.controller.request('phone', { op: 'control', lease, enabled: true });
+  h.deps.stopHostMute = vi.fn(async () => { throw new WindowsMuteError(); });
+  diagnosticWarn.mockClear();
+  await expect(h.controller.request('phone', { op: 'control', lease, enabled: false }))
+    .rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  await expect(h.controller.request('phone', { op: 'hostMute', lease, enabled: true }))
+    .rejects.toThrow('DESKTOP_VIEW_ONLY');
+  await h.controller.request('phone', { op: 'stop', lease });
+  expect(h.deps.stopVideo).toHaveBeenCalled();
+  expect(diagnosticWarn).not.toHaveBeenCalled();
+});
+
 it('keeps privacy and host mute through phone picture-in-picture, stopping only clipboard sync', async () => {
   const h = harness(),
     { lease } = await h.start();
