@@ -1485,12 +1485,12 @@ describe('composerDraftSyncBridge', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['original', 'edited'])('keeps %s text through a pending attachment save during remote handoff', async mode => {
+  it.each(['original', 'edited', 'unmount', 'delete'])('keeps %s text through a pending attachment save during remote handoff', async mode => {
     const sessionKey = 'pending-attachment';
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
     remoteInvoke.mockRejectedValue(new Error('offline'));
-    const expected = plainTextToComposerDocument(mode);
+    const expected = mode === 'delete' ? null : plainTextToComposerDocument(mode === 'edited' ? mode : 'original');
     expect(writePersistedComposerDraft(ownerPrefix + sessionKey, plainTextToComposerDocument('original'))).toBe(true);
     try {
       setComposerDraftOwner(ownerId);
@@ -1498,11 +1498,16 @@ describe('composerDraftSyncBridge', () => {
       expect(getDraft(sessionKey)?.text).toBeFalsy();
       if (mode === 'edited') saveDraft(sessionKey, { text: expected, attachments: [] });
       saveDraft(sessionKey, { text: getDraft(sessionKey)?.text ?? null, attachments: [droppedImage] });
+      if (mode === 'unmount' || mode === 'delete') {
+        if (mode === 'delete') saveDraft(sessionKey, { text: plainTextToComposerDocument('typed'), attachments: [droppedImage] });
+        saveDraft(sessionKey, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [droppedImage] }, { silent: true });
+      }
       setComposerDraftRemoteSessionResolver(() => 'mac-mini');
       await new Promise(resolve => setTimeout(resolve, 0));
       flushComposerDraftPersistence();
       expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ localKey: sessionKey, snapshot: { text: expected } }]);
-      expect(getDraft(sessionKey)).toMatchObject({ text: expected, attachments: [{ id: droppedImage.id }] });
+      expect(composerDocumentToPlainText(getDraft(sessionKey)?.text ?? null)).toBe(composerDocumentToPlainText(expected));
+      expect(getDraft(sessionKey)).toMatchObject({ attachments: [{ id: droppedImage.id }] });
     } finally {
       setComposerDraftOwner(null);
       setComposerDraftRemoteSessionResolver(undefined);
@@ -1937,6 +1942,41 @@ describe('composerDraftSyncBridge', () => {
     device = 'mac-mini';
     bridge.resumeLegacyDrafts();
     expect(activeText.get(sessionKey)).toEqual(text);
+  });
+
+  it.each(['sent', 'confirmed', 'push', 'newer', 'same text newer'] as const)('retires a replay-only draft on remote handoff: %s', async mode => {
+    const sessionKey = 'replay-only';
+    const text = await seedMissingHandlerDraft(sessionKey);
+    const newer = mode === 'same text newer' ? text : plainTextToComposerDocument('other window');
+    const otherWindow = mode === 'newer' || mode === 'same text newer';
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+    let device: string | null = null;
+    const options = { resolveRemoteSessionDeviceId: () => device };
+    const bridge = createBridge(options);
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(text);
+    device = 'mac-mini';
+    const updatedAt = Date.now();
+    if (otherWindow) expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+      v: 1, text: newer, updatedAt: updatedAt + 10000, missingHostHandler: true,
+    })).toBe(true);
+    if (mode === 'push') {
+      remotePushCb?.({ deviceId: device, channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { sessionKey, op: 'clear', draft: null, revision: 3, updatedAt, clearedAt: updatedAt } });
+    } else {
+      const draft = { sessionKey, text: 'fallback', revision: 2, attachments: [], updatedAt };
+      remoteInvoke.mockResolvedValueOnce({ applied: true, draft, revision: 2 });
+      await bridge.pushText(sessionKey, text);
+      if (mode === 'confirmed') expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      activeText.set(sessionKey, null);
+      remoteInvoke.mockResolvedValueOnce({ applied: true, draft: null, revision: 3, clearedAt: updatedAt });
+      await bridge.pushClear(sessionKey, 'sent');
+    }
+    bridge.resetForTest();
+    activeText.clear();
+    device = null;
+    await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(otherWindow ? newer : undefined);
   });
 
   it.each(['write', 'snapshot', 'late failure', 'newer'])('retires local replay on remote legacy handoff: %s', async mode => {

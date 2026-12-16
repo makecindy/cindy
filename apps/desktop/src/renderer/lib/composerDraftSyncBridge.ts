@@ -868,6 +868,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     inFlightAddIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
     if (remoteDeviceId) {
+      if (clearedAt !== undefined && remoteSessionDeviceFor(localKey, key) === remoteDeviceId) {
+        updateMissingHostDraft(key, undefined, clearedAt);
+      }
       removePersistedRemoteComposerDraft(key, { deviceId: remoteDeviceId, sessionKey, revision, clearedAt });
       retireRemoteLegacyDraft(key, localKey, remoteDeviceId);
     }
@@ -1869,7 +1872,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       const baseRevision = lastRevisionByKey.get(revKey);
       const editAtDispatch = localEdits.get(key) ?? 0;
-      const confirmStaging = target.kind === 'local' ? captureLocalComposerDraftStaging(key, textDoc) : undefined;
+      const confirmStaging = target.kind === 'local' || window.electronAPI?.hostClientMode
+        ? captureLocalComposerDraftStaging(key, textDoc, target.kind === 'remote' ? updatedAt : undefined)
+        : undefined;
       const res = await invokeMutate(target, {
         op: 'setText',
         sessionKey: target.sessionKey,
@@ -1885,7 +1890,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (res.draft && res.draft.sessionKey !== target.sessionKey) return;
         inFlightTextByKey.delete(key);
         applyRemoteTextResponse(localKey, target, edit, res);
-        if (res.applied) retireRemoteLegacyDraft(key, localKey, target.deviceId);
+        if (res.applied) {
+          confirmStaging?.();
+          retireRemoteLegacyDraft(key, localKey, target.deviceId);
+        }
         return;
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
@@ -2159,10 +2167,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const baseRevision = lastRevisionByKey.get(revKey);
     const clearedAt = Date.now();
     const deferred = pendingLegacySessions.delete(localKey);
-    if (target.kind === 'local' || deferred) {
-      restoredHostFallbacks.delete(key);
-      retireHostPersistence(key, localKey, clearedAt);
-    }
+    restoredHostFallbacks.delete(key);
+    if (target.kind === 'local' || deferred) retireHostPersistence(key, localKey, clearedAt);
+    else updateMissingHostDraft(key, undefined, clearedAt);
     bumpClearEpoch(key);
     syncedTextByHostKey.delete(revKey);
     observedLocalSpills.delete(key);
