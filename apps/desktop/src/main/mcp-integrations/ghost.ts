@@ -2340,16 +2340,16 @@ function getCindyGhostsMcpDeps(
     callMedia: async (request) => {
       const sessionContext = resolveSessionContext();
       const sessionId = sessionContext?.sessionId;
-      if (request.action === 'import_image') {
+      if (request.action === 'import_image' || request.action === 'import_media') {
         const live = requireLiveSessionInstance(sessionId, sessionContext?.sessionInstanceId, hostDeps.getLiveSessionGrantState);
         if (!live.ok || !sessionContext?.workingDir) return { ok: false, errorCode: 'PERMISSION_DENIED', message: live.ok ? '当前任务缺少工作目录。' : live.message };
         return requireService('publishImage')(request.path, { ...sessionContext, sessionId: live.sessionId }, {
           isCurrent: () => requireLiveSessionInstance(live.sessionId, live.sessionInstanceId, hostDeps.getLiveSessionGrantState).ok,
           authorize: (absPath) => authorizeDesktopSessionPath({
             ...sessionContext, sessionId: live.sessionId, sessionInstanceId: live.sessionInstanceId,
-            path: absPath, toolName: 'media.import_image', operation: 'read',
+            path: absPath, toolName: `media.${request.action}`, operation: 'read',
           }, hostDeps.getLiveSessionGrantState),
-        });
+        }, request.action);
       }
       const downloadContext = (request.action === 'request' || request.action === 'poll' || (request.action === 'prepare' && request.sourceInvocationId)) && sessionId && sessionContext?.sessionInstanceId
         ? hostDeps.createMediaDownloadContext?.(sessionId, sessionContext.sessionInstanceId)

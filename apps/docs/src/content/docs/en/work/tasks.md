@@ -4,6 +4,8 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/cindy-media/publishImage.ts"
+  - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -42,7 +44,7 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verifiedRevision: a1e23a02711dfecd5c71484ab4ebd7196577a3e5
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -117,6 +119,10 @@ In a task on desktop or mobile, select a message’s source label to open the ta
 In the task menu (right-click the task in the sidebar, or **···** at the top of the task), open **Move session** and pick a project, or choose **Choose project folder**, **New project…** or **Move to Chat**. The task stays on the same computer and continues in its new place.
 
 If the task is running, Cindy asks how to move it first. **Move when this turn ends** moves it automatically once the current turn is over, and **Cancel move** in the notice takes the request back. **Stop now and move it** stops the turn, then moves the task.
+
+## Preview a local video or audio file
+
+In the original task, give Cindy the path relative to your project folder. For example, ask “Preview `renders/final.mp4` here without publishing it.” The reply can reference the file directly. If you plan to move or delete the original, ask Cindy to import it into the task first and wait for confirmation. You can import audio and video files up to 48 MiB each. Keep larger files at their original paths for playback.
 
 ## Continue a task on another computer
 
