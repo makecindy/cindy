@@ -39,7 +39,7 @@ import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
-import { createRosterChanged } from './plugins/roster-changed.ts';
+import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
@@ -369,6 +369,7 @@ import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
+import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
@@ -1325,7 +1326,7 @@ let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
-  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
+  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts: projectGhostRoster(ghosts) },
     ownerStamp: getActiveDataOwnerPushStamp() });
 }
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
@@ -2088,7 +2089,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
         resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id ?? null,
+          .find(session => session.requestSessionId === sdkSessionId)?.id
+          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
       });
       await claudeProxy.ready();
     }
@@ -4787,7 +4789,7 @@ const serverDeps = {
     const { listTurnChangeSets } = await import('../../desktop/src/main/turn-change-set/store.ts');
     return listTurnChangeSets(sessionId);
   },
-  ghosts: () => plugins?.list() ?? [],
+  ghosts: () => listGhostRoster(plugins),
   ghostRosterChanged: createRosterChanged({ owner: getActiveDataOwnerPushStamp, runtime: () => pluginGateway ? plugins : null,
     held: () => inputQueue.isHeldForDesktop(), publish: publishGhostRoster, refresh: ghosts => pluginGateway?.refresh(ghosts) }),
   ghostMirrors: () => ({ ownerStamp: getActiveDataOwnerPushStamp(), ...ghostsIpcService.readMirrorsSnapshot() }),
@@ -6366,6 +6368,17 @@ function startDeviceLink(): void {
       managedSkills: async () => (await plugins?.listManagedSkills() ?? []).flatMap(skill =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
+    remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
+      getMaker: () => agentGraph?.maker ?? null,
+      readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+      isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
+      modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
+      piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
+      settleContextWindowBudget: (kind, providerId, model, budget) =>
+        agentGraph?.modelWindow.resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget) ?? null,
+      createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
+        codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+    }),
   });
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();

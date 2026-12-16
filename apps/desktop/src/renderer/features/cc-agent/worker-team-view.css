@@ -177,17 +177,8 @@
   gap: var(--member-gap);
 }
 
-.worker-team-device-members button {
-  scroll-margin-bottom: 56px;
-}
-
 .worker-team-device-add {
   display: grid;
-  position: sticky;
-  bottom: calc(-1 * var(--canvas-inset, 0px));
-  margin-block: -8px;
-  padding-block: 8px;
-  background: var(--device-background);
 }
 
 .worker-team-lead[data-team-creating='true'],

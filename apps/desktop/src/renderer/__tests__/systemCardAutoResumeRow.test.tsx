@@ -256,6 +256,11 @@ describe('SystemCard 自动续跑行按中断原因写', () => {
       key: 'chat.systemCard.autoResume.labelStreamInterrupted',
     },
     {
+      name: 'Claude Code 旧记录保留中途断流原因',
+      data: { error: 'API Error: Server error mid-response. The response above may be incomplete.' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
       name: '长时间没有回复',
       data: { interruptionReason: 'upstream_response_idle_timeout', error: 'No response from upstream' },
       key: 'chat.systemCard.autoResume.labelNoResponse',

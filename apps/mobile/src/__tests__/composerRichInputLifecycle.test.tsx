@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
+import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { Platform } from 'react-native';
 import { insertVoiceTranscriptDraftWithRange } from '@/session/mobileVoiceInput';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
@@ -702,8 +703,8 @@ function voiceSelection(documentId: number, textLength = 5) {
   return { type: 'selection', documentId, before: caret, through: caret };
 }
 
-function mountVoiceOverlayEdit() {
-  Platform.OS = 'android';
+function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
+  Platform.OS = platform;
   const { ref, page, send, renderDocument } = mount();
   send({ type: 'ready' });
   const initialDocument = textComposerDocument('ab');
@@ -730,6 +731,39 @@ function mountVoiceOverlayEdit() {
   const refine = pageCallback('onBackgroundEditRefined', bindings);
   return { ref, page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle, refine };
 }
+
+it.each(['edit', 'focused', 'send', 'restore', 'left'] as const)('opens the iOS composer and recovers focus only for a current voice edit (%s)', action => {
+  vi.useFakeTimers();
+  const { page, handle, nextFrame, navigation, ref } = mountVoiceOverlayEdit('ios');
+  const shell = createRoot(document.createElement('div'));
+  let pill: ReturnType<typeof useComposerPillOpen>;
+  function Composer() {
+    pill = useComposerPillOpen(true, () => ref.current?.focus());
+    return null;
+  }
+  try {
+    act(() => shell.render(createElement(Composer)));
+    const type = action === 'send' || action === 'restore' ? action : 'edit';
+    act(() => handle({ type, text: '一行\n二行' }, pill.openForEdit));
+    expect(pill!.opening).toBe(type === 'edit');
+    if (action === 'left') navigation.isFocused.mockReturnValue(false);
+    act(() => nextFrame.mock.calls[0]?.[0]());
+    if (action === 'edit' || action === 'focused') {
+      expect(page.applyDocument.mock.lastCall?.slice(1, 3)).toEqual([true, { nodeIndex: 0, offset: 6 }]);
+    } else {
+      expect(page.applyDocument.mock.calls.some(([, focus]) => focus)).toBe(false);
+    }
+    if (action === 'focused') {
+      act(() => pill.finishOpening());
+      act(() => ref.current?.blur());
+    }
+    act(() => vi.runAllTimers());
+    expect(page.focus).toHaveBeenCalledTimes(action === 'edit' ? 1 : 0);
+    expect(pill!.opening).toBe(false);
+  } finally {
+    act(() => shell.unmount());
+  }
+});
 
 it.each(['edit', 'send', 'restore', 'switched', 'left'] as const)('respects the voice overlay action and active session on %s', action => {
   const { page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle } = mountVoiceOverlayEdit();
