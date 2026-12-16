@@ -992,8 +992,13 @@ export class ExecutorWorkspace {
         if (state.escaped) { state.escaped = false; continue; }
         if (dialect === 'bash' && char === '\\' && (state.quote === 'none'
           || (state.quote === 'double' && /[$\x60"\\\n]/.test(command[i + 1] ?? '')))) {
-          if (state.quote === 'double' && command[i + 1] === '"' && state.innerQuote !== 'single') {
-            state.innerQuote = state.innerQuote === 'escaped-double' ? 'none' : 'escaped-double';
+          if (state.quote === 'double') {
+            if (command[i + 1] === '"' && state.innerQuote !== 'single') {
+              state.innerQuote = state.innerQuote === 'escaped-double' ? 'none' : 'escaped-double';
+            } else if (command[i + 1] === '\x60'
+              || (command[i + 1] === '$' && /[({'\x27]/.test(command[i + 2] ?? ''))) {
+              state.shellPayload = false;
+            }
           }
           state.escaped = true;
           continue;
@@ -1018,15 +1023,20 @@ export class ExecutorWorkspace {
           state.innerQuote = 'none';
           state.shellPayload = false;
         } else if (state.quote === 'single') {
-          if (char === '\n' || char === '\r') {
+          if (char === '\n' || char === '\r' || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
             state.shellPayload = false;
-          } else if ((char === '\\' || char === '\x60') && command[i + 1] === '"') {
+          } else if (char === '\\' && (command[i + 1] === '\\' || command[i + 1] === '"')) {
             state.escaped = true;
+          } else if (char === '\x60' && (command[i + 1] === '\x60' || command[i + 1] === '"')) {
+            state.escaped = true;
+          } else if (char === '\x60') {
+            state.shellPayload = false;
           } else if (char === '"') {
             state.innerQuote = state.innerQuote === 'double' ? 'none' : 'double';
           }
         } else if (state.quote === 'double') {
-          if (char === '\n' || char === '\r') {
+          if (char === '\n' || char === '\r' || char === '\x60'
+            || (char === '$' && /[({'\x27]/.test(command[i + 1] ?? ''))) {
             state.shellPayload = false;
           } else if (char === "'" && state.innerQuote !== 'escaped-double') {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
@@ -1100,17 +1110,24 @@ export class ExecutorWorkspace {
       if (stateAtStart.quote === 'none') return false;
       const char = text[index];
       const outerClose = stateAtStart.quote === 'single' ? "'" : '"';
-      const isOuterBoundary = (next: string | undefined): boolean =>
-        next === undefined || next === outerClose || /[\s/;|&()<>]/.test(next);
+      const isOuterBoundary = (nextIndex: number): boolean => {
+        const next = text[nextIndex];
+        if (next === undefined || /[\s/;|&()<>]/.test(next)) return true;
+        if (next === outerClose) {
+          const afterOuter = text[nextIndex + 1];
+          return afterOuter === undefined || /[\s;|&()<>]/.test(afterOuter);
+        }
+        return false;
+      };
       if (stateAtStart.innerQuote === 'double' && char === '"') {
-        return isOuterBoundary(text[index + 1]) && isSafeNestedTarget(aliasTo, true);
+        return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
       if (stateAtStart.innerQuote === 'single' && char === "'") {
-        return isOuterBoundary(text[index + 1]) && isSafeNestedTarget(aliasTo, true);
+        return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
       if ((stateAtStart.innerQuote === 'escaped-double' || (stateAtStart.quote === 'single' && text.slice(start - 2, start) === '\\"'))
         && char === '\\' && text[index + 1] === '"') {
-        return isOuterBoundary(text[index + 2]) && isSafeNestedTarget(aliasTo, true);
+        return isOuterBoundary(index + 2) && isSafeNestedTarget(aliasTo, true);
       }
       if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
         return isSafeNestedTarget(aliasTo, false);
