@@ -311,10 +311,12 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
         db.exec('BEGIN IMMEDIATE');
         checkpoint = await proof.rememberShutdown();
       },
-      async finishClean(releaseLocks: () => void) {
+      async finishClean(releaseLocks: () => void, assertCanPublish?: () => void) {
         verify();
+        assertCanPublish?.();
         if (!checkpoint || (await scan()).length) busy();
         verify();
+        assertCanPublish?.();
         const saved = db.prepare('UPDATE windows_reboot SET clean=? WHERE id=1 AND receipt=? AND fingerprint=?')
           .run(identity(ledger), retired.digest, checkpoint);
         if (saved.changes !== 1) refuse();

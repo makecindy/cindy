@@ -3,6 +3,7 @@ import './boot-settings.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
+import { createManagedHostStop } from './assembly/windows-shutdown.js';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
@@ -6486,6 +6487,7 @@ const stopMemoryLog = startMemoryLog({
 });
 let shuttingDown = false;
 let upgradeRequested = false;
+let shutdownDrainFlight: Promise<void> | undefined;
 const stop = () => {
   if (shuttingDown) return;
   const upgradeBridge = upgradeRequested && !authClosed && account.authenticated && remoteIdentityReady &&
@@ -6496,7 +6498,7 @@ const stop = () => {
   loginFlow.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
-  void finishHostShutdown(ownerBoundary, server, {
+  shutdownDrainFlight = finishHostShutdown(ownerBoundary, server, {
     handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
     prepare: async errors => {
       if (upgradeBridge && remoteDaemonBridge === upgradeBridge &&
@@ -6525,11 +6527,16 @@ const stop = () => {
       runtimeLease?.release();
     },
     releaseService: cutoverSignal ? () => {} : releaseService,
-  }).then(() => profileOccupancy.finishCleanShutdown(removeEndpoint)).catch((error) => {
-    console.error('cindy-host shutdown failed:', error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }).finally(() => profileOccupancy.closeAfterShutdown(releaseService));
+  });
+  managedStop();
 };
+const managedStop = createManagedHostStop({
+  directoryPinBinary: layout.directoryPinBinary,
+  profileOccupancy,
+  removeEndpoint: () => { removeEndpoint?.(); },
+  releaseService,
+  drain: () => { stop(); return shutdownDrainFlight ?? Promise.resolve(); },
+});
 cutoverSignal?.addEventListener('abort', stop, { once: true });
 if (cutoverSignal?.aborted) stop();
 process.once('SIGINT', stop);
