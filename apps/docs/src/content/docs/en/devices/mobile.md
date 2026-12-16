@@ -10,9 +10,6 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
-  - "apps/mobile/app/settings/appearance.tsx"
-  - "apps/mobile/src/session/ChatWinterCat.tsx"
-  - "apps/mobile/src/theme/chatWinterCatPreference.ts"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
@@ -42,12 +39,6 @@ If you see ↘ above the message field after a reply, tap the text beside it to 
 The suggestion stays hidden while you have a draft. Clear the draft and dismiss the keyboard to see it again. Swipe left or right on the suggestion to dismiss it for this reply, even if you reopen the keyboard.
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
-
-## Holiday cat on iPhone and iPad
-
-In December, a cat appears above the message field in one-on-one chats when there’s enough room. Tap its face to wake it or press and hold to pick it up.
-
-To hide the cat on this device, turn off **Holiday cat** in **Settings** → **Appearance**. If you previously turned off **Snow in chats**, the cat stays off.
 
 ## Start a task on Apple Watch
 

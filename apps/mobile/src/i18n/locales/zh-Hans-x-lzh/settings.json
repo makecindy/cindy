@@ -54,8 +54,6 @@
     "reset": "复默认"
   },
   "appearance": {
-    "chatWinterCat": "节庆之猫",
-    "chatWinterCatSaveFailed": "此观感设置未能存之。",
     "title": "仪容",
     "modeLabel": "显示之式",
     "options": {

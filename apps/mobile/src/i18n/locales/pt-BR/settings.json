@@ -54,8 +54,6 @@
     "reset": "Restaurar padrão"
   },
   "appearance": {
-    "chatWinterCat": "Gato festivo",
-    "chatWinterCatSaveFailed": "Não foi possível salvar esta configuração.",
     "title": "Aparência",
     "modeLabel": "Modo de aparência",
     "options": {

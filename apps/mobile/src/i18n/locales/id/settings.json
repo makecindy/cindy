@@ -54,8 +54,6 @@
     "reset": "Pulihkan default"
   },
   "appearance": {
-    "chatWinterCat": "Kucing liburan",
-    "chatWinterCatSaveFailed": "Pengaturan tampilan ini gagal disimpan.",
     "title": "Tampilan",
     "modeLabel": "Mode tampilan",
     "options": {

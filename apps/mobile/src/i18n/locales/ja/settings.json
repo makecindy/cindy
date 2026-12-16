@@ -54,8 +54,6 @@
     "reset": "初期設定に戻す"
   },
   "appearance": {
-    "chatWinterCat": "ホリデーの猫",
-    "chatWinterCatSaveFailed": "外観設定を保存できません。",
     "title": "外観",
     "modeLabel": "表示モード",
     "options": {

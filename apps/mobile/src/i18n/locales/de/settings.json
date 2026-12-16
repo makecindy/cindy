@@ -54,8 +54,6 @@
     "reset": "Auf Standard zurücksetzen"
   },
   "appearance": {
-    "chatWinterCat": "Festtagskatze",
-    "chatWinterCatSaveFailed": "Diese Einstellung konnte nicht gespeichert werden.",
     "title": "Darstellung",
     "modeLabel": "Darstellung",
     "options": {

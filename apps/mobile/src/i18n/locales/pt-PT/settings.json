@@ -54,8 +54,6 @@
     "reset": "Repor predefinição"
   },
   "appearance": {
-    "chatWinterCat": "Gato festivo",
-    "chatWinterCatSaveFailed": "Não foi possível guardar esta definição.",
     "title": "Aspeto",
     "modeLabel": "Modo de aspeto",
     "options": {

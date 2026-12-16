@@ -54,8 +54,6 @@
     "reset": "기본값으로 재설정"
   },
   "appearance": {
-    "chatWinterCat": "홀리데이 고양이",
-    "chatWinterCatSaveFailed": "모양 설정을 저장할 수 없습니다.",
     "title": "외관",
     "modeLabel": "표시 모드",
     "options": {

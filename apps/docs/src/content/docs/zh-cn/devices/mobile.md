@@ -10,9 +10,6 @@ sources:
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
-  - "apps/mobile/app/settings/appearance.tsx"
-  - "apps/mobile/src/session/ChatWinterCat.tsx"
-  - "apps/mobile/src/theme/chatWinterCatPreference.ts"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
@@ -42,12 +39,6 @@ verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
-
-## iPhone 和 iPad 上的节日猫咪
-
-每年 12 月，单聊输入框上方空间足够时会出现一只小猫。轻点猫脸可以叫醒它，长按可以拎起它。
-
-要隐藏小猫，在 **设置** → **外观** 关闭 **节日猫咪**。如果之前在这台设备上关闭过 **对话飘雪**，猫咪会保持关闭。
 
 ## 在 Apple Watch 上派活
 

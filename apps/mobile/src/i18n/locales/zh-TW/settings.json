@@ -54,8 +54,6 @@
     "reset": "恢復預設"
   },
   "appearance": {
-    "chatWinterCat": "節日貓咪",
-    "chatWinterCatSaveFailed": "無法儲存此外觀設定。",
     "title": "外觀",
     "modeLabel": "顯示模式",
     "options": {

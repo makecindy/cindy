@@ -10,30 +10,12 @@ import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
 import type { MobileChoiceOption } from '@/session/agentCapabilities';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
-import { ActionInfoRow, ChoicePickerRow, SettingsGroup, SettingsSwitchRow } from '@/session/SettingsGroupRows';
+import { ActionInfoRow, ChoicePickerRow, SettingsGroup } from '@/session/SettingsGroupRows';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import { THEME_PREFERENCES, useTheme } from '@/theme';
-import { setChatWinterCatEnabled, supportsChatWinterCat, useChatWinterCatEnabled } from '@/theme/chatWinterCatPreference';
 import { supportsAppWallpaper, useAppWallpaper } from '@/theme/wallpaper';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-
-function ChatWinterCatSetting() {
-  const { t } = useTranslation();
-  const chatWinterCatEnabled = useChatWinterCatEnabled();
-  return (
-    <SettingsSwitchRow
-      label={t('settings.appearance.chatWinterCat')}
-      onValueChange={value => {
-        void setChatWinterCatEnabled(value).catch(() => {
-          Alert.alert(t('settings.appearance.chatWinterCat'), t('settings.appearance.chatWinterCatSaveFailed'));
-        });
-      }}
-      switchTestID="settings.appearance.chatWinterCat"
-      value={chatWinterCatEnabled}
-    />
-  );
-}
 
 export default function AppearanceSettingsScreen() {
   const { t } = useTranslation();
@@ -134,7 +116,6 @@ export default function AppearanceSettingsScreen() {
           testID="settings.wallpaper.open"
         />}
         <UserBubbleSettings />
-        {supportsChatWinterCat(Platform.OS) ? <ChatWinterCatSetting /> : null}
         {appIconChoice ? <AppIconSettings choice={appIconChoice} /> : null}
       </SettingsGroup>
     </SettingsSubpage>
