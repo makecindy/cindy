@@ -1,8 +1,15 @@
 import type { requestFeishuAppRegistration, requestWecomAppRegistration } from '@cindy/im';
 import type { BotImFeishuRegistrationStatus, BotImWecomRegistrationStatus } from '../../../desktop/src/shared/botImConnection.js';
 import {
-  createTeammateImRuntime, type BotImRuntimePorts, type TeammateTransportPorts,
+  SECRET_KEYS_BY_CHANNEL, createTeammateImRuntime, type BotImRuntimePorts, type TeammateTransportPorts,
 } from '../../../desktop/src/main/im/shared/botImConnectionRuntimeCore.js';
+
+import type { PersonalAdoptionPorts } from '../../../desktop/src/main/im/shared/botImPersonalAdoptionCore.js';
+import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
+import { removeConnection } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
+import { clearPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { createTeammateSources, serializeTeammateChange } from './im-teammate-sources.js';
+import type { createImTeammateTransportBridge } from './wave4/imTeammateTransportBridge.js';
 
 interface RegistrationPorts {
   postForm: Parameters<typeof requestFeishuAppRegistration>[0];
@@ -11,7 +18,23 @@ interface RegistrationPorts {
   wecomStatus(owner: string, status: BotImWecomRegistrationStatus): void;
 }
 
-export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: TeammateTransportPorts, registration: RegistrationPorts) {
+type Bridge = ReturnType<typeof createImTeammateTransportBridge>;
+type Transports = Omit<TeammateTransportPorts, 'personalFeishuIm'> & Partial<Pick<Bridge, 'regionalTerm' | 'personalFeishuIm'>>;
+export interface RegionalTeamBinding {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  assertDeliveryCurrent(): void;
+  adoption(write: () => void, deliver: () => void): PersonalAdoptionPorts;
+}
+
+const bindings = new WeakMap<RegistrationPorts, (term: RegionalTeamBinding) => void>();
+
+export function bindRegionalTeam(registration: RegistrationPorts, bind: (term: RegionalTeamBinding) => void) {
+  if (bindings.has(registration)) throw new Error('IM_ALREADY_BOUND');
+  bindings.set(registration, bind);
+}
+
+export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: Transports, registration: RegistrationPorts) {
   const writer = ports.captureWriter();
   const owner = ports.activeOwnerScopeKey();
   let retiring = false;
@@ -24,7 +47,8 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
     if (retiring) throw new Error('IM_RETIRED');
   }
   check();
-  const runtime = createTeammateImRuntime({ ...ports, captureWriter: () => checkOwner }, transports);
+  const { regionalTerm, personalFeishuIm, ...bots } = transports;
+  const runtime = createTeammateImRuntime({ ...ports, captureWriter: () => checkOwner }, bots);
   let changes: Promise<void> = Promise.resolve();
   function runChange<T>(operation: (assertCurrent: () => void) => Promise<T>) {
     check();
@@ -32,7 +56,7 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
     changes = result.then(() => {}, () => {});
     return result;
   }
-  return {
+  const team = {
     live(id: string) { check(); return runtime.live(id); },
     instantiate: runtime.instantiate,
     release: runtime.releaseInstance,
@@ -56,4 +80,54 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
     },
     stopBotImConnections: () => runtime.stopBotImConnections(true),
   };
+  const bind = bindings.get(registration);
+  if (bind) {
+    if (!regionalTerm) throw new Error('IM_TERM_UNAVAILABLE');
+    const current = () => { check(); regionalTerm.assertCurrent(); };
+    const delivery = () => {
+      if (retiring) throw new Error('IM_RETIRED');
+      regionalTerm.assertDeliveryCurrent();
+    };
+    bind({
+      signal: regionalTerm.signal, assertCurrent: current, assertDeliveryCurrent: delivery,
+      adoption(write, deliver) {
+        const guard = () => { current(); write(); };
+        const receipt = () => { delivery(); deliver(); };
+        guard();
+        const { connections, personal } = createTeammateSources(team, guard, guard, receipt);
+        return {
+          keys: SECRET_KEYS_BY_CHANNEL, secrets: regionalTerm.secrets(guard),
+          assertWritable: guard, activeOwnerScopeKey: ports.activeOwnerScopeKey,
+          isAppSessionBoundaryPending: ports.isAppSessionBoundaryPending,
+          findBotImConnectionByIdentity(channel, value) {
+            guard();
+            return runtime.findBotImConnectionByIdentity(channel, value);
+          },
+          async assertBotImConnectionAddable(input, options) {
+            guard();
+            if (input.channel === 'feishu') {
+              const id = personalFeishuIm?.()?.getBotAppId();
+              if (id && input.appId !== id) throw new Error('IM_IDENTITY_CHANGED');
+            }
+            await runtime.assertBotImConnectionAddable(input, options);
+            guard();
+          },
+          addBotImConnection: (input, options) => serializeTeammateChange(() => {
+            let committed = false;
+            const add = createBotImConnectionAdd({
+              ...connections,
+              instantiate(record) {
+                guard();
+                return team.instantiate(record, () => committed ? current() : guard());
+              },
+            });
+            return add.add(input, { ...options, assertCommittedOwner() { receipt(); committed = true; } });
+          }),
+          removeBotImConnection: id => serializeTeammateChange(() => removeConnection(personal.removal, id)),
+          clearPersonalChannelChoice(channel) { guard(); return clearPersonalChannelChoice(channel); },
+        };
+      },
+    });
+  }
+  return team;
 }

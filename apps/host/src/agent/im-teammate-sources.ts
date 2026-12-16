@@ -1,13 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  listBotImConnections, personalFeishuReply, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
+  isBotImConnectionId, listBotImConnections, personalFeishuReply, readBotImConnection, secretKeyPrefixFor, setBotImConnectionDiscordChannelAccess,
   addBotImConnectionRecord,
   removeBotImConnectionRecord,
   updateBotImConnectionRecord,
 } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import type { BotImConnectionAddPorts } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
 
-import { BLUEBUBBLES_SECRET_KEYS, requestFeishuAppRegistration, pollFeishuAppRegistration,
+import { getImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
+import type { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
+import { parseBlueBubblesConfig, BLUEBUBBLES_SECRET_KEYS, requestFeishuAppRegistration, pollFeishuAppRegistration,
   requestWecomAppRegistration, pollWecomAppRegistration } from '@cindy/im';
 import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
 import {
@@ -186,4 +188,111 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
     onStatus: (owner, status) => { if (valid(status.status === 'success' ? check : write) && owner.split('\u0000')[0] === account.ownerKey) runtime.wecomStatus(owner, status); },
   };
   return { connections, personal, wecom };
+}
+
+export const regionalLiveOperations: ReadonlySet<string> = new Set([
+  'botImConnection:list-discord-channels', 'botImConnection:list-groups',
+  'botImConnection:get-imessage-config', 'botImConnection:update-imessage-config',
+]);
+
+type RegionalRead = Pick<ReturnType<typeof createOwnerScopedImSecretStore>, 'revision' | 'secrets'>;
+
+export function readRegionalIMessageConfig(store: Pick<RegionalRead['secrets'], 'readResult'>, key: string) {
+  const result = store.readResult?.(key);
+  if (!result || result.kind === 'error') throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_SECRET_UNAVAILABLE');
+  if (result.kind === 'missing') throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_CONFIG_MISSING');
+  try { return parseBlueBubblesConfig(JSON.parse(result.value)); }
+  catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_INVALID_CONFIG'); }
+}
+
+export function captureRegionalLive(name: string, payload: unknown, runtime: TeammateRuntime,
+  store: RegionalRead, write: () => void, deliver: () => void) {
+  write();
+  const { id, config } = (payload ?? {}) as { id?: string; config?: unknown };
+  if (!isBotImConnectionId(id)) throwIpcError('INVALID_PARAMS', 'Invalid connection id');
+  const record = readBotImConnection(id);
+  const discord = name === 'botImConnection:list-discord-channels';
+  const groups = name === 'botImConnection:list-groups';
+  const edit = name === 'botImConnection:update-imessage-config';
+  if (!record || (discord ? record.channel !== 'discord' : !groups && record.channel !== 'imessage'))
+    throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+  const original = runtime.live(id);
+  if (!original || original.kind !== record.channel)
+    throwIpcError('PRECONDITION_FAILED', 'IM_CONNECTION_NOT_LIVE');
+  const changed = (): never => throwIpcError('PRECONDITION_FAILED', 'IM_CONNECTION_CHANGED');
+  const account = captureImOwnerDatabase();
+  const key = secretKeyPrefixFor(id) + 'bluebubbles-config';
+  const version = () => {
+    try { return discord || groups ? null : store.revision(key); }
+    catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_SECRET_UNAVAILABLE'); }
+  };
+  const readConfig = () => readRegionalIMessageConfig(store.secrets, key);
+  let revision = version();
+  let saving = false, superseded = false;
+  let published: string | undefined;
+  const identity = () => {
+    deliver();
+    account.assertOwner();
+    const current = readBotImConnection(id);
+    if (!current || current.channel !== record.channel || current.botId !== record.botId || current.createdAt !== record.createdAt ||
+        getImOrchestrator(record.channel + '#' + id)?.adapter !== original.orchestrator.adapter) changed();
+    if (!saving && !isDeepStrictEqual(current, record)) changed();
+    if (discord || groups) {
+      if (original.im.getStatus().kind !== 'connected') throwIpcError('PRECONDITION_FAILED', 'IM_CONNECTION_OFFLINE');
+      if (original.kind === 'telegram' && (!record.botContextId || original.im.botContextId !== record.botContextId)) changed();
+    }
+  };
+  const check = () => {
+    write();
+    identity();
+    if (superseded || runtime.live(id) !== original || (!saving && revision !== version())) changed();
+  };
+  const receipt = () => { identity(); if (revision !== version()) changed(); };
+  check();
+  const previous = revision === null ? null : readConfig();
+  const input = structuredClone(config);
+  const { connections } = createTeammateSources(runtime, check, check, identity);
+  const core = createBotImConnectionAdd(connections);
+  return {
+    receipt,
+    beforeSave() {
+      check();
+      const now = version();
+      if (now && now !== revision) published ??= now;
+      return () => {
+        if (version() !== now) superseded = true;
+        check();
+        saving = true;
+      };
+    },
+    async run() {
+      check();
+      if (discord) return core.listDiscordChannels(id);
+      if (groups) return core.listGroups(id, receipt);
+      if (!edit) return previous;
+      return serializeTeammateChange(async () => {
+        check();
+        const live = new Map(listBotImConnections().map(row => [row.id, runtime.live(row.id)]));
+        const update = createBotImConnectionAdd({ ...connections,
+          broadcast() {
+            try { runtime.broadcast(); } catch { identity(); }
+          },
+          listPayload() {
+            const reply = personalFeishuReply();
+            return { connections: listBotImConnections().map(row => connectionViewOf(row, live.get(row.id))),
+              ...(reply ? { personalFeishuReply: reply } : {}) };
+          },
+        });
+        return update.updateIMessageConfig(id, input, check, () => {
+          identity();
+          const actual = readConfig();
+          const expected = parseBlueBubblesConfig({ ...input as object, groupAliases: previous!.groupAliases });
+          if (Object.entries(expected).some(([key, value]) =>
+            !isDeepStrictEqual(actual[key as keyof typeof actual], value))) changed();
+          revision = published ?? changed();
+          receipt();
+        });
+      });
+    },
+  };
 }
