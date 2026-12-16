@@ -30,12 +30,27 @@ export function InputHandoffStepFields({
   const [focused, setFocused] = useState<string | null>(null);
   const inputs = useRef(new Map<string, TextInputInstance>());
   const fieldTops = useRef(new Map<string, number>());
-  const contentTop = useRef(0);
+  const contentTop = useRef<number | null>(null);
+  const focusedId = useRef<string | null>(null);
+  const reportPosition = () => {
+    const id = focusedId.current;
+    const offset = id === null ? undefined : fieldTops.current.get(id);
+    onFieldFocus?.(offset === undefined || contentTop.current === null ? null : contentTop.current + offset);
+  };
+  const focusField = (id: string | null) => {
+    focusedId.current = id;
+    setFocused(id);
+    reportPosition();
+  };
   const fields = inputHandoffTextFields(snapshot);
   const nextField = (id: string) => fields[fields.findIndex((f) => f.id === id) + 1];
 
   return (
-    <View style={styles.stack} onLayout={event => { contentTop.current = event.nativeEvent.layout.y; }}>
+    <View style={styles.stack} onLayout={({ nativeEvent: { layout } }) => {
+      if (contentTop.current === layout.y) return;
+      contentTop.current = layout.y;
+      if (focusedId.current !== null) reportPosition();
+    }}>
       {snapshot.controls.map((control) => {
         if (control.kind === "note")
           return (
@@ -46,7 +61,11 @@ export function InputHandoffStepFields({
         const label = inputHandoffFieldLabel(control, t);
         const next = nextField(control.id);
         return (
-          <View key={control.id} style={styles.field} onLayout={event => { fieldTops.current.set(control.id, event.nativeEvent.layout.y); }}>
+          <View key={control.id} style={styles.field} onLayout={({ nativeEvent: { layout } }) => {
+            if (fieldTops.current.get(control.id) === layout.y) return;
+            fieldTops.current.set(control.id, layout.y);
+            if (focusedId.current === control.id) reportPosition();
+          }}>
             <Text style={styles.fieldLabel}>{label}</Text>
             <TextInput
               ref={(input) => {
@@ -54,8 +73,8 @@ export function InputHandoffStepFields({
                 else inputs.current.delete(control.id);
               }}
               accessibilityLabel={label}
-              onFocus={() => { setFocused(control.id); onFieldFocus?.(contentTop.current + (fieldTops.current.get(control.id) ?? 0)); }}
-              onBlur={() => { setFocused(null); onFieldFocus?.(null); }}
+              onFocus={() => focusField(control.id)}
+              onBlur={() => { if (focusedId.current === control.id) focusField(null); }}
               value={draft[control.id] ?? ""}
               onChangeText={(v) => onChange(control.id, v)}
               placeholder={control.placeholder}

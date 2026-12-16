@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -35,6 +35,9 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
   const remote = snapshot.remoteInput === true;
   const scroll = useRef<ScrollViewInstance>(null);
   const focusedTop = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    focusedTop.current = null;
+  }, [visible, mode, props.stepKey]);
   const revealField = () => {
     if (focusedTop.current !== null) scroll.current?.scrollTo({ y: Math.max(0, focusedTop.current - spacing.sm), animated: false });
   };
