@@ -38,6 +38,7 @@ export type ConversationSearchStatus = 'idle' | 'searching' | 'ready';
 export function useConversationSearch({
   origins,
   enabled,
+  paused = false,
   retainedState,
   lockedWorkingDirs,
   projects,
@@ -46,6 +47,7 @@ export function useConversationSearch({
 }: {
   origins: readonly ConversationSearchDeviceOrigin[];
   enabled: boolean;
+  paused?: boolean;
   retainedState?: HomeViewSession;
   lockedWorkingDirs?: string[] | null;
   projects?: readonly ConversationSearchProjectOption[];
@@ -113,9 +115,9 @@ export function useConversationSearch({
   );
 
   useEffect(() => {
-    if (!projects) return;
+    if (!projects || paused) return;
     setProjectSelection((current) => reconcileConversationSearchProjectSelection(current, visibleProjectKeys));
-  }, [projects, visibleKey, visibleProjectKeys]);
+  }, [paused, projects, visibleKey, visibleProjectKeys]);
 
   const workingDirs = useMemo(
     () => conversationSearchWorkingDirs({ lockedWorkingDirs: lockedDirs }),
@@ -136,6 +138,7 @@ export function useConversationSearch({
   }, []);
 
   useLayoutEffect(() => {
+    if (paused && enabled) return;
     const trimmed = query.trim();
     setPoolCapped(false);
     if (!enabled || !trimmed) {
@@ -208,6 +211,7 @@ export function useConversationSearch({
     enabled,
     invoke,
     lastActivityFilter,
+    paused,
     pluginSource,
     scopedOrigins,
     query,

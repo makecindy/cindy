@@ -207,6 +207,67 @@ describe('mobile search scope refresh', () => {
     expect(search.results.every((result) => result.session.id === 'latest')).toBe(true);
   });
 
+  it('runs search only for the visible owner and keeps the paused page and hydrated input', async () => {
+    vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
+    invoke.mockImplementation(async (deviceId: string, _channel: string, args: unknown[], opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      return {
+        ...page,
+        query: (args[0] as ConversationSearchRequest).query,
+        results: page.results.map((item) => ({
+          ...item,
+          session: { ...item.session, id: `hit-${deviceId}`, deviceLinkDeviceId: deviceId },
+        })),
+      };
+    });
+    const retainedState = new HomeViewSession();
+    const origins = [
+      { deviceId: 'mac', deviceName: 'Mac', reachable: true },
+      { deviceId: 'other', deviceName: 'Other', reachable: true },
+    ];
+    const searches = new Map<string, ReturnType<typeof useConversationSearch>>();
+    function Owner({ id, paused }: { id: string; paused: boolean }) {
+      searches.set(id, useConversationSearch({ enabled: true, paused, retainedState, origins }));
+      return null;
+    }
+    const renderOwners = (visible: string) => act(() => root.render(<>
+      <Owner id="home" paused={visible !== 'home'} />
+      <Owner id="drawer" paused={visible !== 'drawer'} />
+    </>));
+    const rpcDevices = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:conversations:search')
+      .map(([deviceId]) => deviceId).sort();
+    renderOwners('drawer');
+    act(() => {
+      searches.get('drawer')!.setQuery('needle');
+      searches.get('drawer')!.setSortBy('activityDesc');
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(rpcDevices()).toEqual(['mac', 'other']);
+    const drawerPage = searches.get('drawer')!.results;
+    expect(drawerPage).toHaveLength(2);
+    expect(searches.get('home')!.query).toBe('needle');
+    expect(searches.get('home')!.sortBy).toBe('activityDesc');
+    expect(searches.get('home')!.results).toEqual([]);
+
+    invoke.mockClear();
+    renderOwners('home');
+    expect(searches.get('drawer')!.results).toBe(drawerPage);
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(rpcDevices()).toEqual(['mac', 'other']);
+    expect(searches.get('home')!.results).toHaveLength(2);
+
+    invoke.mockClear();
+    act(() => searches.get('home')!.setQuery('new needle'));
+    await act(async () => vi.advanceTimersByTimeAsync(120));
+    renderOwners('drawer');
+    await act(async () => vi.advanceTimersByTimeAsync(249));
+    expect(rpcDevices()).toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(rpcDevices()).toEqual(['mac', 'other']);
+    expect(searches.get('drawer')!.query).toBe('new needle');
+    expect(searches.get('drawer')!.sortBy).toBe('activityDesc');
+  });
+
   it('keeps the real search query and filters when Home moves between hosts', async () => {
     const retainedState = new HomeViewSession();
     vi.mocked(searchConversationsAcrossDevices).mockResolvedValue(page);
