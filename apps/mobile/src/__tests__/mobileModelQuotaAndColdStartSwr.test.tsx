@@ -164,6 +164,7 @@ import {
   getCachedPluginEngines,
   loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
+  loadPluginEngines,
   normalizePluginEngines,
   pluginUsageReader,
   setCachedPluginEngines,
@@ -637,6 +638,41 @@ describe('useMobileModelQuotas, useBalancePools & useMixedBalanceSnapshot SWR', 
 });
 
 describe('cold-start disk persistence and account/relay isolation', () => {
+  it('keeps the persisted plugin engine catalogue when the first refresh after a cold start fails', async () => {
+    const { port } = createMemoryPort();
+    installColdStartStorage(port);
+    setMobileAuthOwner('acct-engines', 'global');
+    const accountKey = getMobileAuthOwner().accountKey;
+    await activateColdStartScope(accountKey, 'official');
+    setCachedPluginEngines('mac-1', normalizePluginEngines([{
+      providerId: 'acp-plugin:_ns__local__antigravity:ag',
+      ghostId: '_ns__local__antigravity',
+      name: 'Antigravity',
+      reportsUsage: true,
+      remoteUse: { supported: true, enabled: true },
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-3.1-pro', displayName: 'Gemini 3.1 Pro', efforts: ['high'] }],
+      permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    }]), true);
+    await flushColdStartCache();
+    const coldStart = async () => {
+      await activateColdStartScope('', '');
+      clearPluginEngineCache();
+      await activateColdStartScope(accountKey, 'official');
+    };
+    await coldStart();
+    expect(getCachedPluginEngines('mac-1')).toHaveLength(1);
+
+    await loadPluginEngines('mac-1', {
+      listPluginEngines: async () => { throw new Error('offline'); },
+      refreshPluginEngines: async () => undefined,
+    });
+    expect(getCachedPluginEngines('mac-1')).toHaveLength(1);
+    await flushColdStartCache();
+    await coldStart();
+    expect(getCachedPluginEngines('mac-1')).toHaveLength(1);
+  });
+
   it('persists and hydrates hostModelGroups, pluginEngines, favorites, defaults.selectedModelGroup, providerShares, and deviceModelMeta', async () => {
     const { entries, port } = createMemoryPort();
     installColdStartStorage(port);
@@ -929,7 +965,7 @@ describe('loadMobileAgentCapabilities isolation & auth/relay reset', () => {
     off();
   });
 
-  it('returns but does not cache a read that finishes after the account switched', async () => {
+  it('rejects and does not cache a read that finishes after the account switched', async () => {
     setMobileAuthOwner('acct-caps', 'global');
     const key = buildAgentCapabilitiesCacheKey('mac-1', 'codex');
     let resolveRead!: (raw: unknown) => void;
@@ -941,12 +977,11 @@ describe('loadMobileAgentCapabilities isolation & auth/relay reset', () => {
     await Promise.resolve();
     setMobileAuthOwner('acct-other', 'global');
     resolveRead(rawCaps('previous-account-model'));
-    const result = await pending;
-    expect(result.availableModels[0]?.id).toBe('previous-account-model');
+    await expect(pending).rejects.toThrow('Capabilities read superseded');
     expect(getCachedAgentCapabilities(key)).toBeNull();
   });
 
-  it('returns but does not cache a read that finishes after the self-hosted relay changed', async () => {
+  it('rejects and does not cache a read that finishes after the self-hosted relay changed', async () => {
     setMobileAuthOwner('acct-caps', 'global');
     const key = buildAgentCapabilitiesCacheKey('mac-1', 'codex');
     let resolveRead!: (raw: unknown) => void;
@@ -958,8 +993,7 @@ describe('loadMobileAgentCapabilities isolation & auth/relay reset', () => {
     await Promise.resolve();
     setActiveSelfHostedRelay(RELAY_A);
     resolveRead(rawCaps('official-route-model'));
-    const result = await pending;
-    expect(result.availableModels[0]?.id).toBe('official-route-model');
+    await expect(pending).rejects.toThrow('Capabilities read superseded');
     expect(getCachedAgentCapabilities(key)).toBeNull();
   });
 });

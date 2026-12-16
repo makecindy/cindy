@@ -24,9 +24,8 @@ function canUseColdStartModelMeta(): boolean {
   if (!scope) return false;
   const owner = getMobileAuthOwner();
   if (owner.switching) return false;
-  if (owner.accountKey && scope.accountKey !== owner.accountKey) return false;
-  if (owner.accountKey && scope.relayKey !== coldStartRelayKey(getActiveSelfHostedRelay())) return false;
-  return true;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === coldStartRelayKey(getActiveSelfHostedRelay());
 }
 
 interface DeviceCache<T> {

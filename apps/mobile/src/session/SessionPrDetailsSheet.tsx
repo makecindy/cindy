@@ -114,13 +114,12 @@ export function SessionPrDetailsBody({ row, deviceId, visible, onOpen }: Details
       link.invoke(deviceId, 'git-context:github-read', [{ method: 'get_pr_details', args }])
     ).then(details => {
       if (
-        isMobileAuthOwnerCurrent(ownerAtStart)
-        && !ownerAtStart.switching
-        && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
-        && getSelfHostedRelayRouteGeneration() === relayGenAtStart
-      ) {
-        setPeekEntry(key, details);
-      }
+        !isMobileAuthOwnerCurrent(ownerAtStart)
+        || ownerAtStart.switching
+        || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKeyAtStart
+        || getSelfHostedRelayRouteGeneration() !== relayGenAtStart
+      ) return;
+      setPeekEntry(key, details);
       if (active) setLoaded({ key, details });
     });
     return () => { active = false; };

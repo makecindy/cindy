@@ -181,9 +181,8 @@ function canUseColdStartShares(): boolean {
   if (!scope) return false;
   const owner = getMobileAuthOwner();
   if (owner.switching) return false;
-  if (owner.accountKey && scope.accountKey !== owner.accountKey) return false;
-  if (owner.accountKey && scope.relayKey !== getColdStartRelayKey()) return false;
-  return true;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === getColdStartRelayKey();
 }
 
 function diskProviderShares(deviceId: string): ProviderShareCatalogEntry[] | undefined {

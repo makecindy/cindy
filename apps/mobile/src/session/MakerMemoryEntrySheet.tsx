@@ -238,6 +238,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
   const detailRef = useRef(detail);
   detailRef.current = detail;
   const loadedEntryRef = useRef<string | null>(null);
+  const writeSeqRef = useRef(0);
 
   const invokeRemote = useCallback(
     async <T,>(actionId: MakerMemoryRemoteActionId, input: Record<string, unknown>): Promise<T> => {
@@ -300,14 +301,15 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
     setDeleteFailed(false);
     setLatest(null);
     setSaveState('idle');
+    const readSeq = writeSeqRef.current;
     void invokeRemote<MakerMemoryRemoteReadResult>(MAKER_MEMORY_REMOTE_ACTION.READ, {
       filename: target.filename,
       ...(target.scope ? { scope: target.scope } : {}),
       ...(target.scope !== 'user' && target.task ? { task: target.task } : {}),
     })
       .then((loaded) => {
+        if (cancelled || !isCurrent() || writeSeqRef.current !== readSeq) return;
         putCachedMemoryEntry(cacheScope, deviceId, target, loaded);
-        if (cancelled || !isCurrent()) return;
         const base = detailRef.current;
         if (keepEditing() && base) {
           if (loaded.detail.updatedAt !== base.updatedAt) {
@@ -363,6 +365,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
           body: draft.body,
           expectedUpdatedAt: base.updatedAt,
         });
+        writeSeqRef.current += 1;
         putCachedMemoryEntry(cacheScope, deviceId, target, {
           scopeKey,
           scope: scopeSummary,

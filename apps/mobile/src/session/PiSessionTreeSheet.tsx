@@ -146,6 +146,7 @@ export function PiSessionTreeSheet({
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const viewKeyRef = useRef('');
+  const treeEpochRef = useRef(0);
   viewKeyRef.current = JSON.stringify([deviceId ?? '', sessionId]);
   const heights = useMemo(
     () => computeContextSheetSnapHeights({ safeAreaTopInset: insets.top, screenHeight: height }),
@@ -156,6 +157,8 @@ export function PiSessionTreeSheet({
     const cacheScope = capturePiTreeScope();
     const viewKey = viewKeyRef.current;
     const isCurrent = () => viewKeyRef.current === viewKey && isPiTreeCaptureStillValid(cacheScope);
+    const epoch = treeEpochRef.current;
+    const isLatest = () => isCurrent() && treeEpochRef.current === epoch;
     const cached = getCachedPiSessionTree(deviceId, sessionId);
     if (cached) {
       setTree(cached);
@@ -166,7 +169,7 @@ export function PiSessionTreeSheet({
     setError(null);
     try {
       const next = parseMobilePiSessionTree(await maker.getSessionTree(sessionId));
-      if (!isCurrent()) return;
+      if (!isLatest()) return;
       if (next) {
         putCachedPiSessionTree(cacheScope, deviceId, sessionId, next);
         setTree(next);
@@ -175,7 +178,7 @@ export function PiSessionTreeSheet({
         setError(t('session.menu.branchLoadFailed'));
       }
     } catch {
-      if (!isCurrent()) return;
+      if (!isLatest()) return;
       if (!cached) setTree(null);
       setError(t('session.menu.branchLoadFailed'));
     } finally {
@@ -197,11 +200,13 @@ export function PiSessionTreeSheet({
     const isCurrent = () => viewKeyRef.current === viewKey && isPiTreeCaptureStillValid(cacheScope);
     setSwitchingId(node.id);
     setError(null);
+    treeEpochRef.current += 1;
     try {
       const result = await maker.navigateSessionTree(sessionId, node.id);
       if (!result || result.cancelled) return;
       const next = parseMobilePiSessionTree(result.tree);
       if (next) {
+        treeEpochRef.current += 1;
         putCachedPiSessionTree(cacheScope, deviceId, sessionId, next);
         if (isCurrent()) setTree(next);
       }

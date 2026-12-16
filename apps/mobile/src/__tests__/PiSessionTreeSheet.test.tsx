@@ -2,7 +2,8 @@
 import { act, type CSSProperties, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PiSessionTreeSheet } from '@/session/PiSessionTreeSheet';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearPiSessionTreeCache, PiSessionTreeSheet } from '@/session/PiSessionTreeSheet';
 import type { MobilePiSessionTreeNode } from '@/session/piSessionTreeModel';
 import { darkColors, lightColors, spacing } from '@/theme/tokens';
 
@@ -109,5 +110,27 @@ describe('Pi tree in-flight request fencing', () => {
     await act(async () => resolveFirst({ roots: [node('old-root')], leafId: 'old-root', activePathIds: ['old-root'] }));
     expect(row('old-root')).toBeNull();
     expect(row('new-root')).toBeTruthy();
+  });
+
+  it('does not let a slow reload started before a branch switch roll the tree back', async () => {
+    const before = { roots: [node('p', node('leaf'), node('other'))], leafId: 'leaf', activePathIds: ['p', 'leaf'] };
+    const after = { roots: [node('p', node('leaf'), node('other'))], leafId: 'other', activePathIds: ['p', 'other'] };
+    setMobileAuthOwner('pi-tree-owner', 'global');
+    clearPiSessionTreeCache();
+    let resolveSlow: (value: unknown) => void = () => {};
+    maker.getSessionTree
+      .mockResolvedValueOnce(before)
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSlow = resolve; }));
+    const render = (transport: typeof maker) => act(async () => root.render(<PiSessionTreeSheet visible
+      sessionId="session" maker={transport} onClose={vi.fn()} onNavigated={onNavigated} />));
+    await render(maker);
+    await render({ ...maker });
+    maker.navigateSessionTree.mockResolvedValue({ tree: after });
+    await act(async () => row('other').click());
+    expect(row('other').disabled).toBe(true);
+    await act(async () => resolveSlow(before));
+    expect(row('other').disabled).toBe(true);
+    expect(row('leaf').disabled).toBe(false);
+    setMobileAuthOwner(null);
   });
 });

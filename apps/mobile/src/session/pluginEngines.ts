@@ -1329,9 +1329,8 @@ function canUseColdStartPluginEngines(): boolean {
   if (!scope) return false;
   const owner = getMobileAuthOwner();
   if (owner.switching) return false;
-  if (owner.accountKey && scope.accountKey !== owner.accountKey) return false;
-  if (owner.accountKey && scope.relayKey !== coldStartRelayKey(getActiveSelfHostedRelay())) return false;
-  return true;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === coldStartRelayKey(getActiveSelfHostedRelay());
 }
 
 function hydrateDiskPluginEngines(engines: readonly MobilePluginEngine[]): readonly MobilePluginEngine[] {
@@ -1945,7 +1944,11 @@ export function loadPluginEngines(
       setCachedPluginEngines(deviceId, engines, true);
     })
     .catch(() => {
-      if (isOwnerAndRelayCurrent() && !cache.has(deviceId)) {
+      if (
+        isOwnerAndRelayCurrent()
+        && !cache.has(deviceId)
+        && !(canUseColdStartPluginEngines() && getColdStartValue('pluginEngines', deviceId))
+      ) {
         setCachedPluginEngines(deviceId, [], false);
       }
     })

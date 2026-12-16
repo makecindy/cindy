@@ -295,8 +295,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     setNameTakenOnSave(false);
     try {
       const next = await read();
-      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language, next);
       if (current.current === started && generation.current === sequence) {
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language, next);
         const draft = draftScope.current;
         if (next && draft.dirty && draft.page !== 'editor' && next.resource.revision !== draft.base?.resource.revision) {
           setConflict({ page: draft.page, next });
@@ -355,8 +355,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, { ...resource.ref, collectionId, id: resourceId }, i18n.language);
-      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language, next);
       if (current.current !== started || sequence !== generation.current) return;
+      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language, next);
       setEditor(next);
       if ((next.panels.length === 1 || next.panels.length === 2 && next.panels[1]?.id === 'remove') && next.panels[0]?.action) {
         setEditorPanel(next.panels[0].id); setValues(next.panels[0].values);
@@ -424,20 +424,22 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         try {
           await openLink(deviceId);
           const next = await loadCompanionProfile(invoke, deviceId, ref, i18n.language);
-          putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, next);
           if (current.current !== started) return false;
+          putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, next);
           setEditorResourceId(ref.id); setEditor(next); const nextPanel = next.panels.find(item => item.id === target.id && item.action);
           setEditorPanel(nextPanel?.id ?? null); setValues(nextPanel?.values ?? {});
           const root = await read();
-          putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, root);
-          if (current.current === started) setData(root);
+          if (current.current === started) {
+            putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, root);
+            setData(root);
+          }
         } catch { if (current.current === started) setError(true); }
         return true;
       }
       try {
         const next = await read();
-        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, next);
         if (current.current !== started) return false;
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, next);
         setData(next); setValues(next?.panels.find(item => item.id === target.id)?.values ?? {});
       } catch { setError(true); }
       return true;
@@ -494,8 +496,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, editor.resource.ref, i18n.language);
-      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, editor.resource.ref.kind, editor.resource.ref.id, i18n.language, next);
       if (current.current !== started || generation.current !== sequence) return;
+      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, editor.resource.ref.kind, editor.resource.ref.id, i18n.language, next);
       if (dirty && next.resource.revision !== editor.resource.revision) {
         setConflict({ page: 'editor', next }); setError(false);
       } else { setEditor(next); setError(false); }
