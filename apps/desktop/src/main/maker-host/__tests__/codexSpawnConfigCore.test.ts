@@ -8,8 +8,13 @@ import { setActiveCatalog } from '../active-catalog.js';
 import { captureCodexLocalAuthPolicy } from '../provider-route.js';
 import { createCodexSpawnConfig } from '../codexSpawnConfigCore.js';
 import { prepareCodexBrowserCompanion } from '../codex-browser-companion.js';
-import { prepareCodexCustomContextCatalog } from '../codex-custom-context-catalog.js';
+import {
+  prepareCodexCustomContextCatalog,
+  prepareCodexNativeIsolationCatalog,
+} from '../codex-custom-context-catalog.js';
 import { desktopMakerLogger } from '../logger-adapter.js';
+import { CODEX_OAUTH_UPSTREAM } from '../codex-gateway-config.js';
+import { resetCodexConfigIsolationDiagnosticsForTest } from '../codexConfigIsolationCore.js';
 
 vi.mock('../logger-adapter.js', () => ({
   desktopMakerLogger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -24,6 +29,7 @@ vi.mock('../codex-smart-subagent-routing.js', () => ({
 vi.mock('../codex-custom-context-catalog.js', () => ({
   prepareCodexGuestModelCatalog: async () => ({ extraArgs: [] }),
   prepareCodexCustomContextCatalog: vi.fn(),
+  prepareCodexNativeIsolationCatalog: vi.fn(),
 }));
 vi.mock('../model-context-limit-store.js', () => ({
   readModelContextLimit: vi.fn(), resolveModelCompactionPct: vi.fn(),
@@ -545,5 +551,40 @@ describe('Codex launch requires its local route', () => {
     const f = routeFixture();
     expect(await f.prepare([], { remoteHostId: 'remote-fixture', credentialMode: 'gateway-key' })).toEqual({ extraArgs: ['remote'], extraEnv: {} });
     expect(f.warmup).not.toHaveBeenCalled();
+  });
+
+  it('isolates built-in oauth control-plane and task spawns when config.toml has external overrides', async () => {
+    resetCodexConfigIsolationDiagnosticsForTest();
+    const home = fixtureHome();
+    await fs.mkdir(home, { recursive: true });
+    await fs.writeFile(path.join(home, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fixture-token' } }));
+    await fs.writeFile(path.join(home, 'config.toml'), [
+      'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"',
+      'model_catalog_json = "magpie-desktop-models.json"',
+    ].join('\n'));
+    const f = fixture();
+
+    const controlPlane = await f.prepare([], { hostPurpose: 'control-plane', credentialMode: 'oauth-bearer' });
+    const probeHome = controlPlane.extraEnv.CODEX_HOME;
+    expect(probeHome).toBeTruthy();
+    expect(probeHome).not.toBe(home);
+    expect(await fs.readFile(path.join(probeHome!, 'config.toml'), 'utf8')).not.toContain('model_catalog_json');
+    expect(controlPlane.extraArgs).toContain(`openai_base_url=${JSON.stringify(CODEX_OAUTH_UPSTREAM)}`);
+    await controlPlane.onHostRetired?.();
+    await expect(fs.stat(probeHome!)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const isolatedCatalogArgs = ['-c', 'model_catalog_json="/fixture/cindy-runtime/model-catalogs/clean.json"'];
+    vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({
+      catalogPath: '/fixture/cindy-runtime/model-catalogs/clean.json',
+      extraArgs: isolatedCatalogArgs,
+    });
+    const taskSpawn = await f.prepare([], { credentialMode: 'oauth-bearer' });
+    expect(prepareCodexNativeIsolationCatalog).toHaveBeenCalledWith(expect.objectContaining({ codexHome: home }));
+    expect(taskSpawn.extraArgs).toEqual(expect.arrayContaining([
+      ...isolatedCatalogArgs,
+      '-c', `openai_base_url=${JSON.stringify(CODEX_OAUTH_UPSTREAM)}`,
+    ]));
+    expect(taskSpawn.extraEnv.CODEX_HOME).toBeUndefined();
+    await taskSpawn.onHostRetired?.();
   });
 });

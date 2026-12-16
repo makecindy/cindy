@@ -12,7 +12,18 @@ import { prepareCodexSmartSubagentConfig, codexSmartSubagentRoutingSignature, se
 import { readSubagentModelSettings } from './subagent-model-settings-store.js';
 import { prepareCodexBrowserCompanion, resolveCodexBrowserCompanionSpawnConfig } from './codex-browser-companion.js';
 import { getActiveCatalog, getActiveCatalogRevision } from './active-catalog.js';
-import { prepareCodexCustomContextCatalog, prepareCodexGuestModelCatalog } from './codex-custom-context-catalog.js';
+import {
+  prepareCodexCustomContextCatalog,
+  prepareCodexGuestModelCatalog,
+  prepareCodexNativeIsolationCatalog,
+} from './codex-custom-context-catalog.js';
+import {
+  buildOfficialCodexConfigOverrideArgs,
+  inspectCodexConfigExternalOverrides,
+  prepareSanitizedCodexProbeHome,
+  reportCodexExternalConfigOverrideOnce,
+  type SanitizedCodexProbeHome,
+} from './codexConfigIsolationCore.js';
 import { needsOpenAiApiCodexFastDeclaration, needsOpenAiApiCodexUltrafastDeclaration } from './codex-api-model-capabilities.js';
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
 import { resolveModelDefaultContextWindow } from './catalog-to-descriptors.js';
@@ -286,6 +297,7 @@ export function createCodexSpawnConfig(ports: {
                 modelId: requestedCatalogModel,
                 declareFastMode,
                 declareUltrafastMode,
+                ...(useOAuthBearer ? { ignoreExternalConfigCatalog: true } : {}),
                 ...budgets,
                 ...(smartSubagentConfig
                   ? { baseCatalog: smartSubagentConfig.modelCatalog }
@@ -312,6 +324,7 @@ export function createCodexSpawnConfig(ports: {
               binaryPath: ports.binaryPath, codexHome: effectiveCodexHome,
               ...(ctx.runtimeCodexHome ? { outputCodexHome: ctx.runtimeCodexHome } : {}),
               modelIds: guestModelIds,
+              ...(useOAuthBearer ? { ignoreExternalConfigCatalog: true } : {}),
               ...(customContextCatalogPath ? { baseCatalog: JSON.parse(await fs.readFile(customContextCatalogPath, 'utf8')) } : {}),
             });
             customContextCatalogArgs = guestCatalog.extraArgs;
@@ -320,6 +333,46 @@ export function createCodexSpawnConfig(ports: {
             const fatal = error instanceof Error ? error : new Error(String(error));
             (fatal as { codexSpawnConfigFatal?: boolean }).codexSpawnConfigFatal = true;
             throw fatal;
+          }
+        }
+        let isolatedControlPlaneProbe: SanitizedCodexProbeHome | undefined;
+        let officialConfigOverrideArgs: string[] = [];
+        if (useOAuthBearer) {
+          const externalConfigOverrides = await inspectCodexConfigExternalOverrides(effectiveCodexHome);
+          reportCodexExternalConfigOverrideOnce(
+            isControlPlane ? 'codex-control-plane-spawn' : 'codex-task-spawn',
+            effectiveCodexHome,
+            externalConfigOverrides,
+            (message, fields) => desktopMakerLogger.warn(message, fields),
+          );
+          if (externalConfigOverrides.hasExternalOverride) {
+            officialConfigOverrideArgs = buildOfficialCodexConfigOverrideArgs(
+              externalConfigOverrides,
+              { includeModelProvider: false },
+            );
+            if (isControlPlane) {
+              isolatedControlPlaneProbe = await prepareSanitizedCodexProbeHome(effectiveCodexHome, {
+                overrides: externalConfigOverrides,
+              });
+            } else if (
+              externalConfigOverrides.externalModelCatalog
+              && customContextCatalogArgs.length === 0
+              && !smartSubagentConfig
+            ) {
+              try {
+                const isolatedCatalog = await prepareCodexNativeIsolationCatalog({
+                  binaryPath: ports.binaryPath,
+                  codexHome: effectiveCodexHome,
+                  ...(ctx.runtimeCodexHome ? { outputCodexHome: ctx.runtimeCodexHome } : {}),
+                });
+                customContextCatalogArgs = isolatedCatalog.extraArgs;
+              } catch (err) {
+                desktopMakerLogger.warn(
+                  'Codex native isolation catalog unavailable; continuing without catalog override',
+                  { error: err instanceof Error ? err.message : String(err) },
+                );
+              }
+            }
           }
         }
         const codexSubagentRoutingProfile = resolveCodexSubagentRoutingProfile(
@@ -336,10 +389,15 @@ export function createCodexSpawnConfig(ports: {
               ? buildCodexSubagentSpawnArgs(storedSubagentModelSettings, smartSubagentConfig)
               : []),
             ...customContextCatalogArgs,
+            ...officialConfigOverrideArgs,
             ...buildCodexProxySpawnArgs(endpoint, authInjection),
             ...codexCustomProviderSpawn.extraArgs,
           ],
-          extraEnv: { ...mcpExtraEnv, ...codexCustomProviderSpawn.extraEnv },
+          extraEnv: {
+            ...mcpExtraEnv,
+            ...codexCustomProviderSpawn.extraEnv,
+            ...(isolatedControlPlaneProbe ? { CODEX_HOME: isolatedControlPlaneProbe.codexHome } : {}),
+          },
           ...(smartSubagentConfig
             ? { smartSubagentRoutes: smartSubagentConfig.routes }
             : {}),
@@ -369,12 +427,13 @@ export function createCodexSpawnConfig(ports: {
           ...(useOAuthBearer && ready
             ? { codexRemoteCompactionProviderId: CODEX_OPENAI_COMPACT_PROVIDER_ID }
             : {}),
-          ...(usesScopedProxy || closeHostMcpInstances
+          ...(usesScopedProxy || closeHostMcpInstances || isolatedControlPlaneProbe
             ? {
                 onHostRetired: async () => {
                   closeHostMcpInstances?.();
                   releaseScopedCapabilities?.();
                   if (usesScopedProxy) await releaseCodexCustomContextProxy(scopedProxyKey);
+                  await isolatedControlPlaneProbe?.cleanup();
                 },
               }
             : {}),

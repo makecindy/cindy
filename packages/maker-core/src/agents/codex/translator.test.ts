@@ -1001,6 +1001,22 @@ describe('translateErrorNotification', () => {
     ]);
   });
 
+  it('adds third-party route-prefix guidance when ChatGPT rejects a routed model slug', () => {
+    const routed = classifyCodexError({
+      message: "The 'group/coding' model is not supported when using Codex with a ChatGPT account.",
+    });
+    expect(routed).toMatchObject({
+      reason: 'model_unavailable',
+      message: expect.stringContaining('[MODEL_SELECTION_UNAVAILABLE]'),
+    });
+    expect(routed.message).toContain('third-party route prefix');
+
+    const native = classifyCodexError({
+      message: "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",
+    });
+    expect(native.message).not.toContain('third-party route prefix');
+  });
+
   it.each([
     { message: 'Reconnecting... 1/5', additionalDetails: 'unexpected status 403 Forbidden: user not allowed to access model. This user can only access models=[qwen/synthetic]. Tried to access group/synthetic-model',
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 403 } } },

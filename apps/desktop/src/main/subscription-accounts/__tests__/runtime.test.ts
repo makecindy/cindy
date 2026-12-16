@@ -2491,6 +2491,60 @@ describe('owner-only subscription identity', () => {
     },
   );
 
+  it('drops pre-v2 dirty snapshots and filters third-party route-prefixed slugs during Codex discovery', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.rpc.mockResolvedValueOnce({ data: [{ id: 'gpt-6.2-sol' }], nextCursor: null });
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+    const [snapshotFile] = [...h.savedModelFiles.keys()];
+    const original = JSON.parse(h.savedModelFiles.get(snapshotFile)!);
+    expect(original.boundaryVersion).toBe(2);
+    const legacyDirty = {
+      accountKey: original.accountKey,
+      confirmedAt: original.confirmedAt - 10_000,
+      entries: [
+        { slug: 'gpt-6.2-sol', visibility: 'list', supported_in_api: true },
+        { slug: 'gpt-6.1-sol', visibility: 'list', supported_in_api: true },
+        { slug: 'group/coding', visibility: 'list', supported_in_api: true },
+        { slug: 'cindy/claude-opus-4-6', visibility: 'list', supported_in_api: true },
+      ],
+      retainedDisplay: {
+        confirmedAt: original.confirmedAt - 20_000,
+        entries: [
+          { slug: 'gpt-6.2-sol', visibility: 'list', supported_in_api: true },
+          { slug: 'group/coding', visibility: 'list', supported_in_api: true },
+        ],
+      },
+    };
+    h.savedModelFiles.set(snapshotFile, JSON.stringify(legacyDirty));
+
+    const owner = h.owner;
+    h.owner = 'another-owner';
+    readSubscriptionPoolCodexModels();
+    h.owner = owner;
+    await refreshSubscriptionPool('openai');
+    h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+    h.rpc.mockImplementationOnce(async (_dir, _method, _params, _guard, _refreshId, onIsolatedProbe) => {
+      onIsolatedProbe?.(null);
+      return {
+        data: [
+          { id: 'gpt-6.2-sol' },
+          { id: 'group/coding' },
+          { id: 'cindy/claude-opus-4-6' },
+        ],
+        nextCursor: null,
+      };
+    });
+    await refreshSubscriptionPoolCodexModels(true);
+    expect(readSubscriptionPoolCodexModels()?.map(m => m.id)).toEqual(['gpt-6.2-sol']);
+    expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(m => m.id))
+      .toEqual(['gpt-6.2-sol']);
+    const upgraded = JSON.parse(h.savedModelFiles.get(snapshotFile)!);
+    expect(upgraded.boundaryVersion).toBe(2);
+    expect(upgraded.retainedDisplay).toBeUndefined();
+    expect(upgraded.entries.map((entry: { slug: string }) => entry.slug)).toEqual(['gpt-6.2-sol']);
+  });
+
   it('publishes the same-workspace disk snapshot before discovery finishes', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('second')] };
     h.rpc.mockResolvedValue({ data: [{ id: 'astra' }] });
