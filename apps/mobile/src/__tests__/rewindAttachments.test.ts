@@ -501,6 +501,19 @@ describe('reopening a rewound draft', () => {
     expect((await reopenAndResend()).files).toMatchObject([file]);
   });
 
+  async function pickFor(next: Awaited<ReturnType<typeof open>>, name: string, position = next.b.attachmentsRef.current.length) {
+    const upload = buildMobileUploadedAttachment({ ossKey: 'new/' + name, name, size: 3, sha256: name[0].repeat(64) })!;
+    const uri = 'file:///docs/outbox-attachment-stage/test/' + encodeURIComponent(upload.id).replace(/\./g, '%2E');
+    staged.set(upload.id, uri);
+    bytes.set(uri, 'x-' + name[0]);
+    next.b.attachmentsRef.current.splice(position, 0, upload);
+    await act(async () => {
+      next.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    return upload;
+  }
+
   async function startReplacement(hidden: number, delay?: 'a' | 'b' | 'both') {
     const { draft } = await rewindThenUpload();
     await vi.advanceTimersByTimeAsync(500);
@@ -543,18 +556,7 @@ describe('reopening a rewound draft', () => {
     });
     const next = await open('host', 's1', true, 'uploading');
     next.b.hasAttachmentInput.mockReturnValue(false);
-    async function pick(name: string, position = next.b.attachmentsRef.current.length) {
-      const upload = buildMobileUploadedAttachment({ ossKey: 'new/' + name, name, size: 3, sha256: name[0].repeat(64) })!;
-      const uri = 'file:///docs/outbox-attachment-stage/test/' + encodeURIComponent(upload.id).replace(/\./g, '%2E');
-      staged.set(upload.id, uri);
-      bytes.set(uri, 'x-' + name[0]);
-      next.b.attachmentsRef.current.splice(position, 0, upload);
-      await act(async () => {
-        next.b.syncedComposerDraftRef.current!.syncUploadedAttachment(upload);
-        await vi.advanceTimersByTimeAsync(500);
-      });
-      return upload;
-    }
+    const pick = (name: string, position?: number) => pickFor(next, name, position);
     return { next, snapshot, writes, finish, old, pick };
   }
 
@@ -962,18 +964,92 @@ describe('reopening a rewound draft', () => {
     expect(writes).toEqual(['addAttachment', 'addAttachment']);
   });
 
-  it.each(['online', 'offline', 'slow', 'empty', 'push', 'second read first', 'left', 'upload', 'sent', 'sent then left'])(
-    'excludes the previous upload when typing during a cold draft read (%s)', async mode => {
-      const { snapshot, old, writes } = await startReplacement(1);
+  async function openColdReplacement(hidden: number, text = '', connected = true) {
+    const replacement = await startReplacement(hidden);
+    leave();
+    if (text) {
+      replacement.snapshot.text = text;
+      const key = [...disk.keys()].find(k => k.endsWith(':host:s1'))!;
+      const entry = JSON.parse(disk.get(key)!);
+      expect(entry.skippedHostAttachmentIds).toBeUndefined();
+      disk.set(key, JSON.stringify({ ...entry, text }));
+    }
+    const reads: Array<() => void> = [];
+    const delay = (key: string) => {
+      const value = disk.get(key) ?? null;
+      return new Promise<string | null>(resolve => reads.push(() => resolve(value)));
+    };
+    readItem.mockImplementationOnce(delay);
+    if (connected) readItem.mockImplementationOnce(delay);
+    const current = await open('host', 's1', connected);
+    const finishRead = async (reverse = false) => {
+      if (reverse) reads.reverse();
+      for (const resolve of reads) await act(async () => resolve());
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    };
+    return { ...replacement, current, finishRead };
+  }
+
+  it.each(['upload only', 'with text', 'last slot', 'removed', 'sent', 'paused', 'account changed', 'reversed reads',
+    'reopened', 'reopened full', 'next upload'])(
+    'finishes a cold draft in its original scope after leaving (%s)', async mode => {
+      const hidden = mode === 'last slot' || mode === 'reopened full' ? 19 : 18;
+      const { current, snapshot, old, writes, finishRead } = await openColdReplacement(hidden);
+      const { b } = current;
+      const text = mode === 'with text' ? 'new' : '';
+      if (text) current.applyComposerDocument(textComposerDocument(text));
+      const a = await pickFor(current, 'a.png');
+      const bFile = await pickFor(current, 'b.txt');
+      if (mode === 'removed') {
+        b.attachmentsRef.current = [bFile];
+        b.syncedComposerDraftRef.current!.syncRemovedAttachment(a.id);
+      }
+      if (mode === 'sent') {
+        b.attachmentsRef.current = [];
+        b.syncedComposerDraftRef.current!.clearSyncedDraft('sent');
+      }
+      const leftAt = Date.now();
+      if (mode === 'paused') await current.render({ connected: true, paused: true });
+      else unmount();
+      const returned = mode.startsWith('reopened') || mode === 'next upload' ? await open('host', 's1', mode === 'next upload') : undefined;
+      if (mode === 'next upload') await pickFor(returned!, 'c.png');
+      if (mode === 'account changed') setMobileAuthOwner('other');
+      await vi.advanceTimersByTimeAsync(1000);
+      await finishRead(mode === 'reversed reads');
+      expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+      if (mode === 'account changed') {
+        expect(writes).toEqual([]);
+        expect(readSyncedComposerDraftSync('host', 's1')).toBeUndefined();
+        return;
+      }
+      if (mode === 'next upload') {
+        expect(returned!.b.attachmentsRef.current.map(file => file.name)).toEqual(['c.png']);
+        expect(await deliver(await prepareDelivery(returned!.b.attachmentsRef.current))).toEqual(['c.png']);
+        return;
+      }
+      const names = mode === 'sent' ? [] : mode === 'removed' ? [bFile.name] : [a.name, bFile.name];
+      if (returned) expect(returned.b.attachmentsRef.current.map(file => file.name)).toEqual(names);
+      if (hidden === 19) expect(readSyncedComposerDraftSync('host', 's1')?.localUploads).toMatchObject([
+        { id: bFile.id, expiresAt: leftAt + 86_400_000 },
+      ]);
+      expect(writes).toEqual(names.map(() => 'addAttachment'));
+      expect(snapshot.attachments.slice(hidden).map(file => file.name)).toEqual(names.slice(0, 20 - hidden));
       leave();
-      const reads: Array<() => void> = [];
-      const delay = (key: string) => {
-        const value = disk.get(key) ?? null;
-        return new Promise<string | null>(resolve => reads.push(() => resolve(value)));
-      };
-      readItem.mockImplementationOnce(delay);
-      if (mode !== 'offline') readItem.mockImplementationOnce(delay);
-      const current = await open('host', 's1', mode !== 'offline');
+      const back = await open();
+      expect(back.b.draftRef.current).toBe(text);
+      expect(back.b.attachmentsRef.current.map(file => file.name)).toEqual(names);
+      await back.render({ connected: true });
+      expect(back.b.attachmentsRef.current.map(file => file.name)).toEqual(names);
+      if (names.length) expect(await deliver(await prepareDelivery(back.b.attachmentsRef.current))).toEqual(names);
+      expect(writes.filter(op => op === 'addAttachment')).toHaveLength(names.length);
+      expect(snapshot.attachments.slice(0, hidden)).toEqual(old);
+    },
+  );
+
+  it.each(['online', 'offline', 'slow', 'empty', 'push', 'second read first', 'left', 'upload', 'sent', 'sent then left', 'sent previous', 'sent previous left'])(
+    'excludes the previous upload when typing during a cold draft read (%s)', async mode => {
+      const previous = mode.includes('previous') ? 'discarded' : '';
+      const { snapshot, old, writes, finishRead, current } = await openColdReplacement(1, previous, mode !== 'offline');
       current.applyComposerDocument(textComposerDocument('first'));
       const sent = mode.startsWith('sent');
       const text = mode === 'empty' || sent ? '' : 'replacement';
@@ -990,8 +1066,7 @@ describe('reopening a rewound draft', () => {
         act(() => push('host', { ...snapshot, op: 'addAttachment', draft: snapshot }));
       }
       if (mode === 'slow') await vi.advanceTimersByTimeAsync(500);
-      if (mode === 'second read first') reads.reverse();
-      for (const resolve of reads) await act(async () => resolve());
+      await finishRead(mode === 'second read first');
       if (mode === 'offline') await current.render({ connected: true });
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       const expected = mode === 'upload' ? ['b.png'] : [];
@@ -1003,7 +1078,7 @@ describe('reopening a rewound draft', () => {
       expect(((await back.resend()).files ?? []).map(file => file.name)).toEqual(expected);
       expect(back.b.draftRef.current).toBe(text);
       expect(snapshot.text).toBe(text);
-      expect(writes).toEqual(sent ? [] : mode === 'upload' ? ['addAttachment', 'setText'] : ['setText']);
+      expect(writes).toEqual(sent && !previous ? [] : mode === 'upload' ? ['addAttachment', 'setText'] : ['setText']);
     },
   );
 

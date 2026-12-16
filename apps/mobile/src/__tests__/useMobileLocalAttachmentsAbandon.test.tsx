@@ -198,6 +198,50 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.expansion().active).toBe(false);
   });
 
+  it.each(['claimed', 'unclaimed', 'removed', 'stalled', 'switch', 'exit'])('finishes a pending draft read before disposing a staged upload (%s)', async mode => {
+    const harness = mount('session-a');
+    const id = 'att-pick.png';
+    const uri = 'file:///stage/' + id;
+    let finish!: () => void;
+    const read = new Promise<void>(resolve => { finish = resolve; });
+    const claim = vi.fn(() => mode !== 'unclaimed');
+    const discard = vi.fn();
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
+    vi.mocked(harness.options.onUploaded).mockImplementation(() => ({
+      read: read.then(() => harness.first.takeStagedUpload(id, claim)), settled,
+    }));
+    act(() => harness.first.enqueueUploads([imageCandidate('pick.png', vi.fn())], { token: 'token' }));
+    await act(async () => { await flush(); });
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    if (mode === 'removed') harness.latest().releaseUploadedSources([id]);
+    vi.useFakeTimers();
+    try {
+      if (mode !== 'switch') act(() => root.unmount());
+      if (mode === 'exit' || mode === 'switch' || mode === 'stalled') {
+        act(() => harness.first.discardAllPendingUploadsForScopeChange());
+        harness.first.releaseUploadedSources([id], discard);
+        if (mode === 'switch') {
+          harness.rerender('session-b');
+          expect(harness.latest().getUploadedSource(id)).toBeUndefined();
+          harness.latest().takeStagedUpload(id, claim);
+          expect(claim).not.toHaveBeenCalled();
+        }
+      }
+      if (mode !== 'removed') expect(runtime.deleteFile).not.toHaveBeenCalledWith(uri, expect.anything());
+      if (mode === 'stalled') await vi.advanceTimersByTimeAsync(180_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => { finish(); await flush(); });
+    expect(claim).toHaveBeenCalledTimes(mode === 'removed' || mode === 'stalled' ? 0 : 1);
+    expect((runtime.deleteFile.mock.calls as unknown[][]).filter(args => args[0] === uri)).toHaveLength(['claimed', 'exit', 'switch'].includes(mode) ? 0 : 1);
+    expect(harness.latest().getUploadedSource(id)).toBeUndefined();
+    expect(discard).toHaveBeenCalledTimes(mode === 'stalled' ? 1 : 0);
+    await act(async () => { settle(); await flush(); });
+    expect(discard).toHaveBeenCalledTimes(['exit', 'switch', 'stalled'].includes(mode) ? 1 : 0);
+  });
+
   it('transfers a staged upload once and leaves the picker file alone', async () => {
     const harness = mount('session-a');
     act(() => harness.first.enqueueUploads([imageCandidate('pick.png', vi.fn())], { token: 'token' }));

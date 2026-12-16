@@ -89,15 +89,18 @@ export function releaseDraftUpload(scope: string, upload: DraftUpload) {
   }
 }
 
-export function claimDraftUpload(scope: string, attachment: RemoteSerializedAttachment, position: number, stagedUri: string) {
-  if (!fs || !scope) return;
+export function claimDraftUpload(
+  scope: string, attachment: RemoteSerializedAttachment, position: number, stagedUri: string, heldSince = Date.now(),
+) {
+  const expiresAt = heldSince + LIFETIME;
+  if (!fs || !scope || expiresAt <= Date.now() || heldSince > Date.now()) return;
   try {
     const root = new fs.Directory(fs.Paths.document, 'outbox-attachment-stage').uri.replace(/\/$/, '') + '/';
     const [owner, segment, extra] = stagedUri.slice(root.length).split('/');
     if (!stagedUri.startsWith(root) || !/^[a-z0-9-]+$/i.test(owner) || extra !== undefined
       || segment !== encodeURIComponent(attachment.id).replace(/\./g, '%2E')) return;
     const { id, name, size, mimeType, ext, category, annotated, annotationRegions } = attachment;
-    const upload: DraftUpload = { id, name, size, mimeType, ext, category, annotated, annotationRegions, position, expiresAt: Date.now() + LIFETIME };
+    const upload: DraftUpload = { id, name, size, mimeType, ext, category, annotated, annotationRegions, position, expiresAt };
     const source = new fs.File(stagedUri);
     const target = ownedFile(scope, upload);
     if (!target || !source.exists || source.size !== size || size <= 0) return;

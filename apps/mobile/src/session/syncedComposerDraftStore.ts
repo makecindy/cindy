@@ -379,7 +379,7 @@ export function orderReplacementAttachments<T extends { id: string }>(
 
 export function retainDraftUploads(
   deviceId: string, sessionKey: string, current: readonly RemoteSerializedAttachment[],
-  take: (id: string, claim: (uri: string) => boolean) => void, pending: Set<string>,
+  take: (id: string, claim: (uri: string) => boolean) => void, pending: Set<string>, heldSince?: number,
 ) {
   const entry = readSyncedComposerDraftSync(deviceId, sessionKey);
   if (!entry?.skippedHostAttachmentIds?.length) return;
@@ -388,7 +388,7 @@ export function retainDraftUploads(
   current.forEach((item, position) => {
     if (!pending.has(item.id) || uploads.some(u => u.id === item.id) || entry.attachments.some(a => a.id === item.id)) return;
     take(item.id, uri => {
-      const upload = claimDraftUpload(scope, item, position, uri);
+      const upload = claimDraftUpload(scope, item, position, uri, heldSince);
       if (!upload) return false;
       uploads.push(upload);
       return true;
@@ -404,15 +404,20 @@ export function localDraftAttachment(deviceId: string, sessionKey: string, id: s
   return upload && draftUploadAttachment(makeCacheKey(currentAccountKey(), deviceId, sessionKey), upload);
 }
 
-export function settleDraftUpload(deviceId: string, sessionKey: string, id: string, result: ComposerDraftMutateResult) {
+export function settleDraftUpload(
+  deviceId: string, sessionKey: string, file: RemoteSerializedAttachment, result: ComposerDraftMutateResult,
+  selection?: readonly RemoteSerializedAttachment[],
+) {
   const entry = readSyncedComposerDraftSync(deviceId, sessionKey);
-  const upload = entry?.localUploads?.find(item => item.id === id);
+  const upload = entry?.localUploads?.find(item => item.id === file.id);
   const { draft } = result;
-  if (!entry || !upload || upload.expiresAt <= Date.now() || draft?.sessionKey !== sessionKey
-    || draft.revision < entry.revision || !draft.attachments.some(file => confirmsDraftUpload(upload, file))) return;
+  if ((!upload && !selection) || (upload && upload.expiresAt <= Date.now()) || draft?.sessionKey !== sessionKey
+    || entry?.pendingClear || entry?.pendingRemovedAttachmentIds?.includes(file.id) || entry?.skippedHostAttachmentIds?.includes(file.id)
+    || draft.revision < (entry?.revision ?? 0) || !draft.attachments.some(item => confirmsDraftUpload(upload ?? file, item))) return;
   writeSyncedComposerDraft(deviceId, sessionKey, {
-    ...entry, revision: draft.revision, attachments: draft.attachments, updatedAt: Math.max(entry.updatedAt, draft.updatedAt),
-  }, { immediate: true });
+    deviceId, sessionKey, text: draft.text, ...entry, revision: draft.revision, attachments: draft.attachments,
+    updatedAt: Math.max(entry?.updatedAt ?? 0, draft.updatedAt),
+  }, { immediate: true, selection });
 }
 
 export function captureReplacementDraft(deviceId: string, sessionKey: string, files: readonly RemoteSerializedAttachment[]) {

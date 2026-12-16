@@ -1689,7 +1689,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setMediaAssetAttachments((current) => ({ ...current, [sourceId]: attachment.id }));
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
-      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
+      return syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
     onError: (message) => {
       setAttachmentError(message);
@@ -1798,7 +1798,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     for (const attachment of editing?.stashedAttachments ?? []) {
       attachmentsById.set(attachment.id, attachment);
     }
-    releaseUploadedSources([...attachmentsById.keys()]);
     attachmentsRef.current = [];
     setAttachments([]);
     setAttachmentPreviews({});
@@ -1807,7 +1806,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setAttachmentError(null);
     composerAnnotationsRef.current?.forgetAllAttachments();
     for (const attachment of attachmentsById.values()) {
-      discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
+      releaseUploadedSources([attachment.id], () => {
+        if (isMobileAuthOwnerCurrent(outboxOwner)) discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
+      });
     }
   };
   useEffect(() => () => {
