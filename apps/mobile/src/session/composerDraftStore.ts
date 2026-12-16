@@ -26,6 +26,7 @@ type ComposerDraftSend = {
   clientId: string;
   before?: ComposerDocument;
   recovery?: DurableOutboxRecord;
+  awaitingWebDetach?: true;
 };
 const draftSends = new Map<string, ComposerDraftSend>();
 
@@ -51,6 +52,22 @@ export async function persistComposerDraftBeforeDetach(
     const latest = documentDrafts.get(id);
     if (latest) saveComposerDocumentDraft(id, latest);
   };
+}
+
+export function persistWebComposerSendBeforeDetach(record: DurableOutboxRecord, guard: () => void): Promise<void> {
+  const id = normalizeSessionId(record.item.sessionId);
+  return enqueueStorageOperation(id, async () => {
+    guard();
+    const current = draftSends.get(id);
+    if (current?.recovery || detachedDraftBackups.has(id)) {
+      throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+    }
+    const pending = { clientId: record.item.clientId, recovery: record, awaitingWebDetach: true as const };
+    const document = documentDrafts.get(id) ?? record.draftHandoff?.before ?? emptyComposerDocument();
+    await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document, pending));
+    guard();
+    draftSends.set(id, pending);
+  }, true);
 }
 
 export function persistDetachedComposerSend(
@@ -112,7 +129,15 @@ export async function readDetachedComposerSend(
     if (current?.recovery && current.clientId !== pending.clientId) return;
     if (stored.backup) detachedDraftBackups.add(id);
     if (stored.backup || saved) draftSends.set(id, pending);
-    recovery = saved;
+    recovery = pending.awaitingWebDetach ? undefined : saved;
+    if (pending.awaitingWebDetach && saved) await AsyncStorage.setItem(
+      stored.backup ? detachedDraftBackupKey(id) : documentStorageKeyForSession(id),
+      serializeDraftDocument(id, stored.document, { clientId: pending.clientId }),
+    );
+    if (pending.awaitingWebDetach) {
+      guard();
+      draftSends.set(id, { clientId: pending.clientId });
+    }
   }, true);
   return recovery;
 }
@@ -162,7 +187,8 @@ function parseDraftDocument(raw: string): {
   const before = parseStoredComposerDocument(pending.before);
   const recovery = pending.recovery?.item?.clientId === pending.clientId
     && pending.recovery?.draftHandoff?.detached === true ? pending.recovery : undefined;
-  return { document, pendingSend: { clientId: pending.clientId, before: before ?? undefined, recovery } };
+  return { document, pendingSend: { clientId: pending.clientId, before: before ?? undefined, recovery,
+    ...(pending.awaitingWebDetach === true ? { awaitingWebDetach: true as const } : {}) } };
 }
 
 async function readStoredDraftDocument(id: string) {

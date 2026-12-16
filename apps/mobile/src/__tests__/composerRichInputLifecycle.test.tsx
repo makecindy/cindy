@@ -194,10 +194,35 @@ it('uses the WebView send capture for A and acknowledges only the current editor
   expect(captureDraftForSend).toHaveBeenCalledExactlyOnceWith(expect.any(Number), 123);
   expect(onChangeDocument).toHaveBeenLastCalledWith(current);
   await expect(captured.detach()).resolves.toBe(true);
-  expect(detachDraftAfterEdits).toHaveBeenCalledExactlyOnceWith(expect.any(Number), sent, page.id, 1, 123);
+  expect(detachDraftAfterEdits).toHaveBeenCalledExactlyOnceWith(expect.any(Number), sent, page.id, 1, 123, expect.any(Number));
   expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
   send({ type: 'change', documentId: page.id, document: current, editRevision: 3 });
   expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+});
+
+it.each([false, true])('reconciles a WebView detach with no timely receipt, executed=%s', async (executed) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const sent = textComposerDocument('message A');
+  const latest = textComposerDocument('latest B');
+  const editor = executed ? latest : textComposerDocument('message Alatest B');
+  let requestId = 0;
+  const detachDraftAfterEdits = vi.fn((id: number) => { requestId = id; });
+  const reconcileDraftDetach = vi.fn((id: number) => {
+    expect(id).toBe(requestId);
+    send({ type: 'snapshot', requestId: id, documentId: page.id, document: editor, editRevision: 2,
+      pendingPaste: !executed });
+  });
+  Object.assign(page, { detachDraftAfterEdits, reconcileDraftDetach });
+  const result = ref.current!.captureDraftDetachForSend!(sent, Date.now())();
+  send({ type: 'change', documentId: page.id, document: editor, editRevision: 2 });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(reconcileDraftDetach).toHaveBeenCalledOnce();
+  await expect(result).resolves.toBe(executed);
+  send({ type: 'snapshot', requestId, documentId: page.id, document: textComposerDocument('obsolete'),
+    editRevision: 1, pendingPaste: false });
+  expect(onChangeDocument).toHaveBeenLastCalledWith(editor);
 });
 
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {

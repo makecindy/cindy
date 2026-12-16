@@ -365,7 +365,7 @@ import {
   useShareSelectionCount,
   useShareSelectionRevision,
 } from '@/session/shareSelectionStore';
-import { ComposerRichInput, type ComposerRichInputHandle } from '@/session/ComposerRichInput';
+import { ComposerRichInput, type ComposerDraftDetachOutcome, type ComposerRichInputHandle } from '@/session/ComposerRichInput';
 import { createComposerDraftSource, useComposerVoiceDraftWriter, type ComposerDraftSource } from '@/session/composerDraftSource';
 import {
   createComposerVoiceDictationMarks,
@@ -564,6 +564,7 @@ import {
   discardDetachedComposerSend,
   persistComposerDraftBeforeDetach,
   persistDetachedComposerSend,
+  persistWebComposerSendBeforeDetach,
   clearComposerDraft,
   flushComposerDraftWrites,
   readComposerDocumentDraft,
@@ -7395,6 +7396,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
       }, holdBackgroundConnection, beginBackgroundWork);
     }
+    let detachWebDraftAtClick: (() => Promise<ComposerDraftDetachOutcome>) | undefined;
     if (detachDraftAtClick) {
       visibleDocument = draftAtClick;
     } else if (!independent && options.documentOverride === undefined && options.draftOverride === undefined
@@ -7409,6 +7411,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const captured = await captureWebDraft(clickedAt, flushScopeAlive);
           visibleDocument = captured.document;
           detachDraftAtClick = captured.detach;
+          detachWebDraftAtClick = captured.detachWithOutcome;
         } else {
           visibleDocument = await inputAtSend?.flushDocument?.(flushScopeAlive);
         }
@@ -7842,7 +7845,43 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (keepsTeammateComposerFocused) {
             mobileDurableOutbox.showLocalSave(record);
             requestMessageListFollowLatest();
-            if (detachTeammateDraft) {
+            if (detachWebDraftAtClick) {
+              const guardDraft = () => {
+                if (!isMobileAuthOwnerCurrent(ownerAtSend)) throw new Error('OUTBOX_OWNER_CHANGED');
+              };
+              record.draftHandoff = { before: documentBeforeSend, after: documentAfterOptimisticClear, detached: true };
+              try {
+                await persistWebComposerSendBeforeDetach(record, guardDraft);
+              } catch (error) {
+                mobileDurableOutbox.dismissLocalSave(record);
+                throw error;
+              }
+              try {
+                const outcome = sendScopeStillAlive() ? await detachWebDraftAtClick() : 'not-detached';
+                if (outcome === 'not-detached') {
+                  await discardDetachedComposerSend(sessionId, record.item.clientId, guardDraft);
+                  mobileDurableOutbox.dismissLocalSave(record);
+                } else if (outcome === 'detached') {
+                  detachedTeammateDraft = true;
+                  await persistDetachedComposerSend(record, guardDraft);
+                } else {
+                  mobileDurableOutbox.dismissLocalSave(record);
+                }
+                if (!detachedTeammateDraft || !sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) {
+                  if (detachedTeammateDraft && isMobileAuthOwnerCurrent(ownerAtSend)) {
+                    mobileDurableOutbox.noteLocalSaveFailure(record, t('session.screen.inputSyncFailed'));
+                  }
+                  if (sendScopeStillAlive()) {
+                    keepScreenForFeedback = true;
+                    setError(t('session.screen.inputSyncFailed'));
+                  }
+                  return;
+                }
+              } catch (error) {
+                mobileDurableOutbox.noteLocalSaveFailure(record, formatRemoteError(error));
+                throw error;
+              }
+            } else if (detachTeammateDraft) {
               const guardDraft = () => {
                 if (!isMobileAuthOwnerCurrent(ownerAtSend)) throw new Error('OUTBOX_OWNER_CHANGED');
               };

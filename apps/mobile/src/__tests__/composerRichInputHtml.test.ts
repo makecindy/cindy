@@ -563,6 +563,52 @@ describe('mobile composer rich input HTML', () => {
     }
   });
 
+  it.each(['detached', 'expired', 'cancelled'] as const)('reconciles the DOM when a detach is %s', (state) => {
+    const first = textComposerDocument('A');
+    const latest = textComposerDocument('B');
+    const html = buildComposerRichInputHtml({ ...config, platform: 'ios', document: first });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    const messages: unknown[] = [];
+    let now = 100;
+    Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node, Date: { now: () => now },
+        ResizeObserver: class { observe() {} },
+        setTimeout: () => {},
+      });
+      const root = window.document.getElementById('editor')!;
+      const composer = (window as unknown as { cindyComposer: {
+        detachDraftAfterEdits(id: number, expected: unknown, documentId: number, revision: number, clickedAt: number, expiresAt: number): void;
+        reconcileDraftDetach(id: number, documentId: number): void;
+      } }).cindyComposer;
+      if (state === 'expired') now = 200;
+      if (state === 'cancelled') {
+        root.dispatchEvent(new window.Event('compositionstart'));
+      }
+      composer.detachDraftAfterEdits(21, first, 0, 0, 100, 200);
+      if (state === 'detached') {
+        root.textContent = 'B';
+        root.dispatchEvent(new window.Event('input'));
+      }
+      composer.reconcileDraftDetach(21, 0);
+      expect(messages.at(-1)).toMatchObject({
+        type: 'snapshot', requestId: 21, document: state === 'detached' ? latest : first,
+        pendingPaste: state !== 'detached',
+      });
+      if (state === 'cancelled') {
+        root.dispatchEvent(new window.Event('compositionend'));
+        composer.detachDraftAfterEdits(21, first, 0, 0, 100, 200);
+        expect(messages.at(-1)).toMatchObject({ requestId: 21, document: first, pendingPaste: true });
+      }
+    } finally {
+      frame.remove();
+    }
+  });
+
   it('initializes on the Android WebView 85 API baseline', () => {
     const legacyHtml = buildComposerRichInputHtml({
       accessibilityLabel: '输入消息',

@@ -182,6 +182,28 @@ describe('composerDraftStore', () => {
     expect(await restarted.readComposerDocumentDraft('s1')).toEqual(next);
   });
 
+  it.each([false, true])('restores only proven WebView separations after restart (detached=%s)', async (detached) => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const before = textComposerDocument('message A');
+    const continued = textComposerDocument('message B');
+    const record = {
+      accountId: 'account-a', deviceId: 'device-a',
+      item: { sessionId: 's1', clientId: 'send-a', text: 'message A' },
+      draftHandoff: { before, after: emptyComposerDocument(), detached: true },
+    } as DurableOutboxRecord;
+    await drafts.persistWebComposerSendBeforeDetach(record, () => {});
+    if (detached) {
+      drafts.saveComposerDocumentDraft('s1', continued);
+      await drafts.persistDetachedComposerSend(record, () => {});
+    }
+    // reset-modules: cold launch reads only the persisted WebView checkpoint or confirmed separation
+    vi.resetModules();
+    const restarted = await import('@/session/composerDraftStore');
+    expect(await restarted.readDetachedComposerSend('s1', 'account-a', 'device-a')).toEqual(detached ? record : undefined);
+    expect(await restarted.readComposerDocumentDraft('s1')).toEqual(detached ? continued : before);
+  });
+
   it('propagates a recovery write failure and retains the last persisted and active drafts', async () => {
     const drafts = await import('@/session/composerDraftStore');
     const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');

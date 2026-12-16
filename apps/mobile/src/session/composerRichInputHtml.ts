@@ -121,6 +121,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   let editRevision = 0;
   let nextEditStart = null;
   let pendingDraftDetach = null;
+  let pendingDraftDetachId = 0;
+  let detachedDraftId = 0;
+  let reconciledDraftDetachId = 0;
   let pendingSendCapture = null;
   const editStarts = [];
   let editHistoryStartRevision = 0;
@@ -365,7 +368,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       editStarts.push({ start, at: compositionAt ?? nextEditStart?.at ?? Date.now(), before });
       lastSignature = signature;
       post(Object.assign({ type: 'change', document: value },
-        config.platform === 'ios' ? { editRevision } : {}, documentId ? { documentId } : {}));
+        config.platform === 'ios' ? { editRevision } : {}, documentId ? { documentId } : {},
+        detachedDraftId ? { detachedRequestId: detachedDraftId } : {}));
     }
     nextEditStart = null;
     reportHeight();
@@ -725,14 +729,26 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       }
       setTimeout(() => finish(true), 2200);
     },
-    detachDraftForSend(requestId, expected) {
+    reconcileDraftDetach(requestId, expectedDocumentId) {
+      if (documentId === expectedDocumentId) {
+        reconciledDraftDetachId = Math.max(reconciledDraftDetachId, requestId);
+        if (pendingDraftDetachId === requestId) pendingDraftDetach = null;
+      }
+      const detached = documentId === expectedDocumentId && detachedDraftId === requestId;
+      post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste: !detached, editRevision });
+    },
+    detachDraftForSend(requestId, expected, expectedDocumentId = documentId, expiresAt = Infinity) {
       const document = readDocument();
-      const blocked = composing || hasPendingPaste()
-        || JSON.stringify(expected) !== JSON.stringify(document);
-      if (!blocked) render({ version: 1, nodes: [] }, false);
+      const blocked = documentId !== expectedDocumentId || requestId <= reconciledDraftDetachId || Date.now() >= expiresAt
+        || composing || hasPendingPaste() || JSON.stringify(expected) !== JSON.stringify(document);
+      if (!blocked) {
+        render({ version: 1, nodes: [] }, false);
+        editRevision++;
+        detachedDraftId = requestId;
+      }
       post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste: blocked, editRevision });
     },
-    detachDraftAfterEdits(requestId, expected, expectedDocumentId, expectedRevision, clickedAt) {
+    detachDraftAfterEdits(requestId, expected, expectedDocumentId, expectedRevision, clickedAt, expiresAt = Infinity) {
       const respond = (blocked) => {
         post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste: blocked, editRevision });
       };
@@ -745,7 +761,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         const exact = count === 0 && JSON.stringify(expected) === JSON.stringify(current);
         const suffix = count > 0 && count <= editStarts.length && actual.startsWith(prefix)
           && editStarts.slice(-count).every((edit) => edit.start >= prefix.length && edit.at >= clickedAt);
-        if (documentId !== expectedDocumentId || !prefix || (!exact && !suffix)
+        if (documentId !== expectedDocumentId || requestId <= reconciledDraftDetachId || Date.now() >= expiresAt
+          || !prefix || (!exact && !suffix)
           || [...expected.nodes, ...current.nodes].some((node) => node.type !== 'text' || node.slashCommand)
           || hasPendingPaste()) {
           pendingDraftDetach = null;
@@ -757,12 +774,16 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         const rest = actual.slice(prefix.length);
         render({ version: 1, nodes: rest ? [{ type: 'text', text: rest }] : [] }, document.activeElement === root);
         editRevision++;
+        detachedDraftId = requestId;
         editHistoryStartRevision = editRevision;
         editStarts.length = 0;
         retainedEditDocumentChars = 0;
+        if (Number.isFinite(expiresAt)) post({ type: 'change', document: readDocument(), documentId, editRevision,
+          detachedRequestId: requestId });
         respond(false);
       };
       pendingDraftDetach = finish;
+      pendingDraftDetachId = requestId;
       finish();
       if (pendingDraftDetach === finish) setTimeout(() => {
         if (pendingDraftDetach !== finish) return;
@@ -778,6 +799,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
         editStarts.length = 0;
         retainedEditDocumentChars = 0;
         pendingDraftDetach = null;
+        pendingDraftDetachId = 0;
+        detachedDraftId = 0;
+        reconciledDraftDetachId = 0;
         pendingSendCapture = null;
       }
       render(value, focusAfter === true && !caret);

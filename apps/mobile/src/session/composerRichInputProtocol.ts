@@ -5,7 +5,7 @@ export type ComposerWebMessage =
   | { type: 'pong'; id: number }
   | { type: 'height'; height: number }
   | { type: 'scroll-edge'; atTop: boolean; atBottom: boolean }
-  | { type: 'change'; document: unknown; documentId?: number; editRevision?: number }
+  | { type: 'change'; document: unknown; documentId?: number; editRevision?: number; detachedRequestId?: number }
   | { type: 'hidden-snapshot'; capturedAt: number; documentId: number; document: unknown; pendingPaste: boolean }
   | { type: 'snapshot'; requestId: number; documentId: number; document: unknown; pendingPaste: boolean; editRevision?: number; sendDocument?: unknown; sendRevision?: number }
   | { type: 'selection'; documentId: number; before: ComposerSelectionPrefix; through: ComposerSelectionPrefix }
@@ -56,6 +56,7 @@ export function parseComposerWebMessage(raw: string): ComposerWebMessage | null 
     if (message.type === 'change') {
       if (message.documentId !== undefined && !isOffset(message.documentId)) return null;
       return { type: 'change', document: message.document,
+        ...(isOffset(message.detachedRequestId) ? { detachedRequestId: message.detachedRequestId } : {}),
         ...(isOffset(message.editRevision) ? { editRevision: message.editRevision } : {}),
         ...(message.documentId === undefined ? {} : { documentId: message.documentId as number }) };
     }
