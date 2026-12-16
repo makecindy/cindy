@@ -48,6 +48,18 @@ describe('buildSelectableMarkdownHtml 移动阅读视口', () => {
     expect(css()).toMatch(/#xdt-content \{[^}]*max-width:\s*100%[^}]*min-width:\s*0[^}]*width:\s*100%/s);
   });
 
+  it('does not render a compact Markdown delimiter as a file-preview data row', () => {
+    const html = buildSelectableMarkdownHtml([
+      '| Item | Count |',
+      '|-|-|',
+      '| apples | 5 |',
+      '| - | - |',
+    ].join('\n'));
+    expect(html).toMatch(/<th[^>]*>Item<\/th>/);
+    expect(html).toContain('apples');
+    expect(html.match(/<td[^>]*>\s*-\s*<\/td>/g)).toHaveLength(2);
+  });
+
   it('表格适应视口，宽公式保留独立横向滚动且不撑宽文档', () => {
     expect(css()).toMatch(/table \{[^}]*table-layout:\s*fixed[^}]*width:\s*100%/s);
     expect(css()).toMatch(/th, td \{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere[^}]*word-break:\s*break-word/s);

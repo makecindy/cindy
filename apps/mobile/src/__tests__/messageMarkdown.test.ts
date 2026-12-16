@@ -712,6 +712,49 @@ describe('messageMarkdown', () => {
     ]);
   });
 
+  it('uses matching compact delimiter cells without consuming placeholder data', () => {
+    const [table] = parseMobileMarkdown([
+      '| Item | Count | Flag |',
+      '| :- | --: | :-: |',
+      '| apples | 5 | fresh |',
+      '| - | - | - |',
+    ].join('\n'));
+    expect(table.type).toBe('table');
+    if (table.type !== 'table') throw new Error('Expected a table');
+    expect(table.header).toHaveLength(3);
+    expect(table.rows.map(row => row.cells)).toEqual([
+      [[{ type: 'text', text: 'apples' }], [{ type: 'text', text: '5' }], [{ type: 'text', text: 'fresh' }]],
+      [[{ type: 'text', text: '-' }], [{ type: 'text', text: '-' }], [{ type: 'text', text: '-' }]],
+    ]);
+  });
+
+  it('accepts compact header-only tables without a phantom body row', () => {
+    expect(parseMobileMarkdown('Item | Count\n- | -')).toMatchObject([
+      { type: 'table', rows: [] },
+    ]);
+  });
+
+  it('preserves ordinary loose tables without accepting unequal short delimiter widths', () => {
+    const loose = parseMobileMarkdown(['Item | Count', 'apples | 5', 'pears | 3'].join('\n'));
+    expect(loose).toMatchObject([{
+      type: 'table',
+      rows: [
+        { cells: [[{ text: 'apples' }], [{ text: '5' }]] },
+        { cells: [[{ text: 'pears' }], [{ text: '3' }]] },
+      ],
+    }]);
+    const tooFew = parseMobileMarkdown(['| Item | Count | Flag |', '|-|-|', '| apples | 5 | fresh |'].join('\n'));
+    const tooMany = parseMobileMarkdown(['| Item | Count |', '|-|-|-|', '| apples | 5 |'].join('\n'));
+    expect(tooFew.map(block => block.type)).toEqual(['paragraph']);
+    expect(tooMany.map(block => block.type)).toEqual(['paragraph']);
+  });
+
+  it('keeps compact delimiters literal in fenced examples', () => {
+    const compact = ['| Item | Count |', '|-|-|', '| apples | 5 |'].join('\n');
+    const fenced = parseMobileMarkdown(['```md', compact, '```'].join('\n'));
+    expect(fenced).toMatchObject([{ type: 'code', text: compact }]);
+  });
+
   it('parses compact pipe tables without a markdown separator row', () => {
     expect(parseMobileMarkdown([
       '找到了:',

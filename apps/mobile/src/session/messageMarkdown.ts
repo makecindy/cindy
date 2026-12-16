@@ -1785,7 +1785,7 @@ function parseTableBlock(lines: readonly string[], index: number): ParsedTableBl
   const header = parseTableRow(lines[index]);
   if (!isTableDataRow(lines[index]) || header.length < 2) return null;
 
-  if (isTableSeparator(lines[index + 1] ?? '')) {
+  if (isTableSeparator(lines[index + 1] ?? '', header.length)) {
     const rows: ParsedTableBlock['rows'] = [];
     let rowIndex = index + 2;
     while (rowIndex < lines.length && isTableDataRow(lines[rowIndex])) {
@@ -1841,10 +1841,11 @@ function isLooseTableDataRow(line: string): boolean {
   return isTableDataRow(line) && cells.length >= 2 && cells.every((cell) => cell.length > 0);
 }
 
-function isTableSeparator(line: string): boolean {
+function isTableSeparator(line: string, headerColumns?: number): boolean {
   const cells = parseTableRow(line);
   if (cells.length < 2) return false;
-  return cells.every((cell) => /^:?-{3,}:?$/.test(cell.trim()));
+  const pattern = cells.length === headerColumns ? /^:?-+:?$/ : /^:?-{3,}:?$/;
+  return cells.every((cell) => pattern.test(cell.trim()));
 }
 
 function parseTableRow(line: string): string[] {
