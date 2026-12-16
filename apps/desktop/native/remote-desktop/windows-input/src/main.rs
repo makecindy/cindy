@@ -199,8 +199,9 @@ fn main() {
         Some(flag @ ("--editable-check" | "--editable-at")) => {
             let check = flag == "--editable-check";
             let answer = match (check, editable::run(check)) {
-                (true, true) => "editable-v1",
-                (false, true) => "editable",
+                (true, Ok(true)) => "editable-v1",
+                (false, Ok(true)) => "editable",
+                (false, Err(())) => std::process::exit(2),
                 _ => "other",
             };
             let _ = write_line(answer);
