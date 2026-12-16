@@ -740,6 +740,8 @@ export function WorkerTeamView({
     const isSelected = !progress && selectedId === id;
     const canRemove = !progress && (draftMemoryScope || count > 1 || card.favoriteIssues.length > 0);
     const { permission } = card;
+    const showWarning = !progress && Boolean(card.warning || card.error);
+    const hasTitleDetails = Boolean(permission || status || showWarning);
     const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
 
     return (
@@ -766,16 +768,18 @@ export function WorkerTeamView({
           title={task || undefined}
           onClick={() => selectMember(id)}
         >
-          <span className={cn('flex min-w-0 items-start gap-1.5 text-13 font-medium leading-[1.54]', canRemove && 'pr-4')}>
+          <span className="flex min-w-0 items-start gap-1.5 text-13 font-medium leading-[1.54]">
             <span className="inline-flex h-5 shrink-0 items-center"><TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} /></span>
-            <span title={displayName} className="min-w-0 flex-1 break-keep [overflow-wrap:anywhere]">{displayName}</span>
-            {permission && <span className="inline-flex h-5 shrink-0 items-center">
-              <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />
-            </span>}
-            {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11 leading-[1.818]">{status}</span>}
-            {!progress && (card.warning || card.error) && <span className="inline-flex h-5 shrink-0 items-center">
-              <TriangleAlert size={13} className="text-[var(--warning-fg)]" aria-hidden />
-            </span>}
+            <span className="flow-root min-w-0 flex-1">
+              {(hasTitleDetails || canRemove) && <span className={cn(
+                'float-end flex h-5 max-w-[65%] items-center gap-1.5', hasTitleDetails && 'ms-1.5', canRemove && 'pr-4',
+              )}>
+                {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
+                {status && <span id={`${id}-status`} className="min-w-0 truncate text-11 leading-[1.818]">{status}</span>}
+                {showWarning && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+              </span>}
+              <span title={displayName} className="break-keep [overflow-wrap:anywhere]">{displayName}</span>
+            </span>
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
@@ -821,34 +825,35 @@ export function WorkerTeamView({
     const name = (progress?.existingNames ?? existingNames).get(member.id) ?? member.name;
     const archiveLabel = onArchiveExistingMember && !showingProgress
       ? t('orca.rolePill.archiveWorkerAria', { name }) : undefined;
+    const badge = t('orca.teamView.alreadyOnTeam');
     return (
-      <div key={member.id} data-team-action data-existing-team-member
-        className="worker-team-existing-member min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
-        <div className="worker-team-existing-member-layout">
-          <span className="worker-team-existing-member-identity flex min-w-0 items-start gap-1.5 text-13 font-medium">
-            <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
-            <span title={name} className="min-w-0 flex-1 py-0.5 leading-5 break-keep [overflow-wrap:anywhere]">{name}</span>
-            {member.permissionMode && <span className="inline-flex h-6 shrink-0 items-center">
-              <MemberPermissionIcon mode={member.permissionMode} />
-            </span>}
+      <div key={member.id} data-team-action data-existing-team-member role="group" aria-label={name}
+        className="grid min-w-0 gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
+        <span className="flex min-w-0 items-start gap-1.5 text-13 font-medium">
+          <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
+          <span className="flow-root min-w-0 flex-1 py-0.5 leading-5">
+            <span className="float-end ms-1.5 flex h-5 max-w-[calc(100%-2em)] items-center gap-1">
+              {member.permissionMode && <MemberPermissionIcon mode={member.permissionMode} />}
+              <span title={badge} className="min-w-0 truncate text-11 font-normal leading-[1.455]">{badge}</span>
+              {archiveLabel && <Tip text={archiveLabel}>
+                <Button type="button" size="xs" variant="secondary" tone="quiet"
+                  className="size-6 shrink-0 px-0"
+                  aria-label={archiveLabel} disabled={archivingExistingMember}
+                  onClick={() => onArchiveExistingMember?.(member.id)}>
+                  <Archive size={13} aria-hidden />
+                </Button>
+              </Tip>}
+            </span>
+            <span title={name} aria-hidden className="break-keep [overflow-wrap:anywhere]">{name}</span>
           </span>
-          <span className="worker-team-existing-member-badge text-11 leading-[1.455] [overflow-wrap:anywhere]">{t('orca.teamView.alreadyOnTeam')}</span>
-          {archiveLabel && <Tip text={archiveLabel}>
-            <Button type="button" size="xs" variant="secondary" tone="quiet"
-              className="worker-team-existing-member-archive size-6 px-0"
-              aria-label={archiveLabel} disabled={archivingExistingMember}
-              onClick={() => onArchiveExistingMember?.(member.id)}>
-              <Archive size={13} aria-hidden />
-            </Button>
-          </Tip>}
-          {(member.modelId || member.modelGroupRouteName) && <div className="worker-team-existing-member-model min-w-0">
-            <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} />
-          </div>}
-          {member.projectLabel && <span className="worker-team-existing-member-project flex min-w-0 items-center gap-1.5 text-12">
-            <Folder size={13} className="shrink-0" aria-hidden />
-            <span title={member.projectPath ?? member.projectLabel} className="truncate">{member.projectLabel}</span>
-          </span>}
-        </div>
+        </span>
+        {(member.modelId || member.modelGroupRouteName) && <div className="min-w-0">
+          <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} />
+        </div>}
+        {member.projectLabel && <span className="flex min-w-0 items-center gap-1.5 text-12">
+          <Folder size={13} className="shrink-0" aria-hidden />
+          <span title={member.projectPath ?? member.projectLabel} className="truncate">{member.projectLabel}</span>
+        </span>}
       </div>
     );
   };
