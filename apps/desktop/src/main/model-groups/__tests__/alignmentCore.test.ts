@@ -229,6 +229,37 @@ describe('model group distribution alignment', () => {
     expect(planModelGroupAlignment(closed, rows, 'weighted', now).moves).toEqual([]);
   });
 
+  it('reassigns a flexible retirement when another task can only move to its destination', () => {
+    const pool = [...sources, { key: 'closed', weight: 1, retiring: true as const }];
+    const a = { source: 'a', key: 'a-pick', accountOnly: false };
+    const b = { source: 'b', key: 'b-pick', accountOnly: false };
+    const plan = planModelGroupAlignment(pool, [
+      task('flexible', { source: 'closed', targets: [a, b] }),
+      task('constrained', { source: 'closed', contextTokens: 200, targets: [a], blocked: [{ source: 'b', reason: 'context' }] }),
+    ], 'weighted', now);
+    expect(plan.moves.map(move => [move.sessionId, move.to])).toEqual([['flexible', 'b'], ['constrained', 'a']]);
+    expect(plan.blocked).toEqual([]);
+  });
+
+  it('keeps retiring moves within the integer shares when all targets are eligible', () => {
+    const pool = [...sources, { key: 'c', weight: 4 }, { key: 'closed', weight: 1, retiring: true as const }];
+    const targets = pool.slice(0, 3).map(({ key }) => ({ source: key, key, accountOnly: false }));
+    const rows = Array.from({ length: 3 }, (_, index) => task(String(index), { source: 'closed', targets }));
+    const plan = planModelGroupAlignment(pool, rows, 'weighted', now);
+    expect(plan.moves.map(move => move.to).sort()).toEqual(['a', 'c', 'c']);
+    expect(plan.blocked).toEqual([]);
+  });
+
+  it('still drains a closed source when context limits make the retirement shares impossible', () => {
+    const pool = [...sources, { key: 'closed', weight: 1, retiring: true as const }];
+    const rows = Array.from({ length: 3 }, (_, index) => task(String(index), {
+      source: 'closed', blocked: [{ source: 'a', reason: 'context' }],
+    }));
+    const plan = planModelGroupAlignment(pool, rows, 'weighted', now);
+    expect(plan.moves.map(move => move.to)).toEqual(['b', 'b', 'b']);
+    expect(plan.blocked).toEqual([]);
+  });
+
   it('counts pending disabled-source migrations and breaks weight ties in route order', () => {
     const pool = [...sources, { key: 'closed', weight: 1, retiring: true as const }];
     const rows = [

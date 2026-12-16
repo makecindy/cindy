@@ -140,6 +140,73 @@ function compareAlignmentTasks(a: AlignmentTask, b: AlignmentTask, now: number):
     || a.contextTokens - b.contextTokens;
 }
 
+function planRatioMoves(
+  sources: readonly AlignmentSource[],
+  tasks: readonly AlignmentTask[],
+  sourceIndex: ReadonlyMap<string, number>,
+  actual: readonly number[],
+  bounds: readonly { min: number; max: number }[],
+  now: number,
+) {
+  const projected = [...actual];
+  const moves: AlignmentPlan['moves'] = [];
+  const blocked = new Set<AlignmentBlock>();
+  const candidates = tasks.filter(task => task.source !== null && sourceIndex.has(task.source));
+  const edgeOptions = candidates.flatMap(task => {
+    const from = sourceIndex.get(task.source!)!;
+    if (task.pending) {
+      blocked.add('pending');
+      return [];
+    }
+    for (const { source, reason } of task.blocked) {
+      const to = sourceIndex.get(source);
+      if (to !== undefined && actual[to] < bounds[to].max) blocked.add(reason);
+    }
+    return task.targets.flatMap(target => {
+      const to = sourceIndex.get(target.source);
+      return to !== undefined && to !== from && bounds[to].max > 0 ? [{ task, from, to, target }] : [];
+    });
+  }).sort((a, b) => compareAlignmentTasks(a.task, b.task, now) || Number(b.target.accountOnly) - Number(a.target.accountOnly)
+    || a.task.id.localeCompare(b.task.id) || a.to - b.to);
+
+  const taskNode = new Map(candidates.map((task, index) => [task.id, sources.length + index]));
+  const start = sources.length + candidates.length;
+  const end = start + 1;
+  const graph: FlowEdge[][] = Array.from({ length: end + 1 }, () => []);
+  const taskCount = BigInt(tasks.length);
+  const recentMovePenalty = taskCount * BigInt(edgeOptions.length) + 1n;
+  const runningMovePenalty = (taskCount + 1n) * recentMovePenalty;
+  const moveCost = (taskCount + 1n) * runningMovePenalty;
+  const gapBenefit = (taskCount + 1n) * (moveCost + runningMovePenalty + recentMovePenalty);
+  for (const [index, { min, max }] of bounds.entries()) {
+    const count = actual[index];
+    const excess = Math.max(0, count - max);
+    const shortage = Math.max(0, min - count);
+    const spare = Math.max(0, count - min) - excess;
+    const room = Math.max(0, max - count) - shortage;
+    if (excess) addFlowEdge(graph, start, index, excess, -gapBenefit);
+    if (spare) addFlowEdge(graph, start, index, spare, 0n);
+    if (shortage) addFlowEdge(graph, index, end, shortage, -gapBenefit);
+    if (room) addFlowEdge(graph, index, end, room, 0n);
+  }
+  for (const task of candidates) {
+    addFlowEdge(graph, sourceIndex.get(task.source!)!, taskNode.get(task.id)!, 1, 0n);
+  }
+  const choices = edgeOptions.map((option, rank) => ({
+    ...option,
+    edge: addFlowEdge(graph, taskNode.get(option.task.id)!, option.to, 1, moveCost + (option.task.running ? runningMovePenalty : 0n)
+      + (recentlyAligned(option.task, now) ? recentMovePenalty : 0n) + BigInt(rank)),
+  }));
+  while (improveFlow(graph, start, end)) {}
+  for (const { task, from, to, target, edge } of choices) {
+    if (edge.capacity !== 0) continue;
+    projected[from]--;
+    projected[to]++;
+    moves.push({ sessionId: task.id, from: sources[from].key, to: sources[to].key, targetKey: target.key });
+  }
+  return { moves, projected, blocked };
+}
+
 function planRetiringMoves(
   sources: readonly AlignmentSource[],
   tasks: readonly AlignmentTask[],
@@ -151,9 +218,14 @@ function planRetiringMoves(
   const blocked = new Set<AlignmentBlock>();
   const weights = alignmentWeights(sources, strategy === 'rotate' ? 'rotate' : 'weighted');
   const assigned = sources.map(() => 0);
+  const plannedTasks: AlignmentTask[] = [];
+  let pendingCount = 0;
   for (const task of tasks) {
     const from = task.source === null ? undefined : sourceIndex.get(task.source);
-    if (task.pending && from !== undefined && weights[from] > 0) assigned[from]++;
+    if (task.pending && from !== undefined && weights[from] > 0) {
+      assigned[from]++;
+      pendingCount++;
+    }
   }
   for (const task of [...tasks].sort((a, b) => compareAlignmentTasks(a, b, now) || a.id.localeCompare(b.id))) {
     const from = task.source === null ? undefined : sourceIndex.get(task.source);
@@ -176,6 +248,7 @@ function planRetiringMoves(
     }
     if (best) {
       assigned[best.index]++;
+      plannedTasks.push({ ...task, source: best.target.source });
       moves.push({ sessionId: task.id, from: sources[from].key, to: best.target.source, targetKey: best.target.key });
     } else {
       const reasons = task.blocked.filter(({ source }) => weights[sourceIndex.get(source) ?? -1] > 0);
@@ -183,7 +256,18 @@ function planRetiringMoves(
       if (!reasons.length) blocked.add('unavailable');
     }
   }
-  return { moves, blocked };
+  const bounds = shareBounds(sources, pendingCount + moves.length, strategy);
+  if (!moves.length || !bounds || withinShares(assigned, bounds)) return { moves, blocked };
+
+  const balanced = planRatioMoves(sources, plannedTasks, sourceIndex, assigned, bounds, now);
+  const destinations = new Map(balanced.moves.map(move => [move.sessionId, move]));
+  return {
+    moves: moves.map(move => {
+      const destination = destinations.get(move.sessionId);
+      return destination ? { ...move, to: destination.to, targetKey: destination.targetKey } : move;
+    }),
+    blocked,
+  };
 }
 
 export function planModelGroupAlignment(
@@ -209,68 +293,12 @@ export function planModelGroupAlignment(
     if (index === undefined) unassigned++;
     else actual[index]++;
   }
-  const projected = [...actual];
   const assigned = activePool.length - unassigned;
   const bounds = shareBounds(sources, assigned, strategy);
   const aligned = bounds ? withinShares(actual, bounds) : null;
-  const moves: AlignmentPlan['moves'] = [];
-  const blocked = new Set<AlignmentBlock>();
-
-  if (bounds && !aligned) {
-    const candidates = activePool.filter(task => task.source !== null && sourceIndex.has(task.source));
-    const edgeOptions = candidates.flatMap(task => {
-      const from = sourceIndex.get(task.source!)!;
-      if (task.pending) {
-        blocked.add('pending');
-        return [];
-      }
-      for (const { source, reason } of task.blocked) {
-        const to = sourceIndex.get(source);
-        if (to !== undefined && actual[to] < bounds[to].max) blocked.add(reason);
-      }
-      return task.targets.flatMap(target => {
-        const to = sourceIndex.get(target.source);
-        return to !== undefined && to !== from && bounds[to].max > 0 ? [{ task, from, to, target }] : [];
-      });
-    }).sort((a, b) => compareAlignmentTasks(a.task, b.task, now) || Number(b.target.accountOnly) - Number(a.target.accountOnly)
-      || a.task.id.localeCompare(b.task.id) || a.to - b.to);
-
-    const taskNode = new Map(candidates.map((task, index) => [task.id, sources.length + index]));
-    const start = sources.length + candidates.length;
-    const end = start + 1;
-    const graph: FlowEdge[][] = Array.from({ length: end + 1 }, () => []);
-    const taskCount = BigInt(activePool.length);
-    const recentMovePenalty = taskCount * BigInt(edgeOptions.length) + 1n;
-    const runningMovePenalty = (taskCount + 1n) * recentMovePenalty;
-    const moveCost = (taskCount + 1n) * runningMovePenalty;
-    const gapBenefit = (taskCount + 1n) * (moveCost + runningMovePenalty + recentMovePenalty);
-    for (const [index, { min, max }] of bounds.entries()) {
-      const count = actual[index];
-      const excess = Math.max(0, count - max);
-      const shortage = Math.max(0, min - count);
-      const spare = Math.max(0, count - min) - excess;
-      const room = Math.max(0, max - count) - shortage;
-      if (excess) addFlowEdge(graph, start, index, excess, -gapBenefit);
-      if (spare) addFlowEdge(graph, start, index, spare, 0n);
-      if (shortage) addFlowEdge(graph, index, end, shortage, -gapBenefit);
-      if (room) addFlowEdge(graph, index, end, room, 0n);
-    }
-    for (const task of candidates) {
-      addFlowEdge(graph, sourceIndex.get(task.source!)!, taskNode.get(task.id)!, 1, 0n);
-    }
-    const choices = edgeOptions.map((option, rank) => ({
-      ...option,
-      edge: addFlowEdge(graph, taskNode.get(option.task.id)!, option.to, 1, moveCost + (option.task.running ? runningMovePenalty : 0n)
-        + (recentlyAligned(option.task, now) ? recentMovePenalty : 0n) + BigInt(rank)),
-    }));
-    while (improveFlow(graph, start, end)) {}
-    for (const { task, from, to, target, edge } of choices) {
-      if (edge.capacity !== 0) continue;
-      projected[from]--;
-      projected[to]++;
-      moves.push({ sessionId: task.id, from: sources[from].key, to: sources[to].key, targetKey: target.key });
-    }
-  }
+  const { moves, projected, blocked } = bounds && !aligned
+    ? planRatioMoves(sources, activePool, sourceIndex, actual, bounds, now)
+    : { moves: [], projected: [...actual], blocked: new Set<AlignmentBlock>() };
 
   const infeasible = !!bounds && !withinShares(projected, bounds);
   const targets = bounds ? (infeasible && (strategy === 'weighted' || strategy === 'rotate')
