@@ -46,12 +46,13 @@ it('omits editableClick for an old native helper and injected test input', async
 
 it('uses acknowledged pixels from the native bridge and rejects stale or replayed queries', async () => {
   const writes: string[] = [];
+  let normalDesktop = true;
   native.spawn.mockImplementation(() => {
     const stdout = new PassThrough();
     const stdin = new Writable({
       write(line, _encoding, done) {
         writes.push(line.toString());
-        stdout.write('ok\n');
+        stdout.write(normalDesktop ? 'ok normal-desktop\n' : 'ok\n');
         done();
       },
     });
@@ -77,6 +78,23 @@ it('uses acknowledged pixels from the native bridge and rejects stale or replaye
     expect(native.exec.mock.calls[1][1]).toEqual(['--editable-at', '-960', '640']);
     expect(await service.handleRequest('phone', query)).toEqual({ editable: false });
     expect(native.exec).toHaveBeenCalledTimes(2);
+    expect(native.spawn.mock.calls[0][1]).toEqual(['--editable-input']);
+
+    const send = (sequence: number, batch = events) =>
+      service.handleRequest('phone', { op: 'input', lease, sequence, events: batch });
+    const read = (sequence: number) => service.handleRequest('phone', { ...query, sequence });
+    normalDesktop = false;
+    expect(await send(3)).toEqual({ ok: true });
+    expect(await read(3)).toEqual({ editable: false });
+    await send(4, [events[0]]);
+    normalDesktop = true;
+    await send(5, [events[1]]);
+    expect(await read(5)).toEqual({ editable: false });
+    expect(native.exec).toHaveBeenCalledTimes(2);
+    await send(6);
+    expect(await read(6)).toEqual({ editable: true });
+    expect(await read(6)).toEqual({ editable: false });
+    expect(native.exec).toHaveBeenCalledTimes(3);
   } finally {
     service.dispose();
   }

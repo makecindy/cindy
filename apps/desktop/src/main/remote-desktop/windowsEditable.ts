@@ -11,7 +11,7 @@ function run(binary: string, args: string[]): Promise<string> {
   });
 }
 
-type Press = { displayId: string; x: number; y: number; time: number };
+type Press = { displayId: string; x: number; y: number; time: number; eligible: () => boolean };
 type Click = Press & { normalizedX: number; normalizedY: number };
 
 export class WindowsEditableClick {
@@ -63,12 +63,21 @@ export class WindowsEditableClick {
     return false;
   }
 
+  supports(binary: string): boolean {
+    return this.binary === binary;
+  }
+
   reset(): void {
     this.press = undefined;
     this.click = undefined;
   }
 
-  record(displayId: string, events: DesktopInput[], mapped: DesktopInput[]): void {
+  record(
+    displayId: string,
+    events: DesktopInput[],
+    mapped: DesktopInput[],
+    eligible: () => boolean = () => true,
+  ): void {
     if (!this.binary || !events.length) return;
     this.click = undefined;
     const time = this.now();
@@ -81,17 +90,20 @@ export class WindowsEditableClick {
           !Number.isSafeInteger(point.x) || !Number.isSafeInteger(point.y)) continue;
       const { x, y } = point;
       if (event.down) {
-        this.press = { displayId, x, y, time };
+        this.press = { displayId, x, y, time, eligible };
       } else if (i === events.length - 1 && press?.displayId === displayId &&
           press.x === x && press.y === y && time - press.time <= MAX_AGE_MS) {
-        this.click = { displayId, x, y, time, normalizedX: event.x, normalizedY: event.y };
+        this.click = {
+          displayId, x, y, time, normalizedX: event.x, normalizedY: event.y,
+          eligible: () => press.eligible() && eligible(),
+        };
       }
     }
   }
 
   readonly editableAt = async (displayId: string, x: number, y: number): Promise<boolean> => {
     const click = this.click;
-    if (!click || this.pending || !this.binary || click.displayId !== displayId ||
+    if (!click || !click.eligible() || this.pending || !this.binary || click.displayId !== displayId ||
         click.normalizedX !== x || click.normalizedY !== y || this.now() - click.time > MAX_AGE_MS) {
       this.click = undefined;
       return false;

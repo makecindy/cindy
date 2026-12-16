@@ -91,7 +91,7 @@ export class NativeInputBridge {
   private queuedBytes = 0;
   private writing: Promise<void> = Promise.resolve();
   private stopping: Promise<void> = Promise.resolve();
-  private acknowledge: ((err?: Error) => void) | null = null;
+  private acknowledge: ((err?: Error, normalDesktop?: boolean) => void) | null = null;
   private cancelStart: ((err: Error) => void) | null = null;
   private failActive: (() => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -194,7 +194,8 @@ export class NativeInputBridge {
       this.activeDisplay = null;
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
-    const child = spawn(bin, spawnArgs, {
+    const reportDesktop = this.platform === 'win32' && !spawnArgs.length && this.windowsEditable.supports(bin);
+    const child = spawn(bin, reportDesktop ? ['--editable-input'] : spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.env,
       windowsHide: true,
@@ -256,10 +257,11 @@ export class NativeInputBridge {
           return;
         }
         const ack = this.acknowledge;
-        if (line === 'ok') {
+        const normalDesktop = reportDesktop && line === 'ok normal-desktop';
+        if (line === 'ok' || normalDesktop) {
           if (ack) {
             this.acknowledge = null;
-            ack();
+            ack(undefined, normalDesktop);
           }
           continue;
         }
@@ -334,7 +336,10 @@ export class NativeInputBridge {
       }
     }
 
-    if (this.platform === 'win32') this.windowsEditable.record(display.id, events, mapped);
+    let eligible = false;
+    if (this.platform === 'win32') {
+      this.windowsEditable.record(display.id, events, mapped, () => eligible);
+    }
     const line = `${JSON.stringify(mapped)}\n`;
     const bytes = Buffer.byteLength(line);
     if (this.queuedBytes + bytes > MAX_INPUT_QUEUE_BYTES) {
@@ -362,7 +367,8 @@ export class NativeInputBridge {
             this.ackTimeoutMs,
           );
           timer.unref?.();
-          const finish = (err?: Error) => {
+          const finish = (err?: Error, normalDesktop = false) => {
+            eligible = !err && normalDesktop;
             clearTimeout(timer);
             if (this.acknowledge === finish) this.acknowledge = null;
             if (err) reject(err);

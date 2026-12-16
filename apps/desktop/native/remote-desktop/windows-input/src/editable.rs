@@ -59,18 +59,20 @@ fn hit(automation: &IUIAutomation, point: POINT) -> Result<bool> {
     }
 }
 
-fn query(point: Option<POINT>) -> Result<bool> {
-    super::selection::require_normal_desktop()?;
-    unsafe {
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-        let result = match point {
-            Some(p) => hit(&automation, p)?,
-            None => true,
-        };
-        super::selection::require_normal_desktop()?;
-        Ok(result)
-    }
+fn query<T>(
+    point: Option<POINT>,
+    mut require_normal: impl FnMut() -> Result<()>,
+    initialize: impl FnOnce() -> Result<T>,
+    inspect: impl FnOnce(&T, POINT) -> Result<bool>,
+) -> Result<bool> {
+    let Some(point) = point else {
+        return initialize().map(|_| true);
+    };
+    require_normal()?;
+    let automation = initialize()?;
+    let result = inspect(&automation, point)?;
+    require_normal()?;
+    Ok(result)
 }
 
 pub fn run(check: bool) -> bool {
@@ -95,8 +97,43 @@ pub fn run(check: bool) -> bool {
         {
             return false;
         }
-        let result = query(point).unwrap_or(false);
+        let result = query(
+            point,
+            super::selection::require_normal_desktop,
+            || CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER),
+            hit,
+        )
+        .unwrap_or(false);
         CoUninitialize();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::E_ACCESSDENIED;
+
+    #[test]
+    fn capability_only_initializes_automation() {
+        let guard = || panic!("unexpected desktop check");
+        let hit = |_: &(), _: POINT| panic!("unexpected point query");
+        assert!(query(None, guard, || Ok(()), hit).unwrap());
+        assert!(query(None, guard, || Err(E_ACCESSDENIED.into()), hit).is_err());
+    }
+
+    #[test]
+    fn point_requires_a_normal_desktop_before_and_after_inspection() {
+        let point = Some(POINT { x: 0, y: 0 });
+        let denied = || Err(E_ACCESSDENIED.into());
+        assert!(query(point, denied, || panic!(), |_: &(), _| panic!()).is_err());
+        let mut checks = 0;
+        let guard = || {
+            checks += 1;
+            if checks == 1 { Ok(()) } else { denied() }
+        };
+        assert!(query(point, guard, || Ok(()), |_, _| Ok(true)).is_err());
+        assert_eq!(checks, 2);
+        assert!(query(point, || Ok(()), || Ok(()), |_, _| Ok(true)).unwrap());
     }
 }
