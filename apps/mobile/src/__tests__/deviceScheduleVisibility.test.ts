@@ -12,11 +12,17 @@ import {
   SCHEDULE_INDEX_EVENT_COALESCE_MS,
 } from '@/session/scheduleIndex';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync('app/devices/[deviceId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effectSource = '';
 let dependencies: string[] = [];
+let syncSource = '';
 function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'syncSessions'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    syncSource = node.initializer.arguments[0]?.getText(source) ?? '';
+  }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
     && node.arguments[0]?.getText(source).includes('loadSharedSessionScheduleIndex')) {
     effectSource = node.arguments[0].getText(source);
@@ -25,6 +31,15 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(source);
+const runSessionSync = new Function('bindings', ts.transpile(`
+  const { deviceId, deviceName, getMobileAuthOwner, isMobileAuthOwnerCurrent, listQueryScope,
+    listQueryScopeRef, setLoading, setError, remoteSessionStore, withTransientRemoteRetry, subscribe,
+    getSubscriptionIdentity, invoke, LIST_LIMIT, requestedListFilter, readTeammateTasks,
+    remoteScheduleEventStore, invalidateOfflineScheduleIndexFailureFor, loadSharedSessionScheduleIndex,
+    maker, canLoadScheduleIndex, includeScheduleHistory, setLastSyncedAt, setSyncedListQueryScope,
+    formatRemoteError } = bindings;
+  return (${syncSource})();
+`));
 const runEffect = new Function('bindings', ts.transpile(`
   const { appStateActive, canLoadScheduleIndex, deviceId, getMobileAuthOwner, isCurrentSessionScheduleIndex,
     includeScheduleHistory, isMobileAuthOwnerCurrent, lastSyncedAt, listQueryScope, listQueryScopeRef,
@@ -32,6 +47,55 @@ const runEffect = new Function('bindings', ts.transpile(`
   (${effectSource})();
 `));
 beforeEach(resetScheduleIndexThrottleForTesting);
+
+it.each([
+  ['active', false, 2],
+  ['all', false, 2],
+  ['archived', false, undefined],
+  ['active', true, 2],
+] as const)('records the %s project list for its subscription (changes during enrichment=%s)', async (status, changes, expected) => {
+  const deviceId = 'project-host';
+  const listQueryScope = {};
+  let subscription = 2;
+  const completed = vi.fn();
+  const reseed = vi.fn();
+  const setError = vi.fn();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Studio', [], { status: 'active', subscription: 1 });
+  try {
+    await runSessionSync({
+      deviceId, deviceName: 'Studio', getMobileAuthOwner, isMobileAuthOwnerCurrent, listQueryScope,
+      listQueryScopeRef: { current: listQueryScope }, setLoading: vi.fn(), setError,
+      remoteSessionStore: { ...remoteSessionStore, requestReseed: reseed },
+      withTransientRemoteRetry: (operation: () => unknown) => operation(),
+      subscribe: async () => {},
+      getSubscriptionIdentity: () => subscription,
+      invoke: async () => [],
+      LIST_LIMIT: 200,
+      requestedListFilter: status,
+      readTeammateTasks: async ({ current, publishInitial }: { current: () => boolean; publishInitial: (rows: []) => void }) => {
+        expect(current()).toBe(true);
+        publishInitial([]);
+        expect(remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId)).toBe(expected);
+        if (changes) subscription += 1;
+        expect(current()).toBe(!changes);
+        return [];
+      },
+      remoteScheduleEventStore: { clearDeviceMirrorInvalidation: vi.fn() },
+      invalidateOfflineScheduleIndexFailureFor: vi.fn(),
+      loadSharedSessionScheduleIndex: async () => new Map(),
+      canLoadScheduleIndex: () => false,
+      setLastSyncedAt: completed,
+      setSyncedListQueryScope: vi.fn(),
+      formatRemoteError: (error: unknown) => error,
+    });
+    expect(setError.mock.calls).toEqual([[null]]);
+    expect(remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId)).toBe(expected);
+    expect(completed).toHaveBeenCalledTimes(changes ? 0 : 1);
+    expect(reseed).toHaveBeenCalledTimes(changes ? 1 : 0);
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
 
 it.each(['blur', 'background'] as const)('reloads a cancelled first index after %s with no schedule events', async (reason) => {
   expect(dependencies).toEqual(expect.arrayContaining(['screenFocused', 'appStateActive', 'lastSyncedAt']));

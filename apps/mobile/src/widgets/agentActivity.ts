@@ -22,8 +22,7 @@ import type { HomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import type { HomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import {
   normalizeTaskTeammateSelection,
-  taskTeammateId,
-  taskTeammateKey,
+  taskCreatorTeammateKey,
 } from '@/session/teammateTaskSource';
 import type { RemoteSession } from '@/session/types';
 import { isSharedHomeSession } from '@/session/sharedHomeGroup';
@@ -160,10 +159,8 @@ export function createMobileLiveActivityScopeMatcher(
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
       liveActivity: options?.readActivity?.(session) ?? null,
       pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
-    }, () => {
-      const id = taskTeammateId(session);
-      return id ? taskTeammateKey(id, deviceId, cloudIds, cindyIds) : undefined;
-    });
+    }, () => options?.homeMetadata?.teammateKey?.(session) ?? taskCreatorTeammateKey(session, cloudIds, cindyIds),
+    () => options?.homeMetadata?.isGroupAssistant?.(session) === true);
   };
 }
 

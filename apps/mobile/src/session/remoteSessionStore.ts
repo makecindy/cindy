@@ -4263,7 +4263,13 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  setDeviceSessions(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[], activeListSubscription?: number): void {
+  setDeviceSessions(
+    deviceId: string,
+    deviceName: string,
+    rawSessions: readonly RemoteSession[],
+    list?: { status: 'active' | 'archived' | 'all'; subscription: number | null | undefined },
+  ): void {
+    const activeListSubscription = list?.status === 'archived' ? undefined : list?.subscription ?? undefined;
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
       sessionListRefreshSeen.add(deviceId);
       sessionListRefreshArmed.delete(deviceId);

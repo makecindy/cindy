@@ -25,7 +25,7 @@ import type { ViewInstance } from 'react-native';
 import { useTaskListNavigation } from './useTaskListNavigation';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { cloudCompanionRows } from '@/chat/cloudCompanion';
-import { normalizeTaskTeammateSelection, taskTeammateId, taskTeammateKey, taskTeammateOptions } from './teammateTaskSource';
+import { normalizeTaskTeammateSelection, taskCreatorTeammateKey, taskTeammateOptions } from './teammateTaskSource';
 import { buildInitialTeammateTaskSessions, readTeammateTasks } from './readTeammateTasks';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
@@ -1048,13 +1048,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [rawDeviceConnectionStates, unresponsiveDevices]);
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
-  const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
-  useLayoutEffect(() => {
-    if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
-    publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
-      ownedSharedSessions,
-    });
-  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions]);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
 
   useLayoutEffect(() => {
@@ -1487,7 +1480,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           device.deviceId,
           device.name,
           nextSessions,
-          requestedListFilter === 'archived' ? undefined : listSubscription ?? undefined,
+          { status: requestedListFilter, subscription: listSubscription },
         );
         if (activeSessions !== null) {
           remoteSessionStore.setActiveSessionSnapshots(
@@ -3160,6 +3153,22 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }),
     [visibleTeammateRows, cloudTeammateIds, cindyTeammateIds],
   );
+  const homeTeammateKey = useCallback((session: RemoteSession) =>
+    teammateKeyResolver.resolveKey(session) ?? taskCreatorTeammateKey(session, cloudTeammateIds, cindyTeammateIds),
+  [teammateKeyResolver, cloudTeammateIds, cindyTeammateIds]);
+  const groupAssistantSessionKeys = useStableValue(teammateTaskGrouping.groupAssistantSessionKeys,
+    (before, after) => before.size === after.size && [...before].every(key => after.has(key)));
+  const isHomeGroupAssistant = useCallback((session: RemoteSession) =>
+    groupAssistantSessionKeys.has(mobileSessionIdentityKey(session)), [groupAssistantSessionKeys]);
+  const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
+  useLayoutEffect(() => {
+    if (filterOwner.accountId !== user?.id) return;
+    publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
+      ownedSharedSessions,
+      teammateKey: homeTeammateKey,
+      isGroupAssistant: isHomeGroupAssistant,
+    });
+  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions, homeTeammateKey, isHomeGroupAssistant]);
   const contentFilters = useMemo<HomeContentFilters>(() => ({
     hideAutomations,
     hideIm,
@@ -3168,21 +3177,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     projects: projectFilter,
     plugins: pluginFilter,
     teammates: effectiveTeammateFilter,
-    teammateKey: item => {
-      const session = item.session as RemoteSession;
-      const resolved = teammateKeyResolver.resolveKey(session);
-      if (resolved) return resolved;
-      const id = taskTeammateId(session);
-      if (!id) return undefined;
-      const ownerDeviceId = session.createdBySession?.deviceId ?? session.deviceLinkDeviceId ?? '';
-      return taskTeammateKey(id, ownerDeviceId, cloudTeammateIds, cindyTeammateIds);
-    },
-    isGroupAssistantSession: item =>
-      teammateTaskGrouping.groupAssistantSessionKeys.has(
-        mobileSessionIdentityKey(item.session as RemoteSession),
-      ),
+    teammateKey: item => homeTeammateKey(item.session as RemoteSession),
+    isGroupAssistantSession: item => isHomeGroupAssistant(item.session as RemoteSession),
     vendor: vendorFilter,
-  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, teammateKeyResolver, teammateTaskGrouping.groupAssistantSessionKeys, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
+  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, homeTeammateKey, isHomeGroupAssistant, vendorFilter]);
   const filterTick = useHomeFilterClock(lastActivityFilter !== 'all' && screenFocused);
   const filteredSharedRows = useMemo(
     () => filterSharedHomeRows(sharedGroup.rows, contentFilters, filterTick || Date.now()),

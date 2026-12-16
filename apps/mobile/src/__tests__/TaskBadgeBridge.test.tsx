@@ -3,6 +3,9 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { publishHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
+import { createMobileTeammateKeyResolver } from '@/session/teammateWorkspaceTasks';
 import type { RemoteSession } from '@/session/types';
 
 const h = vi.hoisted(() => ({
@@ -98,7 +101,9 @@ function makeSession(id: string, overrides: Partial<RemoteSession> = {}): Remote
 }
 
 function receiveHomeList(deviceId: string, name: string, sessions: RemoteSession[]) {
-  remoteSessionStore.setDeviceSessions(deviceId, name, sessions, h.link.getSubscriptionIdentity(deviceId) ?? undefined);
+  remoteSessionStore.setDeviceSessions(deviceId, name, sessions, {
+    status: 'active', subscription: h.link.getSubscriptionIdentity(deviceId),
+  });
 }
 
 beforeEach(() => {
@@ -352,6 +357,65 @@ it('updates over a retained direct link and waits for the list after its subscri
     await act(async () => { receiveHomeList('mac-studio', 'Studio', [task]); });
     expect(h.badge).toHaveBeenLastCalledWith(0);
   } finally { await act(async () => root.unmount()); }
+});
+
+it('counts cross-computer delegated tasks and picks up V2 following when Home publishes teammate attribution', async () => {
+  setMobileAuthOwner('owner', 'global');
+  const root = createRoot(document.createElement('div'));
+  try {
+    const delegate = makeSession('delegate', {
+      createdBySession: { kind: 'session', sessionId: 'source', deviceId: 'companion-host', botId: 'buddy' },
+    });
+    const followed = makeSession('followed');
+    const other = makeSession('other-owner', {
+      createdBySession: { kind: 'session', sessionId: 'other', deviceId: 'different-host', botId: 'buddy' },
+    });
+    await saveHomeViewPreferences({
+      teammateFilter: { owner: JSON.stringify([null, null, null, 'owner']), value: [JSON.stringify(['companion-host', 'buddy'])] },
+    });
+    receiveHomeList('mac-studio', 'Studio', [delegate, followed, other]);
+    for (const task of [delegate, followed, other]) {
+      remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: task.id, phase: 'needs-interaction', attention: true,
+      });
+    }
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+
+    const { resolveKey } = createMobileTeammateKeyResolver({
+      teammates: [{
+        key: 'companion-host:buddy',
+        host: { deviceId: 'companion-host', deviceName: 'Buddy host' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'buddy' },
+          revision: '1',
+          display: { title: 'Buddy' },
+          links: [{ rel: 'following', target: { kind: 'session', sessionId: 'mac-studio::followed' } }],
+        },
+      }, {
+        key: 'different-host:buddy',
+        host: { deviceId: 'different-host', deviceName: 'Other host' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'buddy' },
+          revision: '1',
+          display: { title: 'Other Buddy' },
+          links: [],
+        },
+      }],
+      cloudIds: new Set(),
+      cindyIds: new Set(),
+    });
+    await act(async () => {
+      publishHomeTaskFilterMetadata(getMobileAuthOwner(), 'home', true, {
+        ownedSharedSessions: new Set(),
+        teammateKey: resolveKey,
+      });
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(2);
+  } finally {
+    await act(async () => root.unmount());
+    setMobileAuthOwner(null);
+  }
 });
 
 it('ages waiting items out without store events and recomputes after returning to the foreground', async () => {

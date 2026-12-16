@@ -180,7 +180,7 @@ function DeviceDetailScreenContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const { width: screenWidth } = useWindowDimensions();
-  const { connectionIssue, getPresenceAvailability, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const { connectionIssue, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
   const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
@@ -229,8 +229,11 @@ function DeviceDetailScreenContent() {
     () => ({ deviceId, filter: requestedListFilter, includeScheduleHistory }),
     [deviceId, requestedListFilter, includeScheduleHistory],
   );
-  const listQueryScopeRef = useRef(listQueryScope);
-  listQueryScopeRef.current = listQueryScope;
+  const listQueryScopeRef = useRef<typeof listQueryScope | null>(listQueryScope);
+  useLayoutEffect(() => {
+    listQueryScopeRef.current = listQueryScope;
+    return () => { listQueryScopeRef.current = null; };
+  }, [listQueryScope]);
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
   const [searchOpen, setSearchOpen] = useState(() => readRouteString(params.search) === '1');
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
@@ -338,29 +341,35 @@ function DeviceDetailScreenContent() {
     setError(null);
     try {
       const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
-      const list = await withTransientRemoteRetry(async () => {
+      const { list, subscription } = await withTransientRemoteRetry(async () => {
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
+        const subscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
+        const isCurrentList = () => isCurrentQuery() && getSubscriptionIdentity?.(deviceId, ['sessions']) === subscription;
+        if (!isCurrentList()) return { list: [], subscription };
         const sessions = await invoke<RemoteSession[]>(deviceId, 'local-db:sessions:list', [
           LIST_LIMIT,
           requestedListFilter,
           { includePinned: true, fresh: true },
         ]);
-        return readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
-          sessions: Array.isArray(sessions) ? sessions : [], previous: remoteSessionStore.getHomeSessions(),
-          status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentQuery,
+        if (!Array.isArray(sessions)) throw new Error('INVALID_HOME_SESSION_LIST');
+        const list = await readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
+          sessions, previous: remoteSessionStore.getHomeSessions(),
+          status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentList,
           publishInitial: rows => {
-            if (isCurrentQuery() && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
-              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows);
+            if (isCurrentList() && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
+              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows, { status: requestedListFilter, subscription });
             }
           },
         });
+        return { list, subscription };
       });
       if (!isCurrentQuery()) return;
-      if (!remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
+      if (getSubscriptionIdentity?.(deviceId, ['sessions']) !== subscription
+        || !remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
         remoteSessionStore.requestReseed(deviceId);
         return;
       }
-      remoteSessionStore.setDeviceSessions(deviceId, deviceName, Array.isArray(list) ? list : []);
+      remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription });
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
@@ -377,7 +386,7 @@ function DeviceDetailScreenContent() {
     } finally {
       if (isCurrentQuery()) setLoading(false);
     }
-  }, [canLoadScheduleIndex, deviceId, deviceName, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
+  }, [canLoadScheduleIndex, deviceId, deviceName, getSubscriptionIdentity, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
 
   useEffect(() => {
