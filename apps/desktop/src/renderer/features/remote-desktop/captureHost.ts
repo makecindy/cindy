@@ -1,4 +1,5 @@
 import { dragFeedback, WINDOWS_AUTO_MIN_KBPS } from './dragFeedback';
+import { macVideoPressure } from './macVideoPressure';
 import {
   isDesktopInput,
   isLinkLocalHostIceCandidate,
@@ -227,6 +228,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let background = false;
   let interactiveBoost = false;
   let pressure: ReturnType<typeof dragFeedback> | undefined;
+  let macPressure: ReturnType<typeof macVideoPressure> | undefined;
   let pressureTimer: ReturnType<typeof setInterval> | undefined;
   let dragBitrateActive = false;
   let primaryDown = false;
@@ -278,6 +280,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     clearInterval(pressureTimer);
     pressure?.reset();
     pressure = undefined;
+    macPressure?.reset();
+    macPressure = undefined;
     cancelDeferredMove = undefined;
     applyEncoder = null;
     exchanging = false;
@@ -437,7 +441,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       }
       viewerHidden = command.hidden;
       if (viewerHidden) {
-        const retune = interactiveBoost || dragBitrateActive || Number.isFinite(pressure?.ceiling(false));
+        const macLimited = macPressure?.reset();
+        const retune = macLimited || interactiveBoost || dragBitrateActive || Number.isFinite(pressure?.ceiling(false));
         pressure?.reset();
         clearInteractiveBoost();
         if (retune) void applyEncoder?.();
@@ -451,6 +456,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       background = command.background === true;
       if (background) {
         pressure?.reset();
+        macPressure?.reset();
         clearInteractiveBoost();
       }
       void applyEncoder?.();
@@ -499,10 +505,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               trackSettings?.height ?? 0,
               activeProfile.captureMaxEdge,
             );
-            const targetBitrate =
-              pressure && !native && !background && !viewerHidden
-                ? Math.min(limits.maxBitrate, pressure.ceiling(dragBitrateActive))
-                : limits.maxBitrate;
+            const ceiling = native ? macPressure?.ceiling() : pressure?.ceiling(dragBitrateActive);
+            const targetBitrate = !background && !viewerHidden && ceiling !== undefined
+              ? Math.min(limits.maxBitrate, ceiling)
+              : limits.maxBitrate;
             const targetFramerate =
               interactiveBoost && !native && !background && !viewerHidden
                 ? Math.max(limits.maxFramerate, 60)
@@ -765,8 +771,17 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           bundlePolicy: 'max-bundle',
         });
         peer = rtc;
+        if (native && fps === 60 && (command.settings?.quality ?? 'auto') === 'auto' && !command.liveScreen)
+          macPressure = macVideoPressure(profile.maxBitrate, () => void tune());
         const samplePressure = () => {
-          if (current !== generation || !pressure || native || background || viewerHidden) return;
+          if (current !== generation || background || viewerHidden) return;
+          if (macPressure) {
+            if (native?.recentMacTexture && rtc.connectionState === 'connected')
+              void macPressure.sample(rtc);
+            else if (macPressure.reset()) void tune();
+            return;
+          }
+          if (!pressure || native) return;
           void pressure.sample(typeof rtc.getStats === 'function' ? rtc :
             rtc.getSenders().find((sender) => sender.track?.kind === 'video'));
         };
@@ -1566,7 +1581,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           applyEncoder = tune;
           if (!(await tune())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
         }
-        if (pressure && current === generation) pressureTimer = setInterval(samplePressure, 250);
+        if ((pressure || macPressure) && current === generation)
+          pressureTimer = setInterval(samplePressure, 250);
         if (viewerHidden) void applyViewerHidden();
         if (!command.attemptId)
           await new Promise<void>((resolve) => {

@@ -59,6 +59,7 @@ export async function nativeCaptureStream(
   drawTexture?: (textureId: string, canvasId: string) => boolean,
 ): Promise<{
   stream: MediaStream;
+  readonly recentMacTexture: boolean;
   stop(): void;
   clear(): void;
   refresh(): void;
@@ -116,6 +117,7 @@ export async function nativeCaptureStream(
   let track: CanvasCaptureMediaStreamTrack | undefined;
   let pushFrame: () => void = () => {};
   let lastPicture = 0;
+  let lastMacTexture = -Infinity;
   let pendingPicture: {
     before?: Promise<number | undefined>;
     checkAt?: number;
@@ -221,6 +223,7 @@ export async function nativeCaptureStream(
       pushFrame();
       const now = performance.now();
       lastPicture = now;
+      lastMacTexture = mac && typeof frame === 'object' && 'textureId' in frame ? now : -Infinity;
       if (before && !held) {
         pendingPicture = { before, remaining: MAX_STILL_REPAINTS };
         scheduleIsolatedCheck();
@@ -293,6 +296,9 @@ export async function nativeCaptureStream(
   timer = setTimeout(() => void pull(), Math.round(1000 / fps));
   return {
     stream,
+    get recentMacTexture() {
+      return !held && !paused && !stopped && !needPicture && performance.now() - lastMacTexture < 1000;
+    },
     stop,
     refresh,
     setPortraitCrop(notify) {

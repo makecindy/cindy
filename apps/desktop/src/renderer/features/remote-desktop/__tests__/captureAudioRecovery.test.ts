@@ -42,7 +42,7 @@ function setup(codecs: RTCRtpCodecParameters[] = []) {
   const hold = vi.fn();
   const resume = vi.fn(() => true);
   const setPaused = vi.fn();
-  vi.mocked(nativeCaptureStream).mockResolvedValue({
+  const nativeSource = {
     stream: video,
     stop: nativeStop,
     clear: vi.fn(),
@@ -50,7 +50,9 @@ function setup(codecs: RTCRtpCodecParameters[] = []) {
     resume,
     setPaused,
     refresh,
-  } as any);
+    recentMacTexture: false,
+  };
+  vi.mocked(nativeCaptureStream).mockResolvedValue(nativeSource as any);
   const capture = vi.fn().mockRejectedValue(new Error('NotAllowedError'));
   vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia: capture } });
   const peers: Peer[] = [];
@@ -169,6 +171,7 @@ function setup(codecs: RTCRtpCodecParameters[] = []) {
     command,
     video,
     nativeStop,
+    nativeSource,
     refresh,
     hold,
     resume,
@@ -372,6 +375,63 @@ it('aligns non-16:9 Retina display scaling to even encoder dimensions', async ()
   expect(scale).toBeGreaterThan(1);
   expect(Math.round(2940 / scale) % 2).toBe(0);
   expect(Math.round(1912 / scale) % 2).toBe(0);
+});
+
+it.each([
+  ['auto', 60, true, true],
+  ['auto', 60, false, false],
+  ['auto', 30, true, false],
+  ['hd', 60, true, false],
+  ['saver', 60, true, false],
+] as const)('limits queued Mac video only for auto 60 with a live texture (%s, %d, %s)', async (quality, fps, texture, enabled) => {
+  const h = setup();
+  h.nativeSource.recentMacTexture = texture;
+  h.offer(false, true, false, quality, fps);
+  await flush();
+  const peer = h.peers[0];
+  let packetsSent = 0;
+  const getStats = vi.fn(async () => {
+    packetsSent += 100;
+    return new Map<string, unknown>([
+      ['v', { id: 'v', type: 'outbound-rtp', kind: 'video', transportId: 't', packetsSent,
+        totalPacketSendDelay: packetsSent * 0.12, framesEncoded: packetsSent / 10 }],
+      ['t', { selectedCandidatePairId: 'pair' }],
+      ['pair', { availableOutgoingBitrate: 20_000_000 }],
+    ]);
+  });
+  Object.assign(peer, { getStats, connectionState: 'connected' });
+  const ceiling = () => peer.video.setParameters.mock.calls
+    .map(([value]) => (value as RTCRtpSendParameters).encodings[0].maxBitrate)
+    .filter((bitrate) => bitrate !== undefined).at(-1);
+  const baseline = ceiling();
+  await vi.advanceTimersByTimeAsync(750);
+  expect(ceiling()).toBe(enabled ? 10_000_000 : baseline);
+  if (!enabled) {
+    expect(getStats).not.toHaveBeenCalled();
+    return;
+  }
+  h.hide(true);
+  await flush();
+  h.hide(false);
+  await flush();
+  expect(ceiling()).toBe(20_000_000);
+  await vi.advanceTimersByTimeAsync(750);
+  expect(ceiling()).toBe(10_000_000);
+  h.background(true);
+  await flush();
+  expect(ceiling()).toBe(2_000_000);
+  h.background(false);
+  await flush();
+  expect(ceiling()).toBe(20_000_000);
+  await vi.advanceTimersByTimeAsync(750);
+  expect(ceiling()).toBe(10_000_000);
+  h.nativeSource.recentMacTexture = false;
+  await vi.advanceTimersByTimeAsync(250);
+  expect(ceiling()).toBe(20_000_000);
+  h.stop();
+  getStats.mockClear();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(getStats).not.toHaveBeenCalled();
 });
 
 it('keeps full resolution while the screen is still only for tiers that ask for it', async () => {

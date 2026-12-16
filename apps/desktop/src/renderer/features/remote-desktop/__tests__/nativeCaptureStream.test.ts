@@ -59,6 +59,7 @@ it.each([true, false])('draws Mac textures on the outgoing track or recovers wit
   const draw = vi.fn(() => works);
   const owner = await nativeCaptureStream(read, () => true, vi.fn(), undefined, 60, undefined, undefined, draw);
   expect(draw).toHaveBeenCalledWith('surface', expect.stringMatching(/^cindy-mac-texture-/));
+  expect(owner.recentMacTexture).toBe(works);
   expect(read.mock.calls).toEqual(works ? [[true]] : [[true], [true]]);
   expect(createImageBitmap).toHaveBeenCalledTimes(works ? 0 : 1);
   expect(canvas.width).toBe(works ? 1666 : bitmap.width);
@@ -285,6 +286,7 @@ it.each([30, 60])('coalesces the last Mac GPU burst update at %i fps and stops a
   );
   await vi.advanceTimersByTimeAsync(Math.round(1000 / fps) + 10);
   expect(drawTexture).toHaveBeenCalledTimes(4);
+  expect(stream.recentMacTexture).toBe(true);
   expect(encoded).not.toHaveBeenCalled();
   expect(track.requestFrame).toHaveBeenCalledTimes(4);
   encoded.mockResolvedValueOnce(4).mockResolvedValue(5);
@@ -293,6 +295,7 @@ it.each([30, 60])('coalesces the last Mac GPU burst update at %i fps and stops a
   expect(encoded).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(2000);
   expect(track.requestFrame).toHaveBeenCalledTimes(5);
+  expect(stream.recentMacTexture).toBe(false);
   stream.stop();
 });
 
