@@ -86,9 +86,17 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
         errorCode: 'NO_ACTIVE_FEISHU_SCOPE',
         error: expect.stringContaining('如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。'),
       });
-      const ordinary = (await h.call('send_text', { text: 'hello' })).payload;
-      expect(ordinary.error).not.toContain('interactive_card');
+      const text = await h.call('send_text', { text: 'hello' });
+      expect(text).toMatchObject({
+        isError: true,
+        payload: { ok: false, errorCode: 'NO_ACTIVE_FEISHU_SCOPE', error: expect.stringContaining('最终回复') },
+      });
+      expect(text.payload.error).not.toContain('interactive_card');
+      expect(await h.call('send_markdown', { markdown: '**hello**' })).toEqual(text);
       registered = false;
+      const ordinary = (await h.call('send_text', { text: 'hello' })).payload;
+      expect(ordinary.error).not.toContain('定时计划');
+      expect((await h.call('send_markdown', { markdown: '**hello**' })).payload).toEqual(ordinary);
       expect((await h.call('call_api', args)).payload).toEqual(ordinary);
     } finally { await h.close(); }
   });
