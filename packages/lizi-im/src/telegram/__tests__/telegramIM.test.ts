@@ -474,6 +474,31 @@ describe('TelegramIM', () => {
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it('admits an independent chat while a slow durable admission is still running', async () => {
+    let finishOwner!: (accepted: boolean) => void;
+    const admitted: string[] = [];
+    const admit = vi.fn((event: IMMessageEvent) => {
+      if (event.chatId === '111') {
+        admitted.push(event.chatId);
+        return new Promise<boolean>(resolve => { finishOwner = resolve; });
+      }
+      admitted.push(event.chatId);
+      return Promise.resolve(true);
+    });
+    im.installInboundAdmission(admit);
+    await connect();
+
+    api.pushUpdates([
+      privateMessage('slow owner image', 111, 80),
+      groupMessage({ text: 'unrelated question', fromId: 111, messageId: 81, mentionBot: true }),
+    ]);
+
+    await vi.waitFor(() => expect(admitted).toEqual(['111', '-100200']), { timeout: 4000 });
+    expect(api.calls.filter(call => call.method === 'getUpdates').every(call => Number(call.params.offset) <= 80)).toBe(true);
+    finishOwner(true);
+    await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 82)).toBe(true));
+  });
+
   it('admits a single forwarded text with its normalized origin', async () => {
     const admit = vi.fn(async (_event: IMMessageEvent) => true);
     const legacy = vi.fn();

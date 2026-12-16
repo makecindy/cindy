@@ -344,6 +344,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private lastSeenOffset = 0;
   private readonly chatQueues = new Map<string, Promise<void>>();
   private readonly inflightUpdates = new Map<symbol, number>();
+  private pollRequestAbort: AbortController | null = null;
   private readonly pendingReplyTargets = new Map<string, Array<{ id: string; at: number }>>();
   private readonly turnReplyTargets = new Map<string, string>();
   private readonly activeStreamRounds = new Map<string, number>();
@@ -1643,15 +1644,25 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     while (!abort.signal.aborted && this.configVersion === generation) {
       try {
         const requestedOffset = this.cappedOffset();
-        const batch = await api.call<TgUpdate[]>(
-          'getUpdates',
-          {
-            offset: requestedOffset,
-            timeout: POLL_TIMEOUT_SEC,
-            allowed_updates: ['message', 'callback_query', 'my_chat_member'],
-          },
-          abort.signal,
-        );
+        const reqAbort = new AbortController();
+        this.pollRequestAbort = reqAbort;
+        const onMainAbort = () => reqAbort.abort();
+        abort.signal.addEventListener('abort', onMainAbort, { once: true });
+        let batch: TgUpdate[];
+        try {
+          batch = await api.call<TgUpdate[]>(
+            'getUpdates',
+            {
+              offset: requestedOffset,
+              timeout: POLL_TIMEOUT_SEC,
+              allowed_updates: ['message', 'callback_query', 'my_chat_member'],
+            },
+            reqAbort.signal,
+          );
+        } finally {
+          abort.signal.removeEventListener('abort', onMainAbort);
+          if (this.pollRequestAbort === reqAbort) this.pollRequestAbort = null;
+        }
         backoff.reset();
         if (this.status.kind !== 'connected') {
           this.setStatus({ kind: 'connected', appId: String(this.botId) });
@@ -1666,57 +1677,59 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         const lookup = this.retainedInboundMessages(String(this.botId), unseen.map(nativeIdentity).filter(Boolean));
         const retained = lookup ? new Set(await lookup) : undefined;
         if (abort.signal.aborted || this.configVersion !== generation) return;
-        const updates = retained?.size ? unseen.filter(update => !retained.has(nativeIdentity(update))) : unseen;
+        const updates = retained?.size
+          ? unseen.filter((update) => {
+              const native = nativeIdentity(update);
+              return !native || !retained.has(native);
+            })
+          : unseen;
         const consumedIndices = new Set<number>();
         for (let i = 0; i < updates.length; i += 1) {
           const update = updates[i]!;
           if (abort.signal.aborted || this.configVersion !== generation) return;
-          if (!consumedIndices.has(i)) {
-            let pairedSiblings: PairedForwardedSibling[] | undefined;
-            const m = update.message;
-            if (
-              m &&
-              m.from &&
-              m.from.id !== this.botId &&
-              isCommentEligibleForForwardPairing(m) &&
-              this.canCommentAcceptForwardedMedia(m)
+          if (consumedIndices.has(i)) continue;
+          let pairedSiblings: PairedForwardedSibling[] | undefined;
+          const m = update.message;
+          if (
+            m &&
+            m.from &&
+            m.from.id !== this.botId &&
+            isCommentEligibleForForwardPairing(m) &&
+            this.canCommentAcceptForwardedMedia(m)
+          ) {
+            const senderKey = `${m.chat.id}:${laneThreadIdOf(m)}:${m.from.id}`;
+            const pendingBurst = this.pendingForwardBursts.get(senderKey);
+            const pendingCount =
+              pendingBurst && !pendingBurst.settled ? pendingBurst.messages.length : 0;
+            const maxToCollect = Math.max(0, FORWARD_BURST_MAX_MESSAGES - pendingCount);
+            const collected: PairedForwardedSibling[] = [];
+            for (
+              let j = i + 1;
+              j < updates.length && collected.length < maxToCollect;
+              j += 1
             ) {
-              const senderKey = `${m.chat.id}:${laneThreadIdOf(m)}:${m.from.id}`;
-              const pendingBurst = this.pendingForwardBursts.get(senderKey);
-              const pendingCount =
-                pendingBurst && !pendingBurst.settled ? pendingBurst.messages.length : 0;
-              const maxToCollect = Math.max(0, FORWARD_BURST_MAX_MESSAGES - pendingCount);
-              const collected: PairedForwardedSibling[] = [];
-              for (
-                let j = i + 1;
-                j < updates.length && collected.length < maxToCollect;
-                j += 1
-              ) {
-                if (consumedIndices.has(j)) continue;
-                const nextUpdate = updates[j];
-                const nextMsg = nextUpdate?.message;
-                if (!nextMsg || !nextMsg.from) continue;
-                if (`${nextMsg.chat.id}:${laneThreadIdOf(nextMsg)}:${nextMsg.from.id}` !== senderKey) {
-                  continue;
-                }
-                if (!isStandaloneForwardedMedia(nextMsg)) break;
-                const gapSec =
-                  m.date > 0 && nextMsg.date > 0 ? Math.abs(nextMsg.date - m.date) : 0;
-                if (gapSec > FORWARD_BATCH_PAIR_MAX_GAP_SEC) break;
-                if (!this.canCommentPairWithForwardedMedia(m, [nextMsg])) break;
-                collected.push({ message: nextMsg, updateId: nextUpdate.update_id });
-                consumedIndices.add(j);
+              if (consumedIndices.has(j)) continue;
+              const nextUpdate = updates[j];
+              const nextMsg = nextUpdate?.message;
+              if (!nextMsg || !nextMsg.from) continue;
+              if (`${nextMsg.chat.id}:${laneThreadIdOf(nextMsg)}:${nextMsg.from.id}` !== senderKey) {
+                continue;
               }
-              if (collected.length > 0) pairedSiblings = collected;
+              if (!isStandaloneForwardedMedia(nextMsg)) break;
+              const gapSec =
+                m.date > 0 && nextMsg.date > 0 ? Math.abs(nextMsg.date - m.date) : 0;
+              if (gapSec > FORWARD_BATCH_PAIR_MAX_GAP_SEC) break;
+              if (!this.canCommentPairWithForwardedMedia(m, [nextMsg])) break;
+              collected.push({ message: nextMsg, updateId: nextUpdate.update_id });
+              consumedIndices.add(j);
             }
-            if (update.my_chat_member) await this.dispatchUpdate(update, generation);
-            else if (m && this.durableInputCandidate(m) && !pairedSiblings?.length)
-              await this.dispatchUpdate(update, generation, undefined, true);
-            else void this.dispatchUpdate(update, generation, pairedSiblings);
+            if (collected.length > 0) pairedSiblings = collected;
           }
+          if (update.my_chat_member) await this.dispatchUpdate(update, generation);
+          else if (m && this.durableInputCandidate(m) && !pairedSiblings?.length)
+            void this.dispatchUpdate(update, generation, undefined, true);
+          else void this.dispatchUpdate(update, generation, pairedSiblings);
           if (abort.signal.aborted || this.configVersion !== generation) return;
-          offset = Math.max(offset, update.update_id + 1);
-          this.lastSeenOffset = offset;
         }
         if (unseen.length) {
           for (const update of unseen) offset = Math.max(offset, update.update_id + 1);
@@ -1725,6 +1738,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         }
       } catch (err) {
         if (abort.signal.aborted || this.configVersion !== generation) return;
+        if (err instanceof Error && (err.message === 'aborted' || err.name === 'AbortError')) continue;
         if (err instanceof TelegramGroupAdmissionStorageError) {
           this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
           abort.abort();
@@ -1749,6 +1763,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async stopPolling(): Promise<void> {
     this.connectionRetry.reset();
     this.clearPendingAlbums();
+    this.pollRequestAbort?.abort();
+    this.pollRequestAbort = null;
     this.pollAbort?.abort();
     this.pollAbort = null;
     if (this.pollLoop) {
@@ -1779,18 +1795,38 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const next = prev
       .then(async () => {
         if (this.disposing || this.configVersion !== generation) return;
-        try {
-          await this.handleUpdate(update, pairedSiblings, awaitAdmission);
-        } catch (err) {
-          if (err instanceof TelegramGroupAdmissionStorageError || awaitAdmission) throw err;
-          const msg = err instanceof Error ? err.message : String(err);
-          this.log.warn(`telegram update handling failed: ${msg}`);
+        let transientBackoff: ConnectionBackoff | undefined;
+        for (;;) {
+          try {
+            await this.handleUpdate(update, pairedSiblings, awaitAdmission);
+            return;
+          } catch (err) {
+            if (this.disposing || this.configVersion !== generation) return;
+            if (err instanceof TelegramGroupAdmissionStorageError) {
+              this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
+              this.pollRequestAbort?.abort();
+              this.pollAbort?.abort();
+              return;
+            }
+            if (!awaitAdmission) {
+              const msg = err instanceof Error ? err.message : String(err);
+              this.log.warn(`telegram update handling failed: ${msg}`);
+              return;
+            }
+            transientBackoff ??= new ConnectionBackoff({ jitterMinRatio: 1 });
+            this.log.warn('telegram durable admission deferred');
+            await sleep(transientBackoff.nextDelay(), this.pollAbort?.signal);
+            if (this.disposing || this.configVersion !== generation) return;
+          }
         }
       })
       .finally(() => {
         this.inflightUpdates.delete(inflightKey);
         if (this.chatQueues.get(key) === next) this.chatQueues.delete(key);
-        if (!this.disposing && this.configVersion === generation) this.persistOffsetCapped();
+        if (!this.disposing && this.configVersion === generation) {
+          this.persistOffsetCapped();
+          this.pollRequestAbort?.abort();
+        }
       });
     this.chatQueues.set(key, next);
     return next;

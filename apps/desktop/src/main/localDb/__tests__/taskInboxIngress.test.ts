@@ -889,6 +889,37 @@ describe('persistent task inbox ingress', () => {
     } finally { releaseScan(); releaseNotify(); inbox.close(); db.close(); }
   });
 
+  it('pins the resolved task target for inputs queued behind a blocked turn when the default route cannot be resolved at admission', async () => {
+    const db = connect(':memory:', true);
+    const source = 'im:telegram';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task-1','active')");
+    const prepared: string[] = [], processed: string[] = [];
+    const inbox = createDurableImInbox({ source, channel: 'telegram', binding: () => binding, isInteractionReply: () => false,
+      process: async (event, prepare) => {
+        if (event.messageId !== 'first') { processed.push(event.messageId); return; }
+        await prepare('task-1');
+        prepared.push(event.messageId);
+        event.delivery!.defer();
+      },
+    });
+    const event = (messageId: string): IMMessageEvent => ({ channelName: 'telegram', contextId: 'bot', chatId: 'owner',
+      senderId: 'owner', messageId, text: messageId, attachments: [], unsupported: [] });
+    const key = (id: string) => JSON.stringify(['bot', id]);
+    try {
+      expect(await inbox.admit(event('first'))).toBe(true);
+      await vi.waitFor(() => expect(prepared).toEqual(['first']));
+      expect(await inbox.admit(event('second'))).toBe(true);
+      await vi.waitFor(async () => expect(JSON.parse(
+        (await getTaskInboxIngress().read(source, key('second')))?.payload ?? '{}')).toMatchObject({ sessionId: 'task-1' }));
+      db.sqlite.exec("DELETE FROM sessions WHERE id = 'task-1'");
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, key('second')))
+        .toMatchObject({ phase: 'settled' }));
+      expect(processed).toEqual([]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+
   it('starts another IM lane while an earlier lane is still starting', async () => {
     const db = connect(':memory:', true);
     const started: string[] = [];

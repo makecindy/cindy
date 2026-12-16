@@ -690,11 +690,13 @@ export function createMessageHandler(
       },
       channel, source: `im:${instanceKey}`,
       binding,
-      boundSessionId: event => {
+      boundSessionId: async event => {
         if (event.speaker?.isOwner === false || (event.replyThread && adapter.resolveNotificationReply)) return;
         const scopeKey = event.replyThread || threadScoped ? event.scopeKey : undefined;
-        return bindingStore.get({ channel, botContextId: event.contextId, userId: event.senderId,
-          ...(scopeKey ? { scopeKey } : {}) }) ?? undefined;
+        const bound = bindingStore.get({ channel, botContextId: event.contextId, userId: event.senderId,
+          ...(scopeKey ? { scopeKey } : {}) });
+        if (bound) return bound;
+        return (await turnRunner.peekTargetSessionId?.(event.contextId, event.senderId, scopeKey)) ?? undefined;
       },
       isInteractionReply: async event => isInControl(event.contextId, event.senderId) || isExplicitImQuestionReply(event.text) || Boolean(findImQuestionReply(im, event)) || await isKnownImQuestionQuote(im, event),
       process: async (event, prepare) => {

@@ -561,6 +561,7 @@ export interface ImTurnRunner {
     beforeRotate?: () => Promise<unknown>,
   ): Promise<'unbound' | 'owner-dm' | 'rotated' | { unavailable: string }>;
   peekCompanionRouteTarget?(botContextId: string, userId: string, scopeKey?: string): Promise<ImSessionRow | null>;
+  peekTargetSessionId?(botContextId: string, userId: string, scopeKey?: string): Promise<string | null>;
   vendorOptionsForSession(sessionId: string): Record<string, unknown> | undefined;
   getPermissionModes(agentKind: EngineKind, task: {
     sessionId: string;
@@ -921,6 +922,19 @@ export function createTurnRunner(
   ): Promise<ImSessionRow | null> {
     const target = await resolveCompanionRouteTarget(botContextId, userId, scopeKey, false);
     return routeTargetOnly(target)?.row ?? null;
+  }
+
+  async function peekTargetSessionId(
+    botContextId: string,
+    userId: string,
+    scopeKey?: string,
+  ): Promise<string | null> {
+    try {
+      const target = await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: false });
+      return routeTargetOnly(target)?.row.id ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async function rotateCompanionLane(
@@ -6601,6 +6615,7 @@ export function createTurnRunner(
     countVolatileGuests,
     rotateCompanionLane,
     peekCompanionRouteTarget,
+    peekTargetSessionId,
     getPermissionModes: async (agentKind, task) => {
       if (agentKind !== 'acp') return getMaker().getCapabilities(agentKind).permissionModes;
       const live = getMakerSessionById(task.sessionId);

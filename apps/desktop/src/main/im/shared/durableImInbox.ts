@@ -115,7 +115,7 @@ export interface ImInboxAvailability {
 
 export function createDurableImInbox(options: {
   source: string; channel: string; binding(): Binding | undefined;
-  boundSessionId?(event: IMMessageEvent): string | undefined;
+  boundSessionId?(event: IMMessageEvent): string | undefined | Promise<string | undefined>;
   process(event: IMMessageEvent, prepare: PrepareDurableImReceipt): Promise<void>;
   isInteractionReply(event: IMMessageEvent): boolean | Promise<boolean>;
   groupAuthority?(event: IMMessageEvent): string | undefined;
@@ -176,7 +176,7 @@ export function createDurableImInbox(options: {
     if (!persisted) await options.removeQueuedReaction?.(input.event, reaction);
   }
 
-  async function processRow(inbox: TaskInboxIngress, row: InboxIngressRecord, input: StoredInput, binding: Binding, generation: number): Promise<string | undefined> {
+  async function processRow(inbox: TaskInboxIngress, row: InboxIngressRecord, input: StoredInput, binding: Binding, generation: number): Promise<{ wakeOn: string; target?: string } | undefined> {
     let cancelled = false;
     const check = () => {
       current(binding, generation);
@@ -222,7 +222,11 @@ export function createDurableImInbox(options: {
     const latest = await inbox.read(row.source, row.messageId);
     if (!latest || latest.phase !== 'pending') return;
     if (accepted || !awaiting) { await inbox.settleRecord(latest, check); return; }
-    return sessionId ?? options.source;
+    let target = sessionId;
+    if (!target && options.boundSessionId) {
+      try { target = await Promise.resolve(options.boundSessionId(event)).catch(() => undefined); } catch { target = undefined; }
+    }
+    return { wakeOn: sessionId ?? options.source, target };
   }
 
   async function drain(waitForWork = true): Promise<void> {
@@ -264,6 +268,7 @@ export function createDurableImInbox(options: {
               const blockedLanes = new Set<string>();
               const queuedGuests = new Map<string, number>();
               const positions = new Map<string, number>();
+              let laneTarget: string | undefined;
               for (let row of rows) {
               const latest = await inbox.read(row.source, row.messageId);
               if (!latest || latest.phase !== row.phase || latest.payload !== row.payload || latest.authority !== row.authority) continue;
@@ -298,6 +303,18 @@ export function createDurableImInbox(options: {
               }
               if (blockedLanes.has(lane)) {
                 if (row.phase === 'pending') {
+                  let pinnedTarget = input.sessionId ?? laneTarget;
+                  if (!pinnedTarget && options.boundSessionId) {
+                    try { pinnedTarget = await options.boundSessionId(input.event); } catch { pinnedTarget = undefined; }
+                  }
+                  if (pinnedTarget) laneTarget ??= pinnedTarget;
+                  if (pinnedTarget && !input.sessionId) {
+                    const pinned = JSON.stringify({ ...input, sessionId: pinnedTarget });
+                    if (await inbox.updatePayload(row, pinned, check)) {
+                      row = { ...row, payload: pinned };
+                      input.sessionId = pinnedTarget;
+                    }
+                  }
                   if (guest) queuedGuests.set(lane, count + 1);
                   const position = (positions.get(lane) ?? 0) + 1;
                   positions.set(lane, position);
@@ -309,9 +326,24 @@ export function createDurableImInbox(options: {
               if (blocked) {
                 blockedLanes.add(lane);
                 positions.set(lane, 1);
+                if (!laneTarget) {
+                  laneTarget = blocked.target;
+                  if (!laneTarget && options.boundSessionId) {
+                    try { laneTarget = await options.boundSessionId(input.event); } catch { laneTarget = undefined; }
+                  }
+                }
+                const pinnedTarget = blocked.target ?? laneTarget;
+                if (pinnedTarget) laneTarget ??= pinnedTarget;
+                if (pinnedTarget && !input.sessionId) {
+                  const pinned = JSON.stringify({ ...input, sessionId: pinnedTarget });
+                  if (await inbox.updatePayload(row, pinned, check)) {
+                    row = { ...row, payload: pinned };
+                    input.sessionId = pinnedTarget;
+                  }
+                }
                 await notifyQueued(inbox, row, 1, check);
                 if (guest) queuedGuests.set(lane, count + 1);
-                wake.defer({ sessionId: blocked, clientId: options.source + ':' + lane, isCurrent: () => !closed && isImAccountGenerationCurrent(generation) });
+                wake.defer({ sessionId: blocked.wakeOn, clientId: options.source + ':' + lane, isCurrent: () => !closed && isImAccountGenerationCurrent(generation) });
               }
             }
           }).catch(retryDrain).finally(() => {
@@ -362,8 +394,9 @@ export function createDurableImInbox(options: {
           if (decodeTelegramMessageId(alias).chatId !== event.chatId) throw new Error('IM aggregate identity changed');
           return inboxMessageId({ contextId: event.contextId, messageId: alias });
         }) : [];
+        const targetSessionId = await Promise.resolve(options.boundSessionId?.(event)).catch(() => undefined);
         await inbox.retain(options.source, messageId, stamp,
-          encode(event, Boolean(event.speaker && options.applyGate), options.boundSessionId?.(event)), aliases);
+          encode(event, Boolean(event.speaker && options.applyGate), targetSessionId), aliases);
         event.admissionCommitted?.();
         current(binding, generation);
         if (authority(event, binding) !== stamp) throw new Error('IM lane authorization changed');
