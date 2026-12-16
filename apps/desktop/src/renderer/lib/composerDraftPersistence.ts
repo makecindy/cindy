@@ -15,6 +15,7 @@ export const COMPOSER_DRAFT_MAX_BYTES = 512 * 1024;
 const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 
 interface StoredComposerDraft {
+  missingHostHandler?: boolean;
   v: 1;
   text: JSONContent;
   updatedAt: number;
@@ -125,9 +126,17 @@ export function readPersistedComposerDrafts(
   ownerPrefix: string,
   now = Date.now(),
 ): PersistedComposerDraft[] {
+  return readStoredDrafts(ownerPrefix, STORAGE_PREFIX, now);
+}
+
+export function readMissingHostDrafts(ownerPrefix: string): PersistedComposerDraft[] {
+  return readStoredDrafts(ownerPrefix, LOCAL_REPLAY_STORAGE_PREFIX, Date.now());
+}
+
+function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: number): PersistedComposerDraft[] {
   const store = storage();
   if (!store) return [];
-  const prefix = storageKeyFor(ownerPrefix);
+  const prefix = storagePrefix + ownerPrefix;
   const live: Array<{ key: string; sessionId: string; draft: StoredComposerDraft }> = [];
   const stale: string[] = [];
   try {
@@ -137,6 +146,7 @@ export function readPersistedComposerDrafts(
       const sessionId = key.slice(prefix.length);
       const raw = store.getItem(key);
       const draft = raw ? parseStored(raw) : null;
+      if (storagePrefix === LOCAL_REPLAY_STORAGE_PREFIX && draft?.missingHostHandler !== true) continue;
       if (
         !draft ||
         !isPersistableComposerDraftSessionId(sessionId) ||
@@ -199,6 +209,22 @@ export function writePersistedLocalComposerDraftReplay(
     return true;
   } catch {
     return false;
+  }
+}
+
+export function updateMissingHostDraft(key: string, text?: JSONContent | null): void {
+  try {
+    const store = storage();
+    const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    const raw = store?.getItem(storageKey);
+    const staged = raw && parseStored(raw);
+    if (!store || !staged) return;
+    if (text === undefined) {
+      if (staged.missingHostHandler) store.removeItem(storageKey);
+    } else if (JSON.stringify(staged.text) === JSON.stringify(text)) {
+      store.setItem(storageKey, JSON.stringify({ ...staged, missingHostHandler: true }));
+    }
+  } catch {
   }
 }
 
