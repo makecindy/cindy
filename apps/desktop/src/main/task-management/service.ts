@@ -21,6 +21,7 @@ import {
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from './eligibility.js';
+import { inspectPhysicalWorktree } from './physicalWorktree.js';
 import { taskManagementScope, taskManagementStore } from './store.js';
 import type { TaskArchiveNotice, TaskArchiveSettings } from '../../shared/taskManagement.js';
 
@@ -95,11 +96,20 @@ async function evaluateSafeArchiveSkip(id: string): Promise<string | null> {
     waiting: runtime?.waiting(id) ?? false,
   });
   if (quickReason) return quickReason;
-  const [pending, hasErrorTail, userEngaged] = await Promise.all([
+  const [pending, hasErrorTail, userEngaged, physicalWorktreeReason] = await Promise.all([
     runtime ? runtime.pending(id) : Promise.resolve(true),
     hasActiveErrorTail(id),
     isHandoffTakenOverByUser(id),
+    inspectPhysicalWorktree(row),
   ]);
+  const liveOrPending = safeArchiveSkipReason(row, {
+    protection: platform ? platform.protection() : unavailable,
+    busy: isTaskBusyForArchive(id),
+    waiting: runtime?.waiting(id) ?? false,
+    pending,
+  });
+  if (liveOrPending) return liveOrPending;
+  if (physicalWorktreeReason) return physicalWorktreeReason;
   return safeArchiveSkipReason(row, {
     protection: platform ? platform.protection() : unavailable,
     busy: isTaskBusyForArchive(id),
@@ -147,6 +157,7 @@ export async function archiveSessionsSafely(
     const changed = await setSessionsStatusInDb(safeIds, 'archived', {
       isBusyForArchive: isTaskBusyForArchive,
       beforeMutation: guardUnderRouteLock(safeIds),
+      requireNoWorktree: true,
     });
     return { changed, skipped };
   } catch (err) {
@@ -169,6 +180,7 @@ export async function archiveSessionsSafely(
         const rows = await setSessionsStatusInDb([id], 'archived', {
           isBusyForArchive: isTaskBusyForArchive,
           beforeMutation: guardUnderRouteLock([id]),
+          requireNoWorktree: true,
         });
         changed.push(...rows);
       } catch (itemErr) {
@@ -179,14 +191,19 @@ export async function archiveSessionsSafely(
           (itemErr.code === 'PRECONDITION_FAILED' || itemErr.code === 'NOT_FOUND') &&
           !itemErr.message.includes('owner changed')
         ) {
-          const postReason = await evaluateSafeArchiveSkip(id);
+          const postReason = await evaluateSafeArchiveSkip(id).catch(() => 'unknown');
           const fallbackReason =
             postReason ??
             (itemErr.code === 'NOT_FOUND'
               ? 'not_found'
-              : itemErr.message.includes('still running')
-                ? 'running'
-                : 'managed');
+              : itemErr.message.includes('Task has a worktree')
+                ? 'worktree'
+                : itemErr.message.includes('Worktree references are temporarily unavailable')
+                  || itemErr.message.includes('Task workspace changed')
+                  ? 'unknown'
+                  : itemErr.message.includes('still running')
+                    ? 'running'
+                    : 'managed');
           skipped.push({ sessionId: id, reason: fallbackReason });
         } else {
           throw itemErr;
@@ -227,11 +244,11 @@ export const taskArchiveEngine = createTaskArchiveEngine({
   waiting: (id) => runtime?.waiting(id) ?? false,
   pending: (id) => (runtime ? runtime.pending(id) : Promise.resolve(true)),
   withLock: withSessionRouteLock,
-  archive: async (id, cutoff, beforeWrite) => {
+  archive: async (id, cutoff, beforeWrite, expectedWorkingDir) => {
     const row = await patchSessionMetaInDb(
       id,
       { status: 'archived' },
-      { routeLockHeld: true, beforeWrite, idleArchiveCutoff: cutoff },
+      { routeLockHeld: true, beforeWrite, idleArchiveCutoff: cutoff, expectedWorkingDir },
     );
     return Date.parse(row.updatedAt);
   },
@@ -241,6 +258,7 @@ export const taskArchiveEngine = createTaskArchiveEngine({
   notice: (value) => platform?.notice(value),
   now: Date.now,
   warn: () => log.warn('Idle task archive check skipped or interrupted'),
+  worktreeKeepReason: inspectPhysicalWorktree,
   loadBotCreatedIds: () => loadBotCreatedIds(),
   isUserTakenOver: (id) => isHandoffTakenOverByUser(id),
 });

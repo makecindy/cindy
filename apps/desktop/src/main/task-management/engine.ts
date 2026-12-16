@@ -14,6 +14,7 @@ import {
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from './eligibility.js';
+import { inspectPhysicalWorktree } from './physicalWorktree.js';
 
 interface ArchivePorts {
   scope(): string;
@@ -29,18 +30,20 @@ interface ArchivePorts {
   waiting?(id: string): boolean;
   pending(id: string): Promise<boolean>;
   withLock<T>(id: string, run: () => Promise<T>): Promise<T>;
-  archive(id: string, cutoff: number, beforeWrite: () => void): Promise<number>;
+  archive(id: string, cutoff: number, beforeWrite: () => void, expectedWorkingDir?: string | null): Promise<number>;
   restore(id: string, beforeWrite: () => void): Promise<void>;
   notice(value: TaskArchiveNotice): void;
   now(): number;
   warn(error: unknown): void;
   yieldToUser?(): Promise<void>;
+  worktreeKeepReason?(row: ArchiveCandidateRow): Promise<'worktree' | 'unknown' | null>;
   loadBotCreatedIds(): Promise<ReadonlySet<string>>;
   isUserTakenOver(id: string): Promise<boolean>;
 }
 
 export function createTaskArchiveEngine(ports: ArchivePorts) {
   const yieldToUser = ports.yieldToUser ?? (() => delay(25));
+  const worktreeKeepReason = ports.worktreeKeepReason ?? inspectPhysicalWorktree;
   let revision = 0;
   let flight: Promise<void> | null = null;
   let previewFlight: {
@@ -140,7 +143,13 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
           restored[row.id],
         );
         assertScope(scope, version);
-        if (reason(row, effectiveDays, restored, protection, now)) result.keptCount++;
+        if (reason(row, effectiveDays, restored, protection, now)) {
+          result.keptCount++;
+          continue;
+        }
+        const physicalReason = await worktreeKeepReason(row);
+        assertScope(scope, version);
+        if (physicalReason) result.keptCount++;
         else result.candidateCount++;
       }
       afterId = rows[rows.length - 1].id;
@@ -205,6 +214,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
           );
           assertScope(scope, version);
           if (reason(candidate, candidateDays, restored, protection)) continue;
+          if (await worktreeKeepReason(candidate)) continue;
+          assertScope(scope, version);
           try {
             await ports.withLock(candidate.id, async () => {
               assertScope(scope, version);
@@ -221,6 +232,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
               );
               assertScope(scope, version);
               if (reason(row, lockedDays, ports.restoredAt())) return;
+              if (await worktreeKeepReason(row)) return;
+              assertScope(scope, version);
               const beforeWrite = () => {
                 assertScope(scope, version);
                 const latest = ports.settings();
@@ -237,6 +250,7 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
                 row.id,
                 ports.now() - lockedDays * TASK_ARCHIVE_DAY_MS,
                 beforeWrite,
+                row.workingDir,
               );
               entries.set(row.id, stamp);
             });

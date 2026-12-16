@@ -8,6 +8,10 @@ import { withWorktreeMutation } from './createUserSession.js';
 import type { touchRecentWorkdir as touchRecentWorkdirInDb } from './recentWorkdirsCore.js';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { managedWorktreeRoot } from '../../worktree/managedResourcePath.js';
+import {
+  isNonNativeWindowsPath,
+  resolvePhysicalPath,
+} from '../../task-management/physicalWorktree.js';
 import { isRetainableProjectSession } from '../../../shared/sessionSource.js';
 import {
   normalizeWorkingDirForStorage,
@@ -271,10 +275,19 @@ export async function withSessionWorkingDirMoveLocks<T>({
   });
 }
 
-export async function readSessionWorktreeResources(
+export interface SessionWorktreeState {
+  exists: boolean;
+  resources: string[];
+  workingDir: string | null;
+  worktreePath: string | null;
+  remoteHostId: string | null;
+}
+
+export async function readSessionWorktreeState(
   db: DbClient['drizzle'],
   sessionId: string,
-): Promise<string[]> {
+  options: { strictPhysicalLookup?: boolean } = {},
+): Promise<SessionWorktreeState> {
   try {
     const [row] = await db
       .select({
@@ -285,12 +298,57 @@ export async function readSessionWorktreeResources(
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
-    if (!row || row.remoteHostId) return [];
-    return [row.workingDir, row.worktreePath].flatMap((value) => {
-      const root = value ? managedWorktreeRoot(value) : null;
-      return root ? [root] : [];
-    });
+    if (!row) {
+      return {
+        exists: false,
+        resources: [],
+        workingDir: null,
+        worktreePath: null,
+        remoteHostId: null,
+      };
+    }
+    if (row.remoteHostId) {
+      return {
+        exists: true,
+        resources: [],
+        workingDir: row.workingDir ?? null,
+        worktreePath: row.worktreePath ?? null,
+        remoteHostId: row.remoteHostId,
+      };
+    }
+    const roots = new Set<string>();
+    for (const value of [row.workingDir, row.worktreePath]) {
+      if (!value || !value.trim()) continue;
+      const lexical = managedWorktreeRoot(value);
+      if (lexical) {
+        roots.add(lexical);
+        continue;
+      }
+      if (isNonNativeWindowsPath(value)) continue;
+      try {
+        const physical = await resolvePhysicalPath(value);
+        const physicalRoot = managedWorktreeRoot(physical);
+        if (physicalRoot) roots.add(physicalRoot);
+      } catch (err) {
+        if (options.strictPhysicalLookup) throw err;
+      }
+    }
+    return {
+      exists: true,
+      resources: [...roots],
+      workingDir: row.workingDir ?? null,
+      worktreePath: row.worktreePath ?? null,
+      remoteHostId: null,
+    };
   } catch {
     throwIpcError('PRECONDITION_FAILED', 'Worktree references are temporarily unavailable');
   }
+}
+
+export async function readSessionWorktreeResources(
+  db: DbClient['drizzle'],
+  sessionId: string,
+  options?: { strictPhysicalLookup?: boolean },
+): Promise<string[]> {
+  return (await readSessionWorktreeState(db, sessionId, options)).resources;
 }

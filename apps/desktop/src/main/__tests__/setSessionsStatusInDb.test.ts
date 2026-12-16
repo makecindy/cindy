@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { SessionRouteLock } from '../localDb/sessionRouteLock.js';
@@ -972,6 +973,7 @@ describe('archiveSessionsSafely', () => {
     pinnedAt: null,
     hiddenAt: null,
     source: 'desktop',
+    workingDir: null,
     worktreePath: null,
     remoteHostId: null,
     agentDeviceId: null,
@@ -1098,6 +1100,181 @@ describe('archiveSessionsSafely', () => {
         'sessions.setStatus',
         {
           sessionIds: ['clean'],
+          status: 'archived',
+          closeSharedTasks: true,
+        },
+      ],
+    ]);
+  });
+
+  it('skips borrowed managed worktrees during archiveSessionsSafely, handles post-preflight worktree races, and fails closed on lookup errors', async () => {
+    configureTaskArchiveRuntime({
+      busy: () => false,
+      waiting: () => false,
+      pending: async () => false,
+    });
+    configureTaskArchivePlatform({
+      canRun: () => true,
+      protection: () => ({ ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+      notice: vi.fn(),
+      settingsChanged: vi.fn(),
+    });
+    const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+    const borrowedWorktree = path.join(h.userDataPath, 'repo', '.cindy-worktrees', 'borrowed-1');
+    const symlinkTarget = path.join(h.userDataPath, 'repo', '.cindy-worktrees', 'borrowed-link');
+    const symlinkSubTarget = path.join(symlinkTarget, 'src');
+    const symlinkAlias = path.join(h.userDataPath, 'alias-link');
+    const symlinkSubAlias = path.join(h.userDataPath, 'alias-sub');
+    const danglingAlias = path.join(h.userDataPath, 'alias-dangling');
+    const trailingSpaceAlias = path.join(h.userDataPath, 'alias-space ');
+    const unverifiableDir = path.join(h.userDataPath, 'unverifiable-dir');
+    fs.mkdirSync(symlinkSubTarget, { recursive: true });
+    fs.mkdirSync(unverifiableDir, { recursive: true });
+    fs.symlinkSync(symlinkTarget, symlinkAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    fs.symlinkSync(symlinkSubTarget, symlinkSubAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(symlinkTarget, trailingSpaceAlias, 'dir');
+      fs.symlinkSync(path.join(h.userDataPath, 'repo', '.cindy-worktrees', 'removed-wt'), danglingAlias, 'dir');
+    }
+    const racedWorkingDir = '/tmp/plain';
+    const realpathOriginal = fsPromises.realpath.bind(fsPromises);
+    const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (target, ...rest) => {
+      if (String(target).startsWith(unverifiableDir)) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return realpathOriginal(target, ...rest);
+    });
+    h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+      const id = String(params?.[0] ?? '');
+      if (sql.includes('FROM sessions s')) {
+        if (id === 'clean') return baseRow(id, { workingDir: '/tmp/p' });
+        if (id === 'borrowed') return baseRow(id, { workingDir: path.join(borrowedWorktree, 'src') });
+        if (id === 'symlinked') return baseRow(id, { workingDir: symlinkAlias });
+        if (id === 'symlinked-parent') return baseRow(id, { workingDir: `${symlinkSubAlias}${path.sep}..` });
+        if (id === 'symlinked-space') return baseRow(id, { workingDir: trailingSpaceAlias });
+        if (id === 'symlinked-dangling') return baseRow(id, { workingDir: danglingAlias });
+        if (id === 'symlinked-missing-child') return baseRow(id, { workingDir: path.join(symlinkAlias, 'deleted-sub') });
+        if (id === 'unverifiable-fs') return baseRow(id, { workingDir: unverifiableDir });
+        if (id === 'raced-borrower' || id === 'raced-symlink') return baseRow(id, { workingDir: racedWorkingDir });
+        return baseRow(id);
+      }
+      if (sql.includes('SELECT role FROM messages')) return { role: 'assistant' };
+      return undefined;
+    });
+    h.query.mockResolvedValue([{ agentMeta: handoffMeta }]);
+    const savedSelect = (h.drizzle as { select?: unknown }).select;
+    const extractBoundId = (clause: unknown): string => {
+      const chunks = (clause as { queryChunks?: Array<{ value?: unknown }> } | null)?.queryChunks;
+      const param = chunks?.find((chunk) => typeof chunk?.value === 'string');
+      return typeof param?.value === 'string' ? param.value : '';
+    };
+    const lookupSessionRow = async (id: string) => {
+      if (id === 'clean') {
+        return [{ workingDir: '/tmp/p', worktreePath: null, remoteHostId: null }];
+      }
+      if (id === 'unreadable') throw new Error('database unavailable');
+      if (id === 'unverifiable-explicit') {
+        return [{ workingDir: unverifiableDir, worktreePath: null, remoteHostId: null }];
+      }
+      if (id === 'raced-borrower') {
+        return [{ workingDir: path.join(borrowedWorktree, 'sub'), worktreePath: null, remoteHostId: null }];
+      }
+      if (id === 'raced-symlink') {
+        return [{ workingDir: path.join(symlinkAlias, 'deleted-sub'), worktreePath: null, remoteHostId: null }];
+      }
+      return [];
+    };
+    Object.assign(h.drizzle, {
+      select: () => ({
+        from: () => ({
+          where: (clause: unknown) => {
+            const run = () => lookupSessionRow(extractBoundId(clause));
+            return {
+              limit: run,
+              then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+                Promise.resolve([]).then(resolve, reject),
+            };
+          },
+        }),
+      }),
+    });
+    h.tx.mockResolvedValueOnce([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived', workspaceKind: 'project', archivedAt: 2_000 },
+    ]);
+
+    const posixOnlyIds = process.platform !== 'win32'
+      ? ['symlinked-parent', 'symlinked-space', 'symlinked-dangling']
+      : [];
+    const inputIds = [
+      'clean',
+      'borrowed',
+      'symlinked',
+      ...posixOnlyIds,
+      'symlinked-missing-child',
+      'unverifiable-fs',
+      'raced-borrower',
+      'raced-symlink',
+      'unreadable',
+    ];
+    let result: Awaited<ReturnType<typeof archiveSessionsSafely>>;
+    try {
+      result = await archiveSessionsSafely(inputIds);
+      h.tx.mockResolvedValueOnce([
+        { sessionId: 'unverifiable-explicit', title: 'Archived', workingDir: unverifiableDir, status: 'archived', workspaceKind: 'project', archivedAt: 3_000 },
+      ]);
+      await expect(setSessionsStatusInDb(['unverifiable-explicit'], 'archived')).resolves.toEqual([
+        { sessionId: 'unverifiable-explicit', title: 'Archived', workingDir: unverifiableDir, status: 'archived' },
+      ]);
+    } finally {
+      realpathSpy.mockRestore();
+      Object.assign(h.drizzle, { select: savedSelect });
+    }
+
+    expect(result.changed).toEqual([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived' },
+    ]);
+    expect(result.skipped).toEqual([
+      { sessionId: 'borrowed', reason: 'worktree' },
+      { sessionId: 'symlinked', reason: 'worktree' },
+      ...(process.platform !== 'win32'
+        ? [
+            { sessionId: 'symlinked-parent', reason: 'worktree' },
+            { sessionId: 'symlinked-space', reason: 'worktree' },
+            { sessionId: 'symlinked-dangling', reason: 'unknown' },
+          ]
+        : []),
+      { sessionId: 'symlinked-missing-child', reason: 'worktree' },
+      { sessionId: 'unverifiable-fs', reason: 'unknown' },
+      { sessionId: 'raced-borrower', reason: 'worktree' },
+      { sessionId: 'raced-symlink', reason: 'worktree' },
+      { sessionId: 'unreadable', reason: 'unknown' },
+    ]);
+    for (const skippedId of [
+      'borrowed',
+      'symlinked',
+      ...posixOnlyIds,
+      'symlinked-missing-child',
+      'unverifiable-fs',
+      'raced-borrower',
+      'raced-symlink',
+      'unreadable',
+    ]) {
+      expect(h.requestRecycle).not.toHaveBeenCalledWith(skippedId, expect.anything());
+    }
+    expect(h.tx.mock.calls.filter(([op]) => op === 'sessions.setStatus')).toEqual([
+      [
+        'sessions.setStatus',
+        {
+          sessionIds: ['clean'],
+          status: 'archived',
+          closeSharedTasks: true,
+          expectedLocalWorkingDirs: { clean: '/tmp/p' },
+        },
+      ],
+      [
+        'sessions.setStatus',
+        {
+          sessionIds: ['unverifiable-explicit'],
           status: 'archived',
           closeSharedTasks: true,
         },

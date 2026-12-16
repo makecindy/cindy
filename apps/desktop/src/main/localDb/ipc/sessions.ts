@@ -19,11 +19,13 @@ import {
   normalizeSessionWorkingDirPatch,
   prepareSessionWorkingDirMove,
   readSessionWorktreeResources,
+  readSessionWorktreeState,
   recordRecentWorkdirForMove,
   relocateClaudeTranscriptsForMove,
   withSessionWorkingDirMoveLocks,
 } from './sessionWorkingDirMove.js';
 import { recordRecentWorkdirForSend } from './touchUserSendRecentWorkdir.js';
+import { inspectPhysicalWorktree } from '../../task-management/physicalWorktree.js';
 import { pagePermissionSessionChanged } from '../../mcp-apps/pagePermissions.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 import { removeSessionModelInterface } from '../../maker-host/session-model-interface.js';
@@ -1957,9 +1959,10 @@ export interface SessionStatusChangeRow {
 export async function setSessionsStatusInDb(
   sessionIds: string[],
   status: 'active' | 'archived',
-  { isBusyForArchive, beforeMutation }: {
+  { isBusyForArchive, beforeMutation, requireNoWorktree }: {
     isBusyForArchive: (sessionId: string) => boolean;
     beforeMutation?: () => Promise<void>;
+    requireNoWorktree?: boolean;
   },
 ): Promise<SessionStatusChangeRow[]> {
   if (sessionIds.length === 0) return [];
@@ -1968,10 +1971,25 @@ export async function setSessionsStatusInDb(
   const applied = await withSessionRouteLocks(sessionIds, async () => {
     const resources: string[] = [];
     const perSession = new Map<string, string[]>();
+    const expectedLocalWorkingDirs: Record<string, string | null> = {};
+    const checkNoWorktree = status === 'archived' && requireNoWorktree === true;
     for (const id of sessionIds) {
-      const paths = await readSessionWorktreeResources(dbClient.drizzle, id);
-      perSession.set(id, paths);
-      resources.push(...paths);
+      const state = await readSessionWorktreeState(dbClient.drizzle, id, {
+        strictPhysicalLookup: checkNoWorktree,
+      });
+      if (checkNoWorktree) {
+        if (state.resources.length > 0 || state.worktreePath) {
+          throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
+        }
+        if (state.remoteHostId) {
+          throwIpcError('PRECONDITION_FAILED', 'Task workspace changed');
+        }
+        if (state.exists) {
+          expectedLocalWorkingDirs[id] = state.workingDir;
+        }
+      }
+      perSession.set(id, state.resources);
+      resources.push(...state.resources);
     }
     const physicalResources = await Promise.all([...new Set(resources)].map(physicalWorktreeKey));
     return withWorktreeMutation(resources, async () => {
@@ -1999,10 +2017,32 @@ export async function setSessionsStatusInDb(
         await beforeMutation?.();
       }
       if (status === 'archived') {
+        if (checkNoWorktree) {
+          for (const id of sessionIds) {
+            if (!Object.prototype.hasOwnProperty.call(expectedLocalWorkingDirs, id)) continue;
+            const physicalReason = await inspectPhysicalWorktree({
+              workingDir: expectedLocalWorkingDirs[id],
+              remoteHostId: null,
+            });
+            if (physicalReason === 'worktree') {
+              throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
+            }
+            if (physicalReason === 'unknown') {
+              throwIpcError('PRECONDITION_FAILED', 'Worktree references are temporarily unavailable');
+            }
+          }
+        }
         for (const id of sessionIds) notifySessionTerminalStatusAdmitted(id);
       }
+      const hasExpectedLocalWorkingDirs =
+        checkNoWorktree && Object.keys(expectedLocalWorkingDirs).length > 0;
       const rows = await dbClient.tx('sessions.setStatus', status === 'archived'
-        ? { sessionIds, status, closeSharedTasks: true }
+        ? {
+            sessionIds,
+            status,
+            closeSharedTasks: true,
+            ...(hasExpectedLocalWorkingDirs ? { expectedLocalWorkingDirs } : {}),
+          }
         : { sessionIds, status }).catch((err) => {
           const code = (err as { code?: string }).code;
           const message = err instanceof Error ? err.message : String(err);

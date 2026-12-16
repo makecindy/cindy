@@ -335,6 +335,7 @@ export interface SessionsSetStatusArgs {
   sessionIds: string[];
   status: 'active' | 'archived';
   closeSharedTasks?: boolean;
+  expectedLocalWorkingDirs?: Record<string, string | null>;
 }
 
 export interface SessionsSetTerminalStatusArgs {
@@ -344,6 +345,7 @@ export interface SessionsSetTerminalStatusArgs {
   deleteTarget?: 'side-chat' | 'task';
   sideChatCloseParentId?: string;
   idleArchiveCutoff?: number;
+  expectedWorkingDir?: string | null;
   archivedAt?: number | null;
   unusedOnly?: boolean;
 }

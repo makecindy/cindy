@@ -1,8 +1,12 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createTaskArchiveEngine } from '../engine.js';
 import {
   isHandoffTakenOverByMessages,
   safeArchiveSkipReason,
+  taskArchiveKeepReason,
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from '../eligibility.js';
@@ -32,6 +36,7 @@ function fixture() {
       pinnedAt: null,
       hiddenAt: null,
       source: 'desktop',
+      workingDir: null,
       worktreePath: null,
       remoteHostId: null,
       agentDeviceId: null,
@@ -483,5 +488,126 @@ describe('idle archive lifecycle', () => {
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: null }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: '{invalid' }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: null }, { agentMeta: null }])).toBe(false);
+  });
+
+  it('protects borrowed managed worktrees across POSIX and Windows paths while allowing regular directories', async () => {
+    const f = fixture();
+    const clean = f.add('clean', { workingDir: '/repo/app' });
+    const borrowed = f.add('borrowed', { workingDir: '/repo/.cindy-worktrees/wt-1/src' });
+    const legacyBorrowed = f.add('legacy-borrowed', { workingDir: '/repo/.xdt-worktrees/wt-2' });
+    const winBorrowed = f.add('win-borrowed', { workingDir: 'C:\\Repo\\.CINDY-WORKTREES\\wt-3\\src' });
+    const safeOpts = { protection: f.protection, busy: false };
+    const idleOpts = { now: 40 * DAY, days: 7, protection: f.protection, busy: false };
+
+    for (const workingDir of [
+      '/repo/.cindy-worktrees/wt',
+      '/repo/.cindy-worktrees/wt/',
+      '/repo/.cindy-worktrees/wt/packages/app',
+      '/repo/.xdt-worktrees/legacy',
+      'C:\\Repo\\.cindy-worktrees\\wt',
+      'C:/Repo/.CINDY-WORKTREES/wt/src',
+      '\\\\?\\C:\\Repo\\.cindy-worktrees\\wt',
+      '\\\\Server\\Share\\Repo\\.cindy-worktrees\\wt',
+    ]) {
+      expect(safeArchiveSkipReason({ ...clean, workingDir }, safeOpts)).toBe('worktree');
+      expect(taskArchiveKeepReason({ ...clean, workingDir }, idleOpts)).toBe('worktree');
+    }
+
+    for (const workingDir of [
+      null,
+      '',
+      '   ',
+      '/repo/app',
+      '/repo/.cindy-worktrees',
+      '/repo/.cindy-worktrees/',
+      '/repo/.cindy-worktrees/wt/..',
+      '/repo/.cindy-worktrees-backup/wt',
+      '/repo/.worktrees/feature',
+      '/repo/.claude/worktrees/feature',
+      '/repo/.CINDY-WORKTREES/wt',
+    ]) {
+      expect(safeArchiveSkipReason({ ...clean, workingDir }, safeOpts)).toBeNull();
+      expect(taskArchiveKeepReason({ ...clean, workingDir }, idleOpts)).toBeNull();
+    }
+
+    expect(
+      safeArchiveSkipReason({ ...clean, remoteHostId: 'host-1', workingDir: '/repo/.cindy-worktrees/wt' }, safeOpts),
+    ).toBe('managed');
+    expect(
+      taskArchiveKeepReason({ ...clean, remoteHostId: 'host-1', workingDir: '/repo/.cindy-worktrees/wt' }, idleOpts),
+    ).toBe('unknown');
+
+    const engine = createTaskArchiveEngine(f.ports);
+    expect(await engine.preview()).toEqual({ candidateCount: 1, keptCount: 3, lastCheckAt: null });
+    await engine.check(true);
+    expect(f.rows.get(clean.id)!.status).toBe('archived');
+    expect(f.rows.get(borrowed.id)!.status).toBe('active');
+    expect(f.rows.get(legacyBorrowed.id)!.status).toBe('active');
+    expect(f.rows.get(winBorrowed.id)!.status).toBe('active');
+  });
+
+  it('protects symlinked and unverifiable borrowed worktrees during idle preview and locked archive', async () => {
+    const f = fixture();
+    const clean = f.add('clean', { workingDir: '/repo/app' });
+    const symlinked = f.add('symlinked', { workingDir: '/aliases/wt-link' });
+    const unverifiable = f.add('unverifiable', { workingDir: '/restricted/dir' });
+    const raced = f.add('raced', { workingDir: '/repo/plain' });
+    let lockedReadCount = 0;
+    const engine = createTaskArchiveEngine({
+      ...f.ports,
+      read: async (id) => {
+        const row = f.rows.get(id);
+        if (id === raced.id && row && ++lockedReadCount === 1) {
+          return { ...row, workingDir: '/aliases/wt-link' };
+        }
+        return row;
+      },
+      worktreeKeepReason: async (row) => {
+        if (row.workingDir === '/aliases/wt-link') return 'worktree';
+        if (row.workingDir === '/restricted/dir') return 'unknown';
+        return null;
+      },
+    });
+
+    expect(await engine.preview()).toEqual({ candidateCount: 2, keptCount: 2, lastCheckAt: null });
+    await engine.check(true);
+    expect(f.rows.get(clean.id)!.status).toBe('archived');
+    expect(f.rows.get(symlinked.id)!.status).toBe('active');
+    expect(f.rows.get(unverifiable.id)!.status).toBe('active');
+    expect(f.rows.get(raced.id)!.status).toBe('active');
+  });
+
+  it('uses physical worktree inspection by default when no custom worktreeKeepReason port is supplied', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-archive-engine-symlink-'));
+    try {
+      const target = path.join(tmp, 'repo', '.cindy-worktrees', 'wt-real');
+      const subTarget = path.join(target, 'src');
+      const alias = path.join(tmp, 'alias-dir');
+      const subAlias = path.join(tmp, 'alias-sub');
+      const plain = path.join(tmp, 'plain-dir');
+      fs.mkdirSync(subTarget, { recursive: true });
+      fs.mkdirSync(plain, { recursive: true });
+      fs.symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      fs.symlinkSync(subTarget, subAlias, process.platform === 'win32' ? 'junction' : 'dir');
+      const f = fixture();
+      const clean = f.add('clean', { workingDir: plain });
+      const symlinked = f.add('symlinked', { workingDir: path.join(alias, 'missing-sub') });
+      const symlinkedParent = process.platform !== 'win32'
+        ? f.add('symlinked-parent', { workingDir: `${subAlias}${path.sep}..` })
+        : null;
+      const doubleSlashSymlink = process.platform !== 'win32'
+        ? f.add('double-slash-symlink', { workingDir: `/${alias}` })
+        : null;
+      const expectedKept = 1 + (symlinkedParent ? 1 : 0) + (doubleSlashSymlink ? 1 : 0);
+      const engine = createTaskArchiveEngine(f.ports);
+      expect(await engine.preview()).toEqual({ candidateCount: 1, keptCount: expectedKept, lastCheckAt: null });
+      await engine.check(true);
+      expect(f.rows.get(clean.id)!.status).toBe('archived');
+      expect(f.rows.get(symlinked.id)!.status).toBe('active');
+      if (symlinkedParent) expect(f.rows.get(symlinkedParent.id)!.status).toBe('active');
+      if (doubleSlashSymlink) expect(f.rows.get(doubleSlashSymlink.id)!.status).toBe('active');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

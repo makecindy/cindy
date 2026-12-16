@@ -79,7 +79,9 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
     delivery?: Check,
   ): Promise<T> {
     const write = async () => {
-      const resources = status === undefined ? [] : await readSessionWorktreeResources(db, sessionId);
+      const resources = status === undefined
+        ? []
+        : await readSessionWorktreeResources(db, sessionId, { strictPhysicalLookup: requireNoWorktree });
       if (requireNoWorktree && resources.length > 0) throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
       const physicalResources = await Promise.all(resources.map(physicalWorktreeKey));
       const mutate = async () => {
@@ -180,8 +182,9 @@ export async function setTerminalSessionStatus(
   dbClient: DbClient,
   sessionId: string,
   status: 'archived' | 'deleted',
-  { idleArchiveCutoff, archivedAt, unusedOnly, projectGuard, deleteTarget, sideChatCloseParentId }: {
+  { idleArchiveCutoff, expectedWorkingDir, archivedAt, unusedOnly, projectGuard, deleteTarget, sideChatCloseParentId }: {
     idleArchiveCutoff?: number;
+    expectedWorkingDir?: string | null;
     archivedAt?: number | null;
     unusedOnly?: boolean;
     projectGuard?: ProjectArchiveGuard;
@@ -194,6 +197,7 @@ export async function setTerminalSessionStatus(
   try {
     const args = { sessionId, status,
       ...(idleArchiveCutoff !== undefined ? { idleArchiveCutoff } : {}),
+      ...(idleArchiveCutoff !== undefined && expectedWorkingDir !== undefined ? { expectedWorkingDir } : {}),
       ...(archivedAt !== undefined ? { archivedAt } : {}),
       ...(projectGuard && { projectGuard }),
       ...(deleteTarget !== undefined && { deleteTarget }),
@@ -425,7 +429,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       snoozedUntil?: string | null;
       inboxHandled?: string | null | { reopen: string };
     },
-    options: { delivery?: Check; routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> } } = {},
+    options: { delivery?: Check; routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; expectedWorkingDir?: string | null; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> } } = {},
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const ownerScope = captureOwnerScope();
     const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -519,11 +523,15 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         if (terminal) {
           if (typeof dbClient.tx === 'function') {
             const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
-            if (!guardedTerminal) await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
             const { snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...metadata } = nonTerminalPatch;
+            const preTerminalPatch = options.idleArchiveCutoff !== undefined ? metadata : nonTerminalPatch;
+            if (!guardedTerminal && Object.keys(preTerminalPatch).length > 0) {
+              await writeSessionPatch(db, sessionId, preTerminalPatch, undefined);
+            }
             beforeWrite();
             deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
               idleArchiveCutoff: options.idleArchiveCutoff,
+              expectedWorkingDir: options.expectedWorkingDir,
               archivedAt: options.archivedAt,
               unusedOnly: options.unusedOnly,
               projectGuard: options.projectGuard,
