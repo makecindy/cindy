@@ -178,6 +178,7 @@ vi.mock('react-native', () => {
         alignItems: Object.assign({}, ...[style].flat()).alignItems,
         paddingTop: Object.assign({}, ...[style].flat()).paddingTop,
         flexShrink: Object.assign({}, ...[style].flat()).flexShrink,
+        paddingTop: [style].flat().filter(Boolean).findLast((item: any) => item.paddingTop !== undefined)?.paddingTop,
         paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
         paddingLeft: horizontalPadding(style, 'paddingLeft'),
         paddingRight: horizontalPadding(style, 'paddingRight'),
@@ -4249,6 +4250,59 @@ describe('mobile group threads', () => {
   const rootMessage = () => message(rootId, 1, { authorKind: 'user', isSelf: false, content: 'Original question', replyCount: 0 });
   const threadGroup = (overrides: Partial<BotGroupRemoteChatData> = {}) => group({
     messages: [rootMessage()], plans: [], openPlan: null, serverBacked: true, ...overrides,
+  });
+
+  it.each([
+    ['resize with room', 'android', 1120, 1024, 480, 888, true],
+    ['resize into split', 'android', 1120, 1024, 250, 888, true],
+    ['open in split', 'android', 1120, 250, 250, 92, true],
+    ['phone', 'android', 390, 844, 844, 116, false],
+    ['iPad', 'ios', 1120, 1024, 1024, 116, false],
+  ] as const)('keeps group message actions reachable on a tablet: %s', async (
+    _case, os, width, height, nextHeight, y, tablet,
+  ) => {
+    const { Dimensions } = await import('react-native');
+    const previous = h.window;
+    const screen = vi.spyOn(Dimensions, 'get').mockImplementation(name =>
+      name === 'screen' ? { ...previous, width, height: 1024 } : h.window);
+    try {
+      h.platform.OS = os;
+      h.window = { ...previous, width, height };
+      h.chat.server = true;
+      const data = threadGroup({ supportsMessageDelete: true, messages: [
+        message(rootId, 1, { authorKind: 'user', isSelf: true, canDelete: true, content: 'Original message' }),
+      ] });
+      await render(data, 'ready', undefined, '');
+      const bubble = byId(`botGroup.message.press.${rootId}`)!.parentElement!.parentElement!;
+      Object.assign(bubble, { measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) =>
+        done(width - 280, y, 240, 48) });
+      await openTopicMenu(rootId);
+      const card = byId(`botGroup.thread.context.${rootId}`)!;
+      const backdrop = card.parentElement!.parentElement!;
+      const top = () => parseFloat(backdrop.style.paddingTop);
+      if (height !== nextHeight) {
+        expect(top()).toBeGreaterThan(nextHeight);
+        h.window = { ...previous, width, height: nextHeight };
+        await render(data, 'ready', undefined, '');
+        expect(byId(`botGroup.thread.context.${rootId}`)).toBe(card);
+      }
+      const count = card.querySelectorAll('button').length;
+      expect(top()).toBeGreaterThanOrEqual(h.insets.top);
+      expect(top()).toBeLessThanOrEqual(Math.max(h.insets.top + 8, nextHeight - h.insets.bottom - 56 - count * 44));
+      const viewport = byId('botGroup.messageMenu.actions');
+      const remove = `botGroup.thread.context.${rootId}.action.delete`;
+      if (tablet) {
+        expect(viewport?.contains(byId(remove))).toBe(true);
+        expect(viewport?.contains(byId('botGroup.messageMenu.react.more'))).toBe(false);
+        expect(card.style.flexShrink).toBe('1');
+        expect(h.scrolls['botGroup.messageMenu.actions'].horizontal).not.toBe(true);
+      } else expect(viewport).toBeNull();
+      await click(remove);
+      expect(h.chat.act).toHaveBeenCalledWith('deleteMessage', { messageId: rootId });
+    } finally {
+      h.window = previous;
+      screen.mockRestore();
+    }
   });
 
   it.each(['user', 'bot'] as const)('shows copy feedback inside the long-press menu for a %s message and closes when copied', async authorKind => {

@@ -15,6 +15,7 @@ import { playHaptic } from '@/platform/haptics';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { BlurBackdrop } from './BlurBackdrop';
 import { BotGroupChildLongPressContext, BotGroupMessageLongPressTriggerContext, BotGroupSwipeSuppressionContext } from './botGroupMessageGestureContext';
+import { BotGroupActionViewport, isAndroidTabletMenu } from './BotGroupActionViewport';
 import { useQuickGroupReactions } from '@/chat/optimisticReactions';
 import type { ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
 import { useNativeSheetPresentation } from './nativeModalPresentation';
@@ -248,7 +249,8 @@ export type BotGroupMessageOverlayTarget = {
   onDelete?: () => void;
 };
 
-function GlassCard({ style, pill = false, testID, children }: {
+function GlassCard({ style, pill = false, scrollActions = false, testID, children }: {
+  scrollActions?: boolean;
   style?: StyleProp<ViewStyle>;
   pill?: boolean;
   testID?: string;
@@ -268,9 +270,9 @@ function GlassCard({ style, pill = false, testID, children }: {
     );
   }
   return (
-    <View style={[radiusStyle, styles.solidShell, style]} testID={testID}>
+    <View style={[radiusStyle, styles.solidShell, style, scrollActions && styles.shrink]} testID={testID}>
       <BlurBackdrop intensity={44} overlayColor={colors.sheetActionSurface} />
-      {children}
+      {scrollActions ? <BotGroupActionViewport>{children}</BotGroupActionViewport> : children}
     </View>
   );
 }
@@ -332,7 +334,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   }, [target, renderedTarget, scrimOpacity, panelProgress]);
 
   const scrimStyle = useAnimatedStyle(() => ({ opacity: scrimOpacity.value }));
-  const panelStyle = useAnimatedStyle(() => ({
+  const panelMotion = useAnimatedStyle(() => ({
     transform: [
       { translateY: interpolate(panelProgress.value, [0, 1], [6, 0], Extrapolation.CLAMP) },
       { scale: interpolate(panelProgress.value, [0, 1], [0.94, 1], Extrapolation.CLAMP) },
@@ -346,6 +348,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const copyText = message.threadShare?.status === 'available' ? message.threadShare.content : message.content;
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
   const alignRight = align === 'right';
+  const tablet = isAndroidTabletMenu();
+  const panelStyle = tablet ? [styles.shrink, panelMotion] : panelMotion;
   const shareDisabled = shared?.bySelf ? !shared.messageId : !online;
   const copyLabel = copyState === 'copied' ? 'message.renderer.copyStateCopied'
     : copyState === 'failed' ? 'message.renderer.copyStateFailed'
@@ -406,7 +410,9 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
-    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? above : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    if (below <= maxTop) anchoredTop = Math.max(minTop, below);
+    else if (above >= minTop) anchoredTop = tablet ? Math.min(maxTop, above) : above;
+    else anchoredTop = Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
   }
 
   return (
@@ -469,7 +475,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
               </GlassCard>
             ) : null}
 
-            <GlassCard style={styles.actionCard} testID={`botGroup.thread.context.${message.id}`}>
+            <GlassCard scrollActions={tablet} style={styles.actionCard} testID={`botGroup.thread.context.${message.id}`}>
               {actions.map((action, index) => (
                 <View key={action.id}>
                   {index > 0 ? <View style={styles.separator} /> : null}
@@ -531,6 +537,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   swipeContainer: { position: 'relative', justifyContent: 'center' },
   swipeBadge: { position: 'absolute', right: 2, width: SWIPE_BADGE_SIZE, height: SWIPE_BADGE_SIZE, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   swipeBadgeArmed: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.botUnread, alignItems: 'center', justifyContent: 'center' },
+  shrink: { flexShrink: 1, minHeight: 0 },
   overlayRoot: { flex: 1 },
   airyScrim: { backgroundColor: colors.overlay },
   overlayBackdrop: { flex: 1 },
