@@ -67,9 +67,10 @@ vi.mock('react-native-reanimated', async () => {
   };
 });
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => fixture.geometry.insets }));
-vi.mock('react-i18next', () => {
+vi.mock('react-i18next', async (load) => {
+  const live = await load<typeof import('react-i18next')>();
   const t = (key: string) => key;
-  return { useTranslation: () => ({ t }) };
+  return { ...live, useTranslation: () => ({ t }) };
 });
 vi.mock('@/platform/gestureHandler', () => {
   const inert = () => {
