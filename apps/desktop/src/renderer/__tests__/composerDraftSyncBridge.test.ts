@@ -2007,6 +2007,70 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each(['offline', 'rejected', 'cleared'])('resumes deferred import on reconnect: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    const sessionKey = 'late-local';
+    const text = plainTextToComposerDocument('saved');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
+    let local = false;
+    const { bridge, connect, onConnection } = connectableHostBridge({ isKnownLocalSession: () => local });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    if (mode === 'offline') onConnection('disconnected', 1);
+    localMutate.mockImplementationOnce(async () => {
+      if (mode !== 'offline' || !online) throw new Error('offline');
+      return { applied: true, draft: null, revision: 2 };
+    });
+    let online = false;
+    local = true;
+    bridge.resumeLegacyDrafts();
+    bridge.resumeLegacyDrafts();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(1);
+    if (mode === 'cleared') await bridge.pushClear(sessionKey);
+    onConnection('disconnected', 1);
+    online = true;
+    localList.mockResolvedValueOnce({ revision: 1, drafts: [] }).mockResolvedValueOnce({ revision: 2, drafts: [
+      { sessionKey, text: 'saved', revision: 2, updatedAt: Date.now(), attachments: [] },
+    ] });
+    onConnection('connected', 2);
+    onConnection('connected', 2);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(localMutate.mock.calls.filter(([mutation]) => mutation.op === 'importLegacy')).toHaveLength(mode === 'rejected' ? 2 : 1);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'cleared' ? undefined : text);
+  });
+
+  it.each(['clear', 'setText', 'list'] as const)('isolates a handed-off draft from a local Host %s', async mode => {
+    const sessionKey = 'late-remote';
+    const text = await seedMissingHandlerDraft(sessionKey);
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
+    let device: string | null = null;
+    const { bridge, connect, reconnect } = connectableHostBridge({
+      isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device,
+    });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    expect(activeText.get(sessionKey)).toEqual(text);
+    device = 'mac-mini';
+    bridge.resumeLegacyDrafts();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const updatedAt = Date.now() + 1;
+    const before = appliedCalls.length;
+    const draft = { sessionKey, text: 'local only', attachments: [], revision: 7, updatedAt };
+    if (mode === 'list') {
+      localList.mockResolvedValueOnce({ revision: 7, drafts: [], clearedBySessionKey: { [sessionKey]: updatedAt } });
+      await reconnect(2);
+    } else {
+      localPushCb?.({ sessionKey, op: mode, revision: 7, updatedAt,
+        ...(mode === 'clear' ? { draft: null, clearedAt: updatedAt } : { draft }),
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    }
+    expect(activeText.get(sessionKey)).toEqual(text);
+    expect(appliedCalls).toHaveLength(before);
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ localKey: sessionKey, snapshot: { deviceId: device, text } }]);
+  });
+
   it('resumes local migration only after positive ownership and only once', async () => {
     let local = false;
     const key = 'late-local';
