@@ -68,19 +68,21 @@ vi.mock('@/device-link/useMobileMakerTransport', () => ({
 vi.mock('@/inputHandoff/InputHandoffCard', () => ({ InputHandoffCard: () => null }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
 vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
+const nativePlatform = vi.hoisted(() => ({ OS: 'ios' }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, keyboardShouldPersistTaps, style }: {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
-    accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
+    accessibilityElementsHidden?: boolean; importantForAccessibility?: string; keyboardShouldPersistTaps?: string; style?: unknown;
   }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
-    'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
+    'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility,
+    'data-keyboard-taps': keyboardShouldPersistTaps }, children);
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
-  return { Platform: { OS: 'ios' }, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+  return { Platform: nativePlatform, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
     Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
@@ -135,6 +137,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.resetAllMocks();
   theme.mode = 'light';
+  nativePlatform.OS = 'ios';
   _clearRemotePathVerdictCache();
   evidence.openURL.mockResolvedValue(undefined);
   routeParams.deviceId = 'd1'; routeParams.sessionId = 's1';
@@ -1011,7 +1014,38 @@ it('keeps a typed custom answer when the pending request is refetched or the car
   expect(input()?.value).toBe('No, figure it out');
 });
 
-it('requires confirmation of a draft after jumping to another question and remounting', async () => {
+it.each(['free', 'custom', 'multi', 'clear'])('keeps the latest Android input event when switching questions before a render: %s', async (kind) => {
+  nativePlatform.OS = 'android';
+  const hasChoices = kind === 'custom' || kind === 'multi';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'ask_user_question', requestId, questions: [
+    { id: 'when', question: 'When?', ...(hasChoices ? { options: [{ label: 'Today' }], multiSelect: kind === 'multi' } : {}) },
+    { id: 'where', question: 'Where?' },
+  ] } }]);
+  await act(async () => root.render(<Harness />));
+  if (kind === 'multi') await click('interaction.ask.option.1');
+  if (hasChoices) await click('interaction.ask.showCustomButton');
+  const inputId = hasChoices ? 'interaction.ask.customInput' : 'interaction.ask.textInput';
+  await type(inputId, '周');
+  const lastText = kind === 'clear' ? '' : '周五';
+  await act(async () => {
+    const input = host.querySelector<HTMLTextAreaElement>(`[data-testid="${inputId}"]`)!;
+    input.value = lastText;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    host.querySelector<HTMLButtonElement>('[data-testid="interaction.ask.step.1"]')!.click();
+  });
+
+  expect(host.textContent).toContain('Where?');
+  expect(readAskUserDraft(requestId)?.answers.when).toBe(
+    kind === 'multi' ? JSON.stringify(['Today', lastText]) : lastText || undefined,
+  );
+  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="interaction.ask.textInput"]')?.value).toBe('');
+  await click('interaction.ask.step.0');
+  expect(host.querySelector<HTMLTextAreaElement>(`[data-testid="${inputId}"]`)?.value).toBe(lastText);
+  expect(resolveInteraction).not.toHaveBeenCalled();
+});
+
+it.each(['android', 'ios'])('requires confirmation of a draft after jumping to another question and remounting (%s)', async (os) => {
+  nativePlatform.OS = os;
   remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'ask_user_question', requestId, questions: [
     { id: 'first', question: 'First note?' },
     { id: 'second', question: 'Second note?' },
@@ -1019,6 +1053,8 @@ it('requires confirmation of a draft after jumping to another question and remou
   resolveInteraction.mockResolvedValue({ accepted: true });
   await act(async () => root.render(<Harness />));
   await type('interaction.ask.textInput', 'Still drafting');
+  expect(host.querySelector('[data-testid="interaction.ask.steps"]')?.getAttribute('data-keyboard-taps'))
+    .toBe(os === 'android' ? 'handled' : null);
   await click('interaction.ask.step.1');
   await act(async () => root.render(null));
   await act(async () => root.render(<Harness />));

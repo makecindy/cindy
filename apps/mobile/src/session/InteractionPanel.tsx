@@ -45,6 +45,7 @@ import {
   Keyboard,
   Linking,
   Image,
+  Platform,
   Pressable,
   type PressableProps,
   ScrollView,
@@ -1514,11 +1515,12 @@ function AskUserQuestionForm({
 
   const jumpToQuestion = (targetIndex: number) => {
     if (targetIndex < 0 || targetIndex >= questions.length || targetIndex === currentIndex) return;
+    const draftText = Platform.OS === 'android' ? answerTextRef.current : customInput;
     const hasMultiSelection =
-      options.some((option) => selectedLabels.has(option.label)) || customInput.trim().length > 0;
+      options.some((option) => selectedLabels.has(option.label)) || draftText.trim().length > 0;
     const draftAnswer = isMulti
-      ? (hasMultiSelection ? encodeMultiSelectAnswer(options, selectedLabels, customInput) : '')
-      : customModeActive ? customInput.trim() : (existingAnswer ?? '');
+      ? (hasMultiSelection ? encodeMultiSelectAnswer(options, selectedLabels, draftText) : '')
+      : customModeActive ? draftText.trim() : (existingAnswer ?? '');
     setValidationError(null);
     const prevAnswer = answers[currentAnswerKey];
     const wasSkipped = skippedKeys.has(currentAnswerKey);
@@ -1784,6 +1786,7 @@ function AskUserQuestionForm({
         <ScrollView
           horizontal
           nestedScrollEnabled
+          keyboardShouldPersistTaps={Platform.OS === 'android' ? 'handled' : undefined}
           showsHorizontalScrollIndicator={false}
           style={styles.horizontalChipScroll}
           contentContainerStyle={styles.askStepsRow}
