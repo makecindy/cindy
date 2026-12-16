@@ -1609,6 +1609,7 @@ import {
   getScheduleStorageIfInitialized,
   getProjectAutomationLoader,
 } from './scheduler-host/index.desktop.js';
+import { createSchedulerStartupRetry } from './scheduler-host/scheduler-startup-lifecycle.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
 import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
@@ -2890,6 +2891,12 @@ configureDesktopRemoteVoiceTransport({
 });
 
 let attemptStartSchedulerBarrier: Promise<void> = Promise.resolve();
+const reportSchedulerStartupError = (error: unknown) => {
+  console.error('[bootstrap-electron] startScheduler failed (non-fatal):', error);
+};
+const schedulerStartupRetry = createSchedulerStartupRetry((run) => {
+  attemptStartSchedulerBarrier = attemptStartSchedulerBarrier.then(run).catch(reportSchedulerStartupError);
+});
 
 function attemptStartScheduler(): Promise<void> {
   const attempt = attemptStartSchedulerBarrier.then(() => attemptStartSchedulerOnce());
@@ -2919,16 +2926,20 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     return;
   }
   const goalGenBefore = getGoalTeardownGeneration();
+  const ownerScope = activeOwnerScopeKey();
+  const isCurrentOwner = () => !isQuitting && getGoalTeardownGeneration() === goalGenBefore
+    && activeOwnerScopeKey() === ownerScope;
   await waitForInitialCustomMcpRefresh();
-  if (getGoalTeardownGeneration() !== goalGenBefore) {
+  if (!isCurrentOwner()) {
     console.log('[bootstrap-electron] attemptStartScheduler: teardown raced await, aborting');
     return;
   }
   const automationGitBaselineHooks = createAutomationUserTurnGitBaselineHooks();
-  try {
+  const startForOwner = async () => {
     await restoreUsageLimitWaits();
+    if (!isCurrentOwner()) return;
     await restoreNetworkRecoveryWaits();
-    if (getGoalTeardownGeneration() !== goalGenBefore) return;
+    if (!isCurrentOwner()) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
       readPrMergedAt,
@@ -2947,7 +2958,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
           (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
       resolvePluginSkillProjection: getActiveOwnerPluginSkillProjection,
     });
-    if (getGoalTeardownGeneration() !== goalGenBefore) {
+    if (!isCurrentOwner()) {
       console.log(
         '[bootstrap-electron] attemptStartScheduler: teardown raced scheduler start, aborting stale scheduler attach',
       );
@@ -2971,10 +2982,13 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     void import('./bot-import/host.js')
       .then(({ recoverCompanionImports }) => recoverCompanionImports())
       .catch(error => console.warn('[bootstrap-electron] companion import recovery not started', error));
-  } catch (err) {
-    console.error('[bootstrap-electron] startScheduler failed (non-fatal):', err);
-  }
-  if (getGoalTeardownGeneration() !== goalGenBefore) {
+  };
+  await schedulerStartupRetry.start({
+    start: startForOwner,
+    isCurrent: () => isCurrentOwner() && !isAppSessionBoundaryPending() && !getSchedulerIfInitialized(),
+    onError: reportSchedulerStartupError,
+  });
+  if (!isCurrentOwner()) {
     console.log(
       '[bootstrap-electron] attemptStartScheduler: teardown raced scheduler start, aborting stale account startup',
     );
@@ -3012,7 +3026,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   } catch (err) {
     console.error('[bootstrap-electron] startLearnHost failed (non-fatal):', err);
   }
-  if (getGoalTeardownGeneration() !== goalGenBefore) return;
+  if (!isCurrentOwner()) return;
   void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
     console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
   });
@@ -3405,6 +3419,7 @@ function clearAccountBoundaryAbortMark(): void {
 let desktopTurn: ReturnType<typeof createDesktopTurnProvisioner> | undefined;
 
 async function teardownAuthAccountBoundary(reason: string): Promise<void> {
+  schedulerStartupRetry.cancel();
   remoteDesktopViewerWindows.reset();
   deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
@@ -5125,6 +5140,7 @@ const PROJECT_IMPORT_QUIT_CLEANUP_TIMEOUT_MS = 5_000;
 
 app.on('before-quit', (event) => {
   isQuitting = true;
+  schedulerStartupRetry.cancel();
   if (
     !projectImportQuitCleanupDone &&
     (projectImportQuitCleanupInFlight || hasActiveProjectImports())

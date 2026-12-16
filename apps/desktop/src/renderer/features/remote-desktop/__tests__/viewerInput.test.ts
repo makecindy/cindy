@@ -102,6 +102,29 @@ it('keeps a frameless picture hidden by the viewer stylesheet so it never paints
   }
 });
 
+it('discards retained pixels, cursor and late frames after a terminal stop', () => {
+  const image = document.getElementById('image') as HTMLImageElement;
+  const cursor = document.getElementById('cursor-image') as HTMLImageElement;
+  viewer.receive({ type: 'frame', jpeg: 'QUJD' });
+  const late = image.onload;
+  viewer.receive({ type: 'stop', preserveFrame: true });
+  expect(image.hasAttribute('src')).toBe(true);
+  cursor.src = 'data:image/png;base64,QUJD';
+  viewer.receive({ type: 'stop', preserveFrame: false });
+  expect(image.hasAttribute('src')).toBe(false);
+  expect(cursor.hasAttribute('src')).toBe(false);
+  expect(image.onload).toBeNull();
+  viewer.receive({ type: 'frame', jpeg: 'bGF0ZQ==' });
+  late?.call(image, new Event('load'));
+  expect(image.hasAttribute('src')).toBe(false);
+  expect(messages.some((message) => message.type === 'framePresented')).toBe(false);
+  viewer.receive({ type: 'init', epoch: 'next', width: 1000, height: 600 });
+  viewer.receive({ type: 'frame', epoch: 'lease', jpeg: 'bGF0ZQ==' });
+  expect(image.hasAttribute('src')).toBe(false);
+  viewer.receive({ type: 'frame', epoch: 'next', jpeg: 'QUJD' });
+  expect(image.hasAttribute('src')).toBe(true);
+});
+
 it('zooms locally within bounds and fit restores scale and position', () => {
   const image = document.getElementById('image')!;
   viewer.receive({ type: 'zoom', factor: 1.25 });
@@ -372,6 +395,101 @@ it('orders host paste before later input and restores held modifiers across the 
     { kind: 'key', code: 'Tab', down: true },
     { kind: 'key', code: 'Tab', down: false },
   ]);
+});
+
+it('sends a recovery release through the acknowledged path even while a host paste is pending', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, pasteOnHost: true });
+  viewer.receive({ type: 'control', enabled: true });
+  messages = [];
+  viewer.receive({ type: 'hostPaste' });
+  const paste = messages.find((m) => m.type === 'clipboardIntent')!;
+  expect(paste).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  expect(messages.at(-1)).toMatchObject({ type: 'input', epoch: 'lease', recoveryRelease: true });
+  expect(events()).toEqual([{ kind: 'release' }]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: paste.pasteId });
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([{ kind: 'release' }]);
+});
+
+it('resumes desktop keys and fresh text only after control returns from a media interruption', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(input);
+  input.dispatchEvent(new CompositionEvent('compositionstart'));
+  input.value = 'unfinished';
+  messages = [];
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  expect(document.activeElement).not.toBe(input);
+  expect(input.readOnly).toBe(true);
+  const arrow = () => {
+    for (const type of ['keydown', 'keyup'])
+      document.dispatchEvent(new KeyboardEvent(type, { code: 'ArrowUp', key: 'ArrowUp' }));
+    vi.advanceTimersByTime(40);
+  };
+  arrow();
+  expect(events()).toEqual([{ kind: 'release' }]);
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).toBe(input);
+  expect(input.readOnly).toBe(false);
+  arrow();
+  input.value += '字';
+  input.dispatchEvent(new Event('input'));
+  vi.advanceTimersByTime(40);
+  expect(events().slice(1)).toEqual([
+    { kind: 'key', code: 'ArrowUp', down: true },
+    { kind: 'key', code: 'ArrowUp', down: false },
+    { kind: 'text', text: '字' },
+  ]);
+});
+
+it('does not start keyboard capture on recovery or restore it after switching to view-only', () => {
+  const input = document.getElementById('keyboard-input')!;
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).not.toBe(input);
+  pointer('pointerdown');
+  pointer('pointerup');
+  expect(document.activeElement).toBe(input);
+  viewer.receive({ type: 'control', enabled: false });
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).not.toBe(input);
+});
+
+it.each<[string, () => void]>([
+  ['focus moved elsewhere', () => {
+    const button = document.getElementById('mouse-left')!;
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    button.blur();
+  }],
+  ['window blur', () => window.dispatchEvent(new Event('blur'))],
+  ['hidden document', () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    hidden.mockRestore();
+  }],
+  ['release', () => viewer.receive({ type: 'releaseInput' })],
+  ['escape', () => document.dispatchEvent(
+    new KeyboardEvent('keydown', { code: 'Escape', ctrlKey: true, altKey: true }),
+  )],
+  ['stop', () => viewer.receive({ type: 'stop', preserveFrame: true })],
+  ['new lease', () => viewer.receive({ type: 'init', epoch: 'next', width: 1000, height: 600 })],
+])('does not reclaim keyboard focus after %s during recovery', (_, interrupt) => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(input);
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  interrupt();
+  viewer.receive({ type: 'control', enabled: true });
+  expect(document.activeElement).not.toBe(input);
+  expect(input.readOnly).toBe(true);
+  pointer('pointerdown');
+  pointer('pointerup');
+  expect(document.activeElement).toBe(input);
+  expect(input.readOnly).toBe(false);
 });
 
 it('orders panel and shortcut paste intents with intervening input in the same queue', () => {
@@ -717,7 +835,10 @@ it('coalesces a wheel burst on the input tick and flushes it before a button edg
   ]);
 });
 it('continues input over relay after the input channel closes without replacing video', async () => {
-  const channel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+  const channel = {
+    readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
+    onclose: null as (() => void) | null,
+  };
   const close = vi.fn();
   class Peer {
     connectionState = 'connected';
@@ -751,6 +872,8 @@ it('continues input over relay after the input channel closes without replacing 
   expect(direct.events).toEqual([{ kind: 'move', x: 0.5, y: 0.5 }]);
   expect(messages.filter((message) => message.type === 'input')).toEqual([]);
   channel.readyState = 'closed';
+  channel.onclose?.();
+  expect(messages).toContainEqual({ type: 'channelClosed', epoch: 'lease', attemptId: config.attemptId });
   pointer('pointerdown');
   expect(messages.find((message) => message.type === 'input')).toMatchObject({
     epoch: 'lease',
@@ -760,6 +883,10 @@ it('continues input over relay after the input channel closes without replacing 
   expect(channel.send).toHaveBeenCalledOnce();
   expect(close).not.toHaveBeenCalled();
   expect(messages.some((message) => message.type === 'fallback')).toBe(false);
+  viewer.receive({ type: 'stop' });
+  messages = [];
+  channel.onclose?.();
+  expect(messages.some((message) => message.type === 'channelClosed')).toBe(false);
 });
 it('commits IME text once and never forwards local toolbar keyboard input', () => {
   pointer('pointerdown');
