@@ -1,6 +1,6 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useMemo, useRef, useState } from "react";
-import { Alert, ScrollView, View } from "react-native";
+import { Alert, Platform, ScrollView, View } from "react-native";
 import {
   Copy,
   Search,
@@ -29,7 +29,9 @@ export function TextDocumentPreview({
   const { t } = useTranslation();
   const [find, setFind] = useState(false);
   const [query, setQuery] = useState("");
-  const [match, setMatch] = useState(0);
+  const androidFind = Platform.OS === "android";
+  const firstUnselectedMatch = androidFind ? -1 : 0;
+  const [match, setMatch] = useState(firstUnselectedMatch);
   const [wrap, setWrap] = useState(true);
   const [numbers, setNumbers] = useState(true);
   const list = useRef<LegendListRef>(null);
@@ -40,22 +42,12 @@ export function TextDocumentPreview({
     null,
   );
   const { lines, truncated } = useMemo(() => splitTextPreviewLines(text), [text]);
-  const hits = useMemo(
-    () =>
-      query
-        ? lines.flatMap((line, index) =>
-            line.toLocaleLowerCase().includes(query.toLocaleLowerCase())
-              ? [index]
-              : [],
-          )
-        : [],
-    [lines, query],
-  );
-  const jump = (index: number) => {
-    const next = (index + hits.length) % hits.length;
-    if (!hits.length) return;
+  const hits = useMemo(() => findTextPreviewMatches(lines, query), [lines, query]);
+  const jump = (index: number, matches = hits) => {
+    if (!matches.length) return;
+    const next = (index + matches.length) % matches.length;
     setMatch(next);
-    scrollToLine(hits[next]!);
+    scrollToLine(matches[next]!);
   };
   const reader = (
     <LegendList
@@ -159,7 +151,7 @@ export function TextDocumentPreview({
             value={query}
             onChangeText={(value) => {
               setQuery(value);
-              setMatch(0);
+              setMatch(firstUnselectedMatch);
             }}
             placeholder={t("message.attachmentPreview.find")}
             placeholderTextColor={colors.textTertiary}
@@ -169,7 +161,18 @@ export function TextDocumentPreview({
               color: colors.textPrimary,
               minHeight: 48,
             }}
-            onSubmitEditing={() => jump(match + 1)}
+            submitBehavior={androidFind ? "submit" : undefined}
+            onSubmitEditing={({ nativeEvent }) => {
+              const submitted = nativeEvent.text;
+              if (!androidFind || submitted === query) {
+                jump(match + 1);
+                return;
+              }
+              // Android can deliver the final text with Submit before React repaints.
+              setQuery(submitted);
+              setMatch(firstUnselectedMatch);
+              jump(0, findTextPreviewMatches(lines, submitted));
+            }}
           />
           <Text style={[textStyles.caption, { color: colors.textSecondary }]}>
             {hits.length ? match + 1 : 0}/{hits.length}
@@ -179,7 +182,7 @@ export function TextDocumentPreview({
             systemImage="chevron.left"
             label={t("message.attachmentPreview.previous")}
             disabled={!hits.length}
-            onPress={() => jump(match - 1)}
+            onPress={() => jump(match < 0 ? hits.length - 1 : match - 1)}
           />
           <PreviewIconButton
             icon={ChevronRight}
@@ -213,6 +216,12 @@ export function TextDocumentPreview({
       )}
     </View>
   );
+}
+
+function findTextPreviewMatches(lines: string[], query: string): number[] {
+  if (!query) return [];
+  const needle = query.toLocaleLowerCase();
+  return lines.flatMap((line, index) => line.toLocaleLowerCase().includes(needle) ? [index] : []);
 }
 
 function splitTextPreviewLines(text: string): { lines: string[]; truncated: boolean } {
