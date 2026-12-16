@@ -20,6 +20,7 @@ import {
 } from './codex-custom-context-catalog.js';
 import {
   buildOfficialCodexConfigOverrideArgs,
+  canUseTemporaryCodexHome,
   inspectCodexConfigExternalOverrides,
   prepareSanitizedCodexProbeHome,
   reportCodexExternalConfigOverrideOnce,
@@ -269,10 +270,10 @@ export function createCodexSpawnConfig(ports: {
               oauthProviderId: ctx.providerId,
               catalogRevision: getActiveCatalogRevision(),
             }) ?? undefined;
-          } catch (err) {
+          } catch {
             desktopMakerLogger.warn(
               'Codex smart Subagent catalog unavailable; preserving native routing',
-              { error: err instanceof Error ? err.message : String(err) },
+              { code: 'CODEX_SMART_CATALOG_UNAVAILABLE' },
             );
           }
         }
@@ -359,7 +360,7 @@ export function createCodexSpawnConfig(ports: {
             { includeModelProvider: false },
           );
           try {
-            if (isControlPlane && ctx.modelDiscoveryOnly) {
+            if (isControlPlane && ctx.modelDiscoveryOnly && canUseTemporaryCodexHome(externalConfigOverrides)) {
               isolatedControlPlaneProbe = await prepareSanitizedCodexProbeHome(effectiveCodexHome, {
                 overrides: externalConfigOverrides,
               });

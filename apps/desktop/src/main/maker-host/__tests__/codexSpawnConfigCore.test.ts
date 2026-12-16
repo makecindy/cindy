@@ -571,6 +571,22 @@ describe('Codex launch requires its local route', () => {
     expect(f.release).toHaveBeenCalledWith('account-1');
   });
 
+  it('keeps the keyring home and overrides the external catalog for model discovery', async () => {
+    const home = fixtureHome();
+    await fs.mkdir(home);
+    await fs.writeFile(path.join(home, 'config.toml'), 'cli_auth_credentials_store = "keyring"\nmodel_catalog_json = "external.json"');
+    const f = fixture();
+    const catalogPath = '/fixture/bundled.json';
+    const extraArgs = ['-c', `model_catalog_json=${JSON.stringify(catalogPath)}`];
+    vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({ catalogPath, extraArgs });
+    const spawn = await f.prepare([], {
+      hostPurpose: 'control-plane', credentialMode: 'oauth-bearer', modelDiscoveryOnly: true,
+    });
+    expect(spawn.extraEnv.CODEX_HOME).toBeUndefined();
+    expect(spawn.extraArgs).toEqual(expect.arrayContaining(extraArgs));
+    await spawn.onHostRetired?.();
+  });
+
   it('supplies a trusted base to smart routing when only the endpoint was overridden', async () => {
     const home = fixtureHome();
     await fs.mkdir(home);

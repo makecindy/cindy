@@ -247,6 +247,10 @@ export function buildOfficialCodexConfigOverrideArgs(
   return args;
 }
 
+export function canUseTemporaryCodexHome(overrides: CodexConfigExternalOverrides): boolean {
+  return overrides.cliAuthCredentialsStore === undefined || overrides.cliAuthCredentialsStore === 'file';
+}
+
 export async function prepareSanitizedCodexProbeHome(
   sourceDir: string,
   options?: { overrides?: CodexConfigExternalOverrides; userDataDir?: string },
