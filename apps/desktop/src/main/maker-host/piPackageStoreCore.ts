@@ -2387,6 +2387,7 @@ interface ServedInspection {
   computedAt: number;
   identityMismatch?: boolean;
   superseded?: boolean;
+  incomplete?: boolean;
 }
 
 async function inspectionTokenIdentity(tokenPath: string): Promise<string> {
@@ -2461,7 +2462,9 @@ async function inspectAllPackagesServed(
     return {
       inspected: value,
       computedAt,
-      ...(superseded ? { superseded: true } : { identityMismatch: true }),
+      ...(superseded
+        ? { superseded: true }
+        : identityUnchanged ? { incomplete: true } : { identityMismatch: true }),
     };
   }).finally(() => {
     if (inspectionPromise === pending) inspectionPromise = undefined;

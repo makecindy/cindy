@@ -816,6 +816,41 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
+  it('shares an incomplete inspection with concurrent palette readers without caching it', async () => {
+    const { root } = await createSkillOnlyPackage('npm:incomplete-join-share');
+    const store = await import('../pi-package-store.js');
+    const canonicalRoot = await fs.realpath(root);
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const originalReaddir = fs.readdir.bind(fs);
+    let stretched = false;
+    const readdirSpy = vi.spyOn(fs, 'readdir').mockImplementation(((target: never, options: never) => {
+      const resolved = path.resolve(String(target));
+      if (!stretched
+        && (resolved === canonicalRoot || resolved.startsWith(`${canonicalRoot}${path.sep}`))) {
+        stretched = true;
+        now += 3_000;
+      }
+      return originalReaddir(target, options);
+    }) as never);
+    try {
+      const [first, second] = await Promise.all([
+        store.resolveManagedPiPackageResources({ palettePreview: true }),
+        store.resolveManagedPiPackageResources({ palettePreview: true }),
+      ]);
+      expect(first.skills).toEqual([]);
+      expect(second.skills).toEqual([]);
+      expect(listSpawns()).toBe(1);
+      const retried = await store.resolveManagedPiPackageResources({ palettePreview: true });
+      expect(retried.skills).toHaveLength(1);
+      expect(listSpawns()).toBe(2);
+    } finally {
+      readdirSpy.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it('bypasses the coalesced package-list command when the caller forbids reuse', async () => {
     const first = await createSkillOnlyPackage('npm:list-coalesce-first');
     const second = await createSkillOnlyPackage('npm:list-coalesce-second');
