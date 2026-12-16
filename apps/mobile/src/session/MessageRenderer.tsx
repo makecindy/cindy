@@ -1088,7 +1088,9 @@ export function MessageRenderer({
   }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
   const nativeInitialBookmarkRef = useRef<{ key: string; index: number; viewOffset: number; pending: boolean } | null | undefined>(undefined);
-  const nativeInitialTailRef = useRef<{ pending: boolean } | null | undefined>(items.length > 0 ? undefined : null);
+  const nativeInitialTailRef = useRef<{ pending: boolean; contentHeight: number; lastNativeScroll?: MessageScrollMetrics } | null | undefined>(
+    items.length > 0 ? undefined : null,
+  );
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top';
     nativeSeeded?: boolean;
   } | null>(null);
@@ -1409,6 +1411,28 @@ export function MessageRenderer({
     markProgrammaticScroll(animated);
     void listRef.current?.scrollToOffset({ animated, offset });
   }, [markProgrammaticScroll]);
+
+  const positionInitialTail = useCallback((sample: 'content' | 'layout' | 'scroll') => {
+    const tail = nativeInitialTailRef.current;
+    if (!tail?.pending || !initialAnchorDoneRef.current || !historyPositioningRef.current) return;
+    const metrics = scrollMetricsRef.current;
+    if (sample === 'content') tail.contentHeight = metrics.contentHeight;
+    if (sample === 'scroll') tail.lastNativeScroll = metrics;
+    if (tail.contentHeight <= 0 || metrics.viewportHeight <= 0) return;
+
+    const target = mobileMessageListEndOffset({ ...metrics, contentHeight: tail.contentHeight });
+    const native = tail.lastNativeScroll;
+    const confirmed = native && Math.abs(native.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE
+      && (sample !== 'scroll' || Math.abs(native.contentHeight - tail.contentHeight) <= MOBILE_ANCHOR_VERIFY_TOLERANCE);
+    const shortContent = target === 0 && !native && sample === 'content'
+      && (listRef.current?.getState()?.contentLength ?? Infinity) <= metrics.viewportHeight;
+    if (confirmed || shortContent) {
+      tail.pending = false;
+      getTailFollower().reconcile();
+    } else if (sample !== 'scroll') {
+      scrollToOffsetProgrammatically(target, false);
+    }
+  }, [getTailFollower, scrollToOffsetProgrammatically]);
 
   const scrollToIndexProgrammatically = useCallback((
     index: number,
@@ -1778,21 +1802,15 @@ export function MessageRenderer({
         bottomInsetPx: mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset),
         leadHeightPx: findMobileTurnQuestionLead(listData, reply.index)?.leadHeightPx,
       });
-      if (viewportHeight > 0 && !mayAnchorAtTurnTop) nativeInitialTailRef.current = { pending: true };
+      if (viewportHeight > 0 && !mayAnchorAtTurnTop) nativeInitialTailRef.current = { pending: true, contentHeight: 0 };
     }
   }
   const nativeInitialBookmark = nativeInitialBookmarkRef.current;
-  const nativeInitialTail = nativeInitialTailRef.current;
-  const handleNativeInitialPositionLoad = useCallback(() => {
-    if (nativeInitialBookmark?.pending && nativeInitialBookmarkRef.current === nativeInitialBookmark) {
-      nativeInitialBookmark.pending = false;
-      reconcileReopeningAnchor();
-    }
-    if (nativeInitialTail?.pending && nativeInitialTailRef.current === nativeInitialTail) {
-      nativeInitialTail.pending = false;
-      getTailFollower().reconcile();
-    }
-  }, [nativeInitialBookmark, nativeInitialTail, getTailFollower, reconcileReopeningAnchor]);
+  const handleNativeInitialBookmarkLoad = useCallback(() => {
+    if (!nativeInitialBookmark?.pending || nativeInitialBookmarkRef.current !== nativeInitialBookmark) return;
+    nativeInitialBookmark.pending = false;
+    reconcileReopeningAnchor();
+  }, [nativeInitialBookmark, reconcileReopeningAnchor]);
   const companionContinuationKeys = useStableValue(
     useMemo(() => companion ? companionTurnContinuations(items) : new Set<string>(), [companion, items]),
     (previous, next) => previous.size === next.size && [...previous].every(key => next.has(key)),
@@ -1925,6 +1943,9 @@ export function MessageRenderer({
   listBottomPaddingRef.current = bottomPadding;
   listTopPaddingRef.current = topPadding;
   const prevTopPaddingRef = useRef(topPadding);
+  useLayoutEffect(() => {
+    if (nativeInitialTailRef.current && initialRevealAnimationRef.current) markMobileMvcpSettle();
+  }, [bottomPadding, markMobileMvcpSettle, topPadding]);
   const floatingBottomOffset = Math.max(
     spacing.lg,
     Math.ceil(bottomOverlayHeight ?? 0) + spacing.md,
@@ -2783,10 +2804,13 @@ export function MessageRenderer({
   }, [saveCurrentReadingPosition]);
 
   const takeOverEntryPosition = useCallback(() => {
-    if (nativeInitialTailRef.current) nativeInitialTailRef.current.pending = false;
+    if (nativeInitialTailRef.current?.pending) {
+      nativeInitialTailRef.current.pending = false;
+      revealPositionedHistory();
+    }
     entryBookmarkRef.current = null;
     reopeningAnchorRef.current = null;
-  }, []);
+  }, [revealPositionedHistory]);
 
   const reconcileDisclosureViewportShrink = useCallback((previous: MessageScrollMetrics, next: MessageScrollMetrics) => {
     const baseline = disclosureViewportRef.current ?? previous;
@@ -2862,6 +2886,7 @@ export function MessageRenderer({
       }
     }
     if (!historyActiveRef.current) return;
+    if (nativeInitialTailRef.current?.pending) positionInitialTail('scroll');
     if (!isDragSample) reconcileDisclosureViewportShrink(previous, metrics);
     if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
       && Date.now() >= mvcpSettleAtRef.current
@@ -2992,6 +3017,7 @@ export function MessageRenderer({
   }, [
     isUserControllingScroll,
     reconcileDisclosureViewportShrink,
+    positionInitialTail,
     normalizeMessageScrollMetrics,
     runStickToLatestVerify,
     captureCurrentHistoryAnchor,
@@ -3181,7 +3207,6 @@ export function MessageRenderer({
 
   useEffect(() => {
     if (!historyPositioning) {
-      if (nativeInitialTailRef.current) nativeInitialTailRef.current.pending = false;
       tailFollowerRef.current?.reset();
       if (reopeningAnchorRef.current?.source === 'bookmark') reopeningAnchorRef.current = null;
       isDraggingRef.current = false;
@@ -3214,8 +3239,9 @@ export function MessageRenderer({
         return;
       }
     }
+    if (nativeInitialTailRef.current?.pending) positionInitialTail('layout');
     getTailFollower().reconcile();
-  }, [historyPositioning, getTailFollower, clearProgrammaticScroll,
+  }, [historyPositioning, getTailFollower, clearProgrammaticScroll, positionInitialTail,
     scheduleHistoryPrependUserHandoffSettle, scheduleHistoryAnchorRestore, scheduleQueuedLoadEarlierFlush]);
 
   const handleStartReached = useCallback(() => {
@@ -3281,6 +3307,7 @@ export function MessageRenderer({
       }
     }
     markMobileMvcpSettle();
+    if (nativeInitialTailRef.current?.pending) positionInitialTail('layout');
     if (nearBottomRef.current) runStickToLatestVerify();
     else refreshReadingPositionAfterResize(previous);
     acknowledgeCompanionReadRef.current();
@@ -3288,6 +3315,7 @@ export function MessageRenderer({
     isUserControllingScroll,
     messageListVisibility,
     markMobileMvcpSettle,
+    positionInitialTail,
     processViewport.inspecting,
     refreshReadingPositionAfterResize,
     runStickToLatestVerify,
@@ -3408,11 +3436,13 @@ export function MessageRenderer({
         return;
       }
     }
-    getTailFollower().contentChanged(initialRevealAnimationRef.current !== null && Platform.OS === 'ios');
+    if (nativeInitialTailRef.current?.pending) positionInitialTail('content');
+    else getTailFollower().contentChanged(initialRevealAnimationRef.current !== null && Platform.OS === 'ios');
     acknowledgeCompanionReadRef.current();
   }, [
     getTailFollower,
     messageListVisibility,
+    positionInitialTail,
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
     clearProgrammaticScroll,
@@ -3482,7 +3512,7 @@ export function MessageRenderer({
       useNativeDriver: true,
     });
     initialRevealAnimationRef.current = revealAnimation;
-    revealAnimation.start(() => {
+    if (!nativeInitialTailRef.current?.pending) revealAnimation.start(() => {
       if (initialRevealAnimationRef.current === revealAnimation) {
         initialRevealAnimationRef.current = null;
       }
@@ -3513,7 +3543,8 @@ export function MessageRenderer({
       if (!anchored) {
         nearBottomRef.current = true;
         setIsAwayFromBottom(false);
-        if (!nativeInitialTailRef.current) scrollToEndProgrammatically(false);
+        if (nativeInitialTailRef.current?.pending) positionInitialTail('content');
+        else scrollToEndProgrammatically(false);
       }
     }
   }, [
@@ -3523,6 +3554,7 @@ export function MessageRenderer({
     initialRevealProgress,
     listData.length,
     historyViewportKey,
+    positionInitialTail,
     scrollToEndProgrammatically,
   ]);
 
@@ -3835,8 +3867,7 @@ export function MessageRenderer({
         ItemSeparatorComponent={Platform.OS === 'ios' ? MobileMessageListSeparator : undefined}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         initialScrollIndex={nativeInitialBookmark ?? undefined}
-        initialScrollAtEnd={!!nativeInitialTail}
-        onLoad={nativeInitialBookmark || nativeInitialTail ? handleNativeInitialPositionLoad : undefined}
+        onLoad={nativeInitialBookmark ? handleNativeInitialBookmarkLoad : undefined}
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
         maintainScrollAtEnd={false}
         maintainVisibleContentPosition={historyPrependNativeMvcpDisabled
@@ -3845,6 +3876,7 @@ export function MessageRenderer({
           : { data: anchorVisibleRowsOnDataChange, size: true }}
         contentContainerStyle={[
           styles.messages,
+          Platform.OS === 'ios' && styles.messagesWithItemSeparator,
           conversationHeader || processLeadingSpace !== null ? styles.messagesWithRoot : undefined,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
@@ -10427,10 +10459,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   messageFrame: { flex: 1, minHeight: 0 },
   messageList: { flex: 1 },
   messagesWithRoot: { justifyContent: 'flex-start' },
+  messagesWithItemSeparator: { gap: 0 },
   messages: {
     flexGrow: 1,
     justifyContent: 'flex-end',
-    gap: Platform.OS === 'ios' ? 0 : spacing.lg,
+    gap: spacing.lg,
     paddingBottom: MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,

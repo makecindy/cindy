@@ -25,7 +25,10 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(listSource).toContain('initialScrollIndex={nativeInitialBookmark ?? undefined}');
     expect(source).toContain('items.length > 0 ? undefined : null');
     expect(source).toContain('if (nativeInitialTailRef.current === undefined && nativeEntry');
-    expect(listSource).toContain('initialScrollAtEnd={!!nativeInitialTail}');
+    expect(listSource).not.toMatch(/\binitialScrollAtEnd\s*=/);
+    expect(source).toContain("if (nativeInitialTailRef.current?.pending) positionInitialTail('content');");
+    expect(source).toContain("if (nativeInitialTailRef.current?.pending) positionInitialTail('scroll');");
+    expect(listSource).toContain("Platform.OS === 'ios' && styles.messagesWithItemSeparator");
     expect(listSource).toContain("ItemSeparatorComponent={Platform.OS === 'ios' ? MobileMessageListSeparator : undefined}");
     expect(listSource).toContain('alignItemsAtEnd');
     expect(listSource).toContain('maintainScrollAtEnd');

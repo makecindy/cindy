@@ -868,6 +868,7 @@ function productionHarness(options: {
     initialAnchorDoneRef,
     initialRevealAnimationRef: ref(null),
     nativeInitialTailRef: ref(null),
+    positionInitialTail: vi.fn(),
     initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: vi.fn(),
     tailFollowerRef,
