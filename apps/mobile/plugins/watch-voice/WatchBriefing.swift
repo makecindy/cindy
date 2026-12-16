@@ -18,41 +18,55 @@ final class WatchBriefingModel: ObservableObject {
   @Published private(set) var digest = WatchHealthDigest()
 
   private let store = HKHealthStore()
+  private var generation = 0
   private var readTypes: Set<HKObjectType> {
     [HKCategoryType(.sleepAnalysis), HKQuantityType(.restingHeartRate), HKQuantityType(.stepCount)]
   }
 
   func refresh() async {
+    generation += 1
+    let current = generation
+    digest = WatchHealthDigest()
     guard HKHealthStore.isHealthDataAvailable() else {
       phase = .unavailable
       return
     }
     do {
-      if try await store.statusForAuthorizationRequest(toShare: [], read: readTypes) == .shouldRequest {
+      let status = try await store.statusForAuthorizationRequest(toShare: [], read: readTypes)
+      guard current == generation, !Task.isCancelled else { return }
+      guard status == .unnecessary else {
         phase = .needsPermission
         return
       }
-      await load()
+      await load(generation: current)
     } catch {
+      guard current == generation, !Task.isCancelled else { return }
       phase = .failed
     }
   }
 
   func requestAccess() async {
+    guard phase == .needsPermission else { return }
+    phase = .loading
+    generation += 1
+    let current = generation
     do {
       try await store.requestAuthorization(toShare: [], read: readTypes)
-      await load()
+      guard current == generation, !Task.isCancelled else { return }
+      await load(generation: current)
     } catch {
+      guard current == generation, !Task.isCancelled else { return }
       phase = .failed
     }
   }
 
   func discard() {
+    generation += 1
     digest = WatchHealthDigest()
     phase = .loading
   }
 
-  private func load() async {
+  private func load(generation current: Int) async {
     phase = .loading
     let now = Date()
     let calendar = Calendar.current
@@ -62,7 +76,9 @@ final class WatchBriefingModel: ObservableObject {
     async let sleep = sleepMinutes(from: evening, to: now)
     async let heart = restingHeartRate(from: yesterday, to: now)
     async let steps = stepCount(from: yesterday, to: today)
-    digest = await WatchHealthDigest(sleepMinutes: sleep, restingHeartRate: heart, stepsYesterday: steps)
+    let result = await WatchHealthDigest(sleepMinutes: sleep, restingHeartRate: heart, stepsYesterday: steps)
+    guard current == generation, !Task.isCancelled else { return }
+    digest = result
     phase = .ready
   }
 
@@ -77,7 +93,10 @@ final class WatchBriefingModel: ObservableObject {
       sortDescriptors: [SortDescriptor(\.startDate)]
     )
     guard let samples = try? await query.result(for: store) else { return nil }
-    let minutes = CindyWatchSleep.minutes(samples.map { DateInterval(start: $0.startDate, end: $0.endDate) })
+    let window = DateInterval(start: start, end: end)
+    let minutes = CindyWatchSleep.minutes(samples.compactMap {
+      window.intersection(with: DateInterval(start: $0.startDate, end: $0.endDate))
+    })
     return minutes > 0 ? minutes : nil
   }
 
@@ -110,14 +129,18 @@ final class WatchBriefingModel: ObservableObject {
 struct WatchBriefingView: View {
   @ObservedObject var controller: WatchVoiceController
   @StateObject private var model = WatchBriefingModel()
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     List {
       taskSection
-      healthSection
+      healthSection.privacySensitive()
     }
     .navigationTitle("watch.briefing.title")
-    .task { await model.refresh() }
+    .task(id: scenePhase) {
+      if scenePhase == .active { await model.refresh() }
+      if scenePhase == .background { model.discard() }
+    }
     .onDisappear { model.discard() }
   }
 

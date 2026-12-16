@@ -5,6 +5,7 @@ struct CindyWatchDispatchIntent: AppIntent {
   static let title: LocalizedStringResource = "watch.intent.dispatch"
   static let description = IntentDescription("watch.intent.dispatchDetail")
   static let openAppWhenRun = true
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
   @Parameter(title: "watch.intent.request", requestValueDialog: "watch.dispatch.prompt")
   var request: String?
@@ -25,6 +26,7 @@ struct CindyWatchDispatchIntent: AppIntent {
 struct CindyWatchPendingIntent: AppIntent {
   static let title: LocalizedStringResource = "watch.intent.pending"
   static let openAppWhenRun = true
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
   @MainActor
   func perform() async throws -> some IntentResult {

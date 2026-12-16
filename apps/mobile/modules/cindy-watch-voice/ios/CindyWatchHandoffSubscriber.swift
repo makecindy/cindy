@@ -12,6 +12,7 @@ public final class CindyWatchHandoffSubscriber: ExpoAppDelegateSubscriber {
     guard userActivity.activityType == Self.activityType,
           let url = Self.taskURL(userActivity.userInfo) else { return false }
     application.open(url)
+    restorationHandler(nil)
     return true
   }
 
@@ -24,7 +25,7 @@ public final class CindyWatchHandoffSubscriber: ExpoAppDelegateSubscriber {
     components.scheme = scheme
     components.host = "session"
     components.percentEncodedPath = "/\(path)"
-    components.queryItems = [URLQueryItem(name: "deviceId", value: deviceId)]
+    components.queryItems = [URLQueryItem(name: "device", value: deviceId)]
     return components.url
   }
 }
