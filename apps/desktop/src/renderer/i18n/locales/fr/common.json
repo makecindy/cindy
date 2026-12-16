@@ -18039,6 +18039,11 @@
       "cancel": "Annuler"
     },
     "pendingQueue": {
+      "steerWaiting": "En attente de confirmation…",
+      "steerDelivered": "Message ajouté au tour en cours",
+      "steerTurn": "Message envoyé dans un nouveau tour",
+      "steerQueued": "Toujours en attente. Inutile de renvoyer le message.",
+      "steerUnconfirmed": "Envoi non confirmé. Vérifiez le statut du message.",
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
       "queued": "En file d'attente",

@@ -17792,6 +17792,11 @@
       "cancel": "取消"
     },
     "pendingQueue": {
+      "steerWaiting": "正在等待插话确认…",
+      "steerDelivered": "已插话",
+      "steerTurn": "消息已作为新一轮发送",
+      "steerQueued": "消息仍在排队，尚未确认插话。无需重复发送。",
+      "steerUnconfirmed": "插话未获确认，请查看消息状态。",
       "waitingForDevice": "尚未发送，等另一台电脑恢复连接后发送",
       "stopping": "停止处理中",
       "queued": "排队中",

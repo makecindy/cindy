@@ -18039,6 +18039,11 @@
       "cancel": "Cancelar"
     },
     "pendingQueue": {
+      "steerWaiting": "Esperando confirmación…",
+      "steerDelivered": "Mensaje añadido al turno actual",
+      "steerTurn": "Mensaje enviado en un turno nuevo",
+      "steerQueued": "Sigue en cola. No es necesario reenviarlo.",
+      "steerUnconfirmed": "Envío sin confirmar. Revisa el estado del mensaje.",
       "waitingForDevice": "Sin enviar · Se enviará cuando el otro equipo se reconecte",
       "stopping": "Parando",
       "queued": "En cola",

@@ -379,6 +379,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
+import { watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
@@ -1858,7 +1859,7 @@ function CCAgentSessionContent({
     sendMessage,
     compactSession,
     steerMessage,
-    steerQueuedMessage,
+    steerQueuedMessage: sendQueuedSteer,
     stopSession,
     clearSession,
     clearError,
@@ -2707,6 +2708,34 @@ function CCAgentSessionContent({
     effectiveQueuePaused, credentialSwitchWait,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
+  const steerFeedback = useRef(new Map<string, () => void>());
+  useLayoutEffect(() => {
+    const active = steerFeedback.current;
+    return () => {
+      for (const cancel of active.values()) cancel();
+      active.clear();
+    };
+  }, [sessionId, viewVisible]);
+  const steerQueuedMessage = useCallback((clientId: string) => {
+    if (!sessionId || !viewVisible) return Promise.resolve(false);
+    const active = steerFeedback.current;
+    active.get(clientId)?.();
+    const cancel = watchQueuedSteer(
+      clientId,
+      () => makerChatStore.getSnapshot(sessionId),
+      check => makerChatStore.subscribe(sessionId, check),
+      result => {
+        if (result !== 'pending') active.delete(clientId);
+        if (result === 'steered') toast.success(t('newChat.pendingQueue.steerDelivered'));
+        else if (result === 'turn') toast.info(t('newChat.pendingQueue.steerTurn'));
+        else if (result === 'queued') toast.info(t('newChat.pendingQueue.steerQueued'));
+        else if (result === 'pending') toast.info(t('newChat.pendingQueue.steerWaiting'));
+        else toast.warning(t('newChat.pendingQueue.steerUnconfirmed'));
+      },
+    );
+    active.set(clientId, cancel);
+    return sendQueuedSteer(clientId).catch(() => false);
+  }, [sendQueuedSteer, sessionId, viewVisible, t]);
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
   const visiblePendingQueue = useMemo(

@@ -17792,6 +17792,11 @@
       "cancel": "取消"
     },
     "pendingQueue": {
+      "steerWaiting": "正在等待插話確認…",
+      "steerDelivered": "已插話",
+      "steerTurn": "訊息已作為新一輪送出",
+      "steerQueued": "訊息仍在排隊，尚未確認插話。無需重複傳送。",
+      "steerUnconfirmed": "插話未獲確認，請查看訊息狀態。",
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
       "queued": "排隊中",

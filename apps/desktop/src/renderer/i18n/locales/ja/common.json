@@ -17792,6 +17792,11 @@
       "cancel": "キャンセル"
     },
     "pendingQueue": {
+      "steerWaiting": "送信の確認を待っています…",
+      "steerDelivered": "現在のターンに割り込みました",
+      "steerTurn": "新しいターンとして送信しました",
+      "steerQueued": "まだ送信待ちです。再送は不要です。",
+      "steerUnconfirmed": "割り込みを確認できません。メッセージの状態をご確認ください。",
       "waitingForDevice": "未送信 · もう一方のコンピュータが再接続したら送信します",
       "stopping": "停止処理中",
       "queued": "順番待ち",

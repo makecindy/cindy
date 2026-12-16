@@ -17876,6 +17876,11 @@
       "cancel": "Cancel"
     },
     "pendingQueue": {
+      "steerWaiting": "Waiting for confirmation…",
+      "steerDelivered": "Message added to the current turn",
+      "steerTurn": "Message sent as a new turn",
+      "steerQueued": "Still queued. No need to send again.",
+      "steerUnconfirmed": "Could not confirm delivery. Check the message status.",
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",

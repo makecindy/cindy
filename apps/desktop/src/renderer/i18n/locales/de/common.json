@@ -17878,6 +17878,11 @@
       "cancel": "Abbrechen"
     },
     "pendingQueue": {
+      "steerWaiting": "Warte auf Bestätigung…",
+      "steerDelivered": "Im laufenden Durchgang zugestellt",
+      "steerTurn": "Als neuer Durchgang gesendet",
+      "steerQueued": "Noch in der Warteschlange. Bitte nicht erneut senden.",
+      "steerUnconfirmed": "Zustellung nicht bestätigt. Nachrichtenstatus prüfen.",
       "waitingForDevice": "Nicht gesendet · Wird gesendet, sobald der andere Computer wieder verbunden ist",
       "stopping": "Wird gestoppt",
       "queued": "In der Warteschlange",

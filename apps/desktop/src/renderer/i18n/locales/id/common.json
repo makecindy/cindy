@@ -17860,6 +17860,11 @@
       "cancel": "Batal"
     },
     "pendingQueue": {
+      "steerWaiting": "Menunggu konfirmasi…",
+      "steerDelivered": "Pesan disisipkan ke giliran saat ini",
+      "steerTurn": "Pesan dikirim sebagai giliran baru",
+      "steerQueued": "Pesan masih dalam antrean. Penyisipan belum dikonfirmasi. Tidak perlu mengirim ulang.",
+      "steerUnconfirmed": "Penyisipan pesan belum dikonfirmasi. Periksa status pesan.",
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",

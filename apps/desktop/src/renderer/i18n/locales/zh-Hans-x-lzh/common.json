@@ -17792,6 +17792,11 @@
       "cancel": "罢"
     },
     "pendingQueue": {
+      "steerWaiting": "待回音…",
+      "steerDelivered": "已插言",
+      "steerTurn": "已另启一轮",
+      "steerQueued": "尚在队中，毋须重发。",
+      "steerUnconfirmed": "插言未明，请察消息。",
       "waitingForDevice": "尚未发，俟彼机复通乃发",
       "stopping": "方止",
       "queued": "方候",
