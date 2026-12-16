@@ -318,6 +318,7 @@ function isSessionUnavailableError(err: unknown): boolean {
 export interface MakerSendTransactionSession {
   readonly agentDeviceId?: string | null;
   readonly sdkSessionId?: string;
+  hasAcceptedMcpServer?(name: string): boolean | undefined;
   readonly capabilities?: Session['capabilities'];
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
@@ -405,6 +406,12 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
   ): Promise<{ exists: boolean; workingDir: string | null }>;
   isOrcaMcpHydrated(sessionId: string): boolean;
+  acpPromotion?: {
+    capture: typeof import('./orcaSessionStartOptions.js').acpLeadBriefings.capturePromotion;
+    readRoute: typeof import('./sessionOptionsReconciler.js').readSessionExecutionRow;
+    getSessionProvider(id: string): string | null;
+    markHydrated(id: string, opts: CreateOpts): void;
+  };
   buildCreateOptsWithStderr(opts: CreateOpts): CreateOpts;
   synthesizeOrcaVendorOptionsFromDb(sessionId: string, opts: CreateOpts): Promise<boolean>;
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
@@ -1171,8 +1178,36 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
     );
     const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId };
+    const promotion = deps.acpPromotion;
+    const binding = sess.agentKind === 'acp' ? promotion?.capture(sessionId, sess) : undefined;
+    const nativeId = binding && sess.sdkSessionId;
+    const model = binding && sess.model;
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
+    const vendor = co.vendorOptions;
+    if (promotion && binding && nativeId && model != null && co.agentKind === 'acp' && co.orcaRole === 'lead' &&
+        vendor?.orcaRole === 'lead' && vendor.orcaLeadSessionId === sessionId && !vendor.orcaRemoteWorker &&
+        (vendor.orcaWorkflowId === undefined || vendor.orcaWorkflowId === binding.teamId) &&
+        !co.reviewMode && !co.deviceHosted && !co.agentDeviceId && !co.remoteHostId &&
+        co.workingDir === sess.workDir && (co.providerId == null || co.providerId === binding.providerId) &&
+        (co.model == null || co.model === sess.model) && (!co.resumeSessionId || co.resumeSessionId === sess.sdkSessionId)) {
+      const healthy = () => deps.getSession(sessionId) === sess && sess.agentKind === 'acp' &&
+        sess.sdkSessionId === nativeId && sess.model === model && !sess.agentDeviceId && !sess.remoteHostId &&
+        !sess.isTurnRunning() && binding.current() &&
+        sess.getStatus?.() === 'active' && sess.hasStartedClosing?.() === false &&
+        !sess.hasRecyclableProjectResourceDrift?.() && sess.hasAcceptedMcpServer?.('cindy_orca') === true &&
+        promotion.getSessionProvider(sessionId) === binding.providerId;
+      if (healthy()) {
+        const route = await promotion.readRoute(sessionId).catch(() => undefined);
+        if (route?.agentKind === 'acp' && route.source && route.source !== 'review' &&
+            route.agentDeviceId === null && route.remoteHostId === null && route.workingDir === sess.workDir &&
+            route.providerId === binding.providerId && route.sdkSessionId === nativeId && route.model === model &&
+            healthy() && await binding.verify().catch(() => false) && healthy()) {
+          promotion.markHydrated(sessionId, co);
+          return null;
+        }
+      }
+    }
     if (sess.isTurnRunning()) {
       deps.log.warn('send: active Orca session needs MCP rehydrate but turn is running', {
         sessionId,

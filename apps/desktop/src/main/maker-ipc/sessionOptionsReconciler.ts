@@ -8,12 +8,14 @@ import type { createLogger } from '../logger.js';
 
 export type SessionExecutionRow = Partial<Pick<typeof sessions.$inferSelect,
   'agentKind' | 'model' | 'sdkSessionId' | 'providerId' | 'effort' | 'fastMode' |
-  'permissionMode' | 'planModeEnabled' | 'agentDeviceId' | 'remoteHostId'>> & Pick<typeof sessions.$inferSelect, 'model'>;
+  'permissionMode' | 'planModeEnabled' | 'agentDeviceId' | 'remoteHostId' | 'workingDir' | 'source'>> & Pick<typeof sessions.$inferSelect, 'model'>;
 
-async function readSession(sessionId: string): Promise<SessionExecutionRow | undefined> {
+export async function readSessionExecutionRow(sessionId: string): Promise<SessionExecutionRow | undefined> {
   const db = getDbClient().drizzle;
   const [row] = await db
     .select({
+      workingDir: sessions.workingDir,
+      source: sessions.source,
       agentKind: sessions.agentKind,
       model: sessions.model,
       sdkSessionId: sessions.sdkSessionId,
@@ -36,7 +38,7 @@ export function createSessionOptionsReconciler(deps: {
   readSession?: (sessionId: string) => Promise<SessionExecutionRow | null | undefined>;
 }) {
   const { log } = deps;
-  const loadSession = deps.readSession ?? readSession;
+  const loadSession = deps.readSession ?? readSessionExecutionRow;
   return async function reconcileCreateOptsAgainstDb(sessionId: string, co: CreateOpts): Promise<void> {
     try {
       const row = await loadSession(sessionId);

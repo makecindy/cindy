@@ -1,3 +1,4 @@
+import { createAcpLeadBriefingHandoff } from '../orcaSessionStartOptions.js';
 import { createOrcaTeamRosterNotes } from '../orcaTeamRosterNote.js';
 import type { AgentSessionHandle, SendOptions, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
 import type { AgentEvent, Logger, Maker } from '@cindy/maker-core';
@@ -757,6 +758,25 @@ describe('sender-chosen steering into an active turn', () => {
       expect(nativeSend).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('queues after hydration until the briefing write succeeds, then allows steering', async () => {
+    const handoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner', readActiveTeamId: async () => 'team', readRole: async () => 'lead',
+    });
+    const id = 'target-session';
+    const read = handoff.stage(id, 'team', 'briefing')!;
+    const h = setup('steered', () => handoff.hasPending(id));
+    expect(read()?.text).toBe('briefing');
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(steerReport))
+      .resolves.toMatchObject({ mode: 'queued' });
+    expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledOnce();
+    expect(h.steer).not.toHaveBeenCalled();
+    read()!.onSent();
+    expect(read()).toBeUndefined();
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(steerReport))
+      .resolves.toMatchObject({ mode: 'steered' });
+    expect(h.steer).toHaveBeenCalledOnce();
+  });
 
   it.each(['already promoted', 'promoted during preparation'])(
     'durably queues a report without steering when the Lead is %s', async (when) => {

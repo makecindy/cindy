@@ -53,6 +53,24 @@ describe('persisted Orca session start options', () => {
     },
   );
 
+  it('requires a successful reader binding on the original local handle', async () => {
+    const handoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner', readActiveTeamId: async () => 'team', readRole: async () => 'lead',
+    });
+    const live = { agentKind: 'acp' as const, workDir: '/repo', setVendorOptions: vi.fn(async () => {}) };
+    handoff.rememberStart(live, { agentKind: 'acp', providerId: 'plugin', workingDir: '/repo', model: 'm' });
+    const bind = () => applyLeadVendorOptions(handoff, { leadSessionId: 'lead', teamId: 'team', newTeam: true }, live, vi.fn());
+    live.setVendorOptions.mockRejectedValueOnce(new Error('binding failed'));
+    await expect(bind()).rejects.toThrow('binding failed');
+    expect(handoff.capturePromotion('lead', live)).toBeUndefined();
+    await bind();
+    const binding = handoff.capturePromotion('lead', live)!;
+    expect(binding.current()).toBe(true);
+    expect(handoff.capturePromotion('lead', { ...live })).toBeUndefined();
+    handoff.revoke('lead');
+    expect(binding.current()).toBe(false);
+  });
+
   it.each(['claude-code', 'codex', 'pi', 'acp live', 'acp cold'] as const)(
     'preserves built-in updates but blocks ACP promotion during an account switch (%s)', async (engine) => {
       const acp = engine.startsWith('acp');
