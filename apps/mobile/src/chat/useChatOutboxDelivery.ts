@@ -5,7 +5,11 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
-import { beginOutboxBackgroundSend, hasOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
+import {
+  beginOutboxBackgroundSend,
+  hasOutboxBackgroundSend,
+  isPendingChatSend,
+} from '@/session/outboxBackgroundSend';
 import {
   finishNativeBackgroundUploadEvents,
   isNativeBackgroundUploadSupported,
@@ -35,9 +39,19 @@ export function useChatOutboxDelivery(accountId: string) {
       grant?: Awaited<ReturnType<typeof beginBackgroundWork>>;
       end(abortIfBackground: boolean): void;
     } | null = null;
+    const chatRowKey = (row: DurableOutboxRecord) =>
+      JSON.stringify([row.accountId, row.deviceId, row.item.sessionId, row.item.clientId]);
+    const hasActiveChatBackgroundSend = () => mobileDurableOutbox.getSnapshot().some(
+      row => row.chat && row.accountId === accountId && hasOutboxBackgroundSend(row),
+    );
     const hasPendingChatWork = () => mobileDurableOutbox.getSnapshot().some(
       row => row.chat && row.accountId === accountId && !row.suspended && row.state !== 'failed',
     );
+    const hasActiveNativeUploads = () => isNativeBackgroundUploadSupported()
+      && mobileDurableOutbox.getSnapshot().some(
+        row => row.chat && row.accountId === accountId && !row.suspended && row.state !== 'failed'
+          && row.uploads.some(upload => upload.pendingTransfer?.kind === 'chat' && !row.item.attachmentSlots[upload.slot]),
+      );
     const hasPendingNativeUploads = () => isNativeBackgroundUploadSupported()
       && mobileDurableOutbox.getSnapshot().some(
         row => row.chat && row.accountId === accountId && !row.suspended && row.state !== 'failed'
@@ -70,8 +84,7 @@ export function useChatOutboxDelivery(accountId: string) {
           clearTimeout(lease.timer);
           lease.grant?.end();
           if (abortIfBackground && !foreground && !hasPendingNativeUploads()
-            && !hasPendingChatWork()
-            && !mobileDurableOutbox.getSnapshot().some(row => hasOutboxBackgroundSend(row))) {
+            && !hasActiveChatBackgroundSend()) {
             clearRetry();
             delivery.controller.abort();
           }
@@ -134,32 +147,79 @@ export function useChatOutboxDelivery(accountId: string) {
       void delivery.runner.send(true).catch(() => undefined);
     };
     const snapshot = () => new Map(mobileDurableOutbox.getSnapshot()
-      .filter(row => row.chat && row.accountId === accountId).map(row => [row.item, row] as const));
+      .filter(row => row.chat && row.accountId === accountId).map(row => [chatRowKey(row), row] as const));
     const hasRestoredTransfer = (row: DurableOutboxRecord) =>
       !row.suspended && row.state !== 'failed' && !row.chat?.messageId
       && row.uploads.some(upload => upload.pendingTransfer?.kind === 'chat' && !row.item.attachmentSlots[upload.slot]);
     let previous = snapshot();
-    const openBackgroundSend = (row: DurableOutboxRecord) => beginOutboxBackgroundSend(row, () => {
+    const backgroundSends = new Map<string, () => void>();
+    let closingOwnedBackgroundSend = false;
+    const closeBackgroundSend = (key: string): boolean => {
+      const end = backgroundSends.get(key);
+      if (!end) return false;
+      backgroundSends.delete(key);
+      closingOwnedBackgroundSend = true;
+      try {
+        end();
+      } finally {
+        closingOwnedBackgroundSend = false;
+      }
+      return true;
+    };
+    const isTerminalShareToMain = (row: DurableOutboxRecord) =>
+      !!row.chat?.messageId && !!row.chat.shareToMain
+      && (row.chat.shareToMain.state === 'failed' || row.chat.shareToMain.state === 'unavailable');
+    const shouldKeepBackgroundSend = (row: DurableOutboxRecord) =>
+      isPendingChatSend(row) && !isTerminalShareToMain(row);
+    const openBackgroundSend = (key: string, row: DurableOutboxRecord) => {
+      if (backgroundSends.has(key)) return;
+      let end: (() => void) | undefined;
       let released = false;
-      return () => {
+      end = beginOutboxBackgroundSend(row, () => () => {
         if (released) return;
         released = true;
-        if (!foreground && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
+        if (backgroundSends.get(key) === end) backgroundSends.delete(key);
+        if (!closingOwnedBackgroundSend && active && !foreground && !hasActiveBackgroundLease()
+          && !hasActiveNativeUploads() && !hasActiveChatBackgroundSend()) {
+          clearRetry();
           delivery.controller.abort();
-      };
-    }, beginBackgroundWork);
+        }
+      }, beginBackgroundWork);
+      if (!released) backgroundSends.set(key, end);
+    };
     const watchDelivery = createOutboxWatchdog(run, 5_000);
     watchDelivery(previous.size > 0);
     const off = mobileDurableOutbox.subscribe(() => {
       const before = previous;
       previous = snapshot();
-      for (const [item, row] of previous) {
-        if (before.has(item) || !row.chat || row.suspended) continue;
-        if (row.state !== 'queued' && row.state !== 'confirming') continue;
-        openBackgroundSend(row);
+      let closedOwned = false;
+      for (const key of before.keys()) {
+        if (!previous.has(key) && closeBackgroundSend(key)) closedOwned = true;
+      }
+      if (!current()) {
+        for (const key of [...backgroundSends.keys()]) closeBackgroundSend(key);
+        return;
+      }
+      let newlySuspended = false;
+      for (const [key, row] of previous) {
+        const old = before.get(key);
+        if (!shouldKeepBackgroundSend(row)) {
+          if (row.suspended && !old?.suspended) newlySuspended = true;
+          if (closeBackgroundSend(key)) closedOwned = true;
+          continue;
+        }
+        const newlyQueued = !old && (row.state === 'queued' || (row.state === 'confirming' && row.chat!.shareToMain?.state === 'pending'));
+        const retriedSend = old?.state === 'failed' && row.state === 'queued';
+        const retriedShare = old?.chat?.shareToMain?.state === 'failed' && row.chat!.shareToMain?.state === 'pending';
+        if (!newlyQueued && !retriedSend && !retriedShare) continue;
+        openBackgroundSend(key, row);
         if (!foreground && delivery.controller.signal.aborted) delivery = start();
       }
-      if (!current()) return;
+      if (closedOwned && !newlySuspended && active && !foreground && !hasActiveBackgroundLease()
+        && !hasActiveNativeUploads() && !hasActiveChatBackgroundSend()) {
+        clearRetry();
+        delivery.controller.abort();
+      }
       watchDelivery(previous.size > 0);
       if (hasPendingChatWork()) {
         if (foreground || hasActiveBackgroundLease()) ensureBackgroundLease(false);
@@ -175,13 +235,13 @@ export function useChatOutboxDelivery(accountId: string) {
       }
       if (!canDeliver()) {
         const restoredTransferAdded = isNativeBackgroundUploadSupported()
-          && [...previous].some(([item, row]) => !before.has(item) && hasRestoredTransfer(row));
+          && [...previous].some(([key, row]) => !before.has(key) && hasRestoredTransfer(row));
         if (restoredTransferAdded) resume();
-        if (!restoredTransferAdded && ![...previous.values()].some(row => hasOutboxBackgroundSend(row))) return;
+        if (!restoredTransferAdded && !hasActiveChatBackgroundSend()) return;
       }
       let send = false, confirm = false;
-      for (const [item, row] of previous) {
-        const old = before.get(item);
+      for (const [key, row] of previous) {
+        const old = before.get(key);
         if (row === old) continue;
         if (old?.state === 'failed' && row.state === 'queued') {
           delivery.runner.clearBackoff(row.chat!.roomId);
@@ -193,7 +253,7 @@ export function useChatOutboxDelivery(accountId: string) {
           else send = true;
         }
       }
-      if (send || [...before].some(([item, row]) => row.state === 'failed' && !previous.has(item)))
+      if (send || [...before].some(([key, row]) => row.state === 'failed' && !previous.has(key)))
         void delivery.runner.send(true).catch(() => undefined);
       if (confirm) void delivery.runner.confirm(true).catch(() => undefined);
     });
@@ -209,7 +269,7 @@ export function useChatOutboxDelivery(accountId: string) {
         if (current() && hasPendingChatWork()) ensureBackgroundLease(false);
         else releaseBackgroundLease();
         if (!hasActiveBackgroundLease()
-          && !mobileDurableOutbox.getSnapshot().some(row => hasOutboxBackgroundSend(row)))
+          && !hasActiveChatBackgroundSend())
           delivery.controller.abort();
         return;
       }
@@ -234,6 +294,8 @@ export function useChatOutboxDelivery(accountId: string) {
     else run();
     return () => {
       active = false;
+      for (const end of [...backgroundSends.values()]) end();
+      backgroundSends.clear();
       releaseBackgroundLease();
       clearRetry();
       delivery.controller.abort();
