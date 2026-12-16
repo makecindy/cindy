@@ -1358,6 +1358,7 @@ describe('runSessionCreateAndEnqueue', () => {
           workDir: opts.workingDir,
           capabilities: {},
         },
+        didCreateSessionRow: true,
         didInjectOrcaInstructions: false,
         didInjectProjectContext: false,
       })),
@@ -1365,6 +1366,7 @@ describe('runSessionCreateAndEnqueue', () => {
       markKnownNonOrcaIfApplicable: vi.fn(),
       sendWorkerReadyMessage: vi.fn(),
       broadcastSessionCreated: vi.fn(),
+      notifyPluginSessionCreated: vi.fn(),
       logCreateSession,
       warnStderr: vi.fn(),
     });
