@@ -208,7 +208,7 @@ export interface UnifiedSelectedRow {
   favoriteUid: string | null;
   rowModelId: string;
   fromRecent?: true;
-  effortEdited?: true;
+  effortChosen?: true;
   resetToRecommended?: true;
 }
 

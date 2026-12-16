@@ -40,6 +40,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { Profiler, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Tooltip } from '@/components/ui/tooltip';
+import { agentDeviceModelMemoryAccessors } from '@/state/agentDeviceModelMemory';
 import userEvent from '@testing-library/user-event';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -325,7 +326,8 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: (props: {
     modelId: string;
-    onUnifiedSelect?: (selection: { engine: 'cc' | 'codex'; modelId: string; providerId: string; effort: string; fast: boolean; favoriteUid: null }) => void;
+    onUnifiedSelect?: (selection: { engine: 'cc' | 'codex'; modelId: string; providerId: string; effort: string; fast: boolean; favoriteUid: null;
+      agentDevice?: { deviceId: string; name: string } }) => void;
     effort?: string;
     currentProviderId?: string | null;
     onProviderChange?: (providerId: string | null, modelId?: string, effort?: string, fast?: boolean) => void;
@@ -345,7 +347,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       onSelect(selection: { type: 'route'; id: string }): void;
       onAttach?: (selection: { type: 'route'; id: string }) => void;
       onAttachSourceModel?: (selection: { type: 'route'; id: string }, model: {
-        providerId: string; modelId: string; effort: string; effortEdited?: true;
+        providerId: string; modelId: string; effort: string; effortChosen?: true;
       }) => void;
     };
     vendorKey?: string;
@@ -383,10 +385,17 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
           providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'high',
         });
       }} />
+      <button data-testid="pick-merged-luna-with-remote-source" onClick={() => {
+        props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'high', fast: false,
+          favoriteUid: null, agentDevice: { deviceId: 'route-source-pc', name: 'Route source' } });
+        props.modelGroups?.onAttachSourceModel?.({ type: 'route', id: 'src:luna' }, {
+          providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'high',
+        });
+      }} />
       <button data-testid="configure-merged-luna-low" onClick={() => {
         props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'low', fast: false, favoriteUid: null });
         props.modelGroups?.onAttachSourceModel?.({ type: 'route', id: 'src:luna' }, {
-          providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'low', effortEdited: true,
+          providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'low', effortChosen: true,
         });
       }} />
       <button data-testid="pick-route-low" onClick={() => props.modelGroups?.taskEffort?.onChange('low')} />
@@ -9338,6 +9347,30 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(onCreate).toHaveBeenCalledTimes(2);
     expect(onCreate).toHaveBeenLastCalledWith(expect.objectContaining({
       modelGroup: 'src:luna', effort: 'high', routeTaskEffort: null,
+    }));
+  });
+
+  it('does not use the representative computer’s remembered effort when picking a route on this computer', async () => {
+    const sourceDevice = { deviceId: 'route-source-pc', name: 'Route source' };
+    const sourceMemory = agentDeviceModelMemoryAccessors(sourceDevice.deviceId);
+    sourceMemory.setEffort('codex', 'sroute:auto:openai', 'gpt-5.4', 'high');
+    onTestFinished(() => sourceMemory.clearEffort?.('codex', 'sroute:auto:openai', 'gpt-5.4'));
+    expect(sourceMemory.getEffort('codex', 'sroute:auto:openai', 'gpt-5.4')).toBe('high');
+    expect(getProviderModelEffort('codex', 'sroute:auto:openai', 'gpt-5.4')).toBeUndefined();
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:luna', name: 'Luna', strategy: 'priority', parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }],
+    });
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open remoteAgentDevices={[sourceDevice]} onClose={vi.fn()} onCreate={onCreate} />);
+
+    await user.click(screen.getByTestId('pick-merged-luna-with-remote-source'));
+    expect(screen.getByTestId('model-selector').dataset.agentDevice).toBe(sourceDevice.deviceId);
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      modelGroup: 'src:luna', routeTaskEffort: null,
     }));
   });
 

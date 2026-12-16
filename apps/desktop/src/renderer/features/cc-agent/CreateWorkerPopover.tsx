@@ -966,14 +966,11 @@ function CreateWorkerPopoverForm({
             rememberRoleEdit('model');
           },
           onAttachSourceModel: (selection, picked) => {
-            setDraft((current) => {
-              const remembered = pickerModelMemory(current.agentDeviceId).getEffort(current.agent, picked.providerId, picked.modelId);
-              const effort = picked.resetToRecommended ? null
-                : isModelGroupTaskEffort(picked.effort) && (picked.effortEdited || picked.favoriteUid || remembered === picked.effort)
-                  ? picked.effort
-                  : selection.id === modelGroup ? routeTaskEffort ?? null : null;
-              return { ...current, modelGroup: selection.id, modelGroupOrigin: 'picked', routeTaskEffort: effort };
-            });
+            const effort = picked.resetToRecommended ? null
+              : isModelGroupTaskEffort(picked.effort) && (picked.effortChosen || picked.favoriteUid)
+                ? picked.effort
+                : selection.id === modelGroup ? routeTaskEffort ?? null : null;
+            setDraft((current) => ({ ...current, modelGroup: selection.id, modelGroupOrigin: 'picked', routeTaskEffort: effort }));
             rememberRoleEdit('model');
           },
         }),

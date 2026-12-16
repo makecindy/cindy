@@ -1253,7 +1253,12 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
   });
 
-  it.each([true, false])('preserves explicit merged row effort without model memory only for the opted-in caller (%s)', async (optedIn) => {
+  it.each([
+    { name: 'explicit edit without memory', configure: true, remembered: false, optedIn: true },
+    { name: 'explicit edit in another caller', configure: true, remembered: false, optedIn: false },
+    { name: 'catalog default with no memory', configure: false, remembered: false, optedIn: true },
+    { name: 'remembered effort equal to the catalog default', configure: false, remembered: true, optedIn: true },
+  ])('carries the merged row effort choice for $name', async ({ configure, remembered, optedIn }) => {
     const model = 'gpt-6-luna';
     providersRef.providers = [...providersRef.DEFAULT_PROVIDERS, {
       id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], connected: true,
@@ -1269,6 +1274,9 @@ describe('ModelSelector composer pill 引擎小标', () => {
     const onAttachSourceModel = vi.fn();
     const onUnifiedSelect = vi.fn();
     renderSelector({ unifiedPanel: true, onUnifiedSelect,
+      ...(remembered ? {
+        modelMemory: { getEffort: () => 'high', setEffort: vi.fn(), getFast: () => false, setFast: vi.fn() },
+      } : {}),
       modelGroups: { config, active: null, onSelect: vi.fn(), onAttach: vi.fn(),
         ...(optedIn ? { onAttachSourceModel } : {}) },
     });
@@ -1277,21 +1285,29 @@ describe('ModelSelector composer pill 引擎小标', () => {
     const row = screen.getAllByRole('option').find((item) =>
       item.getAttribute('data-unified-anchor')?.includes('sroute:auto:openai'));
     expect(row).toBeDefined();
-    const quickConfig = row!.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
-    expect(quickConfig).not.toBeNull();
-    await act(async () => { fireEvent.click(quickConfig!); });
-    const slider = await screen.findByRole('slider');
-    await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowLeft' }); });
+    if (configure) {
+      const quickConfig = row!.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(quickConfig).not.toBeNull();
+      await act(async () => { fireEvent.click(quickConfig!); });
+      const slider = await screen.findByRole('slider');
+      await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowLeft' }); });
+    } else {
+      await act(async () => { fireEvent.click(row!); });
+    }
 
+    const effort = configure ? 'low' : 'high';
     const picked = onUnifiedSelect.mock.lastCall?.[0];
-    expect(picked).toMatchObject({ providerId: 'openai', modelId: model, effort: 'low' });
+    expect(picked).toMatchObject({ providerId: 'openai', modelId: model, effort });
     if (optedIn) {
       expect(onAttachSourceModel).toHaveBeenCalledExactlyOnceWith(
         { type: 'route', id: 'src:luna' },
-        expect.objectContaining({ effort: 'low', effortEdited: true }),
+        expect.objectContaining({ effort }),
       );
+      const attached = onAttachSourceModel.mock.lastCall?.[1];
+      if (configure || remembered) expect(attached).toHaveProperty('effortChosen', true);
+      else expect(attached).not.toHaveProperty('effortChosen');
     } else {
-      expect(picked).not.toHaveProperty('effortEdited');
+      expect(picked).not.toHaveProperty('effortChosen');
     }
   });
 

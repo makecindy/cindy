@@ -953,7 +953,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
               fast: config.fast,
               favoriteUid: favorite ? favorite.uid : null,
               rowModelId: anchor.modelId,
-              ...(configuring === 'effort' ? { effortEdited: true as const } : {}),
+              ...(configuring === 'effort' || config.rememberedEffort === effort ? { effortChosen: true as const } : {}),
               ...(anchor.kind === 'recent' ? { fromRecent: true as const } : {}),
             },
           );
