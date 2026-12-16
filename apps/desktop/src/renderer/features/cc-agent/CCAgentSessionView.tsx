@@ -1852,6 +1852,8 @@ function CCAgentSessionContent({
     taskUpdates,
     agentStatus,
     isStreaming,
+    isPlanTurnWorking,
+    showComposerPlan,
     isAgentBusy,
     sendMessage,
     compactSession,
@@ -6915,6 +6917,7 @@ function CCAgentSessionContent({
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
       isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
+      isPlanTurnWorking={isPlanTurnWorking}
       continuationTurnClientId={continuationTurnClientId}
       continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
       onLoadMore={loadOlderMessages}
@@ -6971,14 +6974,12 @@ function CCAgentSessionContent({
       <PinnedPlanPanel
         sessionId={sessionId ?? null}
         messages={sideChatMessages}
-        animated={isStreaming}
+        animated={isPlanTurnWorking}
         streaming={isStreaming}
         width={inputWidth}
         inlinePlanVisibility={inlinePlanVisibility}
         taskHistoryMayBeIncomplete={!historyLoaded || hasMoreMessages || historyWindowHasIsland}
-        visible={!(pendingPlanReview || pendingPermission || pendingAskUser || pendingPluginSetup ||
-          pendingIssueConfirm || pendingRenameSessionsConfirm || pendingGhostGrantConfirm ||
-          pendingRemoteDesktopConfirmation || pendingInputHandoff)}
+        visible={showComposerPlan}
         className="mb-0"
       />
     </>
