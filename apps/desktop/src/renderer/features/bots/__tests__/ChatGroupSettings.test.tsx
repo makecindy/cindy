@@ -1169,14 +1169,15 @@ it('renders aligned per-group controls for an online remote companion, persists 
   expect(remoteDrawer.getAttribute('data-initial-page')).toBe('capabilities');
 });
 
-it.each(['offline', 'control-off', 'unsupported', 'failed-then-retry'] as const)(
+it.each(['offline', 'control-off', 'unsupported', 'failed-then-retry', 'get-failed-then-retry'] as const)(
   'falls back cleanly with an explanatory notice when a remote companion host is %s',
   async (scenario) => {
     const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
-    let failOnce = scenario === 'failed-then-retry';
+    let failCapsOnce = scenario === 'failed-then-retry';
+    let failGetOnce = scenario === 'get-failed-then-retry';
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
-      if (failOnce) {
-        failOnce = false;
+      if (failCapsOnce) {
+        failCapsOnce = false;
         throw new Error('temporary network drop');
       }
       if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
@@ -1198,6 +1199,10 @@ it.each(['offline', 'control-off', 'unsupported', 'failed-then-retry'] as const)
           };
         }
         if (req.input?.op === 'groupSettings.get') {
+          if (failGetOnce) {
+            failGetOnce = false;
+            throw new Error('temporary read failure');
+          }
           return {
             result: {
               ok: true,
@@ -1239,7 +1244,7 @@ it.each(['offline', 'control-off', 'unsupported', 'failed-then-retry'] as const)
     expect(await screen.findByText(expectedNotice)).toBeTruthy();
     expect(screen.getByRole('radiogroup', { name: `${key('accessQuestion')}:Partner` })).toBeTruthy();
 
-    if (scenario === 'failed-then-retry') {
+    if (scenario === 'failed-then-retry' || scenario === 'get-failed-then-retry') {
       fireEvent.click(screen.getByRole('button', { name: bc('remoteRetry') }));
       expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
     }

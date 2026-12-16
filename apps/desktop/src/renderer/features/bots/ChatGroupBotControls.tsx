@@ -73,6 +73,7 @@ export function ChatGroupBotControls({
   remoteTarget,
   disabled = false,
   onSettingsChanged,
+  onReadError,
 }: {
   group: BotGroupSummary;
   member: BotGroupSummary['members'][number];
@@ -80,6 +81,7 @@ export function ChatGroupBotControls({
   remoteTarget?: ChatGroupBotRemoteTarget;
   disabled?: boolean;
   onSettingsChanged?: (entry: GroupBotSettingsEntry) => void;
+  onReadError?: () => void;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -127,6 +129,8 @@ export function ChatGroupBotControls({
   const saving = useRef(false);
   const onSettingsChangedRef = useRef(onSettingsChanged);
   onSettingsChangedRef.current = onSettingsChanged;
+  const onReadErrorRef = useRef(onReadError);
+  onReadErrorRef.current = onReadError;
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -166,6 +170,7 @@ export function ChatGroupBotControls({
       .catch(() => {
         if (cancelled || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
         setError(t(chatErrorKey('REQUEST_FAILED')));
+        onReadErrorRef.current?.();
       })
       .finally(() => {
         if (!cancelled && mounted.current && isDataOwnerGenerationCurrent(owner)) setLoading(false);
@@ -177,7 +182,7 @@ export function ChatGroupBotControls({
   const runtime = view?.runtime ?? DEFAULT_GROUP_BOT_RUNTIME_STATE;
   const serverAccess = optimisticAccess ?? member.guestAccess ?? 'chat';
   const guestEnabled = serverAccess !== 'none';
-  const locked = disabled || busy || loading || !member.isOwned || !botId || member.accessRevision === undefined;
+  const locked = disabled || busy || loading || !view || !member.isOwned || !botId || member.accessRevision === undefined;
 
   const humanMembers = useMemo(
     () => group.members.filter((m) => m.actorKind === 'human' && !m.isSelf && !!m.actorId),
@@ -892,6 +897,7 @@ export function RemoteGroupBotControls({
         remoteTarget={{ deviceId, botId: effectiveBotId, deviceName: deviceLabel }}
         disabled={disabled}
         onSettingsChanged={onSettingsChanged}
+        onReadError={() => setSupport('failed')}
       />
     );
   }
