@@ -41,7 +41,7 @@ export const HOOK_CONTROL_EVENT = {
 
 export const HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES = 256;
 
-export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord';
+export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
 
 export type NeutralHookProvider = Exclude<HookProvider, 'slack'>;
 
@@ -175,6 +175,7 @@ export interface SlackHookView {
   x: ProviderHookView;
   feishu: ProviderHookView;
   discord: ProviderHookView;
+  wecom: ProviderHookView;
 }
 
 export const HOOK_WORKSPACE_ALIAS_RE =
