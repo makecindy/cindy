@@ -63,11 +63,17 @@ function readFilteredBadgeCounts(
   const selectedId = filterScope.selectedDeviceId;
   const directory = remoteSessionStore.getDeviceDirectory();
   const deviceIds = new Set<string>();
+  const directoryPeers = new Set<string>();
+  const excludedDevices = new Set<string>();
   if (selectedId !== null) {
     deviceIds.add(selectedId);
   } else {
     for (const device of directory?.devices ?? []) {
-      if (device.online && !device.isSelf && device.remoteControlEnabled !== false) deviceIds.add(device.deviceId);
+      if (device.isSelf || device.remoteControlEnabled === false) excludedDevices.add(device.deviceId);
+      else {
+        directoryPeers.add(device.deviceId);
+        if (device.online) deviceIds.add(device.deviceId);
+      }
     }
   }
   for (const session of sessions) {
@@ -77,14 +83,15 @@ function readFilteredBadgeCounts(
   }
   if (selectedId === null) {
     for (const snapshot of link.getPresenceSnapshots?.() ?? []) {
-      if (snapshot.remoteControlEnabled === false) deviceIds.delete(snapshot.deviceId);
-      else if (snapshot.online) deviceIds.add(snapshot.deviceId);
+      if (snapshot.remoteControlEnabled === false) excludedDevices.add(snapshot.deviceId);
+      else if (snapshot.online && (snapshot.remoteControlEnabled === true
+        || directoryPeers.has(snapshot.deviceId) || !directory?.authoritative)) deviceIds.add(snapshot.deviceId);
     }
   }
 
   let hasReadyPeer = false;
   for (const deviceId of deviceIds) {
-    if (link.getPresenceAvailability(deviceId) === false) continue;
+    if (excludedDevices.has(deviceId) || link.getPresenceAvailability(deviceId) === false) continue;
     const status = connectionStatus(deviceId);
     if (selectedId === null && (status === 'connecting' || status === 'reconnecting')) return undefined;
     if (status !== 'online') continue;

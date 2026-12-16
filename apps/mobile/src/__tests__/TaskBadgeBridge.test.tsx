@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
     presenceVersion: 0,
     getConnectionState: vi.fn((_deviceId: string) => ({ status: 'online' })),
     getPresenceAvailability: vi.fn((_deviceId: string) => true),
+    getPresenceSnapshots: vi.fn<() => { deviceId: string; online: boolean; remoteControlEnabled?: boolean }[]>(() => []),
     getSubscriptionIdentity: vi.fn((_deviceId: string): number | null => 1),
   },
 }));
@@ -117,6 +118,7 @@ beforeEach(() => {
   h.link.presenceVersion = 0;
   h.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
   h.link.getPresenceAvailability.mockImplementation(() => true);
+  h.link.getPresenceSnapshots.mockReturnValue([]);
   h.link.getSubscriptionIdentity.mockImplementation(() => 1);
   remoteSessionStore.clear();
   remoteSessionStore.setDeviceDirectory([], true);
@@ -298,7 +300,9 @@ it('waits for all online computers even if only one has reported an empty list',
   remoteSessionStore.setDeviceDirectory([
     { deviceId: 'mac-studio', name: 'Studio', online: true },
     { deviceId: 'other', name: 'Other', online: true },
+    { deviceId: 'phone', name: 'Phone', online: true, isSelf: true },
   ], true);
+  h.link.getPresenceSnapshots.mockReturnValue([{ deviceId: 'phone', online: true, remoteControlEnabled: true }]);
   const root = createRoot(document.createElement('div'));
   try {
     await act(async () => root.render(createElement(TaskBadgeBridge)));
