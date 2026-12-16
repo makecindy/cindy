@@ -2200,6 +2200,135 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     expect(cleanupIdle).not.toHaveBeenCalled();
   });
 
+  describe('direct cleanup scan rejected during the repository cooldown', () => {
+    const coolingDown = () => new Error('Worktree scan cooling down after Git timeout');
+    const idleItem = (name: string, category: 'safe' | 'protected') => ({
+      path: `/repo/.cindy-worktrees/${name}`, name, managed: true, category, dirtyFiles: 0, unpushedCommits: 0,
+      merged: false, hasKeepSentinel: false, failedRecycle: false, idleDays: 20,
+      ...(category === 'protected' ? { protectedReason: 'running-session' } : { sizeBytes: 1024 }),
+    });
+    const partialScan = {
+      baseRepo: '/repo', isMacOs: false, totalIdleBytes: 0, safeReclaimableBytes: 0,
+      measuredCount: 0, candidateCount: 2, retryLater: true,
+      items: [idleItem('idle-clean-1', 'protected'), idleItem('idle-clean-2', 'protected')],
+    };
+    const safeScan = {
+      baseRepo: '/repo', isMacOs: false, totalIdleBytes: 1024, safeReclaimableBytes: 1024,
+      items: [idleItem('idle-clean-1', 'safe')],
+    };
+    const emptyScan = { baseRepo: '/repo', isMacOs: false, totalIdleBytes: 0, safeReclaimableBytes: 0, items: [] };
+
+    const setupPane = (candidates: ReturnType<typeof vi.fn>) => {
+      const cleanupIdle = vi.fn();
+      Object.assign(window.electronAPI, {
+        worktreeWorkspaceClutterSummaryV3: vi.fn().mockResolvedValue({
+          localBranchCount: 3, cindyBranchCount: 2, worktreeCount: 2, idleWorktreeCount: 2,
+          activeWorktreeCount: 0, failedCleanupCount: 0, protectedWorktreePaths: [], tier: 'suggest',
+        }),
+        worktreeCleanupCandidatesV3: vi.fn((req: { cacheOnly?: boolean }) =>
+          req.cacheOnly ? Promise.resolve(null) : candidates(req)),
+        worktreeCleanupCandidates: vi.fn(),
+        worktreeCleanupIdle: cleanupIdle,
+      });
+      render(<BranchWorktreeChip {...props} onOrganizeWorkspace={vi.fn()} />);
+      return cleanupIdle;
+    };
+    const openCleanupPane = async () => {
+      await openPopover();
+      fireEvent.click(await screen.findByTestId('workspace-cleanup-entry'));
+    };
+    const rescanButton = () => screen.findByRole('button', { name: 'settings.worktreeStorage.rescan' });
+    const expectUnavailableNotEmpty = async () => {
+      expect((await screen.findByRole('status')).textContent).toBe('ccAgent.worktreeStorage.retryScanLater');
+      expect(screen.queryByText('newChat.workspaceCleanup.noSafeItems')).toBeNull();
+      expect(screen.queryByText(/newChat\.workspaceCleanup\.safeCountLabel/)).toBeNull();
+      expect(screen.queryByTestId('run-direct-cleanup-btn')).toBeNull();
+      expect(screen.queryByText('newChat.workspaceCleanup.scanning')).toBeNull();
+    };
+
+    it('keeps a manual rescan entry through failure, repeated failure and recovery without an automatic retry', async () => {
+      const candidates = vi.fn()
+        .mockRejectedValueOnce(coolingDown())
+        .mockRejectedValueOnce(coolingDown())
+        .mockResolvedValueOnce(partialScan)
+        .mockRejectedValueOnce(coolingDown());
+      const cleanupIdle = setupPane(candidates);
+      await openCleanupPane();
+      await expectUnavailableNotEmpty();
+      expect(candidates).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(await rescanButton());
+      await waitFor(() => expect(candidates).toHaveBeenCalledTimes(2));
+      expect(candidates.mock.lastCall?.[0]).toMatchObject({ baseRepo: '/repo', refreshSizes: true, forceRefresh: true });
+      await expectUnavailableNotEmpty();
+
+      fireEvent.click(await rescanButton());
+      await screen.findByText('ccAgent.worktreeStorage.measurementProgress{"measured":0,"total":2}');
+      expect(screen.getByText('newChat.workspaceCleanup.protectedSummary{"count":2}')).toBeTruthy();
+      expect(screen.getByText('settings.worktreeStorage.overviewIncomplete')).toBeTruthy();
+      expect(candidates).toHaveBeenCalledTimes(3);
+
+      fireEvent.click(await rescanButton());
+      await waitFor(() => expect(candidates).toHaveBeenCalledTimes(4));
+      await expectUnavailableNotEmpty();
+      expect(screen.queryByText('newChat.workspaceCleanup.protectedSummary{"count":2}')).toBeNull();
+      expect(await rescanButton()).toBeTruthy();
+      expect(candidates).toHaveBeenCalledTimes(4);
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
+
+    it('drops stale candidates when a rescan is rejected so they cannot be cleaned, and recovers on reopen or tab switch', async () => {
+      const candidates = vi.fn()
+        .mockResolvedValueOnce(safeScan)
+        .mockRejectedValueOnce(coolingDown())
+        .mockRejectedValueOnce(coolingDown())
+        .mockResolvedValueOnce(safeScan);
+      const cleanupIdle = setupPane(candidates);
+      await openCleanupPane();
+      await screen.findByText('idle-clean-1');
+      expect(screen.getByTestId('run-direct-cleanup-btn').hasAttribute('disabled')).toBe(false);
+
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabAi'));
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabDirect'));
+      await expectUnavailableNotEmpty();
+      expect(screen.queryByText('idle-clean-1')).toBeNull();
+
+      fireEvent.click(screen.getByText('newChat.workspaceCapsule.back'));
+      fireEvent.click(await screen.findByTestId('workspace-cleanup-entry'));
+      await expectUnavailableNotEmpty();
+      expect(candidates).toHaveBeenCalledTimes(3);
+
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabAi'));
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabDirect'));
+      await screen.findByText('idle-clean-1');
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(candidates).toHaveBeenCalledTimes(4);
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
+
+    it('ignores a late rejection from a superseded scan and still reports a genuinely empty result as empty', async () => {
+      let rejectFirst!: (error: Error) => void;
+      const candidates = vi.fn()
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+        .mockResolvedValueOnce(emptyScan);
+      const cleanupIdle = setupPane(candidates);
+      await openCleanupPane();
+      await screen.findByText('newChat.workspaceCleanup.scanning');
+
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabAi'));
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabDirect'));
+      await screen.findByText('newChat.workspaceCleanup.noSafeItems');
+      await act(async () => {
+        rejectFirst(coolingDown());
+      });
+      expect(screen.getByText('newChat.workspaceCleanup.noSafeItems')).toBeTruthy();
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'settings.worktreeStorage.rescan' })).toBeNull();
+      expect(screen.getByTestId('run-direct-cleanup-btn').hasAttribute('disabled')).toBe(true);
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
+  });
+
   it('defaults workspace cleanup pane to direct zero-AI batch cleanup when local cleanup IPCs exist', async () => {
     const clutterApi = vi.fn().mockResolvedValue({
       localBranchCount: 10,
