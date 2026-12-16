@@ -236,8 +236,15 @@ export interface SharedLiveQuotaRejection {
 
 export interface SharedReconnectSendEvidence {
   handedToTransport: boolean;
+  captureReopenQuota?: true;
+  onReopenQuotaOfferCaptured?(): void;
+  reopenQuotaRejection?: {
+    error: unknown;
+    offer?: { publish(): void; assertBeforeOpen(token: string | undefined): void };
+  };
   captureLiveQuota?: 'initial' | 'replacement';
   assertBeforeWrite?(): void;
+  onRequestWritten?(): void;
   liveQuotaRejection?: SharedLiveQuotaRejection;
   failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
 }
@@ -533,7 +540,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           evidence.assertBeforeWrite?.();
           evidence.handedToTransport = true;
           if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
-        }), undefined, evidence?.captureLiveQuota === 'replacement');
+        }), undefined, evidence?.captureLiveQuota === 'replacement',
+        method === 'send' ? evidence?.onRequestWritten : undefined);
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();

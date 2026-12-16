@@ -595,6 +595,7 @@
     "immediateHint": "Se preparará un espacio independiente antes de iniciar la tarea.",
     "slowProjectHint": "Este proyecto tarda en prepararse. Recomendamos crearlo bajo demanda.",
     "worktreeShortLabel": "worktree",
+    "branchAndWorkspace": "Rama y espacio de trabajo",
     "worktreeSourceBranch": "Rama de origen",
     "selectWorktreeBranchA11y": "Elige la rama de origen del worktree. Actual: {{branch}}",
     "worktreeBranchesLoading": "Cargando ramas…",

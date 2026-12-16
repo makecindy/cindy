@@ -189,7 +189,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
           onPress={() => onSelect(row)}
           style={({ pressed }) => [
             styles.modelMain,
-            row.disabled && styles.rowDisabled,
+            disabled && styles.rowDisabled,
             pressed && styles.pressed,
           ]}
           testID={testID}
@@ -1407,7 +1407,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           accessibilityState={{ selected: row.selected, disabled: p.busy }}
           disabled={p.busy}
           onPress={() => p.modelGroups?.onSelect(row.id)}
-          style={({ pressed }) => [styles.modelMain, pressed && styles.pressed]}
+          style={({ pressed }) => [styles.modelMain, p.busy && styles.rowDisabled, pressed && styles.pressed]}
           testID={inFavorites ? `${p.testID}.favorite.modelGroup.${row.id}` : `${p.testID}.modelGroup.${row.id}`}
         >
           <View style={styles.leading}>
@@ -1417,7 +1417,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText, row.selected && styles.rowTitleSelected]}>{row.title}</Text>
             {row.subtitle ? <Text numberOfLines={1} style={styles.rowSubtitle}>{row.subtitle}</Text> : null}
           </View>
-          {row.selected ? selectedCheck : null}
+          {p.selectingModelKey === `modelGroup:${row.id}` ? (
+            <ActivityIndicator size="small" color={colors.textSecondary} />
+          ) : row.selected ? selectedCheck : null}
         </Pressable>
         {effortMenu ? (
           <NativePullDownMenu
@@ -1525,7 +1527,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibilityState={{ selected: row.selected, disabled }}
             disabled={disabled}
             onPress={() => p.pluginEngines?.onSelect(row)}
-            style={({ pressed }) => [styles.modelMain, row.disabled && styles.rowDisabled, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.modelMain, disabled && styles.rowDisabled, pressed && styles.pressed]}
             testID={testID}
           >
             <View style={styles.leading}>
@@ -1537,7 +1539,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               {row.quotaLabel ? <Text numberOfLines={1} style={styles.quotaText}>{row.quotaLabel}</Text> : null}
               {row.notice ? <Text numberOfLines={2} style={styles.rowNotice}>{row.notice}</Text> : null}
             </View>
-            {row.selected ? selectedCheck : null}
+            {p.selectingModelKey === `pluginEngine:${row.key}` ? (
+              <ActivityIndicator size="small" color={colors.textSecondary} />
+            ) : row.selected ? selectedCheck : null}
           </Pressable>
           {onQuickEffort ? (
             <NativePullDownMenu
@@ -1707,7 +1711,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           onPress={() => p.onSelect(row)}
           style={({ pressed }) => [
             styles.modelMain,
-            row.disabled && styles.rowDisabled,
+            disabled && styles.rowDisabled,
             pressed && styles.pressed,
           ]}
           testID={testID}

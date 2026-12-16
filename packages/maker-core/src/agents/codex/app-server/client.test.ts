@@ -16,6 +16,10 @@ import { readAccountRateLimitsWithRefresh } from './account-rate-limits.js';
 it.each([
   ['thread/resume', 'unexpected status 404: {"error":{"code":"not_found"}}', 'http-not-found'],
   ['thread/start', 'HTTP 404 Not Found: route unavailable', 'http-not-found'],
+  ['thread/start', 'HTTP 404\t Not Found.', 'http-not-found'],
+  ['thread/resume', '404 \t:\tNot Found.', 'http-not-found'],
+  ['thread/resume', '404. ', 'http-not-found'],
+  ['thread/start', 'HTTP 404 invalid route', undefined],
   ['thread/resume', 'unexpected status 404: {"error":{"code":"model_not_found"}}', 'model-not-found'],
   ['thread/resume', '{"error":{"code":"not_found"}}', undefined],
   ['thread/start', 'upstream reported HTTP 404: not found', undefined],

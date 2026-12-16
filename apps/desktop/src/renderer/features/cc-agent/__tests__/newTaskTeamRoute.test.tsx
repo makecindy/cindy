@@ -17,6 +17,7 @@ import { registerDesktopRemoteOutboxHandlers } from '@/lib/desktopRemoteOutbox';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getDraft, patchDraft, setNewMakerDraftOwner, switchVendor } from '@/state/newMakerDraft';
 import { setPendingHandoffOwner, takeRecoverableHandoff } from '@/state/pendingFirstMessage';
+import { resetProvisionalDraftTaskForTest } from '../provisionalDraftTask';
 import { createOrcaUiAssignmentDispatchClaims, createOrcaUiAssignmentHistoryGate } from '../../../../main/maker-ipc/orcaUiAssignmentHistoryGate';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
@@ -34,6 +35,7 @@ const secondDeviceId = 'fixture-second-team-host';
 const projectDir = '/fixture/team-project';
 const modelId = 'codex/gpt-5.5';
 const ownerId = 'fixture-team-owner';
+const recoveryId = 'f34d8b9e-74d4-46fc-8ee0-cade6cc07135';
 
 const hostCatalogue = vi.hoisted(() => {
   const models = [{ id: 'codex/gpt-5.5', name: 'GPT 5.5', contextWindow: 200000, efforts: [], defaultEffort: null }];
@@ -95,7 +97,12 @@ vi.mock('../hooks/useCollabProjectPolicy', () => ({
 
 afterEach(() => {
   cleanup();
+  resetProvisionalDraftTaskForTest();
   clearDraft(COMPOSER_DRAFT_NEW_SESSION_KEY);
+  clearDraft(NEW_MAKER_DRAFT_KEY);
+  clearDraft(remoteNewMakerDraftKey(deviceId));
+  clearDraft(remoteNewMakerDraftKey(secondDeviceId));
+  clearDraft(`remote-create-draft-${recoveryId}`);
   registerDesktopRemoteOutboxHandlers({ onCreationCompleted: undefined });
   setNewMakerDraftOwner(null);
   setPendingHandoffOwner(null);
@@ -140,6 +147,7 @@ const newTaskRoutes: Array<{
   remoteClockSkew?: boolean;
   desktopCommand?: boolean;
   legacyHost?: boolean;
+  teamModeDisabled?: boolean;
   sendWithoutConfirmingTeam?: boolean;
   recoveryRemoteDraft?: boolean;
   switchToSingleAfterRejection?: boolean;
@@ -151,6 +159,7 @@ const newTaskRoutes: Array<{
   { route: 'remote', retry: false, workerSnapshotDelay: 255 },
   { route: 'remote', retry: true, workerSnapshotDelay: 276 },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0 },
+  { route: 'ordinary', retry: false, workerSnapshotDelay: 0, teamModeDisabled: true },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, sendWithoutConfirmingTeam: true },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, withdrawTeam: 'close' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, withdrawTeam: 'cancel action' },
@@ -183,15 +192,15 @@ const newTaskRoutes: Array<{
   { route: 'remote', retry: true, workerSnapshotDelay: 0, switchToSingleAfterRejection: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam, recovery draft: $recoveryRemoteDraft, single after rejection: $switchToSingleAfterRejection, member projects: $memberProjects, withdraw team: $withdrawTeam, clear remote team: $clearRemoteTeam)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam, recoveryRemoteDraft, switchToSingleAfterRejection, memberProjects, withdrawTeam, clearRemoteTeam }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, build switch off: $teamModeDisabled, unconfirmed team: $sendWithoutConfirmingTeam, recovery draft: $recoveryRemoteDraft, single after rejection: $switchToSingleAfterRejection, member projects: $memberProjects, withdraw team: $withdrawTeam, clear remote team: $clearRemoteTeam)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, teamModeDisabled, sendWithoutConfirmingTeam, recoveryRemoteDraft, switchToSingleAfterRejection, memberProjects, withdrawTeam, clearRemoteTeam }) => {
   const workerDir = '/fixture/worker-project';
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
   const localSlash = route === 'local-slash';
   const hostClockLagMs = route === 'remote-goal' || remoteClockSkew ? 5_000 : 0;
   const leadText = desktopCommand ? '/review inspect' : localSlash ? '/fixture-skill inspect' : 'Hello Lead';
-  vi.stubEnv('DEV', true);
-  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  vi.stubEnv('DEV', false);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', teamModeDisabled ? '0' : undefined);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('CSS', { escape: (value: string) => value });
@@ -446,7 +455,6 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   switchVendor('codex');
   patchDraft({ workingDir: projectDir, deviceLinkDeviceId: remote ? deviceId : undefined, deviceLinkDeviceName: remote ? 'Team Host' : undefined });
   await i18n.changeLanguage('zh-CN');
-  const recoveryId = 'f34d8b9e-74d4-46fc-8ee0-cade6cc07135';
   const mountAt = (path: string) => {
     const router = createMemoryRouter([
       { path: '/cc-agent/new', element: <NewMakerDraftRoute /> },
@@ -471,7 +479,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   let editor = await getLeadEditor();
   await user.click(editor);
   await user.clear(editor);
-  if (desktopCommand || localSlash) await user.paste(leadText);
+  if (desktopCommand || localSlash || sendWithoutConfirmingTeam) await user.paste(leadText);
   else await user.type(editor, leadText);
   expect(editor.textContent).toBe(leadText);
   const openPlanner = async () => {
@@ -485,6 +493,15 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await user.click(await screen.findByRole('menuitemcheckbox', { name: i18n.t('newChat.collaboration.modeLabel') }));
   };
   await openPlanner();
+  if (teamModeDisabled) {
+    const singleForm = await screen.findByRole('dialog', { name: i18n.t('orca.createWorker.enableCollabTitle') });
+    expect(within(singleForm).getByRole('button', { name: i18n.t('orca.createWorker.enableCollabSubmit') })).toBeTruthy();
+    expect(within(singleForm).queryByRole('radio', { name: i18n.t('orca.teamMode.team') })).toBeNull();
+    expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
+    expect(screen.queryByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: 0 }) })).toBeNull();
+    expect(workers).toEqual([]);
+    return;
+  }
   await user.click(await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team') }));
   const total = appendedTasks ? 3 : 2;
   const template = await screen.findByRole<HTMLButtonElement>('button', {
@@ -543,15 +560,17 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     const unsentTask = 'An instruction for the unsent team';
     const draftKeyForHost = (hostDeviceId: string) =>
       recoveryRemoteDraft ? `remote-create-draft-${recoveryId}` : remoteNewMakerDraftKey(hostDeviceId);
-    const closePlanner = () => user.click(within(screen.getByRole('dialog')).getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    const planner = () => within(screen.getByRole('dialog', { name: i18n.t('orca.newTaskTeam.plannerTitle') }));
+    const closePlanner = () => user.click(planner().getByRole('button', { name: i18n.t('orca.teamView.close') }));
     const teamMember = (role: 'developer' | 'reviewer') => teamCanvas()
       .queryByRole('button', { name: i18n.t(`orca.createWorker.templates.${role}.name`) });
     const expectRestoredTeam = async (initialTask: string) => {
-      await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
+      const dialog = within(await screen.findByRole('dialog', { name: i18n.t('orca.newTaskTeam.plannerTitle') }));
+      await dialog.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
       expect(screen.queryByRole('dialog', { name: i18n.t('orca.teamView.addMember') })).toBeNull();
       expect(teamMember('reviewer')).toBeTruthy();
       await user.click(teamMember('developer')!);
-      expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') })).value)
+      expect((await dialog.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') })).value)
         .toBe(initialTask);
     };
     await setInitialTask(unsentTask);
@@ -579,13 +598,14 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       await user.click(await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team') }));
       expect(teamMember('developer')).toBeNull();
       expect(teamMember('reviewer')).toBeNull();
-      const secondTemplate = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview'), pressed: false });
+      const secondPlanner = planner();
+      const secondTemplate = await secondPlanner.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview'), pressed: false });
       await waitFor(() => expect(secondTemplate.disabled).toBe(false));
       await user.click(secondTemplate);
       await user.click(teamMember('developer')!);
-      const instruction = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') });
+      const instruction = await secondPlanner.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') });
       expect(instruction.value).toBe('');
-      await setInitialTask(secondTask);
+      fireEvent.change(instruction, { target: { value: secondTask } });
       await closePlanner();
 
       await switchHost(deviceId, 'Team Host');

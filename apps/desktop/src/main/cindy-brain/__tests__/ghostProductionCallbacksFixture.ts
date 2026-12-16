@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../../webContentsEventHubCore.js';
 import { inspectMarketCommit, sourceArchiveOptions } from '../pluginSourceReplacementCore.js';
 import { inspectLocalPluginInstall, inspectLocalPluginUpdate } from '../localPluginPackageCore.js';
 import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecoveryCore.js';
@@ -47,6 +48,7 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents,
   ...interactionCore, confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock,
   inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,
   stopRuntimeForUpdate,

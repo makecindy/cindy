@@ -34,6 +34,18 @@ import {
   trackPluginEngineSession,
 } from '../pluginHarnesses.js';
 
+const promptWarning = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger(scope: string) {
+      const logger = actual.createLogger(scope);
+      return scope === 'plugin-install-consent' ? { ...logger, warn: promptWarning } : logger;
+    },
+  };
+});
+
 function manifest(hosts: string[], version = '1.0.0'): GhostManifest {
   const result = validateGhostManifest({
     schemaVersion: 3,
@@ -496,19 +508,25 @@ describe('obtainGhostInstallConsent', () => {
   });
 
   it('cancels when the user declines and fails closed when no prompt can be shown', async () => {
+    promptWarning.mockClear();
     const policy = (answer: boolean | Error) =>
       ({ mode: 'prompt', prompt: userPrompt(answer), initiator: 'user', origin: 'local-file' }) as const;
     await expect(
       obtainGhostInstallConsent(policy(false), null, manifest(['api.weather.test']), reviewedDigest),
     ).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
     await expect(
-      obtainGhostInstallConsent(
-        policy(new Error('no window')),
-        null,
-        manifest(['api.weather.test']),
-        reviewedDigest,
-      ),
+      obtainGhostInstallConsent(policy(new DOMException('fake-private-abort', 'AbortError')), null, manifest(['api.weather.test']), reviewedDigest),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(promptWarning).not.toHaveBeenCalled();
+    const error = await obtainGhostInstallConsent(
+      policy(Object.assign(new Error('fake-private-prompt-details'), { code: 'PRIVATE_REASON' })),
+      null,
+      manifest(['api.weather.test']),
+      reviewedDigest,
+    ).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] 当前无法显示插件安装确认，请稍后重试' });
+    expect(error).not.toHaveProperty('cause');
+    expect(promptWarning.mock.calls).toEqual([['plugin install confirmation prompt failed', { code: 'UNKNOWN' }]]);
   });
 
   it('never confirms on the user’s behalf for background updates', async () => {

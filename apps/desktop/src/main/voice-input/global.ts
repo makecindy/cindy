@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { notifyVoiceShortcutRegistrationChanged, withPendingVoiceShortcutCandidate } from './shortcutRegistrationEvents';
 import {
   app,
@@ -638,7 +639,7 @@ export function registerActiveInlineVoiceInputWebContents(sender: WebContents): 
   if (activeInlineVoiceInputCleanupWebContentsIds.has(sender.id)) return;
   const webContentsId = sender.id;
   activeInlineVoiceInputCleanupWebContentsIds.add(webContentsId);
-  sender.once('destroyed', () => {
+  onceWebContentsEvent(sender, 'destroyed', () => {
     activeInlineVoiceInputCleanupWebContentsIds.delete(webContentsId);
     activeInlineVoiceInputWebContentsIds.delete(webContentsId);
   });
@@ -668,14 +669,14 @@ function setForegroundLightboxOpenForWebContents(sender: WebContents, layerId: n
   const clear = (): void => {
     foregroundLightboxSeqByWebContents.delete(webContentsId);
   };
-  sender.on?.(
-    'did-start-navigation',
+  onWebContentsEvent(
+    sender, 'did-start-navigation',
     (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) clear();
     },
   );
-  sender.on?.('render-process-gone', clear);
-  sender.once?.('destroyed', () => {
+  onWebContentsEvent(sender, 'render-process-gone', clear);
+  onceWebContentsEvent(sender, 'destroyed', () => {
     foregroundLightboxCleanupWebContentsIds.delete(webContentsId);
     clear();
   });
@@ -872,7 +873,7 @@ function registerModifierShortcutRecordingCleanup(sender: WebContents): void {
   if (modifierShortcutRecordingCleanupWebContentsIds.has(sender.id)) return;
   const webContentsId = sender.id;
   modifierShortcutRecordingCleanupWebContentsIds.add(webContentsId);
-  sender.once('destroyed', () => {
+  onceWebContentsEvent(sender, 'destroyed', () => {
     modifierShortcutRecordingCleanupWebContentsIds.delete(webContentsId);
     modifierShortcutRecordingSessionIds.delete(webContentsId);
     modifierShortcutRecordingWebContentsIds.delete(webContentsId);
@@ -1233,7 +1234,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     const senderId = event.sender.id;
     if (shortcutRecoveryFailureConsumers.has(senderId)) return { failed: false };
     shortcutRecoveryFailureConsumers.add(senderId);
-    event.sender.once('destroyed', () => {
+    onceWebContentsEvent(event.sender, 'destroyed', () => {
       shortcutRecoveryFailureConsumers.delete(senderId);
     });
     return { failed: true };

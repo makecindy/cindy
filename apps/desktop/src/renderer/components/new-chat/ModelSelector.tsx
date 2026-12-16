@@ -896,6 +896,7 @@ export interface ModelSelectorContentBaseProps {
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
     fromRecent?: true;
+    effortChosen?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void | boolean | Promise<void | boolean>;
@@ -952,6 +953,10 @@ function remoteCatalogFailureMessage(t: Translate, share: boolean, errors: Array
   return undefined;
 }
 
+function isOptionalRemotePiUnavailable(error: string | null | undefined): boolean {
+  return typeof error === 'string' && error.includes("Agent 'pi' is not registered");
+}
+
 export function resolveRemoteModelListStatus({
   deviceId,
   agentKind,
@@ -970,7 +975,9 @@ export function resolveRemoteModelListStatus({
   if (!deviceId) return 'idle';
   const required = agentKind
     ? [agentKind === 'claude-code' ? cc : agentKind === 'codex' ? codex : pi]
-    : [cc, codex, pi];
+    : isOptionalRemotePiUnavailable(pi.error) && pi.capabilities == null
+      ? [cc, codex]
+      : [cc, codex, pi];
   if (required.some((state) => !!state.error
     && !isTemporaryFailureWithSnapshot(state.error, state.capabilities != null))) return 'error';
   if (providers.error && !providers.unsupported
@@ -2077,6 +2084,7 @@ function ModelSelectorContentView({
       providers,
     });
     if (!rowAgentKind) return true;
+    if (rowAgentKind === 'pi' && !pi.capabilities && isOptionalRemotePiUnavailable(pi.error)) return true;
     const candidates = provider ? [provider] : providers;
     return !candidates.some(
       (provider) =>
@@ -3669,6 +3677,7 @@ function ModelSelectorContentView({
                     fast: rowConfig.fast,
                     favoriteUid: rowConfig.favoriteUid,
                     ...(rowConfig.fromRecent ? { fromRecent: true as const } : {}),
+                    ...(rowConfig.effortChosen && modelGroupsProp?.onAttachSourceModel ? { effortChosen: true as const } : {}),
                     ...(rowConfig.resetToRecommended
                       ? { resetToRecommended: true as const }
                       : {}),
@@ -3719,6 +3728,7 @@ function ModelSelectorContentView({
                   engine: rowConfig.engine,
                   fast: rowConfig.fast,
                   favoriteUid: rowConfig.favoriteUid,
+                  ...(rowConfig.effortChosen && modelGroupsProp?.onAttachSourceModel ? { effortChosen: true as const } : {}),
                   ...(rowConfig.resetToRecommended ? { resetToRecommended: true as const } : {}),
                   ...withAgentDevice,
                 });
@@ -4226,7 +4236,7 @@ export function ModelSelector({
         void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
         if (remoteModelListStatusRef.current === 'ready') {
           void Promise.allSettled([
-            prefetchDeviceProviders(deviceId),
+            prefetchDeviceProviders(deviceId, { revalidate: true }),
             prefetchDeviceCapabilities(deviceId),
           ]);
         }
@@ -6180,6 +6190,10 @@ export function ModelSelector({
               triggerFastOn={triggerFastOn}
               onOpenPopover={() => {
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
+                if (deviceId && !providersOverride && !providersOverrideState && !pluginEngineSessionActive) {
+                  void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
+                  void prefetchDeviceProviders(deviceId, { revalidate: true });
+                }
               }}
             />
             {changeCueOverlay}
