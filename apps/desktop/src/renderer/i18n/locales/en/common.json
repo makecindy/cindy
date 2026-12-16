@@ -1457,7 +1457,8 @@
     "privacyScreen": "Privacy screen while connected",
     "privacyScreenHint": "Covers this computer’s screen during remote control. If someone clicks or presses a key at the computer, it asks before disconnecting.",
     "privacyActive": "Privacy screen is on. If someone clicks or presses a key at the computer, it asks before disconnecting.",
-    "privacyFailed": "Couldn't turn on the privacy screen. The computer's screen may still be visible. If the host is a Mac, check the running Cindy app’s control permission on that Mac.",
+    "privacyFailed": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible.",
+    "privacyPermissionRequired": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible. If the host is a Mac, check the running Cindy app’s control permission on that Mac.",
     "hostMute": "Mute controlled computer",
     "hostMuteHint": "Mute the controlled computer while connected",
     "hostMuteFailed": "Couldn’t change the controlled computer’s mute state",
@@ -2529,6 +2530,22 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "userBubble": {
+        "title": "My message bubble color",
+        "presets": "Color",
+        "default": "Default",
+        "peach": "First Draft",
+        "yellow": "Daybreak",
+        "sage": "Spark",
+        "blue": "Dreamscape",
+        "lavender": "Night Cat",
+        "red": "Red Collar",
+        "custom": "Custom color",
+        "preview": "Message preview",
+        "sampleUser": "Help me organize today’s ideas.",
+        "sampleAssistant": "Sure, let’s work through your ideas together.",
+        "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",
@@ -24491,6 +24508,7 @@
       "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
+      "unassignedByLead": "The Lead assigns work to members without initial instructions",
       "anotherComputerHint": "Choose a computer to add a member",
       "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
@@ -24614,15 +24632,18 @@
       "templateLabel": "What the Worker Does",
       "templates": {
         "developer": {
-          "name": "Develop"
+          "name": "Develop",
+          "example": "For example, implement sign-in"
         },
         "reviewer": {
           "name": "Review",
-          "task": "Take a look at the Lead’s work and give some suggestions."
+          "task": "Take a look at the Lead’s work and give some suggestions.",
+          "example": "For example, check for gaps in these changes"
         },
         "tester": {
           "name": "Test",
-          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce."
+          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce.",
+          "example": "For example, add tests for the new feature"
         }
       },
       "removePreset": "Remove {{role}}",
@@ -24686,6 +24707,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Reorder {{name}}",
+      "reorderListHint": "Drag to reorder.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",
@@ -24699,6 +24722,7 @@
       "layoutMenuLabel": "Worker list layout",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Drag to reorder. Order is remembered on this computer.",
       "scrollWorkersLeft": "Scroll to earlier workers",
       "scrollWorkersRight": "Scroll to more workers",
       "scrollWorkersLeftEdge": "Already at the earliest worker",

@@ -10,7 +10,7 @@ import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cin
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
-import { PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned } from '@cindy/device-link';
+import { PROVIDER_METADATA_TRUST_MS, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned } from '@cindy/device-link';
 const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as any,
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
@@ -86,7 +86,7 @@ import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
 import { installSleepAware, type SleepAwareDeps } from '../../sleepAware.js';
-import { findReceivedShareForExecution, getReceivedShares, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
+import { findReceivedShareForExecution, getReceivedShares, getReceivedSharesSnapshot, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -993,7 +993,16 @@ it.each(['none', 'short', 'long'])('routes a healthy share after %s sleep', asyn
   }
 });
 
-it.each(['darwin', 'linux'] as const)('keeps one received-list budget across suspend on %s', async (platform) => {
+it.each([
+  { platform: 'darwin', error: { code: 'NETWORK_ERROR', status: 0 } },
+  { platform: 'linux', error: { code: 'NETWORK_ERROR', status: 0 } },
+  { platform: 'darwin', error: { status: 503 } },
+  { platform: 'linux', error: { status: 503 } },
+  { platform: 'darwin', error: { statusCode: 408 } },
+  { platform: 'darwin', error: { httpStatus: 429 } },
+  { platform: 'darwin', error: { status: 429 } },
+  { platform: 'darwin', error: { code: 'RATE_LIMITED' } },
+] as const)('keeps one received-list budget across suspend on $platform after $error', async ({ platform, error }) => {
   vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const share = { shareId: 'wake-share', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
@@ -1010,7 +1019,7 @@ it.each(['darwin', 'linux'] as const)('keeps one received-list budget across sus
     expect(getReceivedShares()).toEqual([share]);
     await vi.advanceTimersByTimeAsync(15_000);
     tracker.events.emit('suspend');
-    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+    state.card.mockRejectedValue(error);
     await vi.advanceTimersByTimeAsync(180_000);
     tracker.events.emit('resume');
     const authority = await providerShareApi.listReceived();
@@ -1032,10 +1041,94 @@ it.each(['darwin', 'linux'] as const)('keeps one received-list budget across sus
     expect(getReceivedShares()).toEqual([]);
 
     state.card.mockResolvedValue({ shares: [share] });
+    if (('code' in error && error.code === 'RATE_LIMITED') || ('status' in error && error.status === 429)) {
+      const reads = state.card.mock.calls.length;
+      await refreshReceivedShares('still-rate-limited');
+      expect(state.card).toHaveBeenCalledTimes(reads);
+      expect(getReceivedShares()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
     await refreshReceivedShares('network-recovered');
     expect(getReceivedShares()).toEqual([share]);
     expect(resolveRemoteAgentTarget('share:wake-share')).toBe(providerShareHostPeer('wake-share', 'remote-host'));
     expect(changed).toHaveBeenLastCalledWith([share], true);
+  } finally {
+    tracker.dispose();
+    stopProviderShareGuest();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  { platform: 'darwin', expiredBeforeSleep: false },
+  { platform: 'darwin', expiredBeforeSleep: true },
+  { platform: 'linux', expiredBeforeSleep: false },
+] as const)('keeps the received-share display budget on awake time on $platform (expired before sleep: $expiredBeforeSleep)', async ({ platform, expiredBeforeSleep }) => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const share = { shareId: 'wake-display', memberId: 'guest-member', providerId: 'openai', providerLabel: 'OpenAI',
+    hostDeviceId: 'remote-host', deviceName: 'Host', owner: { displayName: 'Host', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  state.card.mockResolvedValue({ shares: [share] });
+  const tracker = installShareTestSleep(platform);
+  const awakeBeforeSleepMs = 60_000;
+  const sleepMs = 33 * 60_000;
+  const budget = () => getReceivedSharesSnapshot().regionBudget?.global;
+  try {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const initial = budget()!;
+    expect(initial.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS);
+    await vi.advanceTimersByTimeAsync(awakeBeforeSleepMs);
+    if (expiredBeforeSleep) {
+      const before = Date.now();
+      vi.setSystemTime(before + PROVIDER_METADATA_TRUST_MS);
+      expect(budget()).toMatchObject({ id: initial.id, remainingMs: 0 });
+      vi.setSystemTime(before);
+      expect(budget()).toMatchObject({ id: initial.id, remainingMs: 0 });
+    }
+    tracker.events.emit('suspend');
+    state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+    await vi.advanceTimersByTimeAsync(sleepMs);
+    const asleep = budget()!;
+    tracker.events.emit('resume');
+    await refreshReceivedShares('wake-offline');
+    const woke = budget()!;
+
+    if (expiredBeforeSleep) {
+      expect(asleep.remainingMs).toBe(0);
+      expect(woke).toMatchObject({ id: initial.id, order: initial.order, remainingMs: 0 });
+      return;
+    }
+    if (platform === 'linux') {
+      expect(asleep.remainingMs).toBe(0);
+      expect(woke).toEqual({ ...asleep, generatedAt: Date.now() });
+      return;
+    }
+    expect(asleep.id).toBe(initial.id);
+    expect(asleep.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS - awakeBeforeSleepMs);
+    expect(getReceivedShares()).toEqual([share]);
+    expect(findReceivedShareForExecution(share.shareId)).toBeNull();
+    expect(() => resolveRemoteAgentTarget('share:wake-display')).toThrow();
+    expect(woke.id).not.toBe(initial.id);
+    expect(woke.order).toBeGreaterThan(initial.order!);
+    expect(woke.remainingMs).toBe(PROVIDER_METADATA_TRUST_MS - awakeBeforeSleepMs);
+    await refreshReceivedShares('wake-offline-again');
+    expect(budget()).toEqual({ ...woke, generatedAt: Date.now() });
+
+    const awakeLeftMs = PROVIDER_METADATA_TRUST_MS - awakeBeforeSleepMs;
+    await vi.advanceTimersByTimeAsync(awakeLeftMs - 1);
+    expect(budget()).toMatchObject({ id: woke.id, order: woke.order, remainingMs: 1 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(budget()).toMatchObject({ id: woke.id, order: woke.order, remainingMs: 0 });
+
+    tracker.events.emit('suspend');
+    await vi.advanceTimersByTimeAsync(sleepMs);
+    tracker.events.emit('resume');
+    vi.setSystemTime(Date.now() - 2 * sleepMs);
+    expect(budget()).toMatchObject({ id: woke.id, order: woke.order, remainingMs: 0 });
   } finally {
     tracker.dispose();
     stopProviderShareGuest();

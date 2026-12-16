@@ -1445,7 +1445,8 @@
     "privacyScreen": "连时启隐私画面",
     "privacyScreenHint": "远程控制时覆此机之屏。有人于机前点按或按键，先问断连与否。",
     "privacyActive": "隐私画面已启。有人于机前点按或按键，先问断连与否。",
-    "privacyFailed": "未能启隐私画面，机屏或仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
+    "privacyFailed": "未能启隐私画面，机屏或仍可见。",
+    "privacyPermissionRequired": "未能启隐私画面，机屏或仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
     "hostMute": "受控者噤声",
     "hostMuteHint": "连接之间令被控之机静音",
     "hostMuteFailed": "不能改被控端之静音",
@@ -2491,6 +2492,22 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "userBubble": {
+        "title": "君讯气泡之色",
+        "presets": "色",
+        "default": "常例",
+        "peach": "初稿",
+        "yellow": "曙色",
+        "sage": "灵犀",
+        "blue": "幽梦",
+        "lavender": "夜猫",
+        "red": "朱环",
+        "custom": "自拟色",
+        "preview": "讯之先览",
+        "sampleUser": "助我理一理今日之灵感。",
+        "sampleAssistant": "善，且与君一同理清思绪。",
+        "hint": "深浅模式下自调明暗，以保文字清晰。仅存于此设备。"
+      },
       "chatLayout": {
         "label": "对谈布置",
         "standard": "常式",
@@ -24351,6 +24368,7 @@
       "appendMembers_other": "增 {{count}} 人",
       "localComputerDescription": "本机 · 此机",
       "leadAssignsWork": "皆由 Lead 分事",
+      "unassignedByLead": "未书首事者，由 Lead 分事",
       "anotherComputerHint": "择机增员",
       "onlyThisComputer": "今惟一机可用，诸员皆运行于其上",
       "emptyTeam": "尚无成员",
@@ -24474,15 +24492,18 @@
       "templateLabel": "Worker 所司何事",
       "templates": {
         "developer": {
-          "name": "开发"
+          "name": "开发",
+          "example": "如：设登录之法"
         },
         "reviewer": {
           "name": "审查",
-          "task": "览 Lead 之所为，略陈建言。"
+          "task": "览 Lead 之所为，略陈建言。",
+          "example": "如：察此次所改有无疏漏"
         },
         "tester": {
           "name": "测试",
-          "task": "测试 Lead 迄今之成果，报其未过者与重现之步。"
+          "task": "测试 Lead 迄今之成果，报其未过者与重现之步。",
+          "example": "如：为新功能补试"
         }
       },
       "removePreset": "除 {{role}}",
@@ -24546,6 +24567,8 @@
         "error": "有误"
       },
       "worker": "Worker",
+      "reorderWorker": "更 {{name}} 之序",
+      "reorderListHint": "曳之以迁。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 方行",
       "statusAria": "状 {{status}}",
@@ -24558,6 +24581,7 @@
       "layoutMenuLabel": "Worker 列表之陈法",
       "layoutTabs": "平列",
       "layoutDropdown": "垂列",
+      "reorderHint": "曳之以迁。序存于此机。",
       "scrollWorkersLeft": "左观更多 Worker",
       "scrollWorkersRight": "右观更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",

@@ -179,6 +179,35 @@ describe('PR summary', () => {
       .toMatchObject({ total: 3, passed: 2, failed: 1 });
   });
 
+  it('reports the replacement PR workflow checks instead of stale cancelled draft jobs', () => {
+    const check = (databaseId: number, name: string, status: string, conclusion: string | null,
+      runNumber: number, suiteConclusion: string | null) => ({
+      __typename: 'CheckRun', databaseId, name, status, conclusion,
+      checkSuite: {
+        databaseId: runNumber,
+        conclusion: suiteConclusion,
+        app: { slug: 'github-actions' },
+        workflowRun: { event: 'pull_request', runNumber, workflow: { databaseId: 7 } },
+      },
+    });
+    expect(summarizeChecks({
+      totalCount: 5,
+      checkRunCountsByState: [
+        { state: 'CANCELLED', count: 2 }, { state: 'IN_PROGRESS', count: 1 },
+        { state: 'SKIPPED', count: 1 }, { state: 'FAILURE', count: 1 },
+      ],
+      statusContextCountsByState: [],
+      nodes: [
+        check(6, 'Deploy', 'COMPLETED', 'CANCELLED', 10, 'CANCELLED'),
+        check(1, "matrix.suite == 'shell' && 'Shell checks'", 'COMPLETED', 'CANCELLED', 10, 'CANCELLED'),
+        check(5, 'Shell checks', 'IN_PROGRESS', null, 11, null),
+        check(3, 'Deploy', 'COMPLETED', 'SKIPPED', 11, null),
+        check(4, 'Unit tests', 'COMPLETED', 'FAILURE', 11, null),
+      ],
+      pageInfo: { hasNextPage: false },
+    })).toEqual({ total: 3, passed: 0, pending: 1, skipped: 1, failed: 1 });
+  });
+
   it('keeps one GraphQL request and reports truncated reviews as unknown', async () => {
     const pr = { headRefOid: 'head', mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED',
       commits: { nodes: [{ commit: { oid: 'head', statusCheckRollup: null } }] },
