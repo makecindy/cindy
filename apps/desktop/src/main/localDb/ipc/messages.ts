@@ -69,7 +69,7 @@ import {
   sumMoneyByCurrency,
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
-import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentCharLimit } from './history.js';
+import { capReferenceMessageRows, requireReferenceContentCharLimit } from './history.js';
 import type { Message, MessageRole, AgentMeta } from '../../../renderer/lib/ccAgent.types';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
@@ -82,10 +82,7 @@ import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReade
 import {
   createLocalHistoryViewReader,
   createReadMessagesList,
-  getMessageSelectFields,
-  hydrateLegacyUserTurnCosts,
   isAutoResumeUserMessage,
-  messageToCamelWithRowid,
 } from './localHistoryViewReader';
 import { setHistoryWorkPageReader } from '../../device-link/historyViewPush';
 import { encodeHistoryViewDelta } from '../../device-link/historyViewDelta';
@@ -298,84 +295,9 @@ export function registerMessageIpc(
     async (_e, sessionId: unknown, clientId: unknown, opts: unknown) => {
       const sid = requireString(sessionId, 'sessionId');
       const cid = requireString(clientId, 'clientId');
-      const aroundOpts = opts as { radius?: unknown; contentCharLimit?: unknown } | undefined;
-      const radius = clampAroundRadius(aroundOpts?.radius);
+      const aroundOpts = opts as { contentCharLimit?: unknown } | undefined;
       const contentCharLimit = requireReferenceContentCharLimit(aroundOpts?.contentCharLimit);
-      const imageDbClient = getDbClient();
-      const db = imageDbClient.drizzle;
-
-      const [sessionRow] = await db
-        .select({ clearedAt: sessions.clearedAt })
-        .from(sessions)
-        .where(eq(sessions.id, sid))
-        .limit(1);
-      if (!sessionRow) throwIpcError('NOT_FOUND', 'Session 不存在');
-
-      const clearedAtMs = sessionRow.clearedAt ?? null;
-      const visibleConds = clearedAtMs === null ? [] : [gt(messages.createdAt, clearedAtMs)];
-
-      const [anchor] = await db
-        .select({
-          ...getMessageSelectFields(),
-          rowid: messageRowid,
-        })
-        .from(messages)
-        .where(
-          and(
-            eq(messages.clientId, cid),
-            eq(messages.sessionId, sid),
-            isNull(messages.rewindAt),
-            ...visibleConds,
-          ),
-        )
-        .limit(1);
-      if (!anchor) throwIpcError('NOT_FOUND', 'Message 不存在');
-      const anchorRowid = anchor.rowid;
-
-      const before = await db
-        .select({
-          ...getMessageSelectFields(),
-          rowid: messageRowid,
-        })
-        .from(messages)
-        .where(
-          and(
-            eq(messages.sessionId, sid),
-            isNull(messages.rewindAt),
-            ...visibleConds,
-            or(
-              lt(messages.createdAt, anchor.createdAt),
-              and(eq(messages.createdAt, anchor.createdAt), lt(messageRowid, anchorRowid)),
-            ),
-          ),
-        )
-        .orderBy(desc(messages.createdAt), desc(messageRowid))
-        .limit(radius);
-
-      const after = await db
-        .select({
-          ...getMessageSelectFields(),
-          rowid: messageRowid,
-        })
-        .from(messages)
-        .where(
-          and(
-            eq(messages.sessionId, sid),
-            isNull(messages.rewindAt),
-            ...visibleConds,
-            or(
-              gt(messages.createdAt, anchor.createdAt),
-              and(eq(messages.createdAt, anchor.createdAt), gt(messageRowid, anchorRowid)),
-            ),
-          ),
-        )
-        .orderBy(asc(messages.createdAt), asc(messageRowid))
-        .limit(radius);
-
-      const rows = await hydrateLegacyUserTurnCosts(
-        (await restoreTaskImageRows(imageDbClient, [...before.reverse(), anchor, ...after])).map(messageToCamelWithRowid),
-        { clearedAtMs, contiguousWindow: true },
-      );
+      const rows = await readMessagesAround(getDbClient(), sid, cid, opts, restoreTaskImageRows, 'clientId');
       return capReferenceMessageRows(rows, contentCharLimit);
     },
   );

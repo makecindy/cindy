@@ -8,6 +8,7 @@ import { requireString, throwIpcError } from '../../../desktop/src/main/utils/ip
 import { DeviceLinkError, isScopedPeer, parseHistoryViewDeltaOptions } from '@cindy/device-link';
 import { historyViewLeaves, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { messageToCamel } from '../../../desktop/src/main/localDb/mapper.js';
+import { readMessagesAroundSnapshot } from '../../../desktop/src/main/localDb/messagesAroundRead.js';
 import { writeMessageContentRow } from '../../../desktop/src/main/localDb/messageMutations.js';
 import { mergeDismissedIntoErrorContent } from '../../../desktop/src/shared/interruptedTurn.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/device-link/broadcast-tap.js';
@@ -215,98 +216,12 @@ export async function readMessagesAroundClientId(
   const contentCharLimit = requireReferenceContentCharLimit(options?.contentCharLimit);
   const dbClient = getDbClient();
   if (!dbClient) throw new Error('DbClient not ready');
-  const db = dbClient.drizzle;
-
-  const [sessionRow] = await db
-    .select({ clearedAt: sessionTable.clearedAt })
-    .from(sessionTable)
-    .where(eq(sessionTable.id, sessionId))
-    .limit(1);
-  if (!sessionRow) throwIpcError('NOT_FOUND', 'Session 不存在');
-  const clearedAt = sessionRow.clearedAt ?? null;
-  const visibleConds = clearedAt === null ? [] : [gt(messageTable.createdAt, clearedAt)];
-
-  const [anchor] = await db
-    .select({
-      id: messageTable.id,
-      clientId: messageTable.clientId,
-      sessionId: messageTable.sessionId,
-      role: messageTable.role,
-      content: messageTable.content,
-      toolUseId: messageTable.toolUseId,
-      agentMeta: messageTable.agentMeta,
-      agentKind: messageTable.agentKind,
-      createdAt: messageTable.createdAt,
-      rewindAt: messageTable.rewindAt,
-      rowid: messageRowid,
-    })
-    .from(messageTable)
-    .where(and(
-      eq(messageTable.sessionId, sessionId),
-      eq(messageTable.clientId, clientId),
-      isNull(messageTable.rewindAt),
-      ...visibleConds,
-    ))
-    .limit(1);
-
-  if (!anchor) throw new DeviceLinkError('NOT_FOUND', '[NOT_FOUND] Message 不存在');
-
-  const before = await db
-    .select({
-      id: messageTable.id,
-      clientId: messageTable.clientId,
-      sessionId: messageTable.sessionId,
-      role: messageTable.role,
-      content: messageTable.content,
-      toolUseId: messageTable.toolUseId,
-      agentMeta: messageTable.agentMeta,
-      agentKind: messageTable.agentKind,
-      createdAt: messageTable.createdAt,
-      rewindAt: messageTable.rewindAt,
-      rowid: messageRowid,
-    })
-    .from(messageTable)
-    .where(and(
-      eq(messageTable.sessionId, sessionId),
-      isNull(messageTable.rewindAt),
-      ...visibleConds,
-      or(
-        lt(messageTable.createdAt, anchor.createdAt),
-        and(eq(messageTable.createdAt, anchor.createdAt), lt(messageRowid, anchor.rowid)),
-      ),
-    ))
-    .orderBy(desc(messageTable.createdAt), desc(messageRowid))
-    .limit(radius);
-
-  const after = await db
-    .select({
-      id: messageTable.id,
-      clientId: messageTable.clientId,
-      sessionId: messageTable.sessionId,
-      role: messageTable.role,
-      content: messageTable.content,
-      toolUseId: messageTable.toolUseId,
-      agentMeta: messageTable.agentMeta,
-      agentKind: messageTable.agentKind,
-      createdAt: messageTable.createdAt,
-      rewindAt: messageTable.rewindAt,
-      rowid: messageRowid,
-    })
-    .from(messageTable)
-    .where(and(
-      eq(messageTable.sessionId, sessionId),
-      isNull(messageTable.rewindAt),
-      ...visibleConds,
-      or(
-        gt(messageTable.createdAt, anchor.createdAt),
-        and(eq(messageTable.createdAt, anchor.createdAt), gt(messageRowid, anchor.rowid)),
-      ),
-    ))
-    .orderBy(asc(messageTable.createdAt), asc(messageRowid))
-    .limit(radius);
-
-  const combined = [...before.reverse(), anchor, ...after];
-  return capReferenceMessageRows(combined.map((row) => ({
+  const snapshot = await readMessagesAroundSnapshot(dbClient, sessionId, clientId, radius, 'clientId');
+  if ('missing' in snapshot) {
+    if (snapshot.missing === 'session') throwIpcError('NOT_FOUND', 'Session 不存在');
+    throw new DeviceLinkError('NOT_FOUND', '[NOT_FOUND] Message 不存在');
+  }
+  return capReferenceMessageRows(snapshot.rows.map((row) => ({
     ...messageToCamel(row),
     rowid: row.rowid,
   })), contentCharLimit);

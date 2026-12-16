@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -126,8 +129,8 @@ import {
   updateMessageContent,
 } from '../messages';
 
-function createDb(verbose?: (statement: string) => void): Database.Database {
-  const sqlite = new Database(':memory:', { verbose: verbose ? statement => {
+function createDb(verbose?: (statement: string) => void, filename = ':memory:'): Database.Database {
+  const sqlite = new Database(filename, { verbose: verbose ? statement => {
     if (typeof statement === 'string') verbose(statement);
   } : undefined });
   sqlite.exec(`
@@ -1234,6 +1237,70 @@ describe('local-db:messages:list cursor', () => {
     expect((rows as Array<{ id: string; rowid: number }>).map((row) => row.rowid)).toEqual([
       1, 2, 3,
     ]);
+  });
+
+  it.each([
+    ['local-db:messages:around', 'clear'],
+    ['local-db:messages:around-client-id', 'clear'],
+    ['local-db:messages:around', 'edit'],
+    ['local-db:messages:around-client-id', 'edit'],
+  ])('keeps %s on one history snapshot during %s', async (channel, mutation) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cindy-around-'));
+    const filename = join(dir, 'history.db');
+    const sqlite = createDb(undefined, filename);
+    sqlite.pragma('journal_mode = WAL');
+    const writer = new Database(filename);
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+      for (const id of ['before', 'anchor', 'after']) insertMessage(sqlite, { id, createdAt: 1_000, content: id });
+      sqlite.prepare("UPDATE messages SET role = 'user' WHERE id = 'before'").run();
+      sqlite.prepare("UPDATE messages SET client_id = 'client-anchor' WHERE id = 'anchor'").run();
+
+      registerMessageIpc();
+      let changed = false;
+      let historyReads = 0;
+      const prepare = sqlite.prepare.bind(sqlite);
+      const mutate = () => {
+        changed = true;
+        if (mutation === 'clear') writer.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(1_000, 's1');
+        else writer.prepare('UPDATE messages SET content = ?').run(JSON.stringify('edited after snapshot'));
+      };
+      const reader = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
+        if (/\bfrom\s+"?(?:messages|sessions)\b/i.test(query)) historyReads += 1;
+        if (changed || !/\bfrom\s+"?messages\b/i.test(query)) return prepare(query);
+        if (mutation === 'clear') {
+          mutate();
+          return prepare(query);
+        }
+        const stmt = prepare(query);
+        const all = stmt.all.bind(stmt);
+        stmt.all = ((...args: unknown[]) => {
+          const rows = all(...args);
+          mutate();
+          return rows;
+        }) as typeof stmt.all;
+        return stmt;
+      }) as typeof sqlite.prepare);
+
+      try {
+        const anchor = channel.endsWith('client-id') ? 'client-anchor' : 'anchor';
+        const run = async () => h.handlers.get(channel)!({}, 's1', anchor, { radius: 1 });
+        if (mutation === 'clear') {
+          await expect(run()).rejects.toThrow(/Message 不存在/);
+        } else {
+          const rows = await run() as Array<{ content: string }>;
+          expect(rows.map(row => row.content)).toEqual(['before', 'anchor', 'after']);
+        }
+        expect(changed).toBe(true);
+        expect(historyReads).toBe(mutation === 'clear' ? 2 : 1);
+      } finally {
+        reader.mockRestore();
+      }
+    } finally {
+      writer.close();
+      sqlite.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('caps around-client-id content before device-link relay', async () => {
