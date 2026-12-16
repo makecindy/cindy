@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Puzzle, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -14,7 +14,11 @@ import type {
 import { isRelativeLocalPiPackageSource } from '@/../shared/piPackages';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -173,7 +177,8 @@ const PI_PACKAGES_CACHE_KEY = 'local';
 
 export function PiPackagesSection() {
   const { t } = useTranslation();
-  const cachedPiPackages = piPackagesCache.get(PI_PACKAGES_CACHE_KEY);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const cachedPiPackages = piPackagesCache.get(PI_PACKAGES_CACHE_KEY, owner);
   const [source, setSource] = useState('');
   const [packages, setPackages] = useState<PiPackageView[]>(() => cachedPiPackages?.packages ?? []);
   const [available, setAvailable] = useState(() => cachedPiPackages?.available ?? true);
@@ -218,6 +223,19 @@ export function PiPackagesSection() {
       unsubscribe();
     };
   }, [load]);
+
+  const loadedOwnerRef = useRef(owner);
+  useEffect(() => {
+    if (loadedOwnerRef.current === owner) return;
+    loadedOwnerRef.current = owner;
+    const cached = piPackagesCache.get(PI_PACKAGES_CACHE_KEY, owner);
+    hasLoadedRef.current = Boolean(cached);
+    setPackages(cached?.packages ?? []);
+    setAvailable(cached?.available ?? true);
+    setLoadState(cached ? 'ready' : 'loading');
+    setExpandedSources(new Set());
+    void load();
+  }, [owner, load]);
 
   const runMutation = async (
     action: PiPackageMutationAction,

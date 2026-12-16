@@ -1,6 +1,6 @@
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, RefreshCw } from 'lucide-react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
@@ -9,7 +9,11 @@ import { Tip } from '@/components/ui/tooltip';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { getAllDraftAttachmentUrls } from '@/lib/composerDraftStore';
@@ -349,7 +353,8 @@ const STORAGE_STATS_CACHE_KEY = 'local';
 export function StorageManagementCard() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const cachedStorage = storageStatsCache.get(STORAGE_STATS_CACHE_KEY);
+  const dataOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const cachedStorage = storageStatsCache.get(STORAGE_STATS_CACHE_KEY, dataOwner);
   const [stats, setStats] = useState<StatsResult | null>(() => cachedStorage?.stats ?? null);
   const [databaseBytes, setDatabaseBytes] = useState<number | null>(() => cachedStorage?.databaseBytes ?? null);
   const [warningThresholdGiB, setWarningThresholdGiB] = useState(10);
@@ -407,9 +412,17 @@ export function StorageManagementCard() {
     }
   };
 
+  const loadedOwnerRef = useRef(dataOwner);
   useEffect(() => {
+    if (loadedOwnerRef.current !== dataOwner) {
+      loadedOwnerRef.current = dataOwner;
+      const cached = storageStatsCache.get(STORAGE_STATS_CACHE_KEY, dataOwner);
+      setStats(cached?.stats ?? null);
+      setDatabaseBytes(cached?.databaseBytes ?? null);
+      setStatsFailed(false);
+    }
     void refreshStats();
-  }, []);
+  }, [dataOwner]);
 
   const openFixedCacheDir = async (dir: (typeof FIXED_CACHE_DIRS)[number]) => {
     try {

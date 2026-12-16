@@ -235,6 +235,9 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
   const [deleteFailed, setDeleteFailed] = useState(false);
   const modeRef = useRef<SheetMode>(mode);
   modeRef.current = mode;
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
+  const loadedEntryRef = useRef<string | null>(null);
 
   const invokeRemote = useCallback(
     async <T,>(actionId: MakerMemoryRemoteActionId, input: Record<string, unknown>): Promise<T> => {
@@ -278,15 +281,19 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
     let cancelled = false;
     const cacheScope = captureMemoryCacheScope();
     const cached = getCachedMemoryEntry(deviceId, target);
+    const entryKey = JSON.stringify([deviceId, target.scope ?? '', target.task ?? null, target.filename]);
+    const sameEntry = loadedEntryRef.current === entryKey;
+    loadedEntryRef.current = entryKey;
+    const keepEditing = () => sameEntry && modeRef.current === 'edit' && detailRef.current !== null;
     if (cached && attempt === 0) {
-      setScopeKey(cached.scopeKey);
-      setScopeSummary(cached.scope);
-      setDetail(cached.detail);
-      if (modeRef.current !== 'edit') {
+      if (!keepEditing()) {
+        setScopeKey(cached.scopeKey);
+        setScopeSummary(cached.scope);
+        setDetail(cached.detail);
         setDraft({ title: cached.detail.title, body: cached.detail.body });
         setMode('detail');
       }
-    } else {
+    } else if (!keepEditing()) {
       setMode('loading');
     }
     setChangedNotice(false);
@@ -301,13 +308,19 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
       .then((loaded) => {
         putCachedMemoryEntry(cacheScope, deviceId, target, loaded);
         if (cancelled || !isCurrent()) return;
+        const base = detailRef.current;
+        if (keepEditing() && base) {
+          if (loaded.detail.updatedAt !== base.updatedAt) {
+            setLatest(loaded.detail);
+            setSaveState('conflict');
+          }
+          return;
+        }
         setScopeKey(loaded.scopeKey);
         setScopeSummary(loaded.scope);
         setDetail(loaded.detail);
-        if (modeRef.current !== 'edit') {
-          setDraft({ title: loaded.detail.title, body: loaded.detail.body });
-          setMode('detail');
-        }
+        setDraft({ title: loaded.detail.title, body: loaded.detail.body });
+        setMode('detail');
       })
       .catch((error: unknown) => {
         if (cancelled || !isCurrent()) return;
