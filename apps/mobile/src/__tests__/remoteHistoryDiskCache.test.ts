@@ -958,6 +958,53 @@ describe('persistent history integration', () => {
     expect(refs.filter(ref => ref.deref() !== undefined).length).toBe(0);
   });
 
+  it.each([
+    { budgetMs: 0, delayMs: 0, passes: 0 },
+    { budgetMs: 1_000, delayMs: 1_000, passes: 0 },
+    { budgetMs: 500, delayMs: 0, passes: 1 },
+  ])('starts $passes cache passes for a $budgetMs ms grant after $delayMs ms', async ({ budgetMs, delayMs, passes }) => {
+    vi.useFakeTimers();
+    const { flushBackgroundDiskCaches } = await import('@/session/historyDiskBackgroundFlush');
+    const end = vi.fn();
+    const flusher = vi.fn();
+    const unregister = registerBackgroundCacheFlusher('background-expiry-test', flusher);
+    try {
+      const pending = flushBackgroundDiskCaches({
+        beginWork: async () => {
+          if (delayMs) await new Promise<void>((resolve) => { setTimeout(resolve, delayMs); });
+          return { budgetMs, end };
+        },
+        trigger: 'background',
+      });
+      await vi.advanceTimersByTimeAsync(delayMs + 1);
+      await pending;
+      expect(flusher).toHaveBeenCalledTimes(passes);
+      expect(end).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a parked snapshot for the next flush when the background grant expires', async () => {
+    setMobileAuthOwner('expired-grant');
+    const { flushBackgroundDiskCaches } = await import('@/session/historyDiskBackgroundFlush');
+    const authority = historyDiskAuthority('host', 'task');
+    const original = snapshot('parked during expiration');
+    const end = vi.fn();
+    parkHistoryDiskWrite(authority, original);
+
+    await flushBackgroundDiskCaches({
+      beginWork: async () => ({ budgetMs: 0, end }),
+      trigger: 'background',
+    });
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(await readHistoryDisk(authority)).toBeNull();
+
+    await flushBackgroundDiskCaches({ trigger: 'manual' });
+    expect(await readHistoryDisk(authority)).toMatchObject({ items: original.items });
+  });
+
   it('caps background disk cache flush within granted iOS budget and always ends background work', async () => {
     vi.useFakeTimers();
     const { flushBackgroundDiskCaches } = await import('@/session/historyDiskBackgroundFlush');
