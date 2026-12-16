@@ -1222,18 +1222,25 @@ async function prepareAndStartRemoteAgentSession(
       if (reopenEvidence && accountStartupStopped && error instanceof RemoteAgentRemoteError
         && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' && isCurrent()) {
         const receivedAt = reopenOfferReceivedAt;
+        const isOfferFresh = (at: number) => {
+          const ageMs = Date.now() - at;
+          return ageMs >= 0 && ageMs + QUOTA_REOPEN_OPEN_MARGIN_MS < PROVIDER_GROUP_SWITCH_OFFER_TTL_MS;
+        };
         reopenEvidence.reopenQuotaRejection = {
           error,
           ...(token && deps.groupSwitch && receivedAt !== undefined ? { offer: {
             publish: () => deps.groupSwitch?.offer(token, offeredTrace),
             assertBeforeOpen: (candidate: string | undefined) => {
-              const ageMs = Date.now() - receivedAt;
-              if (candidate !== token || ageMs < 0 || ageMs + QUOTA_REOPEN_OPEN_MARGIN_MS >= PROVIDER_GROUP_SWITCH_OFFER_TTL_MS) {
+              if (candidate !== token || !isOfferFresh(receivedAt)) {
                 throw error;
               }
             },
           } } : {}),
         };
+        if (reopenEvidence.reopenQuotaRejection.offer && receivedAt !== undefined && isOfferFresh(receivedAt)
+          && !reopenEvidence.handedToTransport && reopenEvidence.failure?.kind !== 'unconfirmed') {
+          reopenEvidence.onReopenQuotaOfferCaptured?.();
+        }
       } else if (!quotaProbe && !remoteStarted && token && isCurrent()) {
         const pluginAccountStopped = startupStopped && pluginEngine && (
           error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'

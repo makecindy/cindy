@@ -15,6 +15,7 @@ import { watchWinterPerch } from './watchWinterPerch';
 import { winterCatCarry } from './winterCatCarry';
 import { winterLure } from './winterLure';
 import { winterCatPet } from './winterCatPet';
+import { winterCatBlink } from './winterCatBlink';
 import { winterReducedMotion } from './winterReducedMotion';
 import { watchFocusedWinterWindow } from './winterWindowShown';
 import { snowPuff } from './winterSnowPuff';
@@ -104,6 +105,7 @@ export function WinterMascot({ busy, typing = null, seasonal = true }: {
     const view = watchFocusedWinterWindow(() => onVisibility());
     const hidden = () => !view.shown();
     el.toggleAttribute('data-motion-paused', hidden());
+    const stopBlink = winterCatBlink(el, reduced);
     const pet = winterCatPet(el);
     function pose(t: number, x: number, y: number) {
       if (el && (!pupils[0]?.isConnected || !layers[0]?.isConnected)) {
@@ -437,6 +439,7 @@ export function WinterMascot({ busy, typing = null, seasonal = true }: {
       document.removeEventListener('pointerup', release);
       document.removeEventListener('pointercancel', cancelPress);
       view.dispose();
+      stopBlink();
       composer?.removeEventListener('input', wake, true);
       document.removeEventListener('pointerdown', follow);
       document.removeEventListener('selectstart', holdSelection);

@@ -1,4 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { listBotSkills, saveBotSkill } from '../../../maker-ipc/botSkillStore.js';
+import { botSkillSettingsList } from '../../../maker-ipc/botSkillSettingsCore.js';
 import type { RemoteActionInvokeRequest } from '@cindy/device-link';
 import { BOT_MEMORY_CHANGED } from '../../../../shared/botMemory.js';
 import { BOT_SETTINGS_ACTION_ID, type BotSettingsResult } from '../../../../shared/botRemoteSettings.js';
@@ -77,6 +82,52 @@ function setup(overrides: { allowed?: boolean; visible?: boolean; ownerCurrent?:
   };
   return { deps, call, host };
 }
+
+it('uses strict personal skill enumeration only for configuration copies and reports completeness', async () => {
+  const personalSkills = vi.fn(async (_botId: string, options?: { forConfigSync?: boolean }) => options?.forConfigSync
+    ? [{ slug: 'blocked', name: 'Blocked', description: '', updatedAt: '', unreadable: true as const }]
+    : []);
+  const { call } = setup({ deps: { personalSkills } });
+  expect(await call('capabilities.catalog')).toMatchObject({ ok: true, value: { personal: [] } });
+  expect(personalSkills).toHaveBeenLastCalledWith('bot-1');
+  expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({
+    ok: true, value: { personalComplete: false, personal: [{ slug: 'blocked', unreadable: true }] },
+  });
+  expect(personalSkills).toHaveBeenLastCalledWith('bot-1', { forConfigSync: true });
+  personalSkills.mockResolvedValueOnce([]);
+  expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({ ok: true, value: { personalComplete: true, personal: [] } });
+  expect(await call('capabilities.catalog', { forConfigSync: 'true' })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+});
+
+it('retains an unreadable manifest in a strict remote catalog and recovers after the read succeeds', async () => {
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-catalog-'));
+  try {
+    await saveBotSkill(userDataDir, 'bot-1', { name: 'kpi-check', description: 'Check totals', body: 'Compare totals.' });
+    const { call } = setup({ deps: { personalSkills: async (botId, options) => {
+      const unreadable = options?.forConfigSync ? new Set<string>() : undefined;
+      return botSkillSettingsList(await listBotSkills(userDataDir, botId, true, true, { projectMode: false }, unreadable), unreadable);
+    } } });
+    const readFile = fs.readFile.bind(fs);
+    const denied = vi.spyOn(fs, 'readFile').mockImplementation((...args: Parameters<typeof fs.readFile>) => {
+      if (String(args[0]).endsWith(path.join('kpi-check', 'SKILL.md'))) return Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      return readFile(...args);
+    });
+    try {
+      expect(await call('capabilities.catalog')).toMatchObject({ ok: true, value: { personal: [] } });
+      expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({
+        ok: true, value: { personalComplete: false, personal: [{ slug: 'kpi-check', unreadable: true }] },
+      });
+    } finally { denied.mockRestore(); }
+    expect(await call('capabilities.catalog', { forConfigSync: true })).toMatchObject({
+      ok: true, value: { personalComplete: true, personal: [{ slug: 'kpi-check' }] },
+    });
+  } finally { await fs.rm(userDataDir, { recursive: true, force: true }); }
+});
+
+it('fails a strict catalog read without publishing a complete empty list', async () => {
+  const { call } = setup({ deps: { personalSkills: vi.fn(async () => { throw Object.assign(new Error('Skill directory unreadable'), { errorCode: 'READ_FAILED' }); }) } });
+  await expect(call('capabilities.catalog', { forConfigSync: true })).rejects.toMatchObject({ code: 'INTERNAL' });
+});
 
 it('lists the implemented operations and refuses unknown ones', async () => {
   const { call } = setup();

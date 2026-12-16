@@ -214,7 +214,7 @@ type MakerSendOptions = {
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
-    onReopenQuotaDispatching?(): void;
+    setReopenQuotaOfferCaptured?(captured: boolean): void;
     liveQuotaOnly?: true;
     reopenQuota?: true;
     signal: AbortSignal;
@@ -2272,7 +2272,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         && (liveQuotaNativeId || reopenQuotaNativeId || reconnectInput?.onUndispatchedFailure)
         ? {
             handedToTransport: false,
-            ...(reopenQuotaNativeId ? { captureReopenQuota: true as const } : {}),
+            ...(reopenQuotaNativeId ? {
+              captureReopenQuota: true as const,
+              onReopenQuotaOfferCaptured: () => {
+                if (reconnectInput?.isCurrent() && reconnect?.isCurrent()) reconnectInput.setReopenQuotaOfferCaptured?.(true);
+              },
+            } : {}),
             ...(liveQuotaNativeId ? { captureLiveQuota: 'initial' as const } : {}),
           } : undefined);
       const replacementEvidence: SharedReconnectSendEvidence = { handedToTransport: false };
@@ -2281,6 +2286,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const disposeReconnect = () => {
         if (reconnectDisposed) return;
         reconnectDisposed = true;
+        if (reopenQuotaNativeId) reconnectInput?.setReopenQuotaOfferCaptured?.(false);
         if (!capturedLiveQuota) reconnect?.dispose();
       };
       let completion: { result: DesktopMakerSendResult } | { error: unknown };
@@ -2877,10 +2883,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         };
                       },
                       onScheduledModesChanged: () => { scheduledModesChanged = true; },
-                      onDispatching: () => {
-                        replacementDispatching = true;
-                        if (reopenOffer) reconnectInput.onReopenQuotaDispatching?.();
-                      },
+                      onDispatching: () => { replacementDispatching = true; },
                       onDispatched: () => { replacementDispatched = true; },
                       ...(guardReplacement || reconnectInput.onUndispatchedFailure ? { observeSend: {
                         evidence: replacementEvidence,
