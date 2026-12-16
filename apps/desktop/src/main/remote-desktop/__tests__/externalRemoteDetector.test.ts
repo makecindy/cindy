@@ -7,9 +7,10 @@ import {
   detectExternalRemoteSessions,
   hasAppleScreenSharingProcess,
   hasRustDeskConnectionManager,
-  parsePsArgsOutput,
+  parsePsProcesses,
   probeMacExternalRemoteSessions,
   rustDeskProbe,
+  type ExternalRemoteProcess,
   type ExternalRemoteProviderProbe,
   type ExternalRemoteWatcherDeps,
 } from '../externalRemoteDetector';
@@ -29,14 +30,58 @@ describe('externalRemoteDetector parsers and probes', () => {
     'PreventUserIdleDisplaySleep ' + Number(rows.includes(uu) || rows.includes(yosei)),
     'Listed by owning process:', ...rows, 'No kernel assertions.',
   ].join('\n');
-  const runner = (out: string, ps = 'screensharingd') =>
-    async (file: string) => file === '/bin/ps' ? ps : out;
+  const proc = (executable: string, args = ''): ExternalRemoteProcess => ({ executable, args });
+  const psTables = (entries: readonly ExternalRemoteProcess[]) => ({
+    comm: entries.map(({ executable }, index) => `${index + 100} ${executable}`).join('\n'),
+    args: entries
+      .map(({ executable, args }, index) => `${index + 100} ${args ? `${executable} ${args}` : executable}`)
+      .join('\n'),
+  });
+  const runner = (
+    out: string,
+    entries: readonly ExternalRemoteProcess[] | { comm: string; args: string } = [proc('screensharingd')],
+  ) => {
+    const tables = 'comm' in entries ? entries : psTables(entries);
+    return async (file: string, args: readonly string[]) => {
+      if (file !== '/bin/ps') return out;
+      return args[1] === 'pid=,comm=' ? tables.comm : tables.args;
+    };
+  };
 
   it('never infers a session from an outbound connection or a listening daemon', async () => {
-    await expect(probeMacExternalRemoteSessions(runner(snapshot(), 'screensharingd\nScreen Sharing'))).resolves.toEqual([]);
+    await expect(
+      probeMacExternalRemoteSessions(runner(snapshot(), [proc('screensharingd'), proc('Screen Sharing')])),
+    ).resolves.toEqual([]);
     await expect(probeMacExternalRemoteSessions(runner(snapshot(user)))).resolves.toEqual([]);
     await expect(probeMacExternalRemoteSessions(runner(snapshot(connected)))).resolves.toBe('apple-pending');
-    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, user),'ARDAgent'))).rejects.toThrow('Unconfirmed');
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, user), [proc('ARDAgent')]))).rejects.toThrow('Unconfirmed');
+  });
+
+  it('never confuses shell argument text with RustDesk or Apple screen sharing executables', async () => {
+    await expect(
+      probeMacExternalRemoteSessions(
+        runner(snapshot(), [
+          proc('/bin/bash', '-c sleep 10; echo /Applications/RustDesk.app/Contents/MacOS/RustDesk --cm'),
+          proc('/bin/bash', '-c echo /Applications/RustDesk.app/Contents/MacOS/rustdesk --cm'),
+        ]),
+      ),
+    ).resolves.toEqual([]);
+    await expect(
+      probeMacExternalRemoteSessions(
+        runner(snapshot(connected, user), [
+          proc(
+            '/bin/bash',
+            '-c echo /System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd',
+          ),
+        ]),
+      ),
+    ).rejects.toThrow('Unconfirmed');
+    expect(
+      parsePsProcesses(
+        '101 /Applications/RustDesk.app/Contents/MacOS/RustDesk',
+        '101 /bin/other --cm',
+      ),
+    ).toEqual([proc('/Applications/RustDesk.app/Contents/MacOS/RustDesk', '')]);
   });
 
   it('recognizes standalone UU, combined remote sessions and the last remaining provider', async () => {
@@ -47,18 +92,26 @@ describe('externalRemoteDetector parsers and probes', () => {
   });
 
   it('detects Yosei alongside other incoming tools without treating the resident app as a viewer', async () => {
-    const ps = '/Applications/Yosei.app/Contents/MacOS/Yosei';
-    await expect(probeMacExternalRemoteSessions(runner(snapshot(reachable), ps))).resolves.toEqual([]);
-    await expect(probeMacExternalRemoteSessions(runner(snapshot(reachable, yosei), ps))).resolves.toEqual(['yosei']);
+    const yoseiProc = proc('/Applications/Yosei.app/Contents/MacOS/Yosei');
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(reachable), [yoseiProc]))).resolves.toEqual([]);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(reachable, yosei), [yoseiProc]))).resolves.toEqual(['yosei']);
     await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, yosei)))).resolves.toEqual(['yosei']);
-    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, user, uu, yosei),
-      ps + '\nscreensharingd\n/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm'))).resolves.toEqual([
-      'apple-screen-sharing', 'rustdesk', 'uu-remote', 'yosei',
-    ]);
+    await expect(
+      probeMacExternalRemoteSessions(
+        runner(snapshot(connected, user, uu, yosei), [
+          yoseiProc,
+          proc('screensharingd'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/RustDesk', '--cm'),
+        ]),
+      ),
+    ).resolves.toEqual(['apple-screen-sharing', 'rustdesk', 'uu-remote', 'yosei']);
   });
 
   it('rejects missing process lists and damaged snapshots', async () => {
-    await expect(probeMacExternalRemoteSessions(runner(snapshot(), ''))).rejects.toThrow('Incomplete');
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(), []))).rejects.toThrow('Incomplete');
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(), { comm: '100 screensharingd', args: '' }))).rejects.toThrow('Incomplete');
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(), { comm: 'truncated', args: '100 screensharingd' }))).rejects.toThrow('Incomplete');
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(), { comm: '100 a\n100 b', args: '100 a' }))).rejects.toThrow('Incomplete');
     await expect(probeMacExternalRemoteSessions(runner(''))).rejects.toThrow('Incomplete');
     await expect(probeMacExternalRemoteSessions(runner('truncated'))).rejects.toThrow('Incomplete');
   });
@@ -67,7 +120,7 @@ describe('externalRemoteDetector parsers and probes', () => {
     expect(
       appleScreenSharingProbe.detect({
         processes: [
-          '/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd',
+          proc('/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd'),
         ],
         assertions: active,
       }),
@@ -76,7 +129,7 @@ describe('externalRemoteDetector parsers and probes', () => {
     expect(
       appleScreenSharingProbe.detect({
         processes: [
-          '/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent',
+          proc('/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent'),
         ],
         assertions: active,
       }),
@@ -85,7 +138,7 @@ describe('externalRemoteDetector parsers and probes', () => {
     expect(
       appleScreenSharingProbe.detect({
         processes: [
-          '/System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/MacOS/AppleVNCServer',
+          proc('/System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/MacOS/AppleVNCServer'),
         ],
         assertions: active,
       }),
@@ -94,7 +147,7 @@ describe('externalRemoteDetector parsers and probes', () => {
     expect(
       appleScreenSharingProbe.detect({
         processes: [
-          '/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd',
+          proc('/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd'),
         ],
         assertions: idle,
       }),
@@ -103,10 +156,11 @@ describe('externalRemoteDetector parsers and probes', () => {
     expect(
       appleScreenSharingProbe.detect({
         processes: [
-          '/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent',
-          '/System/Library/CoreServices/RemoteManagement/ScreenSharingLiveActivityAgent.app/Contents/MacOS/ScreenSharingLiveActivityAgent',
-          '/usr/bin/ssh -L 5900:127.0.0.1:5900 host',
-          '/usr/bin/grep screensharingd',
+          proc('/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent'),
+          proc('/System/Library/CoreServices/RemoteManagement/ScreenSharingLiveActivityAgent.app/Contents/MacOS/ScreenSharingLiveActivityAgent'),
+          proc('/usr/bin/ssh', '-L 5900:127.0.0.1:5900 host'),
+          proc('/usr/bin/grep', 'screensharingd'),
+          proc('/bin/bash', '-c echo /System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd'),
         ],
         assertions: active,
       }),
@@ -114,8 +168,8 @@ describe('externalRemoteDetector parsers and probes', () => {
 
     expect(
       hasAppleScreenSharingProcess([
-        '/usr/bin/grep screensharingd',
-        '/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent',
+        proc('/usr/bin/grep', 'screensharingd'),
+        proc('/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS/ARDAgent'),
       ]),
     ).toBe(false);
   });
@@ -123,43 +177,44 @@ describe('externalRemoteDetector parsers and probes', () => {
   it('detects RustDesk incoming connection manager without matching idle server or local windows', () => {
     expect(
       rustDeskProbe.detect({
-        processes: ['/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm'],
+        processes: [proc('/Applications/RustDesk.app/Contents/MacOS/RustDesk', '--cm')],
         assertions: idle,
       }),
     ).toBe(true);
 
     expect(
       rustDeskProbe.detect({
-        processes: ['/Applications/RustDesk.app/Contents/MacOS/rustdesk --cm'],
+        processes: [proc('/Applications/RustDesk.app/Contents/MacOS/rustdesk', '--cm')],
         assertions: idle,
       }),
     ).toBe(true);
 
     expect(
       hasRustDeskConnectionManager([
-        '/Users/test user/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm --extra',
+        proc('/Users/test user/Applications/RustDesk.app/Contents/MacOS/RustDesk', '--cm --extra'),
       ]),
     ).toBe(true);
 
     expect(
       hasRustDeskConnectionManager([
-        '/Users/test user/Applications/RustDesk.app/Contents/MacOS/rustdesk --cm --extra',
+        proc('/Users/test user/Applications/RustDesk.app/Contents/MacOS/rustdesk', '--cm --extra'),
       ]),
     ).toBe(true);
 
     expect(
       rustDeskProbe.detect({
         processes: [
-          '/Applications/RustDesk.app/Contents/MacOS/service',
-          '/Applications/RustDesk.app/Contents/MacOS/RustDesk --server',
-          '/Applications/RustDesk.app/Contents/MacOS/rustdesk --server',
-          '/Applications/RustDesk.app/Contents/MacOS/RustDesk --tray',
-          '/Applications/RustDesk.app/Contents/MacOS/RustDesk',
-          '/Applications/RustDesk.app/Contents/MacOS/rustdesk',
-          '/Applications/RustDesk.app/Contents/MacOS/RustDesk --connect 123456',
-          '/Applications/RustDesk.app/Contents/MacOS/rustdesk-helper --cm',
-          '/usr/bin/grep RustDesk --cm',
-          '/usr/bin/grep rustdesk --cm',
+          proc('/Applications/RustDesk.app/Contents/MacOS/service', '--cm'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/RustDesk', '--server'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/rustdesk', '--server'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/RustDesk', '--tray'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/RustDesk'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/rustdesk'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/RustDesk', '--connect 123456'),
+          proc('/Applications/RustDesk.app/Contents/MacOS/rustdesk-helper', '--cm'),
+          proc('/usr/bin/grep', 'RustDesk --cm'),
+          proc('/usr/bin/grep', 'rustdesk --cm'),
+          proc('/bin/bash', '-c sleep 10; echo /Applications/RustDesk.app/Contents/MacOS/RustDesk --cm'),
         ],
         assertions: idle,
       }),
@@ -167,12 +222,13 @@ describe('externalRemoteDetector parsers and probes', () => {
   });
 
   it('supports probing macOS commands with injected runner and custom extensible probes', async () => {
-    const runCommand = vi.fn(async (file: string) => {
+    const tables = psTables([
+      proc('/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd'),
+      proc('/Users/test user/Applications/RustDesk.app/Contents/MacOS/RustDesk', '--cm'),
+    ]);
+    const runCommand = vi.fn(async (file: string, args: readonly string[]) => {
       if (file === '/bin/ps') {
-        return [
-          '/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd',
-          '/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm',
-        ].join('\n');
+        return args[1] === 'pid=,comm=' ? tables.comm : tables.args;
       }
       return snapshot(connected, user);
     });
@@ -183,19 +239,23 @@ describe('externalRemoteDetector parsers and probes', () => {
     ]);
     await expect(
       probeMacExternalRemoteSessions(
-        runner(snapshot(), '/Applications/RustDesk.app/Contents/MacOS/rustdesk --cm'),
+        runner(snapshot(), [proc('/Applications/RustDesk.app/Contents/MacOS/rustdesk', '--cm')]),
       ),
     ).resolves.toEqual(['rustdesk']);
-    expect(runCommand).toHaveBeenCalledWith('/bin/ps', ['-axo', 'args=']);
+    expect(runCommand).toHaveBeenCalledWith('/bin/ps', ['-axo', 'pid=,comm=']);
+    expect(runCommand).toHaveBeenCalledWith('/bin/ps', ['-axo', 'pid=,args=']);
     expect(runCommand).toHaveBeenCalledWith('/usr/bin/pmset', ['-g', 'assertions']);
 
     const customProbe: ExternalRemoteProviderProbe = {
       id: 'rustdesk',
-      detect: (ctx) => ctx.processes.includes('custom-marker'),
+      detect: (ctx) => ctx.processes.some(({ executable }) => executable === 'custom-marker'),
     };
     expect(
       detectExternalRemoteSessions(
-        { processes: parsePsArgsOutput('  custom-marker \n\n'), assertions: idle },
+        {
+          processes: parsePsProcesses('  42 custom-marker \n\n', '  42 custom-marker --flag \n') ?? [],
+          assertions: idle,
+        },
         [customProbe],
       ),
     ).toEqual(['rustdesk']);

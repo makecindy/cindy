@@ -11,8 +11,13 @@ const PROBE_MAX_BUFFER_BYTES = 1024 * 1024;
 export const EXTERNAL_REMOTE_CONFIRM_SAMPLES = 2;
 export const EXTERNAL_REMOTE_SETTLE_MS = 3_000;
 
+export interface ExternalRemoteProcess {
+  readonly executable: string;
+  readonly args: string;
+}
+
 export interface ExternalRemoteProbeContext {
-  processes: readonly string[];
+  processes: readonly ExternalRemoteProcess[];
   assertions: NonNullable<ReturnType<typeof parseExternalRemoteAssertions>>;
 }
 
@@ -32,40 +37,66 @@ const APPLE_SCREEN_SHARING_EXECUTABLES = new Set([
   'AppleVNCServer',
 ]);
 
-const RUSTDESK_MAC_BINARY_RE = /^\/(?:[^\0]*\/)?RustDesk\.app\/Contents\/MacOS\/RustDesk(?=\s|$)/i;
+const RUSTDESK_MAC_BINARY_RE = /^\/(?:[^\0]*\/)?RustDesk\.app\/Contents\/MacOS\/RustDesk$/i;
 const RUSTDESK_CM_FLAG_RE = /(?:^|\s)--cm(?:\s|$)/;
 
-export function parsePsArgsOutput(stdout: string): string[] {
-  return stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+function parsePsPidColumn(stdout: string): Map<string, string> | null {
+  if (/[\0\uFFFD]/.test(stdout)) return null;
+  const entries = new Map<string, string>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^(\d+)\s+(.+)$/.exec(line);
+    if (!match || entries.has(match[1])) return null;
+    entries.set(match[1], match[2]);
+  }
+  return entries.size > 0 ? entries : null;
 }
 
-function executableBasename(commandLine: string): string | null {
-  const trimmed = commandLine.trim();
+export function parsePsProcesses(
+  commStdout: string,
+  argsStdout: string,
+): ExternalRemoteProcess[] | null {
+  const comms = parsePsPidColumn(commStdout);
+  const argss = parsePsPidColumn(argsStdout);
+  if (!comms || !argss) return null;
+  const processes: ExternalRemoteProcess[] = [];
+  for (const [pid, executable] of comms) {
+    const fullArgs = argss.get(pid);
+    const args =
+      fullArgs &&
+      fullArgs.startsWith(executable) &&
+      (fullArgs.length === executable.length || /^\s/.test(fullArgs.slice(executable.length)))
+        ? fullArgs.slice(executable.length).trim()
+        : '';
+    processes.push({ executable, args });
+  }
+  return processes;
+}
+
+function executableBasename(executable: string): string | null {
+  const trimmed = executable.trim();
   if (!trimmed) return null;
-  const appMatch = trimmed.match(/^(\/[^\0]*?\.(?:app|bundle)\/Contents\/(?:MacOS|Helpers)\/[^\s]+)(?:\s|$)/);
-  const firstToken = appMatch?.[1] ?? trimmed.split(/\s+/, 1)[0];
-  if (!firstToken) return null;
-  const slashIndex = firstToken.lastIndexOf('/');
-  return slashIndex >= 0 ? firstToken.slice(slashIndex + 1) : firstToken;
+  const slashIndex = trimmed.lastIndexOf('/');
+  return slashIndex >= 0 ? trimmed.slice(slashIndex + 1) : trimmed;
 }
 
-export function hasAppleScreenSharingProcess(processes: readonly string[]): boolean {
-  return processes.some((commandLine) => {
-    const basename = executableBasename(commandLine);
+export function hasAppleScreenSharingProcess(
+  processes: readonly ExternalRemoteProcess[],
+): boolean {
+  return processes.some(({ executable }) => {
+    const basename = executableBasename(executable);
     return basename !== null && APPLE_SCREEN_SHARING_EXECUTABLES.has(basename);
   });
 }
 
-export function hasRustDeskConnectionManager(processes: readonly string[]): boolean {
-  return processes.some((commandLine) => {
-    const match = RUSTDESK_MAC_BINARY_RE.exec(commandLine);
-    if (!match) return false;
-    const remainder = commandLine.slice(match[0].length);
-    return RUSTDESK_CM_FLAG_RE.test(remainder);
-  });
+export function hasRustDeskConnectionManager(
+  processes: readonly ExternalRemoteProcess[],
+): boolean {
+  return processes.some(
+    ({ executable, args }) =>
+      RUSTDESK_MAC_BINARY_RE.test(executable) && RUSTDESK_CM_FLAG_RE.test(args),
+  );
 }
 
 export const appleScreenSharingProbe: ExternalRemoteProviderProbe = {
@@ -129,13 +160,14 @@ export async function probeMacExternalRemoteSessions(
   runCommand: ExternalRemoteCommandRunner = defaultMacCommandRunner,
   probes: readonly ExternalRemoteProviderProbe[] = MACOS_EXTERNAL_REMOTE_PROBES,
 ): Promise<ExternalRemoteSample> {
-  const [psStdout, assertionText] = await Promise.all([
-    runCommand('/bin/ps', ['-axo', 'args=']),
+  const [commStdout, argsStdout, assertionText] = await Promise.all([
+    runCommand('/bin/ps', ['-axo', 'pid=,comm=']),
+    runCommand('/bin/ps', ['-axo', 'pid=,args=']),
     runCommand('/usr/bin/pmset', ['-g', 'assertions']),
   ]);
-  const processes = parsePsArgsOutput(psStdout);
+  const processes = parsePsProcesses(commStdout, argsStdout);
   const assertions = parseExternalRemoteAssertions(assertionText);
-  if (!assertions || !processes.length || /[\0\uFFFD]/.test(psStdout)) {
+  if (!assertions || !processes) {
     throw new Error('Incomplete external session status');
   }
   if (assertions.apple && !hasAppleScreenSharingProcess(processes)) {
