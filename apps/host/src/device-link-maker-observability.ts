@@ -442,6 +442,7 @@ export async function archiveLinkedSideChatOnHost(
         snoozedUntil: result.snoozedUntil,
         snoozedAt: result.snoozedAt,
         archivedAt: result.archivedAt,
+        orcaRole: null,
       },
       status: finalRow.status,
     });

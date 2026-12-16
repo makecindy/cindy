@@ -471,6 +471,8 @@ async function createObservabilityFixture(t) {
   };
 
   const hub = createEventHub();
+  const hubEvents = [];
+  hub.subscribe(event => hubEvents.push(event));
   const readRow = async (id) => {
     const [row] = await database.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
     return row ?? null;
@@ -698,6 +700,7 @@ async function createObservabilityFixture(t) {
     inputQueue,
     invoke,
     pushes,
+    hubEvents,
     waitForPush,
     waitForHub,
     compactCalls,
@@ -1223,6 +1226,10 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
     .slice(pushesBeforeOverlap)
     .filter((p) => p.channel === 'local-db:sessions:patched' && p.payload?.sessionId === 'side-promoted');
   assert.equal(archiveBroadcasts.length, 1, 'overlapping archives should broadcast finalization only once');
+  const archivedEvent = f.hubEvents
+    .filter((event) => event.type === 'session_changed' && event.sessionId === 'side-promoted')
+    .at(-1);
+  assert.equal(archivedEvent?.patch?.orcaRole, null, 'archived event clears orcaRole');
 
   f.setCcTurnRunning(true);
   f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'engine-switch-test', true);

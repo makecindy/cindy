@@ -132,7 +132,11 @@ async function fixture(t, opts = {}) {
   const update = createHostSessionUpdate({
     isBusyForArchive: opts.isBusyForArchive ?? (id => settling.has(id) || Boolean(live.get(id)?.isTurnRunning())),
     restoreTaskToActive,
-    persistSessionFields: (...args) => selection.persistSessionFields(...args),
+    persistSessionFields: async (...args) => {
+      const result = await selection.persistSessionFields(...args);
+      await opts.afterPersistSessionFields?.(...args);
+      return result;
+    },
     publish: event => events.push(event),
     onPinned: opts.onPinned ?? (() => {}),
     setModel: (...args) => selection.setModel(...args),
@@ -376,6 +380,35 @@ test('window budget: with a restart waiting on the task, the budget is saved wit
   assert.equal(appliedContextWindowBudgets.has('budget-restart'), false, 'not recorded as applied to the old runtime');
   const budget = createSessionContextBudget({ resolveContextProviderId: () => null, readSessionContextWindowBudget, logger: quiet });
   assert.equal(await budget.readStoredSessionContextWindowBudget('budget-restart'), 100_000);
+});
+
+test('window budget: an authorization failure while saving a mixed budget change is not swallowed', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('budget-auth-mixed');
+  let gateCalls = 0;
+  const gate = () => {
+    gateCalls += 1;
+    if (gateCalls >= 2) throw new Error('write access revoked');
+  };
+  await assert.rejects(
+    f.update('budget-auth-mixed', { title: 'Renamed', contextWindowBudget: 100_000 }, undefined, gate),
+    /write access revoked/,
+  );
+  assert.equal(readSessionContextWindowBudget('budget-auth-mixed'), null);
+});
+
+test('window budget: an owner change while a budget-only save is pending is rejected', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, {
+    afterPersistSessionFields: (sessionId, patch) => {
+      if (sessionId === 'budget-owner-change' && Object.hasOwn(patch, 'contextWindowBudget')) {
+        setCurrentDbClient(f.database, 'owner-session-update-switched');
+      }
+    },
+  });
+  await f.task('budget-owner-change');
+  await assert.rejects(f.update('budget-owner-change', { contextWindowBudget: 100_000 }), error =>
+    error.code === 'NOT_FOUND' && error.message === '[NOT_FOUND] Host account changed');
+  assert.equal(readSessionContextWindowBudget('budget-owner-change'), 100_000);
 });
 
 async function archivedTask(f, id, { status = 'archived', source, lane } = {}) {

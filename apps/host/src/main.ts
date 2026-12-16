@@ -6110,7 +6110,7 @@ function startDeviceLink(): void {
         interactions.detach(sessionId, 'session_closed');
         assertCurrent();
         if (orca) await orca.endTeam(sessionId, assertCurrent);
-        eventHub.publish({ type: 'orca_worker_changed', sessionId, leadSessionId: sessionId });
+        orca?.publishWorkerChanged(sessionId);
       },
     },
     invokeLearn: (channel, args, assertAuthorized) =>
