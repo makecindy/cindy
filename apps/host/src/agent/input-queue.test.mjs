@@ -2915,9 +2915,9 @@ for (const phase of ['inactive-retry', 'active-target-retry', 'reactivate', 'rec
   let transport;
   let dispatcher;
   let manager;
-  const state = { enabled: true, telegramEnabled: false, xEnabled: false, feishuEnabled: false, discordEnabled: false,
+  const state = { enabled: true, telegramEnabled: false, xEnabled: false, feishuEnabled: false, discordEnabled: false, wecomEnabled: false,
     urlOverride: 'wss://unused.example', workspaces: {}, bindingsCache: [], telegramBindingCache: null,
-    xBindingCache: null, feishuBindingCache: null, discordBindingCache: null,
+    xBindingCache: null, feishuBindingCache: null, discordBindingCache: null, wecomBindingCache: null,
     telegramDefaultWorkspace: null, xDefaultWorkspace: null, feishuDefaultWorkspace: null, discordDefaultWorkspace: null,
     lifecycleAnnouncementOverride: null };
   const makeManager = () => {
