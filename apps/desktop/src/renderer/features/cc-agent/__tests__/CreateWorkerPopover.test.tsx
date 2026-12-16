@@ -3205,6 +3205,16 @@ describe('CreateWorkerPopover', () => {
     }
     render(<Harness />);
     expect(screen.getByTestId('worker-team-local-device').closest('.worker-team-members')?.getAttribute('data-local-columns')).toBe('1');
+    const canvasStatus = (name: string, id: string, status: string) => {
+      const canvas = within(screen.getByTestId('worker-team-canvas'));
+      const member = canvas.getByRole('button', { name, description: /orca\.teamProgress\.status\./ });
+      const label = `orca.teamProgress.status.${status}`;
+      expect(member.getAttribute('aria-describedby')?.split(' ')).toContain(`${id}-status`);
+      expect(within(member).getByText(label).classList.contains('sr-only')).toBe(true);
+      expect(within(member).getByTitle(label).querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    };
+    await waitFor(() => canvasStatus('Writing buddy', 'own', 'creating'));
+    canvasStatus('Review buddy', 'explicit', 'pending');
     expect(screen.queryByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeNull();
     const single = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.single' });
     const team = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.team' });
@@ -3232,6 +3242,8 @@ describe('CreateWorkerPopover', () => {
     expect(rows[0].textContent).not.toContain('Incorrect fallback model');
     expect(rows[1].textContent).toContain('Review buddy');
     expect(rows[1].textContent).toContain('Selected model');
+    canvasStatus('Writing buddy', 'own', 'created');
+    expect(within(rows[0]).getByText('orca.teamProgress.status.created').classList.contains('sr-only')).toBe(false);
     expect(screen.getByText('orca.newTaskTeam.firstMessageSent')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'orca.teamView.close' }));

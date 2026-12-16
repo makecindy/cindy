@@ -45,8 +45,12 @@ export function TeamCreationSpinner({ size = 12 }: { size?: number }) {
   return <Spinner size={size} className="worker-team-creation-spinner" aria-hidden />;
 }
 
-function MemberCreationStatus({ status }: { status: OrcaQueuedMemberProgress['progress']['status'] }) {
+function MemberCreationStatus({ status, iconOnly = false }: {
+  status: OrcaQueuedMemberProgress['progress']['status'];
+  iconOnly?: boolean;
+}) {
   const { t } = useTranslation();
+  const label = t(`orca.teamProgress.status.${status}`);
   const statusRef = useRef<HTMLSpanElement>(null);
   const previousStatus = useRef(status);
   useLayoutEffect(() => {
@@ -56,8 +60,10 @@ function MemberCreationStatus({ status }: { status: OrcaQueuedMemberProgress['pr
   const [Icon, color] = status === 'creating'
     ? [TeamCreationSpinner, 'text-[var(--status-info)]'] as const
     : statusStyle[status];
-  return <span ref={statusRef} className={cn('worker-team-member-status inline-flex items-center gap-1', color)}>
-    <Icon size={12} className="shrink-0" aria-hidden />{t(`orca.teamProgress.status.${status}`)}
+  return <span ref={statusRef} title={iconOnly ? label : undefined}
+    className={cn('worker-team-member-status inline-flex items-center gap-1', color)}>
+    <Icon size={12} className="shrink-0" aria-hidden />
+    {iconOnly ? <span className="sr-only">{label}</span> : label}
   </span>;
 }
 
@@ -97,7 +103,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const completing = completingQueue === queue;
   const activeCreationDeviceIds = new Set(snapshot.members.flatMap(({ progress }, index) =>
     progress.status === 'creating' ? [members[index].form.executionDeviceId ?? null] : []));
-  const memberStatus = new Map(snapshot.members.map(({ id, progress }) => [id, <MemberCreationStatus status={progress.status} />]));
+  const memberStatus = new Map(snapshot.members.map(({ id, progress }) => [id, <MemberCreationStatus status={progress.status} iconOnly />]));
   const { members: display, existingNames } = getTeamEnableDisplay(run, snapshot, t, workers);
   const memberDisplay = new Map(snapshot.members.map(({ id }, index) => [id, display[index]]));
   const counts = { created: createdCount, total: members.length };
@@ -141,7 +147,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
               <div className="break-words text-13 font-medium">{name}</div>
               {detail && <div className="break-words text-[var(--text-secondary)]">{detail}</div>}
             </div>
-            <span className="shrink-0">{memberStatus.get(id)}</span>
+            <span className="shrink-0"><MemberCreationStatus status={progress.status} /></span>
           </div>
           {failure && <p className={progress.status === 'not-created' ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]'}>
             {appending && extractIpcError(progress.error.cause)?.code === 'INVALID_PARAMS'
