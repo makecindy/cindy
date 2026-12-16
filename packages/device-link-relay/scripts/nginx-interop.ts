@@ -181,11 +181,23 @@ async function inside() {
     await challenge.close();
     challenge = undefined;
     const redirectSite = `server { listen 80 default_server;
+      if ($host ~ ^([^.]+)) { set $saved $1; }
+      location /catalog { include tenant.conf; }
       if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }
       location / { return 200 "website-home"; }
     }`;
+    const snippet = '/etc/nginx/tenant.conf';
+    fs.writeFileSync(snippet, 'return 200 "tenant=$1";');
     fs.writeFileSync(site, redirectSite);
     command('nginx', ['-t']);
+    await restartFixture();
+    const request = (uri: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1${uri}`, { redirect: 'manual', headers });
+    const tenant = () => request('/catalog', { 'X-Forwarded-Proto': 'https' }).then((r) => r.text());
+    await retry(tenant, (value) => value === 'tenant=127', 'original host capture');
+    assert.throws(() => prepare(), { stdout: /Cannot safely preserve the Nginx conditional redirect/ });
+    assert.equal(fs.readFileSync(site, 'utf8'), redirectSite);
+    assert.equal(await tenant(), 'tenant=127');
+    fs.writeFileSync(snippet, 'return 200 "tenant=$saved";');
     await restartFixture();
     const conditional = prepare();
     challenge = await startChallengeServer({
@@ -193,12 +205,12 @@ async function inside() {
       port: conditional.challengePort,
       challenges: new Map([['redirect-test', 'redirect-proof']]),
     });
-    const request = (uri: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1${uri}`, { redirect: 'manual', headers });
     await retry(
       () => request('/.well-known/acme-challenge/redirect-test').then((r) => r.text()),
       (value) => value === 'redirect-proof',
       'conditional redirect HTTP-01',
     );
+    assert.equal(await tenant(), 'tenant=127');
     for (const uri of ['/ordinary?x=1', '/xwell-known/acme-challenge/redirect-test']) {
       const response = await request(uri);
       assert.equal(response.status, 301);
