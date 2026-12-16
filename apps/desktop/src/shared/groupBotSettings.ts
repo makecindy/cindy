@@ -67,14 +67,18 @@ export interface GroupBotProfileFallback {
 export function extractGroupBotProfileFallback(capabilities: unknown): GroupBotProfileFallback | undefined {
   if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) return undefined;
   const caps = capabilities as Record<string, unknown>;
-  const harness = caps.harness;
+  const primary = Array.isArray(caps.modelChain) && caps.modelChain[0] && typeof caps.modelChain[0] === 'object' && !Array.isArray(caps.modelChain[0])
+    ? (caps.modelChain[0] as Record<string, unknown>)
+    : null;
+  const source = primary ?? caps;
+  const harness = source.harness;
   const agentKind: GroupBotModelAgentKind = harness === 'codex' || harness === 'pi' || harness === 'acp' ? harness : 'claude-code';
   return {
     agentKind,
-    model: typeof caps.model === 'string' ? caps.model : '',
-    providerId: typeof caps.providerId === 'string' ? caps.providerId : null,
-    agentDeviceId: typeof caps.agentDeviceId === 'string' ? caps.agentDeviceId : null,
-    effort: typeof caps.effort === 'string' ? caps.effort : null,
+    model: typeof source.model === 'string' ? source.model : '',
+    providerId: typeof source.providerId === 'string' ? source.providerId : null,
+    agentDeviceId: typeof source.agentDeviceId === 'string' ? source.agentDeviceId : null,
+    effort: typeof source.effort === 'string' ? source.effort : null,
   };
 }
 
