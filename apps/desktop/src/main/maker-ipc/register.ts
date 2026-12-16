@@ -1859,7 +1859,7 @@ import {
 } from '../model-groups/desktopResolver.js';
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
-import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
+import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
@@ -7130,14 +7130,16 @@ export async function prepareUnhealthySessionForSend(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
+  userInitiatedRecovery = false,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery));
 }
 
 async function prepareSessionAccountsAndHistory(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
+  userInitiatedRecovery = false,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7162,7 +7164,8 @@ async function prepareSessionAccountsAndHistory(
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
   const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput) ?? false);
+  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
+    userInitiatedRecovery || !!freshInputClientId) ?? false);
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -15640,15 +15643,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           let selectedModelGroupId = explicitModelGroup;
+          let inheritedEffortContext: ReturnType<typeof recoveryContext>;
           if (!selectedModelGroupId && !hasExplicitRouteOverride && row && typeof activeModelGroupBinding === 'function') {
             const parentBinding = await activeModelGroupBinding(dispatcherSessionId, row).catch(() => null);
             if (parentBinding?.selection.type === 'route' && !parentBinding.selection.deviceId) {
               selectedModelGroupId = parentBinding.selection.id;
+              if (executionOverrides?.effort === undefined) {
+                inheritedEffortContext = recoveryContext(parentBinding, { effort: inheritedBase.effort });
+              }
             }
           }
           if (selectedModelGroupId && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
             const prepared = await modelGroupSessionStart.prepare(selectedModelGroupId, {
               keptModelName: inheritedBase.model,
+              ...(inheritedEffortContext ? { context: inheritedEffortContext } : {}),
               ...(meta.remoteHostId ? { sshHostId: meta.remoteHostId } : {}),
             });
             if (explicitModelGroup && !prepared?.route) {

@@ -3933,15 +3933,26 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client', false);
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined);
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, false);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
+  });
+
+  it.each([false, true])('passes explicit manual recovery separately from automatic resume: %s', async autoResume => {
+    const { deps } = createDeps();
+    deps.prepareUnhealthySession = vi.fn(async () => false);
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: 'Continue' }, undefined, {
+      userInitiatedRecovery: true,
+      retryUserClientId: 'old-user',
+      persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
+    });
+    expect(deps.prepareUnhealthySession).toHaveBeenCalledWith('session-1', undefined, undefined, !autoResume);
   });
 
   it('relinks the existing user row when cache recovery accepts a replacement native entry', async () => {
@@ -9453,7 +9464,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({
       userClientId: 'visible',
       onHandoff: expect.any(Function),
-    }), undefined);
+    }), undefined, false);
     expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 

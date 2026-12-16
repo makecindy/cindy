@@ -816,6 +816,7 @@ export function hostModelGroupUnavailableText(
   fallbackName: string,
   t: TFunction,
   deviceName: (agentDeviceId: string) => string,
+  detailsOnly = false,
 ): string {
   const name = result?.groupName || fallbackName;
   const skipped = result && result.outcome !== 'routed' ? result.skipped ?? [] : [];
@@ -824,7 +825,8 @@ export function hostModelGroupUnavailableText(
     reason: entry.why === 'belowReserve' && entry.reservePercent
       ? t('models.modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
       : t(`models.modelGroups.why.${entry.why}`),
-  })).join(t('models.modelGroups.why.separator'));
+  })).join(detailsOnly ? '\n' : t('models.modelGroups.why.separator'));
+  if (detailsOnly) return reasons;
   return reasons
     ? t('models.modelGroups.picker.switchUnavailableWhy', { name, reasons })
     : t('models.modelGroups.picker.switchUnavailable', { name });

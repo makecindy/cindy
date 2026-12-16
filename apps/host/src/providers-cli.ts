@@ -6,6 +6,7 @@ interface CliModel {
   readonly id?: unknown;
   readonly name?: unknown;
   readonly contextWindow?: unknown;
+  readonly contextWindowOverride?: unknown;
   readonly disabled?: unknown;
 }
 
@@ -108,8 +109,10 @@ function collectModels(provider: CliProvider): ProviderModelDetail[] {
       if (!id) continue;
       const entry = byId.get(id) ?? { name: text(model.name) || id, engines: new Set<EngineKind>(), contextWindow: null, disabled: true };
       entry.engines.add(engine);
-      if (typeof model.contextWindow === 'number' && model.contextWindow > 0)
-        entry.contextWindow = Math.max(entry.contextWindow ?? 0, model.contextWindow);
+      const override = model.contextWindowOverride;
+      const limit = typeof override === 'number' && Number.isFinite(override) && override > 0 ? override : model.contextWindow;
+      if (typeof limit === 'number' && limit > 0)
+        entry.contextWindow = Math.max(entry.contextWindow ?? 0, limit);
       if (model.disabled !== true) entry.disabled = false;
       byId.set(id, entry);
     }
@@ -244,7 +247,8 @@ export function describeProvidersRequestFailure(error: unknown): string {
   if (message.startsWith('Start Cindy Host first')) return 'Cindy Host is not running. Start it with cindy-host serve, using the same data directory.';
   const status = /\((\d{3})\)(?::\s*([A-Za-z0-9_]+))?/.exec(message);
   if (status?.[1] === '401') return 'Cindy Host rejected the request. Restart the Host and try again.';
-  if (status?.[1] === '409' && status[2] === 'owner_runtime_unavailable')
+  const desktopHeld = error instanceof Error && 'reason' in error && error.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP';
+  if (status?.[1] === '409' && status[2] === 'owner_runtime_unavailable' && !desktopHeld)
     return "Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check.";
   if (status?.[1] === '409') return 'Cindy Host is busy (the desktop app may be using this profile). Try again shortly.';
   if (status) return `Cindy Host could not list providers (HTTP ${status[1]}${status[2] ? `, ${status[2]}` : ''}).`;
