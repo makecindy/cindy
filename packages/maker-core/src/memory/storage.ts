@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { findInlineCodeRanges } from '@cindy/maker-shared/math-markdown';
 import matter from 'gray-matter';
 
 import {
@@ -870,18 +869,28 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
 
 export function coreCommentState(line: string, inComment = false): 'none' | 'open' | 'closed' {
   if (!inComment && !line.includes('<!--')) return 'none';
-  const code = findInlineCodeRanges(line);
-  let range = 0;
+  const lastRun = new Map<number, number>();
+  for (const run of line.matchAll(/`+/g)) lastRun.set(run[0].length, run.index);
+  let codeWidth = 0;
   let state: 'none' | 'open' | 'closed' = inComment ? 'open' : 'none';
-  for (const match of line.matchAll(/\\[\\<]|<!--|-->/g)) {
+  for (const match of line.matchAll(/`+|<!--|-->/g)) {
+    const token = match[0];
     if (state === 'open') {
-      if (match[0] === '-->') state = 'closed';
+      if (token === '-->') state = 'closed';
       continue;
     }
-    if (match[0] !== '<!--') continue;
-    while (range < code.length && code[range][1] <= match.index) range++;
-    if (range < code.length && code[range][0] <= match.index) continue;
-    state = 'open';
+    if (codeWidth) {
+      if (token[0] === '`' && token.length === codeWidth) codeWidth = 0;
+      continue;
+    }
+    let start = match.index;
+    while (line[start - 1] === '\\') start--;
+    const escaped = (match.index - start) % 2 === 1;
+    if (token === '<!--' && !escaped) state = 'open';
+    if (token[0] === '`') {
+      const width = token.length - Number(escaped);
+      if ((lastRun.get(width) ?? -1) > match.index) codeWidth = width;
+    }
   }
   return state;
 }

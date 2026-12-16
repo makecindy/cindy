@@ -105,7 +105,7 @@ describe('project core memory budget', () => {
     expect(tail).toEqual(paths.slice(0, tail.length));
   });
 
-  it.each(['`<!--`', '``a ` <!--``', '\\<!--'])('keeps a literal %s and the following preferences and paths', async literal => {
+  it.each(['`<!--`', '``a ` <!--``', '\\<!--', '\\\\`<!--`', '`<!--\\`'])('keeps a literal %s and the following preferences and paths', async literal => {
     const prefix = `# Memory\n- Use ${literal} to start template comments.\n- Keep releases private.`;
     await writeFile(file, `${prefix}\n${'x'.repeat(5000)}\n- travel.md`);
     const index = await readProjectCoreMemoryIndex(directory);
@@ -123,14 +123,18 @@ describe('project core memory budget', () => {
     expect(index.endsWith('\n- travel.md')).toBe(true);
   });
 
-  it.each(['`<!--` <!--', '\\\\<!--', 'unmatched ` <!--'])('still hides paths in real comments after %s', async opening => {
+  it.each(['`<!--` <!--', '\\\\<!--', 'unmatched ` <!--', '\\`<!--`', '<!-- ` --> <!-- `'])('still hides paths in real comments after %s', async opening => {
     await writeFile(file, ['# Memory', 'x'.repeat(5000), opening, '- hidden.md', '-->', '- travel.md'].join('\n'));
     const index = await readProjectCoreMemoryIndex(directory);
     expect(index).not.toContain('hidden.md');
     expect(index.endsWith('\n- travel.md')).toBe(true);
   });
 
-  it.each(['- Keep releases private.', '* CI/CD must stay private.', '+ 优先选择安静的房间。'])('uses the available space for a long preference starting with %s', async start => {
+  it.each([
+    '- Keep releases private.', '* CI/CD must stay private.', '+ 优先选择安静的房间。',
+    '- **Keep releases private.**', '- _Quiet rooms only._', '- [ ] Ask first.', '- [x] **先征求确认。**',
+    '1. *Prefer tea.*', '> “Keep releases private.”',
+  ])('uses the available space for a long preference starting with %s', async start => {
     const line = `${start} ${'x'.repeat(5000)}`;
     await writeFile(file, line);
     const index = await readProjectCoreMemoryIndex(directory);
@@ -141,11 +145,20 @@ describe('project core memory budget', () => {
   it.each([
     ['nested', `archive/${'topic-'.repeat(12)}.md`],
     ['overlong', `${'topic-'.repeat(25)}.md`],
+    ['quoted', `\`archive/${'topic-'.repeat(12)}.md\``],
+    ['linked', `[topic](archive/${'topic-'.repeat(12)}.md)`],
   ])('never keeps a partial %s path from an oversized first bullet', async (_, target) => {
     await writeFile(file, `- ${target}\n- travel.md`);
     const index = await readProjectCoreMemoryIndex(directory, 72);
     expect(index).not.toMatch(/archive|topic/);
     expect(index.endsWith('\n- travel.md')).toBe(true);
+  });
+
+  it('keeps only the complete destination when the first link label is too long', async () => {
+    await writeFile(file, `- [topic ${'x'.repeat(100)}](archive/topic.md)\n- travel.md`);
+    const index = await readProjectCoreMemoryIndex(directory, 72);
+    expect(index).not.toContain('[topic');
+    expect(index.endsWith('\n- `archive/topic.md`\n- travel.md')).toBe(true);
   });
 
   it('respects small byte limits, including the notice, without splitting Unicode or trailing paths', async () => {

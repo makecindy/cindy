@@ -19,11 +19,11 @@ function topicPointer(line: string): string | undefined {
 }
 
 function reserveLeadingPreference(line: string, available: number) {
-  const bullet = /^[-*+] +/.exec(line)?.[0] ?? '';
-  const text = line.slice(bullet.length);
-  if (!/^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text)) return;
-  if (/^\S+\.md(?:[?#]|\s|$)/i.test(text) || coreCommentState(line) !== 'none') return;
-  return { line, bulletBytes: bullet.length, reservedBytes: Math.ceil(available / 2) };
+  const marker = /^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?[*_~]*/.exec(line)?.[0] ?? '';
+  const text = line.slice(marker.length);
+  if (/^!?\[[^\]]*\]\(/.test(text) || /^\S+\.md(?:[`*_~?#]|\s|$)/i.test(text)) return;
+  if (coreCommentState(line) !== 'none') return;
+  return { line, markerBytes: marker.length, reservedBytes: Math.ceil(available / 2) };
 }
 
 function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string {
@@ -67,7 +67,7 @@ function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string 
   if (preference) {
     const buffer = Buffer.alloc(preference.reservedBytes + remaining);
     const written = buffer.write(preference.line);
-    if (written > preference.bulletBytes) prefix = buffer.toString('utf8', 0, written);
+    if (written > preference.markerBytes) prefix = buffer.toString('utf8', 0, written);
   }
   return [prefix.trimEnd() + notice, ...pointers].join('\n');
 }
