@@ -190,11 +190,7 @@ function parsePreviousCanonicalSessionId(payloadJson: string): string | null {
 }
 
 export const BOT_CANONICAL_ROTATION_CANDIDATES_SQL = `SELECT bp.id AS botId,
-       s.id AS sessionId,
-       s.cleared_at AS clearedAt,
-       s.created_at AS createdAt,
-       s.updated_at AS updatedAt,
-       s.last_activity_at AS lastActivityAt
+       s.id AS sessionId
   FROM bot_profiles bp
   INNER JOIN bot_session_links bsl
     ON bsl.bot_id = bp.id AND bsl.role = 'canonical'
@@ -207,37 +203,59 @@ export const BOT_CANONICAL_ROTATION_CANDIDATES_SQL = `SELECT bp.id AS botId,
    AND TRIM(s.sdk_session_id) != ''
  ORDER BY bp.id ASC, s.id ASC`;
 
-export const BOT_CANONICAL_ROTATION_BOUNDARY_SQL = `SELECT MAX(created_at) AS boundaryAt
-  FROM messages
- WHERE session_id = ?
-   AND created_at > ?
-   AND (role = 'context_rebuild' OR (role = 'agent_switch' AND rewind_at IS NULL))`;
-
-export const BOT_CANONICAL_ROTATION_STATS_SQL = `SELECT COUNT(*) AS messageCount,
-       COALESCE(SUM(octet_length(content)), 0) AS contentBytes,
-       MIN(created_at) AS firstMessageAt,
-       MAX(created_at) AS lastMessageAt
-  FROM messages
- WHERE session_id = ?
-   AND rewind_at IS NULL
-   AND created_at > ?`;
+export const BOT_CANONICAL_ROTATION_STATS_SQL = `WITH session_snapshot AS MATERIALIZED (
+  SELECT id AS sessionId,
+         sdk_session_id AS sdkSessionId,
+         cleared_at AS clearedAt,
+         MAX(0, COALESCE(cleared_at, 0)) AS clearedBoundary,
+         created_at AS createdAt,
+         updated_at AS updatedAt,
+         last_activity_at AS lastActivityAt
+    FROM sessions
+   WHERE id = ?
+     AND status = 'active'
+     AND source = 'bot'
+     AND sdk_session_id IS NOT NULL
+     AND TRIM(sdk_session_id) != ''
+), latest_boundary AS MATERIALIZED (
+  SELECT COALESCE(MAX(created_at), (SELECT clearedBoundary FROM session_snapshot)) AS boundaryAt
+    FROM messages
+   WHERE session_id = (SELECT sessionId FROM session_snapshot)
+     AND created_at > (SELECT clearedBoundary FROM session_snapshot)
+     AND (role = 'context_rebuild' OR (role = 'agent_switch' AND rewind_at IS NULL))
+)
+SELECT s.sdkSessionId,
+       s.clearedAt,
+       s.createdAt,
+       s.updatedAt,
+       s.lastActivityAt,
+       b.boundaryAt,
+       COUNT(m.created_at) AS messageCount,
+       COALESCE(SUM(octet_length(m.content)), 0) AS contentBytes,
+       MIN(m.created_at) AS firstMessageAt,
+       MAX(m.created_at) AS lastMessageAt
+  FROM session_snapshot s
+ CROSS JOIN latest_boundary b
+  LEFT JOIN messages m
+    ON m.session_id = s.sessionId
+   AND m.rewind_at IS NULL
+   AND m.created_at > b.boundaryAt
+ HAVING COUNT(s.sessionId) > 0`;
 
 interface NativeRotationCandidateRow {
   botId: string;
   sessionId: string;
+}
+
+interface NativeRotationStatsRow {
+  sdkSessionId: string;
   clearedAt: number | null;
   createdAt: number;
   updatedAt: number;
   lastActivityAt: number | null;
-}
-
-interface NativeRotationBoundaryRow {
-  boundaryAt: number | null;
-}
-
-interface NativeRotationStatsRow {
-  messageCount: number | null;
-  contentBytes: number | null;
+  boundaryAt: number;
+  messageCount: number;
+  contentBytes: number;
   firstMessageAt: number | null;
   lastMessageAt: number | null;
 }
@@ -584,33 +602,25 @@ export async function rotateOversizedBotCanonicalSessions(
     }
     ports.assertCurrent();
     const row = candidates[index];
-    const clearedAt = Math.max(0, Number(row.clearedAt ?? 0));
-    const boundaryRow = await ports.client.queryOne<NativeRotationBoundaryRow>(
-      BOT_CANONICAL_ROTATION_BOUNDARY_SQL,
-      [row.sessionId, clearedAt],
-    );
-    ports.assertCurrent();
-    const boundaryAt = Math.max(clearedAt, Number(boundaryRow?.boundaryAt ?? 0));
-    const statsRow = await ports.client.queryOne<NativeRotationStatsRow>(
+    const stats = await ports.client.queryOne<NativeRotationStatsRow>(
       BOT_CANONICAL_ROTATION_STATS_SQL,
-      [row.sessionId, boundaryAt],
+      [row.sessionId],
     );
     ports.assertCurrent();
+    if (!stats) continue;
 
-    const messageCount = Number(statsRow?.messageCount ?? 0);
-    const contentBytes = Number(statsRow?.contentBytes ?? 0);
-    const firstMessageAt = statsRow?.firstMessageAt ?? null;
+    const { boundaryAt, contentBytes, firstMessageAt, messageCount } = stats;
     const epochStartedAt =
       firstMessageAt !== null && Number(firstMessageAt) > 0
         ? Number(firstMessageAt)
         : boundaryAt > 0
           ? boundaryAt
-          : Number(row.createdAt ?? 0);
+          : Number(stats.createdAt ?? 0);
     const lastActivityAt = Math.max(
-      Number(statsRow?.lastMessageAt ?? 0),
-      Number(row.lastActivityAt ?? 0),
-      Number(row.updatedAt ?? 0),
-      Number(row.createdAt ?? 0),
+      Number(stats.lastMessageAt ?? 0),
+      Number(stats.lastActivityAt ?? 0),
+      Number(stats.updatedAt ?? 0),
+      Number(stats.createdAt ?? 0),
     );
     const decision = evaluateBotCanonicalRotation(
       {
@@ -649,8 +659,8 @@ export async function rotateOversizedBotCanonicalSessions(
           !current
           || current.status !== 'active'
           || current.source !== 'bot'
-          || current.clearedAt !== row.clearedAt
-          || !current.sdkSessionId?.trim()
+          || current.clearedAt !== stats.clearedAt
+          || current.sdkSessionId !== stats.sdkSessionId
         ) {
           return null;
         }

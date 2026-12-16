@@ -17,7 +17,6 @@ import {
   BOT_CANONICAL_ROTATE_MAX_AGE_MS,
   BOT_CANONICAL_ROTATE_SOFT_BYTES,
   BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
-  BOT_CANONICAL_ROTATION_BOUNDARY_SQL,
   BOT_CANONICAL_ROTATION_CANDIDATES_SQL,
   BOT_CANONICAL_ROTATION_STATS_SQL,
   evaluateBotCanonicalRotation,
@@ -485,6 +484,48 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     }
   });
 
+  it('discards oversized statistics if a rebuild replaces the native session after the read', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, {
+        botId: 'bot-rebuilt', sessionId: 'sess-rebuilt', createdAt: 10_000,
+        lastActivityAt: 48_000, messageCount: policy.hardMessages,
+      });
+      const originalQueryOne = client.queryOne.bind(client);
+      vi.spyOn(client, 'queryOne').mockImplementationOnce(async (sqlText, params) => {
+        const result = await originalQueryOne(sqlText, params);
+        tx(sqlite, {
+          name: 'context.rebuild',
+          args: {
+            sessionId: 'sess-rebuilt', markerId: 'rebuild', markerClientId: 'rebuild',
+            markerContent: JSON.stringify({ reason: 'native-session-recovery', handoff: 'KEEP_HISTORY' }),
+            markerCreatedAt: 49_000, updatedAt: 49_000,
+            expectedSdkSessionId: 'sdk-sess-rebuilt', expectedClearedAt: null,
+          },
+        });
+        sqlite.prepare(
+          "UPDATE sessions SET sdk_session_id = 'sdk-rebuilt', updated_at = 49500, last_activity_at = 49500 WHERE id = 'sess-rebuilt'",
+        ).run();
+        sqlite.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('rebuilt-user', 'rebuilt-user', 'sess-rebuilt', 'user', 'hi', 49100),
+                  ('rebuilt-reply', 'rebuilt-reply', 'sess-rebuilt', 'assistant', 'hello', 49500)`,
+        ).run();
+        return result;
+      });
+      const closeSession = vi.fn(async () => {});
+      const ports = { client, assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
+
+      expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
+      expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(sqlite.prepare("SELECT sdk_session_id, cleared_at FROM sessions WHERE id = 'sess-rebuilt'").get())
+        .toEqual({ sdk_session_id: 'sdk-rebuilt', cleared_at: null });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('aborts the sweep immediately when the active account changes', async () => {
     const { sqlite, client } = createFixtureDb();
     try {
@@ -511,7 +552,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     }
   });
 
-  it('uses index range plans without correlated scalar subqueries for candidate, boundary, and stats queries', () => {
+  it('limits both message lookups to one indexed session range in the statistics snapshot', () => {
     const { sqlite } = createFixtureDb();
     try {
       const explain = (sqlText: string, params: unknown[] = []): string[] =>
@@ -519,17 +560,12 @@ describe('rotateOversizedBotCanonicalSessions', () => {
           .map(row => row.detail);
 
       const candidatesPlan = explain(BOT_CANONICAL_ROTATION_CANDIDATES_SQL);
-      const boundaryPlan = explain(BOT_CANONICAL_ROTATION_BOUNDARY_SQL, ['sess-1', 0]);
-      const statsPlan = explain(BOT_CANONICAL_ROTATION_STATS_SQL, ['sess-1', 0]);
-
-      for (const plan of [candidatesPlan, boundaryPlan, statsPlan]) {
-        expect(plan.join('\n')).not.toMatch(/CORRELATED SCALAR SUBQUERY/i);
-      }
+      const statsPlan = explain(BOT_CANONICAL_ROTATION_STATS_SQL, ['sess-1']);
       expect(candidatesPlan.join('\n')).not.toMatch(/\bmessages\b/i);
-      expect(boundaryPlan.join('\n')).toMatch(/SEARCH messages USING INDEX idx_messages_session_created \(session_id=\? AND created_at>\?\)/);
-      expect(boundaryPlan.join('\n')).not.toMatch(/\bSCAN messages\b/);
-      expect(statsPlan.join('\n')).toMatch(/SEARCH messages USING INDEX idx_messages_session_created \(session_id=\? AND created_at>\?\)/);
-      expect(statsPlan.join('\n')).not.toMatch(/\bSCAN messages\b/);
+      expect(statsPlan.join('\n')).not.toMatch(/CORRELATED SCALAR SUBQUERY|\bSCAN (?:messages|m)\b|USE TEMP B-TREE/i);
+      expect(statsPlan.filter(detail =>
+        /SEARCH (?:messages|m) USING INDEX idx_messages_session_created \(session_id=\? AND created_at>\?\)/.test(detail),
+      )).toHaveLength(2);
     } finally {
       sqlite.close();
     }
@@ -639,6 +675,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       const macrotaskIndex = events.indexOf('interleaved-macrotask');
       expect(macrotaskIndex).toBeGreaterThan(-1);
       expect(firstBIndex).toBeGreaterThan(macrotaskIndex);
+      expect(events).toEqual(['queryOne:sess-a', 'interleaved-macrotask', 'queryOne:sess-b']);
 
       const queriedSessions: string[] = [];
       let active = true;
