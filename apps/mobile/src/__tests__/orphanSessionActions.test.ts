@@ -298,7 +298,7 @@ describe('orphan task status actions', () => {
     await request;
     expect(f.store.applySessionPatch).toHaveBeenLastCalledWith('shard', 's1', { status: 'deleted' });
     expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
-    if (status === 'archived') expect(f.bindings.removeMissingHomeSession).toHaveBeenCalledWith('owner', 'shard', 's1', expect.any(Function));
+    if (status === 'archived') expect(f.bindings.removeMissingHomeSession).toHaveBeenCalledWith('owner', 'shard', 's1', expect.any(Function), 'owner');
     else expect(f.store.requestReseed).toHaveBeenCalledWith('shard');
     expect(f.release).toHaveBeenCalled();
   });
