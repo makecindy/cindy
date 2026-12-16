@@ -23,9 +23,9 @@ final class CindyWatchUITests: XCTestCase {
     add(shot)
   }
 
-  private func scrollForward() {
-    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
-    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+  private func scroll(backward: Bool) {
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: backward ? 0.40 : 0.76))
+    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: backward ? 0.76 : 0.40))
     start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 170, thenHoldForDuration: 0.2)
   }
 
@@ -37,7 +37,7 @@ final class CindyWatchUITests: XCTestCase {
          !button.isEnabled || button.isHittable {
         return button
       }
-      if attempt < 10 { scrollForward() }
+      if attempt < 10 { scroll(backward: button.exists && button.frame.midY <= frame.minY) }
     }
     XCTFail("Cannot reveal \(button)\n\(app.debugDescription)", file: file, line: line)
     return button
@@ -78,7 +78,7 @@ final class CindyWatchUITests: XCTestCase {
     capture("07-running-detail")
   }
 
-  func testLowRiskApprovalOffersAllowOnceAndDeny() {
+  func testLowRiskApprovalIsReadOnlyOffline() {
     launch("tasks")
     app.buttons["watch.attention"].tap()
     let allow = app.buttons["watch.approval.allow"]
@@ -86,9 +86,9 @@ final class CindyWatchUITests: XCTestCase {
     XCTAssertEqual(allow.label, text("watch.approval.allow"))
     XCTAssertFalse(app.staticTexts["watch.approval.usePhone"].exists)
     capture("08-approval")
-    reveal(app.buttons["watch.approval.deny"])
-    allow.tap()
-    XCTAssertTrue(app.buttons["watch.approval.deny"].exists)
+    XCTAssertTrue(app.staticTexts["watch.interaction.offline"].exists)
+    XCTAssertFalse(reveal(allow).isEnabled)
+    XCTAssertFalse(reveal(app.buttons["watch.approval.deny"]).isEnabled)
   }
 
   func testHighRiskApprovalOffersOnlyPhoneAndDeny() {
@@ -98,12 +98,18 @@ final class CindyWatchUITests: XCTestCase {
     XCTAssertTrue(app.buttons[text("watch.detail.openPhone")].exists)
     XCTAssertFalse(app.buttons["watch.approval.allow"].exists)
     capture("09-approval-phone-only")
-    reveal(app.buttons["watch.approval.deny"])
+    XCTAssertFalse(reveal(app.buttons["watch.approval.deny"]).isEnabled)
     XCTAssertFalse(app.buttons["watch.approval.allow"].exists)
     capture("10-approval-deny")
-    app.buttons["watch.approval.deny"].tap()
-    XCTAssertTrue(app.buttons["watch.approval.deny"].exists)
-    XCTAssertFalse(app.buttons["watch.approval.allow"].exists)
+  }
+
+  func testChoiceCannotBeSubmittedOffline() {
+    launch("question")
+    app.buttons["watch.attention"].tap()
+    XCTAssertTrue(app.staticTexts["watch.interaction.offline"].waitForExistence(timeout: 5))
+    XCTAssertFalse(reveal(app.buttons["PDF"]).isEnabled)
+    XCTAssertFalse(reveal(app.buttons["Markdown"]).isEnabled)
+    capture("10-question-offline")
   }
 
   func testDispatchNeedsConfirmationAndKeepsTextWhenOffline() {

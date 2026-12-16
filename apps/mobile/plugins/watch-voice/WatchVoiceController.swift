@@ -226,7 +226,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private var wakeTargets: [String: Set<String>] = [:]
   private var wakeProbeTask: Task<Void, Never>?
   private var standaloneConnectTask: Task<Void, Never>?
-  private var isForeground = false
+  @Published private var isForeground = false
   private var pendingDispatch: CindyWatchSendAttempt?
   private var pendingReply: CindyWatchSendAttempt?
   private var latestDetailRequest: UUID?
@@ -398,20 +398,17 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     if !isCreatingSession { dispatchState = .failed("watch.dispatch.failed") }
   }
 
-  private func canSubmitInteraction() -> Bool {
-    guard foregroundTasksAllowed, standaloneContext != nil ||
-      (core.state.transportMode == .phoneCompanion && WCSession.isSupported() && WCSession.default.isReachable) else {
-      showHandoffHint = true
-      replaceApprovals(with: [])
-      publishQuestions([])
-      WKInterfaceDevice.current().play(.failure)
-      return false
+  var canSubmitInteraction: Bool {
+    guard foregroundTasksAllowed else { return false }
+    switch core.state.transportMode {
+    case .offline: return false
+    case .standaloneDirect: return standaloneContext != nil
+    case .phoneCompanion: return WCSession.isSupported() && WCSession.default.isReachable
     }
-    return true
   }
 
   func answerQuestion(_ item: WatchQuestionItem, option: String) {
-    guard canSubmitInteraction(), !item.requiresPhone, item.options.contains(option),
+    guard canSubmitInteraction, !item.requiresPhone, item.options.contains(option),
           CindyWatchInteraction.isOrdinaryChoice(question: item.question, labels: item.options),
           questions.contains(item), !submittingQuestionIds.contains(item.id) else { return }
     if let context = standaloneContext {
@@ -526,6 +523,15 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       row("photos", "给旅行照片分类", "Sort the travel photos", "running", "已分好 320 张，还剩 80 张", "Sorted 320 photos, 80 left"),
       row("trip", "比较三个周末行程", "Compare three weekend trips", "idle", "推荐莫干山，车程最短，天气也最好", "Moganshan is closest with the best weather"),
     ].compactMap(Self.parseSessionItem)
+    if scenario == "question" {
+      applyQuestions([[
+        "requestId": "preview-question", "sessionId": "report", "deviceId": "preview-mac",
+        "sessionTitle": sessions.first?.title ?? "Cindy",
+        "question": chinese ? "你喜欢哪个格式？" : "Which format do you prefer?",
+        "options": ["PDF", "Markdown"], "requiresPhone": false,
+      ]])
+      return
+    }
     let risky = scenario == "risky" || scenario == "risky-permissions"
     _ = approvalQueue.replace(with: [CindyWatchApprovalCardModel(
       requestId: "preview-approval", sessionId: "report", deviceId: "preview-mac",
@@ -858,7 +864,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       beginDispatch()
     case "approvals":
       pendingSessionDeepLinkId = nil
-      if !approvals.isEmpty {
+      if !approvals.isEmpty || !questions.isEmpty {
         showApprovalSheet = true
       }
     case "session":
@@ -1301,7 +1307,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func resolveApproval(requestId: String, decision: CindyWatchApprovalDecision) {
-    guard canSubmitInteraction() else { return }
+    guard canSubmitInteraction else { return }
     guard let card = approvals.first(where: { $0.requestId == requestId }),
           decision == .deny || (decision == .allowOnce && !card.requiresPhone &&
             !CindyWatchApprovalPolicy.requiresPhone(toolName: card.toolName, detail: card.detail, riskSummary: card.riskSummary)) else {
@@ -2207,7 +2213,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private func publishApprovalQueue() {
     approvals = approvalQueue.items
     submittingApprovalIds = approvalQueue.submittingIds
-    if approvals.isEmpty { showApprovalSheet = false }
+    if approvals.isEmpty && questions.isEmpty { showApprovalSheet = false }
   }
 
   private func applyVoiceSettingsDictionary(_ s: [String: Any], companionId: String, deviceId: String) {

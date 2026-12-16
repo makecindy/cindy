@@ -541,7 +541,8 @@ struct WatchApprovalCard: View {
   let item: CindyWatchApprovalCardModel
 
   var body: some View {
-    let busy = controller.submittingApprovalIds.contains(item.requestId)
+    let available = controller.canSubmitInteraction
+    let enabled = available && !controller.submittingApprovalIds.contains(item.requestId)
     VStack(alignment: .leading, spacing: 4) {
       Text(item.title).font(.headline)
       Text(item.sessionTitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
@@ -552,6 +553,7 @@ struct WatchApprovalCard: View {
       } else {
         Text(item.detail).font(.footnote)
       }
+      if !available { WatchInteractionOfflineHint() }
     }
     .privacySensitive()
     .listRowBackground(Color.clear)
@@ -563,8 +565,8 @@ struct WatchApprovalCard: View {
       Button { controller.resolveApproval(requestId: item.requestId, decision: .allowOnce) } label: {
         Label("watch.approval.allow", systemImage: "checkmark").foregroundStyle(.green)
       }
-      .disabled(busy)
-      .watchPrimaryGesture(!busy && controller.approvals.first?.requestId == item.requestId)
+      .disabled(!enabled)
+      .watchPrimaryGesture(enabled && controller.approvals.first == item)
       .accessibilityIdentifier("watch.approval.allow")
     }
     Button(role: .destructive) {
@@ -572,8 +574,16 @@ struct WatchApprovalCard: View {
     } label: {
       Label("watch.approval.deny", systemImage: "xmark")
     }
-    .disabled(busy)
+    .disabled(!enabled)
     .accessibilityIdentifier("watch.approval.deny")
+  }
+}
+
+private struct WatchInteractionOfflineHint: View {
+  var body: some View {
+    Text("watch.dispatch.needsPhone")
+      .font(.footnote).foregroundStyle(.orange)
+      .accessibilityIdentifier("watch.interaction.offline")
   }
 }
 
@@ -582,9 +592,12 @@ struct WatchQuestionCard: View {
   let item: WatchQuestionItem
 
   var body: some View {
+    let available = controller.canSubmitInteraction
+    let enabled = available && !controller.submittingQuestionIds.contains(item.id)
     VStack(alignment: .leading, spacing: 4) {
       Text(item.question).font(.headline)
       Text(item.sessionTitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+      if !available && !item.requiresPhone { WatchInteractionOfflineHint() }
     }
     .privacySensitive()
     .listRowBackground(Color.clear)
@@ -595,7 +608,9 @@ struct WatchQuestionCard: View {
     } else {
       ForEach(item.options, id: \.self) { option in
         Button { controller.answerQuestion(item, option: option) } label: { Text(option).privacySensitive() }
-          .disabled(controller.submittingQuestionIds.contains(item.id))
+          .disabled(!enabled)
+          .watchPrimaryGesture(enabled && controller.approvals.isEmpty &&
+            controller.questions.first == item && item.options.first == option)
       }
     }
   }

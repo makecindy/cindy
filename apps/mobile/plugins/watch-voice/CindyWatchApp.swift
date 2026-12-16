@@ -4,7 +4,6 @@ import SwiftUI
 @main
 struct CindyWatchApp: App {
   @StateObject private var controller = WatchVoiceController.shared
-  @Environment(\.scenePhase) private var scenePhase
 
   var body: some Scene {
     CindyWatchTaskNotificationScenes()
@@ -12,14 +11,6 @@ struct CindyWatchApp: App {
       WatchRootView(controller: controller)
         .onOpenURL { url in
           controller.handleDeepLink(url)
-        }
-        .onChange(of: scenePhase) { _, nextPhase in
-          controller.updateWristState(
-            sceneActive: nextPhase == .active,
-            luminanceReduced: false
-          )
-          if nextPhase == .active { controller.sceneBecameActive() }
-          if nextPhase == .background { controller.sceneMovedToBackground() }
         }
     }
   }
@@ -34,11 +25,16 @@ struct WatchRootView: View {
 
   var body: some View {
     WatchTaskHomeView(controller: controller)
+      .onChange(of: scenePhase, initial: true) { _, phase in
+        controller.updateWristState(sceneActive: phase == .active, luminanceReduced: isLuminanceReduced)
+        if phase == .active { controller.sceneBecameActive() }
+        if phase == .background { controller.sceneMovedToBackground() }
+      }
       .onChange(of: silencesReading) { _, silenced in
         if silenced { WatchResultReader.shared.stop() }
       }
       .onChange(of: isLuminanceReduced) { _, dimmed in
-        controller.updateWristState(sceneActive: !dimmed, luminanceReduced: dimmed)
+        controller.updateWristState(sceneActive: scenePhase == .active, luminanceReduced: dimmed)
       }
   }
 }

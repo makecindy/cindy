@@ -38,7 +38,7 @@ private struct CindyWatchTaskNotificationView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if let notice, notice.category == CindyWatchTaskNotice.permission,
+      if controller.canSubmitInteraction, let notice, notice.category == CindyWatchTaskNotice.permission,
          let item = controller.approvals.first(where: { notice.matches($0.deviceId, $0.sessionId, $0.requestId) }),
          notice.canApprove(item) {
         Text(verbatim: item.title).font(.headline)
@@ -57,7 +57,7 @@ private struct CindyWatchTaskNotificationView: View {
           if controller.submittingApprovalIds.contains(item.requestId) { dismiss() }
         }
         .disabled(busy)
-      } else if let notice, notice.category == CindyWatchTaskNotice.question,
+      } else if controller.canSubmitInteraction, let notice, notice.category == CindyWatchTaskNotice.question,
                 let item = controller.questions.first(where: { notice.matches($0.deviceId, $0.sessionId, $0.id) }),
                 !item.requiresPhone, notice.canAnswer(question: item.question, labels: item.options) {
         Text(verbatim: item.question).font(.headline)
