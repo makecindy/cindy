@@ -795,6 +795,7 @@ it.each([
     if (scenario !== 'before mount') {
       if (scenario === 'message link') {
         expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+        expect(viewportHarness.list.initialScrollIndex).toBeUndefined();
         expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ animated: false, index: 1, viewPosition: 0.45 });
         viewportHarness.scrollToIndex.mockClear();
       } else {
@@ -817,8 +818,9 @@ it.each([
         }
         messageReadingPosition(activeDevice, session).write({ anchor: { key: items[0].key, viewportOffset: 40 }, atEnd: false });
         await render();
-        expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
-          animated: false, index: 0, viewPosition: 0, viewOffset: 40,
+        expect(viewportHarness.scrollToIndex).not.toHaveBeenCalled();
+        expect(viewportHarness.list.initialScrollIndex).toMatchObject({
+          key: items[0].key, index: 0, viewOffset: 40,
         });
         viewportHarness.scrollToIndex.mockClear();
       }
@@ -838,7 +840,13 @@ it.each([
       }
     }
     if (scenario !== 'task switch') await render();
-    const restores = ['before mount', 'after mount', 'preloaded', 'row arrives later'].includes(scenario);
+    if (scenario === 'before mount') {
+      expect(viewportHarness.list.initialScrollIndex).toMatchObject({
+        key: items[0].key, index: 0, viewOffset: 12,
+      });
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+    }
+    const restores = ['after mount', 'preloaded', 'row arrives later'].includes(scenario);
     expect(viewportHarness.scrollToIndex).toHaveBeenCalledTimes(restores ? 1 : 0);
     if (restores) expect(viewportHarness.scrollToIndex).toHaveBeenCalledWith({
       animated: false, index: 0, viewPosition: 0, viewOffset: 12,

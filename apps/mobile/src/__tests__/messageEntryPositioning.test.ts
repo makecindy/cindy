@@ -26,6 +26,7 @@ const ref = <T>(current: T) => ({ current });
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
+    Platform: { OS: 'ios' },
     historyPositioning: true, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: (value: boolean) => { state.revealed = value; },
@@ -33,6 +34,10 @@ function fixture(focused: string | null = null, saved?: object) {
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    nativeInitialBookmarkRef: ref(null),
+    nativeInitialTailRef: ref(null), historyPositioningRef: ref(true),
+    scrollMetricsRef: ref({ contentHeight: 0, viewportHeight: 0, offsetY: 0 }),
+    scrollToOffsetProgrammatically: vi.fn(), mobileMessageListEndOffset, MOBILE_ANCHOR_VERIFY_TOLERANCE,
     anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
@@ -46,6 +51,8 @@ function fixture(focused: string | null = null, saved?: object) {
   };
   bindings.listDataRef = ref(bindings.listData);
   bindings.revealPositionedHistory = callback('if (!initialAnchorDoneRef.current || !animation)', bindings);
+  bindings.getTailFollower = () => ({ reconcile: bindings.revealPositionedHistory });
+  bindings.positionInitialTail = callback("tail.lastNativeScroll = metrics", bindings);
   bindings.seekReadingBookmark = callback('if (!saved?.anchor || !shouldRestoreMobileReadingPosition', bindings);
   bindings.scrollToIndexProgrammatically = callback('return listRef.current?.scrollToIndex', bindings);
   const layout = () => callback('if (initialAnchorDoneRef.current) return', bindings)();
@@ -76,6 +83,25 @@ describe('message entry lifecycle', () => {
       viewOffset: 24,
       animated: false,
     });
+  });
+
+  it('does not seek again when the native list initializes at the saved bookmark', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
+    h.bindings.nativeInitialBookmarkRef.current = { key: 'older', index: 0, viewOffset: 24, pending: true };
+    h.layout();
+    expect(h.bindings.listRef.current.scrollToIndex).not.toHaveBeenCalled();
+    expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
+    expect(h.bindings.reopeningAnchorRef.current).toMatchObject({ source: 'bookmark', nativeSeeded: true });
+  });
+
+  it('seeks a replacement bookmark when it differs from the native initial position', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 40 } });
+    h.bindings.nativeInitialBookmarkRef.current = { key: 'older', index: 0, viewOffset: 24, pending: true };
+    h.layout();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      animated: false, index: 0, viewPosition: 0, viewOffset: 40,
+    });
+    expect(h.bindings.reopeningAnchorRef.current?.nativeSeeded).toBeUndefined();
   });
 
   it('defers an explicit message seek while the task is hidden and applies it once on return', async () => {
@@ -148,6 +174,59 @@ describe('message entry lifecycle', () => {
     expect(h.bindings.scrollToEndProgrammatically).toHaveBeenCalledExactlyOnceWith(false);
     expect(h.bindings.nearBottomRef.current).toBe(true);
   });
+
+  it('does not race a native cold entry with an imperative tail seek', () => {
+    const h = fixture();
+    h.bindings.nativeInitialTailRef.current = { pending: true };
+    h.layout();
+    expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
+    expect(h.bindings.nearBottomRef.current).toBe(true);
+    expect(h.state.revealed).toBe(false);
+  });
+  it('does not release the cold tail cover on the independent animation deadline', () => {
+    const h = fixture();
+    h.bindings.nativeInitialTailRef.current = { pending: true };
+    const start = vi.fn();
+    h.bindings.Animated.timing = () => ({ start, stop: vi.fn() });
+    h.layout();
+    expect(start).not.toHaveBeenCalled();
+    expect(h.state.revealed).toBe(false);
+  });
+
+  it('only reveals after the native offset matches the latest measured tail', () => {
+    const h = fixture();
+    h.bindings.nativeInitialTailRef.current = { pending: true, contentHeight: 0 };
+    h.layout();
+
+    h.bindings.scrollMetricsRef.current = { contentHeight: 1211, viewportHeight: 874, offsetY: 0 };
+    h.bindings.positionInitialTail('content');
+    expect(h.bindings.scrollToOffsetProgrammatically).toHaveBeenLastCalledWith(337, false);
+
+    h.bindings.scrollMetricsRef.current = { contentHeight: 1271, viewportHeight: 874, offsetY: 337 };
+    h.bindings.positionInitialTail('content');
+    expect(h.bindings.scrollToOffsetProgrammatically).toHaveBeenLastCalledWith(397, false);
+
+    h.bindings.scrollMetricsRef.current = { contentHeight: 1211, viewportHeight: 874, offsetY: 337 };
+    h.bindings.positionInitialTail('scroll');
+    expect(h.state.revealed).toBe(false);
+
+    h.bindings.scrollMetricsRef.current = { contentHeight: 1271, viewportHeight: 874, offsetY: 397 };
+    h.bindings.positionInitialTail('scroll');
+    expect(h.state.revealed).toBe(true);
+    expect(h.bindings.nativeInitialTailRef.current.pending).toBe(false);
+  });
+
+  it('reveals measured short history without waiting for a nonzero scroll event', () => {
+    const h = fixture();
+    h.bindings.nativeInitialTailRef.current = { pending: true, contentHeight: 0 };
+    h.bindings.listRef.current.getState = () => ({ contentLength: 600 });
+    h.layout();
+    h.bindings.scrollMetricsRef.current = { contentHeight: 874, viewportHeight: 874, offsetY: 0 };
+    h.bindings.positionInitialTail('content');
+    expect(h.state.revealed).toBe(true);
+    expect(h.bindings.scrollToOffsetProgrammatically).not.toHaveBeenCalled();
+  });
+
   it('restores deliberate history reading and lets an explicit link override the bookmark', () => {
     const saved = { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } };
     const h = fixture(null, saved); h.layout();
@@ -155,6 +234,32 @@ describe('message entry lifecycle', () => {
     expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
     const linked = fixture('latest', saved); linked.layout(); linked.focus();
     expect(linked.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0.45, animated: false });
+  });
+
+  it.each([
+    { revealed: false, active: true, nearBottom: true, streaming: false, expected: undefined },
+    { revealed: true, active: false, nearBottom: true, streaming: false, expected: undefined },
+    { revealed: true, active: true, nearBottom: false, streaming: false, expected: undefined },
+    { revealed: true, active: true, nearBottom: true, streaming: true, expected: undefined },
+    { revealed: true, active: true, nearBottom: true, streaming: false, expected: 100 },
+  ])('advances the unread receipt only for visible settled replies (%j)', ({ revealed, active, nearBottom, streaming, expected }) => {
+    const onCompanionReadThrough = vi.fn();
+    callback('for (const key of visibleCompanionReplyKeysRef.current)', {
+      companion: true,
+      onCompanionReadThrough,
+      listRevealed: revealed,
+      initialAnchorDoneRef: ref(true),
+      historyActiveRef: ref(active),
+      nearBottomRef: ref(nearBottom),
+      isSessionStreaming: streaming,
+      isReadingPositionActive: () => true,
+      scrollMetricsRef: ref({ contentHeight: 1200, offsetY: 400, viewportHeight: 800 }),
+      mobileMessageListNearBottomThreshold: () => 100,
+      bottomOverlayHeight: 150,
+      visibleCompanionReplyKeysRef: ref(new Set(['visible'])),
+      companionReplyTimes: new Map([['visible', 100], ['offscreen', 200]]),
+    })();
+    expect(onCompanionReadThrough.mock.calls).toEqual(expected === undefined ? [] : [[expected]]);
   });
 });
 
@@ -187,6 +292,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       isDraggingRef: ref(false),
       pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
+      initialRevealAnimationRef: ref(null), nativeInitialTailRef: ref(null),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),

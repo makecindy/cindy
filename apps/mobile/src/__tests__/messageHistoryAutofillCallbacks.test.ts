@@ -197,6 +197,7 @@ describe('history pagination across interrupted gestures', () => {
       pendingCorrection: null, verifyDeadlineAt: 0, continueAfterRegroup: false, userInitiated: true };
     const bindings: Record<string, any> = {
       historyPositioning: true, historyPositioningRef: { current: true }, historyActiveRef: { current: true },
+      nativeInitialTailRef: { current: null }, reopeningAnchorRef: { current: null },
       MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR: true,
       historyPrependTransactionRef: { current: transaction }, historyAnchorVerifyFrameRef: { current: null },
       readingOlderRef: { current: true }, loadingEarlierRef: { current: !promiseSettled },
