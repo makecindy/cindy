@@ -26,8 +26,10 @@ async function inspectJob(job: MacJob) {
   }
   const runs = Number(fields.get('runs'));
   const failed = /^[1-9]\d*$/.test(fields.get('last exit code') ?? '') || fields.has('last terminating signal');
-  if (fields.get('path') !== job.spec.unitPath || fields.get('program') !== job.nodeExecutable ||
-      fields.get('state') !== 'spawn scheduled' || fields.has('pid') || !failed ||
+  if (fields.get('path') !== job.spec.unitPath || fields.get('program') !== job.nodeExecutable) {
+    return { state: 'unknown' } as const;
+  }
+  if (fields.get('state') !== 'spawn scheduled' || fields.has('pid') || !failed ||
       !Number.isSafeInteger(runs) || runs < 1) return { state: 'loaded' } as const;
   return { state: 'failed', runs, legacy: fields.get('minimum runtime') === '2' } as const;
 }
@@ -35,11 +37,20 @@ async function inspectJob(job: MacJob) {
 export class MacStandbyRecovery {
   private failure?: { version: string; runs: number };
   private nextInstall?: { version: string | null; at: number };
+  private nextFileCheck?: { version: string; at: number };
+
+  shouldCheckFiles(version: string) {
+    const now = performance.now();
+    if (this.nextFileCheck?.version === version && now < this.nextFileCheck.at) return false;
+    this.nextFileCheck = { version, at: now + MAC_RESTART_INTERVAL_SECONDS * 1000 };
+    return true;
+  }
 
   async plan(job: MacJob) {
     const previous = this.failure;
     this.failure = undefined;
     const status = await inspectJob(job);
+    if (status.state === 'unknown') return 'observe';
     if (status.state === 'loaded') return 'wait';
     if (status.state === 'failed') {
       if (!status.legacy || !job.version) return 'scheduled';

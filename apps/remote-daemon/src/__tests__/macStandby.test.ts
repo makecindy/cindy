@@ -17,7 +17,7 @@ const missing = Object.assign(new Error('not found'), { code: 113 });
 function failed(runs: number, interval = 2, exit = 'last terminating signal = Trace/BPT trap: 5') {
   return {
     stdout: [
-      `\tpath = ${unitPath}`, '\tstate = spawn scheduled', `\tprogram = ${options.nodeExecutable}`,
+      `\tpath = ${unitPath}`, '\tstate = spawn scheduled', `\tprogram = ${options.nodeExecutable ?? path.join(options.daemonRoot, 'state', 'node')}`,
       `\tminimum runtime = ${interval}`, `\truns = ${runs}`, `\t${exit}`, '\t\tstate = active',
     ].join('\n'),
     stderr: '',
@@ -27,7 +27,8 @@ function failed(runs: number, interval = 2, exit = 'last terminating signal = Tr
 beforeEach(async () => {
   homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'standby mac-'));
   const sourceDir = path.join(homeDir, 'source');
-  await fs.mkdir(sourceDir);
+  await fs.mkdir(path.join(sourceDir, 'native'), { recursive: true });
+  await fs.writeFile(path.join(sourceDir, 'native', 'node'), 'runtime');
   await fs.writeFile(path.join(sourceDir, 'daemon.mjs'), 'export {};');
   runCommand = vi.fn<ServiceCommandRunner>().mockResolvedValue(ok);
   options = {
@@ -116,4 +117,35 @@ it('does not mistake unavailable launchctl state for a missing job', async () =>
   runCommand.mockRejectedValueOnce(new Error('timeout'));
   await expect(installPlatformService(options)).rejects.toThrow('REMOTE_DAEMON_JOB_QUERY_FAILED');
   expect(runCommand.mock.calls).toEqual([['launchctl', ['print', target]]]);
+});
+
+it.runIf(process.platform === 'darwin')('repairs only missing or non-executable managed files without reloading a registered job', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const node = path.join(store.paths.stateDir, 'node');
+  delete options.nodeExecutable;
+  await fs.unlink(store.paths.supervisorFile);
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  runCommand.mockResolvedValue(failed(2, 60));
+  await installPlatformService(options);
+  expect(await fs.readFile(store.paths.supervisorFile, 'utf8')).toBe('export {};');
+  expect(await fs.readFile(node, 'utf8')).toBe('runtime');
+  const original = await fs.stat(node, { bigint: true });
+  now += 60_000;
+  await installPlatformService(options);
+  expect((await fs.stat(node, { bigint: true })).ino).toBe(original.ino);
+  await fs.chmod(node, 0o600);
+  await installPlatformService(options);
+  expect((await fs.stat(node)).mode & 0o777).toBe(0o600);
+  now += 60_000;
+  await installPlatformService(options);
+  expect((await fs.stat(node)).mode & 0o777).toBe(0o700);
+  await fs.unlink(store.paths.supervisorFile);
+  await fs.unlink(node);
+  now += 60_000;
+  options.macStandby!.authorized = () => false;
+  await installPlatformService(options);
+  await expect(fs.access(store.paths.supervisorFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(fs.access(node)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(runCommand.mock.calls).toEqual(Array(5).fill(['launchctl', ['print', target]]));
 });

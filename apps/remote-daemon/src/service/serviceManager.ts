@@ -161,6 +161,18 @@ export async function migrateWindowsDaemonTask(options: {
   }
 }
 
+async function repairStandbyFiles(store: VersionedDaemonStore, managedNode: string | undefined, authorized: () => boolean) {
+  const inspect = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!await inspect(store.paths.supervisorFile) && authorized()) await installDaemonSupervisor(store);
+  if (!managedNode) return;
+  const runtime = await inspect(managedNode);
+  if (runtime?.isFile() && runtime.size > 0 && (runtime.mode & 0o500) === 0o500) return;
+  if (authorized()) await installSupervisorRuntime(store);
+}
+
 export async function installPlatformService(
   options: InstallServiceOptions,
 ): Promise<InstallServiceResult> {
@@ -191,9 +203,15 @@ export async function installPlatformService(
     version: installedVersion ?? options.release?.version ?? null,
   };
   const plan = standby && job && await standby.recovery.plan(job);
-  if (job && standby && !standby.authorized()) return { spec: job.spec, installedVersion, registered: false, deferred: true };
-  if (job && (plan === 'wait' || plan === 'scheduled' || plan === 'cooldown')) {
-    return { spec: job.spec, installedVersion, registered: plan !== 'cooldown', deferred: plan !== 'wait' };
+  if (job && standby) {
+    const { authorized, recovery } = standby;
+    if (!authorized() || plan === 'cooldown') return { spec: job.spec, installedVersion, registered: false, deferred: true };
+    if (plan === 'observe' || plan === 'wait' || plan === 'scheduled') {
+      if (plan !== 'observe' && installedVersion && recovery.shouldCheckFiles(installedVersion)) {
+        await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
+      }
+      return { spec: job.spec, installedVersion, registered: true, deferred: plan === 'scheduled' || !authorized() };
+    }
   }
 
   if (options.release && !installedVersion) {
