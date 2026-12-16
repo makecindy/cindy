@@ -1,5 +1,6 @@
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
+import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
 import { hasUserVisibleText } from '../../shared/visibleText.js';
 import type { AgentInputToolLoopDetails, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
@@ -310,7 +311,7 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
-  if (isOAuthAccountPoolUnavailableError(signals)) return false;
+  if (isOAuthAccountPoolUnavailableError(signals) || isGatewayBudgetRejection(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||

@@ -946,7 +946,7 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
-  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
+  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | null | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 

@@ -18,7 +18,7 @@ import {
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
-import { isBillingDepletionError, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, isGatewayBudgetRejection, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
 const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
@@ -118,6 +118,7 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
 }
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (isGatewayBudgetRejection(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
@@ -220,6 +221,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (isGatewayBudgetRejection(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';

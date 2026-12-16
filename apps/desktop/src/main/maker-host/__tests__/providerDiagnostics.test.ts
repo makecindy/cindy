@@ -85,9 +85,19 @@ describe('classifyProviderError', () => {
     { code: 'organization_usage_limit_exceeded' },
     { code: 'insufficient_quota' },
     { type: 'insufficient_quota' },
+    { type: 'budget_exceeded', code: '429', budget: { scope: 'user' } },
+    { type: 'budget_exceeded', code: '429' },
+    { type: 'insufficient_balance_error', code: '429' },
   ])('classifies HTTP 429 billing evidence $code$type', (error) => {
     expect(classifyProviderError({ status: 429, bodyText: JSON.stringify({ error }) }))
       .toMatchObject({ code: 'QUOTA_EXCEEDED', retryable: false });
+  });
+
+  it('keeps a 429 with budget wording but a rate-limit type retryable', () => {
+    expect(classifyProviderError({
+      status: 429,
+      bodyText: JSON.stringify({ error: { type: 'rate_limit_error', code: 'rate_limit_exceeded', message: 'budget_exceeded' } }),
+    })).toMatchObject({ code: 'RATE_LIMITED', retryable: true });
   });
 
   it('preserves a structured rate-limit code ahead of a compatibility type', () => {

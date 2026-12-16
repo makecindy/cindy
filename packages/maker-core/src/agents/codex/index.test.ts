@@ -14617,13 +14617,15 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
 
     it.each([
-      { receipt: 'request-a', matched: true },
-      { receipt: 'request-b', matched: false },
-      { receipt: undefined, matched: false },
-    ])('correlates a terminal budget response to its native request ($receipt)', async ({ receipt, matched }) => {
+      { receipt: 'request-a', observed: 'request-a', matched: true },
+      { receipt: 'request-b', observed: 'request-a', matched: false },
+      { receipt: undefined, observed: 'request-a', matched: false },
+      { receipt: undefined, observed: null, matched: true },
+      { receipt: undefined, observed: undefined, matched: false },
+    ])('correlates a terminal budget response to its native request ($receipt, $observed)', async ({ receipt, observed, matched }) => {
       vi.useFakeTimers();
       try {
-        const lookup = vi.fn(() => 'request-a');
+        const lookup = vi.fn(() => observed);
         const agent = new CodexAgent(createDeps({}, { getCodexBudgetRequestId: lookup }));
         const host = installCapacityHost(agent);
         const handle = await agent.startSession({ sessionId: 'budget-session', model: 'gpt-5.4', workingDir: '/repo' });
@@ -14637,7 +14639,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         });
         await vi.advanceTimersByTimeAsync(20_000);
         expect(events.find(event => event.type === 'error')?.data).toMatchObject(matched
-          ? { reason: 'request_budget_exceeded', isTerminal: true, willRetry: false }
+          ? { reason: 'request_budget_exceeded', errorStatus: 429, isTerminal: true, willRetry: false }
           : { reason: 'terminal-rate-limit-retry', isTerminal: false, willRetry: true });
         expect(turnStartCount(host)).toBe(matched ? 1 : 2);
         if (receipt) expect(lookup).toHaveBeenCalledWith('budget-session', 'start-thread-id', 'turn-1');
