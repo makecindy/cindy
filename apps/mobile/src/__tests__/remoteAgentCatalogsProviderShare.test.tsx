@@ -397,6 +397,26 @@ describe('remote Agent catalogs with provider shares', () => {
     expect(latestSettled).toBe(true);
   });
 
+  it.each(['roster', 'providers'])('stops %s retries after an account switch during backoff', async stage => {
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('account-a');
+      const request = stage === 'roster' ? link.readDeviceList : link.openLink;
+      request.mockRejectedValueOnce(new Error('[DEVICE_OFFLINE] offline'));
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['studio'], keepOnly: true });
+      expect(request).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        setMobileAuthOwner('account-b');
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(link.invoke.mock.calls.some(([, channel]) => channel === 'maker:provider:list')).toBe(false);
+    } finally {
+      authOwnerTesting.reset();
+      vi.useRealTimers();
+    }
+  });
+
   it('clears cached shares and broadcasts [] on auth owner or self-hosted relay switch', async () => {
     const events = vi.fn();
     const off = subscribeProviderShareCatalogs('controlled', events);
