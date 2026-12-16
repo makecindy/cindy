@@ -19176,6 +19176,7 @@
       "revealImage": "Reveal image in folder",
       "revealImageSidebar": "Reveal in file browser",
       "openInBrowser": "Open in browser",
+      "openWithPlugin": "Open with {{name}}",
       "openWithApp": "Open with default app",
       "openWithAppFailed": "Failed to open",
       "saveAs": "Save as…",

@@ -19160,6 +19160,7 @@
       "revealImage": "Tampilkan gambar di direktori",
       "revealImageSidebar": "Tampilkan di penjelajah berkas",
       "openInBrowser": "Buka di browser",
+      "openWithPlugin": "Buka dengan {{name}}",
       "openWithApp": "Buka dengan aplikasi bawaan",
       "openWithAppFailed": "Gagal membuka",
       "saveAs": "Simpan sebagai…",

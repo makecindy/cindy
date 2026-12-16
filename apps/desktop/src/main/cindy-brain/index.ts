@@ -1721,11 +1721,16 @@ function getGhostFileOpenerSlot(): GhostFileOpenerSlot {
   return fileOpenerSlotSingleton;
 }
 
+export function listPluginFileOpeners(filePath: string) {
+  return getGhostFileOpenerSlot().list(filePath);
+}
+
 export function openFileWithPluginFileOpener(
   filePath: string,
   requestIsCurrent: () => boolean,
+  selectedInstanceId?: string,
 ): Promise<GhostFileOpenOutcome> {
-  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent);
+  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent, selectedInstanceId);
 }
 
 export async function listInstalledGhostsAsync(): Promise<InstalledGhost[]> {

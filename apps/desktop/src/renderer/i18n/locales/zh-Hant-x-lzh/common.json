@@ -19067,6 +19067,7 @@
       "revealImage": "開圖所在目錄",
       "revealImageSidebar": "於卷瀏覽器中示之",
       "openInBrowser": "於瀏覽器開",
+      "openWithPlugin": "以 {{name}} 開之",
       "openWithApp": "以預設應用開之",
       "openWithAppFailed": "開之未成",
       "saveAs": "另存…",

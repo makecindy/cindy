@@ -4,6 +4,7 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -91,6 +92,12 @@ verifiedRevision: 2ad967800453968130301b4ef0029af1b680af36
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果提示无法核实其他任务是否仍在使用此 worktree，恢复会暂停，归档时保存的草稿仍在快照中。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+
+## 用插件打开文件
+
+在桌面端，右键点击消息中的本地文件链接，选择**用「插件名」打开**。如果多个插件支持同一扩展名，你可以每次单独选择。这个选择不会改变默认打开方式或左键点击行为。
+
+菜单只列出已启用且获准打开该类型文件的插件。如果所选插件未能打开文件，可以重新右键选择其他方式。其他电脑上的文件和缓存的附件不显示插件选项。
 
 ## 回到之前的一轮提问
 

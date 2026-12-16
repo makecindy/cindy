@@ -19075,6 +19075,7 @@
       "revealImage": "開啟圖片所在資料夾",
       "revealImageSidebar": "在檔案瀏覽器中顯示",
       "openInBrowser": "在瀏覽器開啟",
+      "openWithPlugin": "用 {{name}} 開啟",
       "openWithApp": "用預設應用程式開啟",
       "openWithAppFailed": "開啟失敗",
       "saveAs": "另存為…",

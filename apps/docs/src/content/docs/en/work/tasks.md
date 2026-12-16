@@ -4,6 +4,7 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -91,6 +92,12 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If Cindy cannot verify whether another task still uses the worktree, recovery pauses and the saved draft stays in the snapshot. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
+
+## Open a file with a plugin
+
+On desktop, right-click a local file link in a message. Choose **Open with** followed by the plugin name. If several plugins support the extension, you can choose one each time. This leaves your default and click behavior unchanged.
+
+Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
 
 ## Return to an earlier question
 

@@ -19141,6 +19141,7 @@
       "revealImage": "Bild im Ordner anzeigen",
       "revealImageSidebar": "Im Dateibrowser anzeigen",
       "openInBrowser": "Im Browser öffnen",
+      "openWithPlugin": "Mit {{name}} öffnen",
       "openWithApp": "Mit Standard-App öffnen",
       "openWithAppFailed": "Öffnen fehlgeschlagen",
       "saveAs": "Speichern unter…",
