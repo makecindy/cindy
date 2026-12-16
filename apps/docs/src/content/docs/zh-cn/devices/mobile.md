@@ -23,8 +23,12 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
+  - "apps/mobile/plugins/with-carplay.js"
+  - "apps/mobile/modules/cindy-carplay/**"
+  - "apps/mobile/src/carplay/**"
+  - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
 verified: 2026-12-16
-verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
+verifiedRevision: a190c9e8008363ca26236010e6a0506337e42e11
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -65,6 +69,6 @@ verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
 此功能需要 iOS 26.4 或更新版本、支持 CarPlay 的车辆和已启用该功能的 Cindy 版本。出发前，请在 iPhone 登录、连接电脑、允许麦克风访问，并试着与伙伴通话。
 
 - 在车上打开 Cindy，点语音按钮开始连续对话。Cindy 会用语音回答。要换伙伴，先挂断，再点 **伙伴** 选择。
-- 点 **最近会话**，选一条任务或会话。点 **继续聊** 会回到原电脑上的原会话。点 **听结论** 只播报一句简短回复，不打开麦克风。正在执行的任务可以继续聊，结束后再听结论。
+- 点 **最近会话**，选一条任务或会话。如果看到 **继续聊**，点按即可回到原电脑上的原会话。部分任务只支持播报。任务结束后，点 **听结论** 可收听一句简短回复，麦克风保持关闭。
 - 车屏不显示对话正文，也不能批准操作。如果需要确认发邮件、付款或删除等操作，请在安全停车后用 iPhone 查看。乘客也能听见播报，请留意隐私。
 - 离开 Cindy 车载页面或断开 CarPlay 会结束从车屏发起的通话和播报，返回时需要重新点按。

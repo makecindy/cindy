@@ -23,8 +23,12 @@ sources:
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
+  - "apps/mobile/plugins/with-carplay.js"
+  - "apps/mobile/modules/cindy-carplay/**"
+  - "apps/mobile/src/carplay/**"
+  - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
 verified: 2026-12-16
-verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
+verifiedRevision: a190c9e8008363ca26236010e6a0506337e42e11
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -65,6 +69,6 @@ If your iPhone build includes the watch app, sign in on iPhone and connect a com
 You need iOS 26.4 or later, a compatible car, and a version of Cindy with CarPlay enabled. Before driving, sign in on your iPhone, connect to your computer, allow microphone access, and try a voice call with a buddy.
 
 - Open Cindy in CarPlay and tap the voice button. You can keep talking and hear the replies. To switch buddies, end the call and tap **Buddies**.
-- In **Recents**, choose a task or conversation. **Continue talking** resumes the same conversation on the original computer. **Hear result** reads a short reply without opening the microphone. You can keep talking while a task runs and listen to the result once it finishes.
+- In **Recents**, choose a task or conversation. If you see **Continue talking**, tap it to resume the conversation on the original computer. Some tasks only support playback. Once the task finishes, tap **Hear result** to hear a short reply without opening the microphone.
 - CarPlay shows no transcript and offers no approval controls. Park safely before reviewing requests to send email, make payments, or delete items on your iPhone. Keep in mind that passengers can hear spoken replies.
 - Leaving Cindy on the car display or disconnecting CarPlay stops playback and calls started from that display. Tap to start again when you return.
