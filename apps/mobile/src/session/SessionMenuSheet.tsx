@@ -281,7 +281,7 @@ export function SessionMenuSheet({
   const renameSeqRef = useRef(0);
   const secondaryTranslate = useRef(new Animated.Value(windowHeight)).current;
   const animateSecondary = useReduceMotionEnabled() === false;
-  const secondaryAnimatingRef = useRef(false);
+  const secondaryAnimatingRef = useRef<{ direction: 'enter' | 'exit' } | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const heights = useMemo(
@@ -307,7 +307,7 @@ export function SessionMenuSheet({
     setRenameError(null);
     setCopiedKey(null);
     setExtraDirsNotice(null);
-    secondaryAnimatingRef.current = false;
+    secondaryAnimatingRef.current = null;
     secondaryTranslate.setValue(initialView === 'info' ? 0 : windowHeightRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, initialView, secondaryTranslate]);
@@ -336,12 +336,13 @@ export function SessionMenuSheet({
 
   const openInfo = useCallback(() => {
     if (secondaryAnimatingRef.current || view === 'info') return;
-    secondaryAnimatingRef.current = true;
+    const transition = { direction: 'enter' } as const;
+    secondaryAnimatingRef.current = transition;
     setSecondarySnap('half');
     setView('info');
     if (!animateSecondary) {
       secondaryTranslate.setValue(0);
-      secondaryAnimatingRef.current = false;
+      secondaryAnimatingRef.current = null;
       return;
     }
     secondaryTranslate.setValue(windowHeight);
@@ -351,26 +352,28 @@ export function SessionMenuSheet({
       toValue: 0,
       useNativeDriver: true,
     }).start(() => {
-      secondaryAnimatingRef.current = false;
+      if (secondaryAnimatingRef.current === transition) secondaryAnimatingRef.current = null;
     });
   }, [animateSecondary, secondaryTranslate, view, windowHeight]);
 
   const backToMenu = useCallback(() => {
-    if (secondaryAnimatingRef.current) return;
-    secondaryAnimatingRef.current = true;
-    if (!animateSecondary) {
+    if (secondaryAnimatingRef.current?.direction === 'exit') return;
+    if (secondaryAnimatingRef.current?.direction === 'enter' || !animateSecondary) {
+      secondaryAnimatingRef.current = null;
       secondaryTranslate.setValue(windowHeight);
-      secondaryAnimatingRef.current = false;
       setView('menu');
       return;
     }
+    const transition = { direction: 'exit' } as const;
+    secondaryAnimatingRef.current = transition;
     Animated.timing(secondaryTranslate, {
       duration: motionDuration.exit,
       easing: Easing.bezier(...motionEasing.in),
       toValue: windowHeight,
       useNativeDriver: true,
     }).start(() => {
-      secondaryAnimatingRef.current = false;
+      if (secondaryAnimatingRef.current !== transition) return;
+      secondaryAnimatingRef.current = null;
       setView('menu');
     });
   }, [animateSecondary, secondaryTranslate, windowHeight]);
