@@ -10,7 +10,7 @@ import {
 } from '@cindy/maker-shared/offline-inbox-intent';
 import { ownerScopedUserDataPath } from '../appSessionState';
 import { createLogger, maskPath } from '../logger.js';
-import { atomicWriteFileSync, isAtomicBackupUnrecoverable, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate';
 
@@ -75,7 +75,7 @@ export function createOfflineInboxIntentStore(
       if (failedWritePath !== filePath) {
         failedWritePath = filePath;
         const errno = (error as NodeJS.ErrnoException | null)?.errno;
-        const code = isAtomicBackupUnrecoverable(error)
+        const code = error instanceof AtomicBackupUnrecoverableError
           ? error.code
           : getSystemErrorMap().get(errno ?? 0)?.[0] ?? 'UNKNOWN';
         log.warn(`offline inbox intent write failed code=${code} path=${describeErrorChain(maskPath(filePath))}`);

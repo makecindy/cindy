@@ -11,7 +11,7 @@ import {
 } from '../../shared/localDbMaintenance';
 import { createLogger } from '../logger.js';
 import { isSafeTurnChangeSetSessionId } from '../turn-change-set/storagePaths';
-import { atomicWriteFileSync, isAtomicBackupUnrecoverable, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import { describeErrorChain } from '../utils/errorChain.js';
 
 const log = createLogger('localDb:maintenance-store');
@@ -61,7 +61,7 @@ export class InvalidDbSlimmingRequestMarkerError extends Error {
 
 export function describeDbMaintenanceFileFailure(error: unknown): string {
   if (error instanceof InvalidDbSlimmingRequestMarkerError) return describeErrorChain(error);
-  if (isAtomicBackupUnrecoverable(error)) return error.code;
+  if (error instanceof AtomicBackupUnrecoverableError) return error.code;
   const errno = (error as NodeJS.ErrnoException | null)?.errno;
   return getSystemErrorMap().get(errno ?? 0)?.[0] ?? 'UNKNOWN';
 }
