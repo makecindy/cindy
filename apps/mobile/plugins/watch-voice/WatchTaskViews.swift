@@ -13,6 +13,27 @@ extension View {
   }
 }
 
+extension Color {
+  static let watchBrand = Color(red: 223 / 255, green: 12 / 255, blue: 39 / 255)
+  static let watchAction = Color(red: 238 / 255, green: 238 / 255, blue: 238 / 255)
+  static let watchActionLabel = Color(red: 37 / 255, green: 34 / 255, blue: 34 / 255)
+}
+
+private struct WatchPrivacyShield: ViewModifier {
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+
+  func body(content: Content) -> some View {
+    content.redacted(reason: isLuminanceReduced || scenePhase != .active ? .privacy : [])
+  }
+}
+
+extension View {
+  func watchPrivacyShield() -> some View { modifier(WatchPrivacyShield()) }
+
+  func watchSheet() -> some View { watchPrivacyShield().presentationBackground(.black) }
+}
+
 extension CindyWatchTaskBucket {
   var titleKey: LocalizedStringKey {
     switch self {
@@ -41,6 +62,9 @@ extension CindyWatchTaskBucket {
 
 struct WatchTaskHomeView: View {
   @ObservedObject var controller: WatchVoiceController
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.isLuminanceReduced) private var isLuminanceReduced
   @State private var showDevices = false
   @State private var showSettings = false
   @State private var showBriefing = false
@@ -54,25 +78,36 @@ struct WatchTaskHomeView: View {
         taskSections
         moreSection
       }
+      .animation(reduceMotion || isLuminanceReduced ? nil : .snappy, value: controller.tasks)
       .navigationTitle("Cindy")
       .navigationDestination(item: $controller.selectedSession) { session in
-        WatchTaskDetailView(controller: controller, session: session)
+        WatchTaskDetailView(controller: controller, session: session).watchPrivacyShield()
       }
-      .sheet(isPresented: $controller.showDispatch) { WatchDispatchView(controller: controller) }
-      .sheet(isPresented: $controller.showCallScreen) { WatchVoiceCallView(controller: controller) }
-      .sheet(isPresented: $controller.showApprovalSheet) { WatchApprovalListView(controller: controller) }
-      .sheet(isPresented: $showDevices) { WatchDevicesView(controller: controller) }
-      .sheet(isPresented: $showSettings) { NavigationStack { WatchSettingsView(controller: controller) } }
-      .sheet(isPresented: $showBriefing) { NavigationStack { WatchBriefingView(controller: controller) } }
+      .sheet(isPresented: $controller.showDispatch) { WatchDispatchView(controller: controller).watchSheet() }
+      .sheet(isPresented: $controller.showCallScreen) { WatchVoiceCallView(controller: controller).watchSheet() }
+      .sheet(isPresented: $controller.showApprovalSheet) { WatchApprovalListView(controller: controller).watchSheet() }
+      .sheet(isPresented: $showDevices) { WatchDevicesView(controller: controller).watchSheet() }
+      .sheet(isPresented: $showSettings) {
+        NavigationStack { WatchSettingsView(controller: controller) }.watchSheet()
+      }
+      .sheet(isPresented: $showBriefing) {
+        NavigationStack { WatchBriefingView(controller: controller).privacySensitive() }.watchSheet()
+      }
     }
+    .watchPrivacyShield()
   }
 
   private var dispatchSection: some View {
     Section {
       Button { controller.beginDispatch() } label: {
-        Label("watch.dispatch.title", systemImage: "mic.fill").font(.headline)
+        Label {
+          Text("watch.dispatch.title").foregroundStyle(isLuminanceReduced ? Color.primary : Color.watchActionLabel)
+        } icon: {
+          Image(systemName: "mic.fill").foregroundStyle(Color.watchBrand)
+        }
+        .font(.headline)
       }
-      .listItemTint(.accentColor)
+      .listItemTint(isLuminanceReduced ? nil : Color.watchAction)
       .watchPrimaryGesture()
       .accessibilityIdentifier("watch.dispatch")
     } footer: {
@@ -87,6 +122,7 @@ struct WatchTaskHomeView: View {
       Label("watch.connection.offline", systemImage: "iphone.slash")
     } else if let host = controller.dispatchHost, !host.online {
       Label("watch.connection.hostOffline \(host.name)", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
+        .privacySensitive()
     }
   }
 
@@ -105,6 +141,7 @@ struct WatchTaskHomeView: View {
             Image(systemName: "checkmark.shield.fill").foregroundStyle(.orange)
           }
         }
+        .listItemTint(Color.orange.opacity(isLuminanceReduced ? 0.12 : 0.24))
         .accessibilityIdentifier("watch.attention")
       }
     }
@@ -143,17 +180,78 @@ struct WatchTaskHomeView: View {
     }
   }
 
-  private var moreSection: some View {
-    Section {
-      Button { showBriefing = true } label: { Label("watch.briefing.title", systemImage: "sun.horizon.fill") }
-        .accessibilityIdentifier("watch.briefing")
-      Button { controller.startCall(audioMode: controller.preferredAudioMode) } label: {
-        Label("watch.call.start", systemImage: "waveform")
+  @ViewBuilder private var moreSection: some View {
+    if dynamicTypeSize.isAccessibilitySize {
+      Section {
+        ForEach(MoreAction.allCases) { action in
+          moreButton(action) { Label(action.titleKey, systemImage: action.symbol) }
+        }
       }
-      .disabled(controller.snapshot.transportMode == .offline)
-      Button { showDevices = true } label: { Label("watch.devices.title", systemImage: "desktopcomputer") }
-        .accessibilityIdentifier("watch.devices")
-      Button { showSettings = true } label: { Label("watch.settings.title", systemImage: "gearshape") }
+    } else {
+      Section {
+        Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+          GridRow { moreTile(.briefing); moreTile(.call) }
+          GridRow { moreTile(.devices); moreTile(.settings) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+      }
+    }
+  }
+
+  private func moreTile(_ action: MoreAction) -> some View {
+    moreButton(action) {
+      VStack(spacing: 3) {
+        Image(systemName: action.symbol).font(.title3).frame(height: 22).accessibilityHidden(true)
+        Text(action.titleKey).font(.caption2).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
+      }
+      .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
+      .padding(.horizontal, -6)
+    }
+    .buttonStyle(.bordered)
+    .buttonBorderShape(.roundedRectangle(radius: 14))
+  }
+
+  private func moreButton(_ action: MoreAction, @ViewBuilder label: () -> some View) -> some View {
+    Button { perform(action) } label: { label() }
+      .disabled(action == .call && controller.snapshot.transportMode == .offline)
+      .accessibilityIdentifier(action.rawValue)
+  }
+
+  private func perform(_ action: MoreAction) {
+    switch action {
+    case .briefing: showBriefing = true
+    case .call: controller.startCall(audioMode: controller.preferredAudioMode)
+    case .devices: showDevices = true
+    case .settings: showSettings = true
+    }
+  }
+
+  private enum MoreAction: String, CaseIterable, Identifiable {
+    case briefing = "watch.briefing"
+    case call = "watch.call.start"
+    case devices = "watch.devices"
+    case settings = "watch.settings"
+
+    var id: String { rawValue }
+
+    var titleKey: LocalizedStringKey {
+      switch self {
+      case .briefing: return "watch.briefing.title"
+      case .call: return "watch.call.start"
+      case .devices: return "watch.devices.title"
+      case .settings: return "watch.settings.title"
+      }
+    }
+
+    var symbol: String {
+      switch self {
+      case .briefing: return "sun.horizon.fill"
+      case .call: return "waveform"
+      case .devices: return "desktopcomputer"
+      case .settings: return "gearshape"
+      }
     }
   }
 }
@@ -313,14 +411,19 @@ struct WatchDispatchView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dismiss) private var dismiss
 
+  @State private var sentBounce = false
+
   private let phrases = ["watch.phrase.summary", "watch.phrase.progress", "watch.phrase.agenda"]
 
   var body: some View {
     NavigationStack {
       Group {
-        switch controller.dispatchState {
-        case .sent: sentView
-        default: controller.dispatchDraft.isEmpty ? AnyView(composeView) : AnyView(confirmView)
+        if controller.dispatchState == .sent {
+          sentView.transition(.opacity)
+        } else if controller.dispatchDraft.isEmpty {
+          composeView
+        } else {
+          confirmView
         }
       }
       .animation(reduceMotion ? nil : .snappy, value: controller.dispatchState)
@@ -331,9 +434,14 @@ struct WatchDispatchView: View {
   private var composeView: some View {
     List {
       TextFieldLink(prompt: Text("watch.dispatch.prompt")) {
-        Label("watch.dispatch.speak", systemImage: "mic.fill").font(.headline)
+        Label {
+          Text("watch.dispatch.speak").foregroundStyle(Color.watchActionLabel)
+        } icon: {
+          Image(systemName: "mic.fill").foregroundStyle(Color.watchBrand)
+        }
+        .font(.headline)
       } onSubmit: { controller.dispatchDraft = $0 }
-      .listItemTint(.accentColor)
+      .listItemTint(Color.watchAction)
       .accessibilityIdentifier("watch.dispatch.speak")
       Section("watch.dispatch.phrases") {
         ForEach(phrases, id: \.self) { key in
@@ -349,11 +457,11 @@ struct WatchDispatchView: View {
   private var confirmView: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
-        Text(controller.dispatchDraft).font(.title3.weight(.medium))
+        Text(controller.dispatchDraft).font(.title3.weight(.medium)).privacySensitive()
           .frame(maxWidth: .infinity, alignment: .leading)
         if let host = controller.dispatchHost {
           Label("watch.dispatch.target \(host.name)", systemImage: "desktopcomputer")
-            .font(.footnote).foregroundStyle(.secondary)
+            .font(.footnote).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
         }
         if case .failed(let reason) = controller.dispatchState {
           Label(LocalizedStringKey(reason), systemImage: "exclamationmark.triangle.fill")
@@ -363,10 +471,12 @@ struct WatchDispatchView: View {
           if controller.dispatchState == .sending {
             ProgressView().frame(maxWidth: .infinity)
           } else {
-            Label("watch.dispatch.send", systemImage: "arrow.up").frame(maxWidth: .infinity)
+            Label("watch.dispatch.send", systemImage: "arrow.up")
+              .font(.headline).foregroundStyle(Color.watchActionLabel).frame(maxWidth: .infinity)
           }
         }
         .buttonStyle(.borderedProminent)
+        .tint(Color.watchAction)
         .disabled(controller.dispatchState == .sending)
         .watchPrimaryGesture(controller.dispatchState != .sending)
         .accessibilityIdentifier("watch.dispatch.send")
@@ -375,17 +485,23 @@ struct WatchDispatchView: View {
         }
         .disabled(controller.dispatchState == .sending)
       }
+      .scenePadding(.horizontal)
     }
   }
 
   private var sentView: some View {
     VStack(spacing: 8) {
-      Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(.green)
+      Image(systemName: "checkmark.circle.fill").font(.system(.largeTitle, weight: .semibold)).imageScale(.large)
+        .foregroundStyle(.green)
+        .symbolEffect(.bounce, options: .nonRepeating, value: sentBounce)
         .accessibilityHidden(true)
       Text("watch.dispatch.sent").font(.headline).accessibilityIdentifier("watch.dispatch.sent")
       Text("watch.dispatch.sentDetail").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
     }
+    .scenePadding(.horizontal)
+    .accessibilityElement(children: .contain)
     .task {
+      if !reduceMotion { sentBounce.toggle() }
       try? await Task.sleep(for: .seconds(2))
       if controller.dispatchState == .sent { dismiss() }
     }
@@ -468,7 +584,7 @@ struct WatchQuestionCard: View {
       }
     } else {
       ForEach(item.options, id: \.self) { option in
-        Button(option) { controller.answerQuestion(item, option: option) }
+        Button { controller.answerQuestion(item, option: option) } label: { Text(option).privacySensitive() }
           .disabled(controller.submittingQuestionIds.contains(item.id))
       }
     }
@@ -488,16 +604,16 @@ struct WatchDevicesView: View {
           Button { controller.preferredHostId = host.id } label: {
             HStack {
               VStack(alignment: .leading, spacing: 2) {
-                Text(host.name).font(.headline).lineLimit(1)
-                Label(
-                  host.online ? "watch.devices.online" : "watch.devices.offline",
-                  systemImage: host.online ? "circle.fill" : "moon.fill"
-                )
+                Text(host.name).font(.headline).lineLimit(2).privacySensitive()
+                HStack(spacing: 4) {
+                  Image(systemName: host.online ? "circle.fill" : "moon.fill").imageScale(.small).accessibilityHidden(true)
+                  Text(host.online ? "watch.devices.online" : "watch.devices.offline")
+                }
                 .font(.footnote).foregroundStyle(host.online ? Color.green : Color.secondary)
               }
               Spacer(minLength: 4)
               if controller.dispatchHost?.id == host.id {
-                Image(systemName: "checkmark").foregroundStyle(.tint)
+                Image(systemName: "checkmark").font(.headline).foregroundStyle(.green).accessibilityHidden(true)
               }
             }
           }
@@ -511,6 +627,7 @@ struct WatchDevicesView: View {
               }
             }
             .disabled(controller.wakingHostIds.contains(host.id))
+            .accessibilityHint(Text(host.name))
           }
         }
       }

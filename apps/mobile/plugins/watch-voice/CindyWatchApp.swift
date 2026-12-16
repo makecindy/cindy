@@ -28,9 +28,15 @@ struct CindyWatchApp: App {
 struct WatchRootView: View {
   @ObservedObject var controller: WatchVoiceController
   @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+  @Environment(\.scenePhase) private var scenePhase
+
+  private var silencesReading: Bool { isLuminanceReduced || scenePhase == .background }
 
   var body: some View {
     WatchTaskHomeView(controller: controller)
+      .onChange(of: silencesReading) { _, silenced in
+        if silenced { WatchResultReader.shared.stop() }
+      }
       .onChange(of: isLuminanceReduced) { _, dimmed in
         controller.updateWristState(sceneActive: !dimmed, luminanceReduced: dimmed)
       }
@@ -39,32 +45,36 @@ struct WatchRootView: View {
 
 struct WatchVoiceCallView: View {
   @ObservedObject var controller: WatchVoiceController
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.isLuminanceReduced) private var isLuminanceReduced
   @State private var crownVolume: Double = 1.0
 
+  private var phase: CindyWatchVoicePhase { controller.snapshot.phase }
+  private var isSpeaking: Bool { phase == .speaking || phase == .preparing }
+  private var isCalm: Bool { reduceMotion || isLuminanceReduced || controller.snapshot.lowPowerUi }
+
+  private var caption: String {
+    controller.liveDraft.isEmpty ? controller.captions.first?.text ?? "" : controller.liveDraft
+  }
+
   var body: some View {
-    VStack(spacing: 6) {
-      headerView
-      statusOrbView
-      if !isLuminanceReduced && !controller.snapshot.lowPowerUi {
-        captionPreview
+    NavigationStack {
+      VStack(spacing: 6) {
+        statusOrbView
+        Text(statusText)
+          .font(.footnote.weight(.medium))
+          .foregroundStyle(statusColor)
+          .lineLimit(2)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+        if !isLuminanceReduced { detailView }
+        controlsView
       }
-      if !isLuminanceReduced && controller.snapshot.phase.isLive {
-        volumeBarView
-      }
-      if !controller.approvals.isEmpty && !isLuminanceReduced {
-        Button {
-          controller.showApprovalSheet = true
-        } label: {
-          Label("watch.attention.count \(controller.approvals.count)", systemImage: "checkmark.shield.fill")
-            .font(.caption2)
-        }
-        .buttonStyle(.bordered)
-        .tint(.cyan)
-      }
-      controlsView
+      .scenePadding(.horizontal)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .navigationTitle(controller.activeCompanionName)
+      .navigationBarTitleDisplayMode(.inline)
     }
-    .padding(.horizontal, 8)
     .focusable(true)
     .digitalCrownRotation(
       $crownVolume,
@@ -75,6 +85,12 @@ struct WatchVoiceCallView: View {
       isContinuous: false,
       isHapticFeedbackEnabled: true
     )
+    .digitalCrownAccessory {
+      Image(systemName: crownVolume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+        .font(.caption2)
+        .accessibilityHidden(true)
+    }
+    .digitalCrownAccessory(phase.isLive && !isLuminanceReduced ? .automatic : .hidden)
     .onAppear {
       crownVolume = controller.snapshot.outputVolume
     }
@@ -83,68 +99,68 @@ struct WatchVoiceCallView: View {
     }
   }
 
-  private var headerView: some View {
-    VStack(spacing: 1) {
-      Text(controller.activeCompanionName)
-        .font(.headline)
-        .lineLimit(1)
-      Text(statusText)
-        .font(.caption2)
-        .foregroundStyle(statusColor)
-        .lineLimit(1)
-    }
-  }
-
   private var statusOrbView: some View {
-    let scale = isLuminanceReduced ? 1.0 : (1.0 + min(0.22, controller.level * 0.25))
-    return Circle()
-      .fill(statusColor.opacity(isLuminanceReduced ? 0.3 : 0.85))
-      .frame(width: 44, height: 44)
-      .scaleEffect(scale)
+    Circle()
+      .fill(statusColor.opacity(isLuminanceReduced ? 0.12 : 0.24))
+      .scaleEffect(isCalm ? 1 : 1 + min(0.12, controller.level * 0.14))
       .overlay {
         Image(systemName: orbSymbol)
-          .font(.system(size: 18, weight: .semibold))
-          .foregroundStyle(.white)
+          .font(.title2.weight(.semibold))
+          .foregroundStyle(statusColor)
+          .contentTransition(isCalm ? .identity : .symbolEffect(.replace))
+          .symbolEffect(.variableColor.iterative, isActive: !isCalm && isWorking)
       }
-      .animation(isLuminanceReduced ? nil : .easeOut(duration: 0.12), value: controller.level)
+      .aspectRatio(1, contentMode: .fit)
+      .frame(minHeight: 28, maxHeight: 76)
+      .animation(isCalm ? nil : .easeOut(duration: 0.12), value: controller.level)
+      .contentShape(Circle())
       .onTapGesture {
-        if controller.snapshot.phase == .speaking || controller.snapshot.phase == .preparing {
+        if isSpeaking {
           controller.interrupt()
-        } else if controller.snapshot.phase == .paused {
+        } else if phase == .paused {
           controller.resumeCall()
         }
       }
+      .accessibilityHidden(true)
   }
 
-  private var volumeBarView: some View {
-    HStack(spacing: 4) {
-      Image(systemName: crownVolume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-        .font(.system(size: 10))
-        .foregroundStyle(.secondary)
-      ProgressView(value: crownVolume, total: 1.0)
-        .tint(.green)
-        .frame(maxWidth: 72)
+  private var isWorking: Bool {
+    switch phase {
+    case .connecting, .thinking, .preparing, .reconnecting: return true
+    case .idle, .listening, .speaking, .paused, .error: return false
     }
   }
 
   @ViewBuilder
-  private var captionPreview: some View {
-    let text = !controller.liveDraft.isEmpty
-      ? controller.liveDraft
-      : (controller.captions.first?.text ?? "")
-    if !text.isEmpty {
-      Text(text)
-        .font(.caption2)
+  private var detailView: some View {
+    if !controller.approvals.isEmpty {
+      Button {
+        controller.showApprovalSheet = true
+      } label: {
+        Label("watch.attention.count \(controller.approvals.count)", systemImage: "checkmark.shield.fill")
+          .font(.footnote.weight(.medium))
+          .foregroundStyle(.orange)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+      }
+      .buttonStyle(.plain)
+      .frame(maxWidth: .infinity, minHeight: 34)
+      .contentShape(Rectangle())
+    } else if !caption.isEmpty && !controller.snapshot.lowPowerUi {
+      Text(caption)
+        .font(.footnote)
         .foregroundStyle(.secondary)
         .lineLimit(2)
         .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .privacySensitive()
     }
   }
 
   @ViewBuilder
   private var controlsView: some View {
-    if controller.snapshot.phase.isLive {
-      HStack(spacing: 8) {
+    if phase.isLive {
+      HStack(spacing: 6) {
         Button {
           controller.toggleMute()
         } label: {
@@ -152,9 +168,9 @@ struct WatchVoiceCallView: View {
         }
         .accessibilityLabel(controller.snapshot.muted ? "watch.call.unmute" : "watch.call.mute")
         .buttonStyle(.bordered)
-        .tint(controller.snapshot.muted ? .orange : .gray)
+        .tint(controller.snapshot.muted ? .orange : nil)
 
-        if controller.snapshot.phase == .speaking || controller.snapshot.phase == .preparing {
+        if isSpeaking {
           Button {
             controller.interrupt()
           } label: {
@@ -174,29 +190,35 @@ struct WatchVoiceCallView: View {
         .buttonStyle(.borderedProminent)
         .tint(.red)
       }
-    } else if controller.snapshot.phase == .paused || controller.snapshot.canResumeAfterInterruption {
-      Button {
-        controller.resumeCall()
-      } label: {
-        Label("watch.call.resume", systemImage: "play.fill")
-      }
-      .buttonStyle(.borderedProminent)
-      .tint(.green)
-      .disabled(controller.snapshot.transportMode == .offline)
+      .font(.title3)
+    } else if phase == .paused || controller.snapshot.canResumeAfterInterruption {
+      startButton("watch.call.resume", systemImage: "play.fill") { controller.resumeCall() }
     } else {
-      Button {
+      startButton("watch.call.start", systemImage: "waveform") {
         controller.startCall(audioMode: controller.preferredAudioMode)
-      } label: {
-        Label("watch.call.start", systemImage: "waveform")
       }
-      .buttonStyle(.borderedProminent)
-      .tint(.green)
-      .disabled(controller.snapshot.transportMode == .offline)
     }
   }
 
+  private func startButton(
+    _ title: LocalizedStringKey,
+    systemImage: String,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      Label(title, systemImage: systemImage)
+        .font(.headline)
+        .foregroundStyle(.black)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+    }
+    .buttonStyle(.borderedProminent)
+    .tint(.green)
+    .disabled(controller.snapshot.transportMode == .offline)
+  }
+
   private var orbSymbol: String {
-    switch controller.snapshot.phase {
+    switch phase {
     case .speaking: return "speaker.wave.2.fill"
     case .listening: return controller.snapshot.muted ? "mic.slash.fill" : "waveform"
     case .connecting, .thinking, .preparing, .reconnecting: return "ellipsis"
@@ -238,9 +260,11 @@ struct WatchSettingsView: View {
   var body: some View {
     List {
       Section("watch.settings.connection") {
-        LabeledContent("watch.settings.link") { Text(transportLabel) }
-        LabeledContent("watch.settings.host", value: controller.activeHostName.isEmpty ? "—" : controller.activeHostName)
-        LabeledContent("watch.settings.standalone") { Text(standaloneAuthLabel) }
+        settingsValue("watch.settings.link") { Text(transportLabel) }
+        settingsValue("watch.settings.host") {
+          Text(controller.activeHostName.isEmpty ? "—" : controller.activeHostName).privacySensitive()
+        }
+        settingsValue("watch.settings.standalone") { Text(standaloneAuthLabel) }
         Button("watch.settings.refresh") {
           controller.refreshAll()
         }
@@ -273,15 +297,14 @@ struct WatchSettingsView: View {
                 )
               )
             } label: {
-              HStack {
-                VStack(alignment: .leading) {
-                  Text(model.name).font(.caption)
-                  Text(model.providerName).font(.caption2).foregroundStyle(.secondary)
+              settingsChoice(isSelected) {
+                VStack(alignment: .leading, spacing: 1) {
+                  Text(model.name)
+                  Text(model.providerName).font(.footnote).foregroundStyle(.secondary)
                 }
-                Spacer()
-                if isSelected { Image(systemName: "checkmark").foregroundStyle(.green) }
               }
             }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
           }
 
           if let active = activeSelection,
@@ -300,17 +323,15 @@ struct WatchSettingsView: View {
                     )
                   )
                 } label: {
-                  HStack {
-                    Text(voice.name).font(.caption)
-                    Spacer()
-                    if active.voice == voice.id { Image(systemName: "checkmark").foregroundStyle(.green) }
-                  }
+                  settingsChoice(active.voice == voice.id) { Text(voice.name) }
                 }
+                .accessibilityAddTraits(active.voice == voice.id ? .isSelected : [])
               }
             }
 
             if active.protocolName == "openai-realtime" {
               ForEach(speeds, id: \.self) { speed in
+                let isSelected = abs((active.speed ?? 1.0) - speed) < 0.01
                 Button {
                   controller.updateVoiceSettings(
                     WatchVoiceSelectionModel(
@@ -323,14 +344,11 @@ struct WatchSettingsView: View {
                     )
                   )
                 } label: {
-                  HStack {
-                    Text("watch.settings.speed \(String(format: "%.2f×", speed))").font(.caption)
-                    Spacer()
-                    if abs((active.speed ?? 1.0) - speed) < 0.01 {
-                      Image(systemName: "checkmark").foregroundStyle(.green)
-                    }
+                  settingsChoice(isSelected) {
+                    Text("watch.settings.speed \(String(format: "%.2f×", speed))")
                   }
                 }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
               }
             }
           }
@@ -345,6 +363,33 @@ struct WatchSettingsView: View {
     .onAppear {
       if controller.voiceSettings == nil {
         controller.loadVoiceSettings()
+      }
+    }
+  }
+
+  private func settingsValue(_ title: LocalizedStringKey, @ViewBuilder value: () -> some View) -> some View {
+    let content = value().foregroundStyle(.secondary)
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) {
+        Text(title).lineLimit(1)
+        Spacer(minLength: 0)
+        content.lineLimit(1)
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+        content.font(.footnote)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func settingsChoice(_ isSelected: Bool, @ViewBuilder label: () -> some View) -> some View {
+    HStack(spacing: 6) {
+      label()
+      Spacer(minLength: 0)
+      if isSelected {
+        Image(systemName: "checkmark").font(.headline).foregroundStyle(.green).accessibilityHidden(true)
       }
     }
   }
