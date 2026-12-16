@@ -1085,6 +1085,7 @@ import type {
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/i18n';
+import { BuddyQuotaBar } from '@/session/BuddyQuotaBar';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { resolveMobileUserBubbleColors, useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { isOwnUserBubble } from '@/session/userBubbleOwnership';
@@ -14843,6 +14844,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <ChevronRight size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
                 </Pressable>
               ) : null}
+              {companionChat && liveScreensFocused && currentSession && !shareSelectionActive && sessionOperationLayout.composerSlot === 'editable' && (
+                <BuddyQuotaBar
+                  key={JSON.stringify([outboxOwner.accountKey, outboxOwner.generation, deviceId, sessionId, usageDeviceId, currentSession.agentKind, currentSession.providerId, currentSession.model, currentSession.remoteHostId, usageAccount.kind, codexRateLimits?.autoUse?.accountKey])}
+                  color={colors.textSecondary} session={currentSession} reader={outboxOwner.switching || currentSession.cacheSeeded ? null : menuAccountReader} provider={menuAccountProvider} label={sessionModelDisplayName} />
+              )}
               {companionChat && pendingCompanionReplyQuote && sessionId && !shareSelectionActive
                 && sessionOperationLayout.composerSlot === 'editable' ? (
                 <View

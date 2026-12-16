@@ -582,3 +582,12 @@ describe('renderer sparse update bucket routing', () => {
     );
   });
 });
+
+it('discards old weekly usage when an incremental update belongs to another account', () => {
+  const next = mergeCodexAccountUsageSnapshot(
+    { accountId: 'first', secondary: { usedPercent: 91, windowMinutes: 10080 } },
+    { accountId: 'second', primary: { usedPercent: 12, windowMinutes: 300 } },
+  );
+  expect(next.secondary).toBeUndefined();
+  expect(next.primary?.usedPercent).toBe(12);
+});

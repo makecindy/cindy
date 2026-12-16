@@ -154,7 +154,7 @@ export function mergeCodexAccountUsageSnapshot(
   previous: RateLimitSnapshot | null,
   incoming: RateLimitSnapshot,
 ): RateLimitSnapshot {
-  if (!previous) return incoming;
+  if (!previous || (previous.accountId && incoming.accountId && previous.accountId !== incoming.accountId)) return incoming;
   const keepPreviousWebFields =
     previous.source === 'openai-web'
     && incoming.source !== 'openai-web'
@@ -282,6 +282,13 @@ function applyCodexAccountUsageSnapshot(
   if (!isRateLimitSnapshot(incoming)) return;
   state.revision += 1;
   const parts = splitCodexAccountUsagePayload(incoming);
+  const incomingId = parts.appServer?.accountId ?? parts.web?.accountId;
+  if (incomingId && [state.slots.appServer, state.slots.web, ...Object.values(state.slots.appServerBuckets)]
+    .some(slot => slot?.accountId && slot.accountId !== incomingId)) {
+    state.slots = { appServer: null, appServerBuckets: emptyBucketTable(), web: null };
+    state.latestBucketKey = null;
+    state.generation += 1;
+  }
   if ('appServer' in parts) {
     if ('appServerBuckets' in parts) {
       state.latestBucketKey = parts.appServer

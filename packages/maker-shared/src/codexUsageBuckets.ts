@@ -152,3 +152,28 @@ function readBucketTable(value: unknown): Record<string, BucketSnapshotLike> | n
   return Object.keys(out).length > 0 ? out : null;
 }
 
+
+export interface CompanionQuotaWindow {
+  minutes?: number | null;
+  remainingPercent: number;
+  resetsAt?: number | null;
+}
+
+export function companionQuotaRows(
+  windows: readonly CompanionQuotaWindow[],
+  observedAt: number | null | undefined,
+  now = Date.now(),
+) {
+  const fresh = observedAt != null && Number.isFinite(observedAt)
+    && observedAt >= now - 5 * 60_000 && observedAt <= now + 60_000;
+  return [300, 10_080].map(minutes => {
+    const item = windows.find(window => window.minutes === minutes);
+    const resetMs = item?.resetsAt == null ? null : item.resetsAt * 1000;
+    if (!fresh || !item || !Number.isFinite(item.remainingPercent)
+      || item.remainingPercent < 0 || item.remainingPercent > 100
+      || (resetMs !== null && (!Number.isFinite(new Date(resetMs).getTime()) || resetMs <= now))) {
+      return { minutes, remaining: null, resetMs: null };
+    }
+    return { minutes, remaining: Math.round(item.remainingPercent), resetMs };
+  });
+}

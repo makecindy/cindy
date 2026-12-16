@@ -7410,6 +7410,15 @@ function CCAgentSessionContent({
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
                 )}
+                {botChatIdentity && viewVisible && !hideRuntimeControls && !readOnly && sessionId && (
+                  <TodaySpendChip buddyBar
+                    key={JSON.stringify([dataOwnerGeneration, sessionId, usageAccount, remoteDeviceId, usageChipProviderId, displayAgentKind, agentSwitchIntent?.model ?? session?.model])}
+                    vendorKey={normalizeDbAgentKind(displayAgentKind)}
+                    modelId={agentSwitchIntent?.model ?? session?.model ?? null}
+                    modelName={taskMixedModelName} providerId={usageChipProviderId} sessionId={sessionId}
+                    remoteHostId={session?.remoteHostId ?? null} deviceLinkDeviceId={remoteDeviceId ?? null}
+                    usageAccount={usageAccount} routingContext={sessionQuotaRoutingContext} />
+                )}
                 <ChatInput
                   onOpenProjectSettings={(projectInfo?.settingsVersion ?? 0) >= 6 && session?.workspaceKind === 'project' &&
                     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '')

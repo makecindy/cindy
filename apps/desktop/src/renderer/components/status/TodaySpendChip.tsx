@@ -18,6 +18,7 @@ import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
 
 import React from 'react';
+import { BuddyQuotaBar } from './BuddyQuotaBar';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { Tip } from '@/components/ui/tooltip';
@@ -804,7 +805,9 @@ function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.
   ));
 }
 
+
 interface TodaySpendChipProps {
+  buddyBar?: boolean;
   vendorKey?: 'cc' | 'codex' | 'pi';
   modelId?: string | null;
   providerId?: string | null;
@@ -822,6 +825,7 @@ interface TodaySpendChipProps {
 }
 
 export function TodaySpendChip({
+  buddyBar = false,
   vendorKey = 'cc',
   modelId,
   modelName = null,
@@ -1060,6 +1064,7 @@ export function TodaySpendChip({
     isChatgptBridge ? 'openai-web' : 'app-server',
     modelId,
     providerId ?? 'openai',
+    { live: buddyBar },
   );
   const remoteCodexDeviceId =
     isDeviceLinkRemote && usesCodexQuotaForm && !readsTaskAccountUsage && hasPerProviderUsageReader
@@ -2111,6 +2116,23 @@ export function TodaySpendChip({
     'focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] rounded-full',
   );
 
+  React.useEffect(() => {
+    if (!buddyBar || !usesCodexQuotaForm) return;
+    const refresh = () => {
+      if (document.hidden) return;
+      if (shouldReadLocalCodexAccountUsage) requestCodexAccountRefresh(providerId ?? 'openai', true);
+      else if (liveRemoteCodex && remoteCodexDeviceId) requestRemoteCodexLiveRefresh(remoteCodexDeviceId, providerId ?? 'openai');
+    };
+    const timer = setInterval(refresh, 30000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
+  }, [buddyBar, usesCodexQuotaForm, shouldReadLocalCodexAccountUsage, providerId, liveRemoteCodex, remoteCodexDeviceId]);
+  if (buddyBar) {
+    const snapshot = usesCodexQuotaForm && !(accountUsage && 'stale' in accountUsage && accountUsage.stale === true) && usageAccount.kind !== 'unreadable' ? accountUsage : null;
+    return <BuddyQuotaBar model={modelName || modelId || t('bots.globalSettings.defaultModel')} stamp={snapshot?.updatedAt}
+      windows={[snapshot?.primary, snapshot?.secondary].flatMap(w => w && typeof w.usedPercent === 'number'
+        ? [{minutes:w.windowMinutes, remainingPercent:100-w.usedPercent, resetsAt:w.resetsAt}] : [])} />;
+  }
   return (
     <div
       ref={chipRef}

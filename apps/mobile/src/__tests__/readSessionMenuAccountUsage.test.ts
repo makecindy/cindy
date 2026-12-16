@@ -815,3 +815,23 @@ describe("ChatGPT credits", () => {
     expect(result).not.toHaveProperty("credits");
   });
 });
+
+it('keeps Buddy and menu percentages identical for the active Codex account', async () => {
+  const r = reader();
+  const menu = await readSessionMenuAccountUsage(session, r);
+  const bar = await readSessionMenuAccountUsage(session, r, undefined, undefined, true);
+  expect(bar.windows).toEqual(menu.windows);
+  expect(bar.windows[0].remainingPercent).toBe(75);
+});
+
+it('rejects stale or mismatched Buddy account data', async () => {
+  const r = reader();
+  r.getAccountUsage.mockResolvedValue({ accountId: 'different-account' });
+  expect((await readSessionMenuAccountUsage(session, r, undefined, undefined, true)).windows).toEqual([]);
+  r.getAccountUsage.mockResolvedValue(null);
+  r.getCodexRateLimits.mockResolvedValue({ ...quota(), providerId: 'other-provider' });
+  expect((await readSessionMenuAccountUsage(session, r, undefined, undefined, true)).windows).toEqual([]);
+  const stale = { ...quota(), stale: true };
+  r.getCodexRateLimits.mockResolvedValue(stale);
+  expect((await readSessionMenuAccountUsage(session, r, undefined, undefined, true)).windows).toEqual([]);
+});
