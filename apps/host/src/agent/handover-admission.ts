@@ -127,7 +127,7 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
           if (after?.isFile() && after.nlink === 1n) indexes.set(file, { before, after });
         }
       }
-      for (const db of locks) prepareMigrationRuntimeManifest(db.name, drizzleDir, readMigrationStartVersion(db), true, imported?.publishManifest);
+      for (const db of locks) prepareMigrationRuntimeManifest(db.name, drizzleDir, readMigrationStartVersion(db), true, imported?.publishManifest, db);
     },
   }, cutover !== undefined).finally(() => {
     try { for (const db of locks) db.close(); } finally { accountDatabases.clear(); indexes.clear(); }

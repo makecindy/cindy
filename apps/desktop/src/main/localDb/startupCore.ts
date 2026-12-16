@@ -106,7 +106,7 @@ export async function openOwnerDatabase(
           options.admission.assertCurrent();
           if (options.admission.profile !== fs.realpathSync(userDataDir)) throw new Error('HANDOVER_UNVERIFIED');
         }
-        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!), !!options.admission);
+        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!), !!options.admission, undefined, db!);
       },
       runMigrations: () => runMigrations(db!, dbPath),
       handleSchemaDrift: async () => undefined,

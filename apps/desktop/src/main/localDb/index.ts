@@ -396,6 +396,7 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
           filePath,
           getDrizzleDir(),
           readSchemaVersion(db),
+          false, undefined, db,
         );
         if (prepared.bootstrappedLegacyBaseline) {
           log.warn(

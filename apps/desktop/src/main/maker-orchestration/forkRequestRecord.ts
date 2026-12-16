@@ -22,7 +22,7 @@ export function forkDigest(value: unknown): string {
 export function forkRequestIdentity(owner: string, caller: string, request: ForkRequest) {
   return {
     key: forkDigest([owner, caller, request.requestId]),
-    fingerprint: forkDigest([request.sourceSessionId, request.messageClientId, request.target ?? null]),
+    fingerprint: forkDigest([request.sourceSessionId, request.messageClientId, request.target ?? null, ...(request.forkTeamContext ? [true] : []), ...(request.allowPluginHandoff ? ['plugin-handoff'] : [])]),
   };
 }
 

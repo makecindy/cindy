@@ -14,6 +14,12 @@ export interface ForkRequest {
   sourceSessionId: string;
   messageClientId: string;
   target?: ForkTarget;
+  forkTeamContext?: true;
+  allowPluginHandoff?: true;
+}
+
+export function teamForkFailure(error: unknown): string | undefined {
+  return /\[TEAM_FORK_UNAVAILABLE\] ([A-Z_]+)/.exec(String(error))?.[1];
 }
 
 export type ForkOutcome = 'native' | 'history-handoff';
@@ -92,4 +98,9 @@ export function createForkRequestId(): string {
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function forkChoiceKey(choice: Pick<ForkRequest, 'forkTeamContext' | 'allowPluginHandoff'>): string {
+  if (!choice.forkTeamContext) return 'ordinary';
+  return choice.allowPluginHandoff ? 'team-handoff' : 'team';
 }

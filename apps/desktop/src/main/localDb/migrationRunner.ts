@@ -610,6 +610,7 @@ export function prepareMigrationRuntimeManifest(
   databaseVersion: number,
   hostWriter = false,
   publish = writeMigrationRuntimeManifestFile,
+  db?: Database.Database,
 ): { bootstrappedLegacyBaseline: boolean } {
   if (!Number.isSafeInteger(databaseVersion) || databaseVersion < -1) {
     throw new Error(`invalid database schema_version for runtime manifest: ${databaseVersion}`);
@@ -620,8 +621,25 @@ export function prepareMigrationRuntimeManifest(
   }
   const existing = readMigrationRuntimeManifest(dbFilePath);
   if (existing?.version === 2 && !hostWriter) throw new Error('HOST_PROFILE_ADOPTED: 请使用新版 Cindy 客户端连接本机 Host。');
+  if (!existing && db && (databaseVersion === 177 || databaseVersion === 178)) {
+    const first = db.prepare('SELECT seq,file_name,content_hash FROM migration_history WHERE seq=177').get() as PreviewRow | undefined;
+    if (first && isScriptedPreview(first)) throw new Error('Missing scripted team fork preview manifest');
+  }
   if (existing) {
     const expectedBySeq = new Map(expected.migrations.map((identity) => [identity.seq, identity]));
+    const previewStart = existing.migrations.find(m => isPreviewStart(m.seq, m.fileName))?.seq;
+    if (db && previewStart && databaseVersion >= previewStart) {
+      const rows = previewHistory(db, previewStart, databaseVersion);
+      for (const row of rows) {
+        const canonical = expectedBySeq.get(181 + row.seq - previewStart);
+        if (!canonical || canonical.scriptHash !== null || !matchesPreview(row, canonical.fileName, canonical.sqlHash))
+          throw new Error('Unexpected team fork preview migration identity');
+        expectedBySeq.set(row.seq, {
+          ...canonical, seq: row.seq, fileName: row.file_name, sqlHash: row.content_hash,
+          scriptHash: isScriptedPreview(row) ? SCRIPTED_PREVIEW_SCRIPT_HASH : null,
+        });
+      }
+    }
     const existingBySeq = new Map(existing.migrations.map((identity) => [identity.seq, identity]));
     for (const identity of existing.migrations) {
       if (identity.seq > databaseVersion) continue;
@@ -639,7 +657,7 @@ export function prepareMigrationRuntimeManifest(
         );
       }
     }
-    for (const identity of expected.migrations) {
+    for (const identity of expectedBySeq.values()) {
       if (identity.seq > databaseVersion) continue;
       const applied = existingBySeq.get(identity.seq);
       if (!applied || !runtimeIdentityMatches(applied, identity)) {
@@ -868,12 +886,61 @@ function runMigrationCompanion(
   db.exec('DROP VIEW temp.messages');
 }
 
+const SCRIPTED_PREVIEW_SQL_HASH = '6b4ca0236a6043d67a16d2d86b0da57e00288b7239c0bd8941cf95fcee392f61';
+const SCRIPTED_PREVIEW_SCRIPT_HASH = 'ea6b10ccbe42659a79d80c5a7a8cc29370750ab0e538b9c86e5c3df66f0bea77';
+
+type PreviewRow = { seq: number; file_name: string; content_hash: string };
+
+function isPreviewStart(seq: number, name: string): boolean {
+  return (seq === 177 || seq === 178) && name === String(seq).padStart(4, '0') + '_orca_fork_checkpoints.sql';
+}
+
+function previewHistory(db: Database.Database, start: number, version: number): PreviewRow[] {
+  const rows = db.prepare('SELECT seq,file_name,content_hash FROM migration_history WHERE seq>=? ORDER BY seq')
+    .all(start) as PreviewRow[];
+  if (version > (start === 177 ? 179 : 181) || rows.length !== version - start + 1 ||
+    rows.some((r, i) => r.seq !== start + i)) throw new Error('Unexpected team fork preview migration history');
+  return rows;
+}
+
+function isScriptedPreview(row: PreviewRow): boolean {
+  return row.seq === 177 && row.file_name === '0177_orca_fork_checkpoints.sql' && row.content_hash === SCRIPTED_PREVIEW_SQL_HASH;
+}
+
+function matchesPreview(row: PreviewRow, name: string, hash: string): boolean {
+  return row.file_name === String(row.seq).padStart(4, '0') + name.slice(4) && (row.content_hash === hash || isScriptedPreview(row));
+}
+
+function reconcileTeamForkPreview(db: Database.Database, options: RunMigrationReplayOptions, version: number): number {
+  if (version < 177 || version > 181) return version;
+  const candidates = db.prepare('SELECT seq,file_name FROM migration_history WHERE seq IN (177,178) ORDER BY seq')
+    .all() as PreviewRow[];
+  const start = candidates.find(r => isPreviewStart(r.seq, r.file_name))?.seq;
+  if (!start) return version;
+  const rows = previewHistory(db, start, version);
+  const migrations = listPendingMigrations(options.drizzleDir, start - 1);
+  const official = migrations.filter(m => m.seq <= 180);
+  if (official.length !== 181 - start) throw new Error('Unexpected team fork migration sequence');
+  db.transaction(() => {
+    for (const row of rows.reverse()) {
+      const target = migrations.find(m => m.seq === 181 + row.seq - start);
+      if (!target || target.tsScriptPath || !matchesPreview(row, target.fileName, hashMigrationFile(target.sqlPath)))
+        throw new Error('Unexpected team fork preview migration identity');
+      db.prepare('UPDATE migration_history SET seq=?,file_name=?,content_hash=? WHERE seq=?').run(target.seq, target.fileName, hashMigrationFile(target.sqlPath), row.seq);
+    }
+    runMigrationReplay(db, { ...options, currentVersion: 176, pending: official });
+    writeSchemaVersion(db, version + 181 - start);
+  })();
+  return version + 181 - start;
+}
+
 export function runMigrationReplay(
   db: Database.Database,
   options: RunMigrationReplayOptions,
 ): MigrationReplayResult {
   const currentVersion = options.currentVersion ?? readSchemaVersion(db);
-  const pending = options.pending ?? listPendingMigrations(options.drizzleDir, currentVersion);
+  const reconciled = reconcileTeamForkPreview(db, options, currentVersion);
+  const pending = (options.pending ?? listPendingMigrations(options.drizzleDir, reconciled)).filter(m => m.seq > reconciled);
   const scriptLoader = options.scriptLoader ?? loadScriptWithRequire;
 
   for (const migration of pending) {
@@ -909,7 +976,7 @@ export function runMigrationReplay(
 
   return {
     currentVersion,
-    finalVersion: pending.at(-1)?.seq ?? currentVersion,
+    finalVersion: pending.at(-1)?.seq ?? reconciled,
     applied: pending,
   };
 }

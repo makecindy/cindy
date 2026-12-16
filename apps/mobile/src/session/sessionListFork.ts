@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
-  extractForkErrorCode, isForkTransportFailure, recoverForkRequest, shouldForgetForkRequest,
+  forkChoiceKey, extractForkErrorCode, isForkTransportFailure, recoverForkRequest, shouldForgetForkRequest,
   type ForkRequest,
 } from '@cindy/maker-shared/fork-request';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -25,7 +25,7 @@ type ListForkResult =
   | { state: 'busy' | 'pending' | 'check-list' };
 const inFlight = new Set<string>();
 
-async function latestCompletedReply(maker: ForkMaker, sessionId: string, assertCurrent: () => void): Promise<string> {
+export async function latestCompletedReply(maker: ForkMaker, sessionId: string, assertCurrent: () => void): Promise<string> {
   const session = await maker.getSession(sessionId);
   assertCurrent();
   if (session?.id !== sessionId || !sessionAllowsListFork(session)) throw new Error('[FORK_UNSUPPORTED_HISTORY]');
@@ -67,26 +67,41 @@ function restoreRequest(saved: string, sessionId: string): ForkRequest {
 }
 
 export async function forkLatestSessionReply(
-  maker: ForkMaker, deviceId: string, sessionId: string, assertCurrent: () => void, checkOnly: boolean,
+  maker: ForkMaker, deviceId: string, sessionId: string, assertCurrent: () => void, checkOnly: boolean, forkTeamContext?: true | 'handoff', confirmedAnchor?: string,
 ): Promise<ListForkResult> {
-  const key = `cindy.list-fork.v1:${JSON.stringify([getMobileAuthOwner().accountKey, deviceId, sessionId])}`;
-  if (inFlight.has(key)) return { state: 'busy' };
-  inFlight.add(key);
+  const legacyKey = `cindy.list-fork.v1:${JSON.stringify([getMobileAuthOwner().accountKey, deviceId, sessionId])}`;
+  const choice = { ...(forkTeamContext ? { forkTeamContext: true as const } : {}), ...(forkTeamContext === 'handoff' ? { allowPluginHandoff: true as const } : {}) };
+  const mode = forkChoiceKey(choice);
+  const key = legacyKey + JSON.stringify([confirmedAnchor ?? null, mode]);
+  if (inFlight.has(legacyKey)) return { state: 'busy' };
+  inFlight.add(legacyKey);
   try {
+    const legacy = await AsyncStorage.getItem(legacyKey);
+    assertCurrent();
+    if (legacy) {
+      const prior = restoreRequest(legacy, sessionId);
+      if (forkChoiceKey(prior) === mode && (!confirmedAnchor || prior.messageClientId === confirmedAnchor)) {
+        if (!await AsyncStorage.getItem(key)) await AsyncStorage.setItem(key, legacy);
+        await AsyncStorage.removeItem(legacyKey);
+      }
+    }
     const saved = await AsyncStorage.getItem(key);
     assertCurrent();
     if (checkOnly && saved === null) return { state: 'check-list' };
     let supportsReceipts = false;
     try {
-      supportsReceipts = (await maker.getForkCapabilities())?.forkRequestVersion === 1;
+      const capabilities = await maker.getForkCapabilities(forkTeamContext ? sessionId : undefined);
+      supportsReceipts = capabilities?.forkRequestVersion === 1;
+      if (forkTeamContext && !capabilities?.forkTeamContext) throw new Error('[FORK_TEAM_UNAVAILABLE]');
     } catch (error) {
       const code = extractForkErrorCode(error)?.replace(/^DEVICE_LINK_/, '');
       if (code !== 'INVALID_PARAMS' && code !== 'UNSUPPORTED_CAPABILITY' && code !== 'CHANNEL_NOT_ALLOWED') throw error;
     }
     assertCurrent();
+    if (forkTeamContext && !supportsReceipts) throw new Error('[FORK_TEAM_UNAVAILABLE]');
     if (!supportsReceipts) {
       if (saved !== null) throw new Error('[FORK_RECEIPT_UNAVAILABLE]');
-      const anchor = await latestCompletedReply(maker, sessionId, assertCurrent);
+      const anchor = confirmedAnchor ?? await latestCompletedReply(maker, sessionId, assertCurrent);
       assertCurrent();
       try {
         const child = await maker.fork(sessionId, anchor);
@@ -99,10 +114,11 @@ export async function forkLatestSessionReply(
     let request: ForkRequest;
     if (saved !== null) {
       request = restoreRequest(saved, sessionId);
+      if (forkChoiceKey(request) !== mode || (confirmedAnchor && request.messageClientId !== confirmedAnchor)) throw new Error('[FORK_RECEIPT_UNAVAILABLE]');
     } else {
-      const messageClientId = await latestCompletedReply(maker, sessionId, assertCurrent);
+      const messageClientId = confirmedAnchor ?? await latestCompletedReply(maker, sessionId, assertCurrent);
       assertCurrent();
-      request = { version: 1, action: 'create', requestId: randomUUID(), sourceSessionId: sessionId, messageClientId };
+      request = { version: 1, action: 'create', requestId: randomUUID(), sourceSessionId: sessionId, messageClientId, ...choice };
       await AsyncStorage.setItem(key, JSON.stringify({ ...request, action: 'status' }));
     }
     assertCurrent();
@@ -125,6 +141,6 @@ export async function forkLatestSessionReply(
     }
     return { state: 'pending' };
   } finally {
-    inFlight.delete(key);
+    inFlight.delete(legacyKey);
   }
 }

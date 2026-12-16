@@ -1,7 +1,8 @@
+import { showForkConfirmation } from './showForkConfirmation';
 import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isRemoteSessionDeletionUnknown, isSharedTaskPeer } from '@cindy/device-link';
-import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
+import { teamForkFailure, extractForkErrorCode } from '@cindy/maker-shared/fork-request';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
@@ -10,7 +11,7 @@ import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activ
 import { isDefaultDraftSessionTitle, projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { aiRenameFailureKey, sessionMenuAllowsRename } from './sessionMenu';
 import { isHostManagedSession } from './hostManagedSession';
-import { forkLatestSessionReply, sessionAllowsListFork } from './sessionListFork';
+import { latestCompletedReply, forkLatestSessionReply, sessionAllowsListFork } from './sessionListFork';
 import { remoteActionErrorI18nKey } from './agentErrorI18n';
 import { useDeviceLinkConnectionReader, useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -599,7 +600,7 @@ export function useSessionListActions(options?: {
   const forkOnlineRef = useRef(onlineForFork);
   forkOnlineRef.current = onlineForFork;
 
-  const prepareFork = useCallback((session: RemoteSession, current: () => boolean) => {
+  const prepareFork = useCallback(async (session: RemoteSession, current: () => boolean) => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices || !current()) return;
     const deviceId = devices.rpcDeviceId;
@@ -611,11 +612,12 @@ export function useSessionListActions(options?: {
     const maker = createMobileMakerTransport({
       deviceId, invoke: (id, channel, args) => invoke(id, channel, args, { preSend: assertSendable }),
     });
-    const run = async (checkOnly: boolean) => {
+    let confirmedAnchor: string | undefined;
+    const run = async (checkOnly: boolean, forkTeamContext?: true | 'handoff') => {
       if (!current()) return;
       try {
         assertSendable();
-        const result = await forkLatestSessionReply(maker, deviceId, session.id, assertCurrent, checkOnly);
+        const result = await forkLatestSessionReply(maker, deviceId, session.id, assertCurrent, checkOnly, forkTeamContext, confirmedAnchor);
         if (!current()) return;
         if (result.state === 'complete') {
           const deviceName = session.deviceLinkDeviceName || deviceId;
@@ -625,7 +627,7 @@ export function useSessionListActions(options?: {
         } else if (result.state === 'pending') {
           Alert.alert(t('session.forkRecovery.pendingTitle'), t('session.menu.forkPending'), [
             { text: t('session.screen.forkCancel'), style: 'cancel' },
-            { text: t('session.forkRecovery.check'), onPress: () => run(true) },
+            { text: t('session.forkRecovery.check'), onPress: () => run(true, forkTeamContext) },
           ]);
         } else if (result.state === 'check-list') {
           Alert.alert(t('session.forkRecovery.pendingTitle'), t('session.menu.forkCheckList'));
@@ -633,7 +635,9 @@ export function useSessionListActions(options?: {
       } catch (error) {
         if (!current()) return;
         const code = extractForkErrorCode(error);
-        const key = code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN' ? 'session.menu.forkNoReply'
+        const reason = teamForkFailure(error);
+        const key = reason ? 'session.screen.forkTeamFailure.' + reason : code === 'FORK_TEAM_UNAVAILABLE' ? 'session.forkRecovery.update'
+          : code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN' ? 'session.menu.forkNoReply'
           : code === 'DEVICE_OFFLINE' ? 'session.menu.aiRenameOffline'
           : code === 'FORK_UNSUPPORTED_HISTORY' || code === 'UNSUPPORTED_CAPABILITY' || code === 'CODEX_FORK_STATE_UNAVAILABLE' ? 'session.forkRecovery.unavailableTitle'
           : code === 'FORK_RECEIPT_UNAVAILABLE' ? 'session.menu.forkCheckList'
@@ -645,15 +649,20 @@ export function useSessionListActions(options?: {
       Alert.alert(t('session.menu.forkFailed'), t('session.menu.aiRenameOffline'));
       return;
     }
-    let confirmed = false;
-    Alert.alert(t('session.menu.fork'), t('session.menu.forkDescription'), [
-      { text: t('session.screen.forkCancel'), style: 'cancel' },
-      { text: t('session.screen.forkConfirm'), onPress: () => {
-        if (confirmed) return;
-        confirmed = true;
-        return run(false);
-      } },
-    ]);
+    let capabilities: Awaited<ReturnType<typeof maker.getForkCapabilities>> | undefined;
+    if (session.orcaRole === 'lead') {
+      try {
+        confirmedAnchor = await latestCompletedReply(maker, session.id, assertCurrent);
+        capabilities = await maker.getForkCapabilities(session.id, confirmedAnchor);
+      } catch {
+        capabilities = undefined;
+      }
+      if (!current()) return;
+    }
+    showForkConfirmation({
+      t, title: t('session.menu.fork'), ordinaryDescription: t('session.menu.forkDescription'),
+      isLead: session.orcaRole === 'lead', capabilities, onSelect: choice => run(false, choice),
+    });
   }, [invoke, preferredRpcDeviceId, t]);
 
   const applySessionSheetAction = useCallback((session: RemoteSession, action: Exclude<SessionSwipeAction, 'fork'>) => {
