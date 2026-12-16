@@ -76,7 +76,7 @@ async function harness(getLaneScope?: () => FeishuBotLaneScope | null, getReplyF
 }
 
 describe('cindy_feishu_bot 轮次内直通工具', () => {
-  it('directs only call_api to interactive_card while scheduled delivery is registered', async () => {
+  it('guides scheduled text and Markdown replies and reserves card guidance for call_api', async () => {
     let registered = true;
     const h = await harness(() => null, undefined, () => registered);
     const args = { method: 'GET', path: '/open-apis/im/v1/messages' };
