@@ -9,7 +9,7 @@ import { MAKER_INVOKE, MAKER_PUSH } from '../../../../desktop/src/main/maker-ipc
 import type { IpcHandler } from '../../../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
 import { registerNewMakerWorktreeBranchPreferenceHandler } from '../../../../desktop/src/main/maker-ipc/newMakerWorktreeBranchPreferenceHandler.js';
 import { assertWorkerPermissionReset, describeWorkerPermissionPreference, readWorkerPermissionResetConfirmation } from '../../../../desktop/src/main/maker-ipc/workerPermissionPreference.js';
-import type { AgentInputProjection, AgentInputCreateOpts, AgentInputQueuedMessage } from '../../../../desktop/src/shared/agentInputQueue.js';
+import type { AgentInputProjection, AgentInputCreateOpts, AgentInputQueuedMessage, AgentInputSessionRef } from '../../../../desktop/src/shared/agentInputQueue.js';
 import type { HostOrca } from '../orca.js';
 import type { createRequestDocumentRegistry } from '../../assembly/request-document.js';
 import { applyNewMakerWorktreeBranchPreference, getNewMakerWorktreeBranchPreference } from '../worktree-branch-preferences.js';
@@ -26,7 +26,7 @@ interface Queue {
     clearSession(id: string, clearedAt?: string): Projection;
     setInteractionLock(id: string, lock: string, locked: boolean): Projection;
     setEditLock(id: string, clientId: string, locked: boolean, options?: unknown): Projection;
-    updateText(id: string, clientId: string, text: string, options?: unknown, expectedHost?: string): Projection;
+    updateText(id: string, clientId: string, text: string, options?: unknown, expectedHost?: string, sessionRefs?: AgentInputSessionRef[]): Projection;
     updateContent(id: string, clientId: string, item: AgentInputQueuedMessage, expectedHost?: string): Projection;
   };
 }

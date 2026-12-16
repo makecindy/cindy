@@ -1,8 +1,9 @@
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { readInputTextEditCall } from './inputTextEditCore.js';
 
 export const INPUT_QUEUE_CHANNELS = [
   'maker:input:cancel-usage-limit-wait', 'maker:input:clear-session', 'maker:input:compact',
-  'maker:input:set-edit-lock', 'maker:input:set-interaction-lock', 'maker:input:update-content',
+  'maker:input:set-edit-lock', 'maker:input:set-interaction-lock', 'maker:input:update-content', 'maker:input:update-text',
 ] as const;
 export type InputQueueChannel = typeof INPUT_QUEUE_CHANNELS[number];
 
@@ -14,6 +15,7 @@ function id(value: unknown, field: string): string {
 }
 
 export function readInputQueueCall(channel: InputQueueChannel, args: readonly unknown[]): unknown[] {
+  if (channel === 'maker:input:update-text') return readInputTextEditCall(args);
   const session = id(args[0], 'sessionId');
   switch (channel) {
     case 'maker:input:cancel-usage-limit-wait':

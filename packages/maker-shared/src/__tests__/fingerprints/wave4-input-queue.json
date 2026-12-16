@@ -4,5 +4,6 @@
   "maker:input:compact": "680b180193f21043",
   "maker:input:set-edit-lock": "5a550952eaf9c715",
   "maker:input:set-interaction-lock": "65952c183dc5b701",
-  "maker:input:update-content": "176f74800f50ccf7"
+  "maker:input:update-content": "176f74800f50ccf7",
+  "maker:input:update-text": "38d80feedf73d69e"
 }

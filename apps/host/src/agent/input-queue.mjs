@@ -22,6 +22,7 @@ import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInpu
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { stampLocalQueuedTextEdit } from './wave4/inputTextEditCore.ts';
 import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { notePrivateReviewerStop } from './private-review-run.ts';
@@ -1071,7 +1072,7 @@ export function createInputQueue(deps) {
         return {
           setEditLock: (id, clientId, locked, opts) => api.setEditLock(id, clientId, locked, opts, request),
           updateContent: (id, clientId, item, host) => api.updateContent(id, clientId, item, host, request),
-          updateText: (id, clientId, text, opts, host) => api.updateText(id, clientId, text, opts, host, request),
+          updateText: (id, clientId, text, opts, host, refs) => api.updateText(id, clientId, text, opts, host, request, refs),
           setInteractionLock: (id, lock, locked) => api.setInteractionLock(id, lock, locked, request),
           setDocumentPanelLock: api.setDocumentPanelLock,
           async cancelUsageLimitWait(id) {
@@ -1260,20 +1261,29 @@ export function createInputQueue(deps) {
         const check = captureSessionControlLease(writerAdmission);
         const options = compactInputOptions(createOpts);
         const boundary = parseControlBoundary(id);
-        const assertAdmitted = () => {
+        const assertBoundary = () => {
           check();
           request?.assertWritable();
           if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Session compact owner changed');
           assertEditBoundary(id, boundary);
         };
+        const assertAdmitted = request ? () => assertLocalQueueEditAdmitted(id, assertBoundary) : assertBoundary;
         const beforeMutation = async () => assertAdmitted();
         if (request) compactWriters.set(beforeMutation, assertAdmitted);
-        return command(id, async () => {
+        return command(id, async (state, admission) => {
           assertAdmitted();
+          if (request) {
+            const assertRunBoundary = () => {
+              assertBoundary();
+              if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+            };
+            await prepareLocalQueueEdit(id, deps.readSession, assertRunBoundary);
+            assertLocalQueueEditAdmitted(id, assertRunBoundary);
+          }
           return project(await coordinator.compact(id, options, {
             userName, ownerConfirmed: true, beforeMutation,
           }));
-        });
+        }, request ? { checkRestore: assertAdmitted } : undefined);
       },
       compactControl(id, instructions, beforeMutation, beforeDelivery, assertAuthority) {
         const holdGeneration = profileHoldGeneration;
@@ -2143,7 +2153,7 @@ export function createInputQueue(deps) {
           }
         }, { restoreQueue: false });
       },
-      async updateText(id, clientId, text, opts, expectedHost = undefined, request = undefined) {
+      async updateText(id, clientId, text, opts, expectedHost = undefined, request = undefined, sessionRefs = undefined) {
         const checkWriter = captureQueueWriter(request);
         coordinator.assertQueueEditHost(expectedHost);
         if (typeof text !== 'string') throwIpcError('INVALID_PARAMS', 'newText required');
@@ -2152,12 +2162,22 @@ export function createInputQueue(deps) {
         const mobile = isMobileControllerInvoke();
         const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
         const boundary = parseControlBoundary(id, opts);
-        return mutate(id, () => {
-          checkWriter?.();
-          coordinator.assertQueueEditHost(expectedHost);
-          assertEditBoundary(id, boundary);
-          assertLearnRevisionAvailable(id);
-          const edit = () => coordinator.updateText(id, clientId, text, undefined, undefined, remote,
+        return mutate(id, async (state, admission) => {
+          const assertBoundary = () => {
+            checkWriter?.();
+            coordinator.assertQueueEditHost(expectedHost);
+            assertEditBoundary(id, boundary);
+            assertLearnRevisionAvailable(id);
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+          };
+          const assertEditAdmitted = request
+            ? () => assertLocalQueueEditAdmitted(id, assertBoundary)
+            : assertBoundary;
+          assertEditAdmitted();
+          if (request) {
+            await prepareLocalQueueEdit(id, deps.readSession, assertBoundary);
+          }
+          const edit = () => coordinator.updateText(id, clientId, text, request ? sessionRefs : undefined, undefined, remote,
             (updated, previous) => {
               const stamped = remote
                 ? stampTrustedDeviceLinkQueuedOrigin(
@@ -2165,7 +2185,7 @@ export function createInputQueue(deps) {
                     true,
                     source,
                   )
-                : updated;
+                : request ? stampLocalQueuedTextEdit(updated) : updated;
               const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
               if (rebind) {
                 const generation = coordinator.getGeneration(id);
@@ -2178,7 +2198,7 @@ export function createInputQueue(deps) {
               }
               return stamped;
             }, sessionRefDevices);
-          return request ? applyEdit(id, checkWriter, edit) : edit();
+          return request ? applyEdit(id, assertEditAdmitted, edit) : edit();
         }, boundary);
       },
       updateContent(id, clientId, item, expectedHost = undefined, request = undefined) {
