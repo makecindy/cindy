@@ -263,6 +263,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
     platform,
     getDeviceId: vi.fn(async () => 'local-device-id'),
     getFullscreenState: vi.fn(async () => false),
+    getCrashDiagnosis: vi.fn(async () => null),
     onFullscreenChange: vi.fn(noopUnsubscribe),
     onNotificationFocusSession: vi.fn(noopUnsubscribe),
     onDeepLinkNavigate: vi.fn(noopUnsubscribe),
