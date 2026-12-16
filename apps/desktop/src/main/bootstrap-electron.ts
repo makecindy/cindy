@@ -664,6 +664,9 @@ import {
   freezeSessionActiveTurnMarkers,
 } from './localDb/sessionActiveTurn';
 import { configureMigrationRuntime } from './localDb/migrationRuntime';
+import {
+  configureBetaRecovery, isBetaRecoveryAvailable, launchStartupBetaRecovery, registerBetaRecovery,
+} from './betaRecovery';
 import { configureLocalDbHostUi, localDbHostUi } from './localDb/hostUi';
 import { configureUiText } from './uiText';
 import { runPendingDbSlimmingAtStartup } from './localDb/dbSlimmingStartup';
@@ -1320,7 +1323,7 @@ import {
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
-import { startBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
+import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
@@ -1606,6 +1609,7 @@ import {
   getScheduleStorageIfInitialized,
   getProjectAutomationLoader,
 } from './scheduler-host/index.desktop.js';
+import { createSchedulerStartupRetry } from './scheduler-host/scheduler-startup-lifecycle.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
 import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
@@ -1886,7 +1890,7 @@ function installHostClientMode(): boolean {
     client: hostClient,
     instanceId: delegation.instanceId,
     userDataDir: app.getPath('userData'),
-    onDesktopQuit: stop => app.once('before-quit', stop),
+    onDesktopQuit: stop => onQuit('host-terminal-events', stop),
     stopEvents: () => eventBridge(),
   });
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
@@ -2307,7 +2311,7 @@ function installHostClientMode(): boolean {
     log: (line) => console.log(`[bootstrap-electron] client mode ${line}`),
   });
   installUnsupportedMakerFallbacks({ ipcMain, usage: channelUsage });
-  app.once('before-quit', () => {
+  onQuit('host-client-channel-usage', () => {
     const unserved = channelUsage.topUnserved(30);
     if (unserved.length) {
       console.log(`[bootstrap-electron] client mode unserved channels: ${unserved
@@ -2825,7 +2829,7 @@ if (!hostClientMode && ipcUsageReportFile) {
     log: (line) => console.log(`[bootstrap-electron] ${line}`),
   });
   tapIpcChannelUsage(ipcMain, channelUsage);
-  app.once('before-quit', () => channelUsage.flush());
+  onQuit('embedded-channel-usage', () => channelUsage.flush());
 }
 
 let startPendingAccountProviderReadiness: { ownerId: string; start: () => void } | null = null;
@@ -2887,6 +2891,12 @@ configureDesktopRemoteVoiceTransport({
 });
 
 let attemptStartSchedulerBarrier: Promise<void> = Promise.resolve();
+const reportSchedulerStartupError = (error: unknown) => {
+  console.error('[bootstrap-electron] startScheduler failed (non-fatal):', error);
+};
+const schedulerStartupRetry = createSchedulerStartupRetry((run) => {
+  attemptStartSchedulerBarrier = attemptStartSchedulerBarrier.then(run).catch(reportSchedulerStartupError);
+});
 
 function attemptStartScheduler(): Promise<void> {
   const attempt = attemptStartSchedulerBarrier.then(() => attemptStartSchedulerOnce());
@@ -2916,16 +2926,20 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     return;
   }
   const goalGenBefore = getGoalTeardownGeneration();
+  const ownerScope = activeOwnerScopeKey();
+  const isCurrentOwner = () => !isQuitting && getGoalTeardownGeneration() === goalGenBefore
+    && activeOwnerScopeKey() === ownerScope;
   await waitForInitialCustomMcpRefresh();
-  if (getGoalTeardownGeneration() !== goalGenBefore) {
+  if (!isCurrentOwner()) {
     console.log('[bootstrap-electron] attemptStartScheduler: teardown raced await, aborting');
     return;
   }
   const automationGitBaselineHooks = createAutomationUserTurnGitBaselineHooks();
-  try {
+  const startForOwner = async () => {
     await restoreUsageLimitWaits();
+    if (!isCurrentOwner()) return;
     await restoreNetworkRecoveryWaits();
-    if (getGoalTeardownGeneration() !== goalGenBefore) return;
+    if (!isCurrentOwner()) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
       readPrMergedAt,
@@ -2944,7 +2958,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
           (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
       resolvePluginSkillProjection: getActiveOwnerPluginSkillProjection,
     });
-    if (getGoalTeardownGeneration() !== goalGenBefore) {
+    if (!isCurrentOwner()) {
       console.log(
         '[bootstrap-electron] attemptStartScheduler: teardown raced scheduler start, aborting stale scheduler attach',
       );
@@ -2968,10 +2982,13 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     void import('./bot-import/host.js')
       .then(({ recoverCompanionImports }) => recoverCompanionImports())
       .catch(error => console.warn('[bootstrap-electron] companion import recovery not started', error));
-  } catch (err) {
-    console.error('[bootstrap-electron] startScheduler failed (non-fatal):', err);
-  }
-  if (getGoalTeardownGeneration() !== goalGenBefore) {
+  };
+  await schedulerStartupRetry.start({
+    start: startForOwner,
+    isCurrent: () => isCurrentOwner() && !isAppSessionBoundaryPending() && !getSchedulerIfInitialized(),
+    onError: reportSchedulerStartupError,
+  });
+  if (!isCurrentOwner()) {
     console.log(
       '[bootstrap-electron] attemptStartScheduler: teardown raced scheduler start, aborting stale account startup',
     );
@@ -3009,7 +3026,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   } catch (err) {
     console.error('[bootstrap-electron] startLearnHost failed (non-fatal):', err);
   }
-  if (getGoalTeardownGeneration() !== goalGenBefore) return;
+  if (!isCurrentOwner()) return;
   void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
     console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
   });
@@ -3216,6 +3233,7 @@ configureUiText((key, fallback) => {
   return localized === key ? fallback : localized;
 });
 configureLocalDbHostUi({
+  ...configureBetaRecovery(hostClientMode),
   isPackaged: () => app.isPackaged,
   reportFatal: (title, detail, code) => {
     if (!shouldShowNativeFatalDialog(code)) {
@@ -3223,16 +3241,19 @@ configureLocalDbHostUi({
       return;
     }
     try {
-      dialog.showMessageBoxSync({
+      const offerRecovery = isBetaRecoveryAvailable();
+      const choice = dialog.showMessageBoxSync({
         type: 'error',
         title,
         message: title,
         detail: code === 'DB_CORRUPT_NO_BACKUP'
           ? detail
           : `${detail}\n\n请重启应用，或在系统资源管理器中打开数据目录手动处理。`,
-        buttons: ['好的'],
+        buttons: offerRecovery ? ['好的', t('settings.betaChannel.recovery.preview')] : ['好的'],
+        cancelId: 0,
         defaultId: 0,
       });
+      if (offerRecovery && choice === 1) void launchStartupBetaRecovery();
     } catch (error) {
       console.error('showFatalDialog failed', error);
     }
@@ -3398,6 +3419,7 @@ function clearAccountBoundaryAbortMark(): void {
 let desktopTurn: ReturnType<typeof createDesktopTurnProvisioner> | undefined;
 
 async function teardownAuthAccountBoundary(reason: string): Promise<void> {
+  schedulerStartupRetry.cancel();
   remoteDesktopViewerWindows.reset();
   deviceTerminalWindows.reset();
   cloudLoginWindowLifecycle.reset();
@@ -5118,6 +5140,7 @@ const PROJECT_IMPORT_QUIT_CLEANUP_TIMEOUT_MS = 5_000;
 
 app.on('before-quit', (event) => {
   isQuitting = true;
+  schedulerStartupRetry.cancel();
   if (
     !projectImportQuitCleanupDone &&
     (projectImportQuitCleanupInFlight || hasActiveProjectImports())
@@ -7533,7 +7556,7 @@ const registerIpcHandlers = () => {
   );
 
   const companyReporting = !hostClientMode ? createCompanyTokenReporting(onAnalyticsPermissionChange) : null;
-  app.once('will-quit', () => companyReporting?.dispose());
+  if (companyReporting) onQuit('company-reporting', () => companyReporting.dispose(), 'post-async');
   ipcMain.handle('auth:initialize', async () => {
     try {
       let pendingCompletion: Promise<authManager.AuthState> | null = null;
@@ -8095,6 +8118,7 @@ const registerIpcHandlers = () => {
   });
   retryPiRuntimeAfterNetworkRecovery = engineStartup.retryPi;
   disposePiRuntimeRecovery = engineStartup.dispose;
+  onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
   ipcMain.handle('check-environment', engineStartup.checkEnvironment);
 
   const allowedSystemSettingsUrls = new Set([
@@ -9344,7 +9368,7 @@ const registerIpcHandlers = () => {
       throwIpcError('PRECONDITION_FAILED', 'unavailable');
     }
   });
-  app.once('will-quit', stopMakeHistoryBuild);
+  onQuit('cindy-make-history', stopMakeHistoryBuild);
   ipcMain.handle('app:cindy-make-history-cancel-build', async (event, buildId: unknown) => {
     assertTrustedAppRendererEvent(event);
     assertCindyMakeEnabled();
@@ -9383,7 +9407,6 @@ const registerIpcHandlers = () => {
     return actCindyVersion(action, id);
   });
   onQuit('cindy-make-tests', () => cindyMakeTestController.stopAllAndWait(), 'async');
-  app.once('will-quit', () => cindyMakeTestController.stopAll());
   ipcMain.handle(
     'app:cindy-make-test',
     async (event, sessionId: unknown, completionId: unknown, action: unknown) => {
@@ -10508,7 +10531,7 @@ async function initializeReadyDesktop(): Promise<void> {
     isPackaged: app.isPackaged,
   });
 
-  if (!(await initClientEndpoints())) {
+  if (!(await initClientEndpoints({ isBetaRecoveryAvailable, launchStartupBetaRecovery }))) {
     return;
   }
   markStartupMilestone('client-endpoints-ready');
@@ -10594,6 +10617,14 @@ async function initializeReadyDesktop(): Promise<void> {
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
   setProjectIconCacheResolver(hostClientMode ? null : projectIconCache);
   bindVideoSettlementObserver(gatewayVideoSettlementObserver);
+  registerBetaRecovery(() => {
+    const state = authManager.getAuthState();
+    return state.isAuthenticated && state.dataOwnerId && !state.ownerBoundaryPending
+      ? JSON.stringify([state.dataOwnerId, state.ownerGeneration]) : null;
+  }, () => {
+    const owner = localDbGetCurrentUserId();
+    return owner && owner === authManager.getAuthState().dataOwnerId ? localDbGetCurrentDbPath() : null;
+  });
   registerLocalDbIpc({
     reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,
@@ -11287,19 +11318,18 @@ async function initializeReadyDesktop(): Promise<void> {
       return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
     },
   });
-  registerSelfHostedRelayIpc();
+  onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
   setLocalPeerAppUpdateHandler(peerAppUpdateHandler);
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
-  const stopRemoteDeviceSettings = registerRemoteDeviceSettings();
-  app.once('will-quit', stopRemoteDeviceSettings);
+  onQuit('remote-device-settings', registerRemoteDeviceSettings());
   registerProviderGroupIpc({ reshare: providerGroupReshare });
   registerSubscriptionAccountsIpc();
   if (!hostClientMode) startUpgradeSplitRepair();
   registerProviderGroupRemoteHandler({ onGroupChanged: () => providerGroupReshare.kick('group') });
   registerProviderGroupReshare();
-  registerFilePeerIpc();
+  onQuit('file-peers', registerFilePeerIpc());
   registerLocalNetworkIpc();
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,

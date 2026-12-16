@@ -1,4 +1,5 @@
 import { imBotSettings } from './ImBotSection.settings-search';
+import { isProviderCardVisible } from './imBotVisibility';
 
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
@@ -690,7 +691,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     const binding = view.binding;
     const actions = binding?.actions ?? [];
     const state = binding?.state ?? 'none';
-    const visible = view.url.length > 0 || view.capabilityPending || view.available || view.enabled;
+    const visible = isProviderCardVisible(view);
     const confirmed = state === 'confirmed';
     const inProgress = view.enabled && (state === 'pending' || state === 'awaiting_confirmation');
     const canStartLink =

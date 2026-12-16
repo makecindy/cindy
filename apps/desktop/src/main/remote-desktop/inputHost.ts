@@ -16,6 +16,7 @@ import type {
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { encodeNativeJsonLine } from '../utils/nativeJson.js';
+import { WindowsEditableClick } from './windowsEditable';
 import { HumanDesktopInput } from './inputOwnership';
 import {
   resolveLinuxInputBinary,
@@ -104,6 +105,7 @@ async function resolveBinary(): Promise<string> {
       digest.update(await fs.readFile(path.join(sourceRoot, '.cargo', 'config.toml')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'desktop.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'mute.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'editable.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'privacy.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'verify.rs')));
       digest.update(
@@ -328,6 +330,10 @@ export async function requestDesktopInputPermission(
 }
 
 export class DesktopInputHost {
+  readonly windowsEditable = new WindowsEditableClick(
+    () => this.runtime.resolveBinary(), undefined, undefined,
+    (stage, code) => log.warn('Windows editable query failed', { operation: 'editableClick', stage, code }),
+  );
   private linuxX11: LinuxDesktopInput | null = null;
   private windows: WindowsDesktopConnection | null = null;
   private queuedBytes = 0;
@@ -610,6 +616,7 @@ export class DesktopInputHost {
       const mapped = process.platform === 'win32' ? screen.dipToScreenPoint(point) : point;
       return { ...event, ...mapped };
     });
+    if (process.platform === 'win32') this.windowsEditable.record(this.displayId, events, native);
     return this.write(
       this.followingDisplay && sequence !== undefined
         ? native.map((event) => ({ ...event, windowSequence: sequence }))
@@ -721,6 +728,7 @@ export class DesktopInputHost {
     };
   }
   stop(): void {
+    this.windowsEditable.reset();
     this.generation++;
     this.followingDisplay = false;
     this.privacyPaused = false;

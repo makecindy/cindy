@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
+import { BetaRecoveryStartup } from '@/components/beta-recovery/BetaRecoveryHistory';
 import { UsageFireworksProvider } from '@/features/usage-fireworks/UsageFireworksProvider';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
@@ -195,8 +196,11 @@ export function LocalDbGate() {
 
   if (isSecondaryWindow() || isSidebarWindow()) return <Outlet />;
   return (
-    <UsageFireworksProvider key={dataOwnerId} ownerId={dataOwnerId} generation={dataOwnerGeneration}>
-      <Outlet />
-    </UsageFireworksProvider>
+    <>
+      <UsageFireworksProvider key={dataOwnerId} ownerId={dataOwnerId} generation={dataOwnerGeneration}>
+        <Outlet />
+      </UsageFireworksProvider>
+      <BetaRecoveryStartup />
+    </>
   );
 }

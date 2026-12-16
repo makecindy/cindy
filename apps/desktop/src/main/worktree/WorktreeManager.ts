@@ -621,6 +621,40 @@ async function hasInheritedSparseCheckout(
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 const CHECKOUT_TIMEOUT_MS = 120_000;
 
+async function hasPromisorRemote(baseRepo: string, signal?: AbortSignal): Promise<boolean> {
+  const options = { signal, timeoutMs: CHECKOUT_TIMEOUT_MS, repairSafeDirectory: false };
+  try {
+    const { stdout } = await gitExec(
+      ['config', '--name-only', '--get-regexp', '^(extensions[.]partialclone|remote[.].*[.]promisor)$'],
+      baseRepo,
+      options,
+    );
+    return Boolean(stdout.trim());
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.aborted && !error.timedOut
+      && !error.cleanupUnconfirmed && !error.stderr.trim()) return false;
+    throw error;
+  }
+}
+
+async function needsBatchCheckout(worktreePath: string, deadlineAtMs: number, signal?: AbortSignal): Promise<boolean> {
+  const options = {
+    signal,
+    deadlineAtMs,
+    repairSafeDirectory: false,
+    extraEnv: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+  };
+  try {
+    const missing = await gitExec(['rev-list', '--objects', '--quiet', '--no-walk', '--missing=print', 'HEAD'], worktreePath, options);
+    if (!missing.stdout.trim()) return false;
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.cause?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      || error.cleanupUnconfirmed || error.aborted || error.timedOut) throw error;
+  }
+  const { stdout } = await gitExec(['--list-cmds=builtins'], worktreePath, options);
+  return stdout.split(/\r?\n/).includes('hook');
+}
+
 function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts, skipHook = false) {
   const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
   return gitExec(skipHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
@@ -1642,7 +1676,12 @@ async function createWorktreeInner(
       await refreshSelectedDefaultSource(baseRepo, sourceBranch);
     }
 
-    const taken = await timed('collect taken names', () => getTakenNames(baseRepo));
+    const [taken, partialClone] = await Promise.all([
+      timed('collect taken names', () => getTakenNames(baseRepo)),
+      options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
+        ? hasPromisorRemote(baseRepo, signal)
+        : false,
+    ]);
     const requestedName = shouldGenerateName ? generateUniqueName(taken) : req.name;
     const nameError = validateWorktreeName(requestedName);
     if (nameError) {
@@ -1887,11 +1926,14 @@ async function createWorktreeInner(
         releaseRepoQueue();
         let requireCompleteCheckout = true;
         try {
-          const sparse = resolvedSparseProfile
-            ? true
-            : await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
+          const partialDeadline = performance.now() + CHECKOUT_TIMEOUT_MS;
+          const [sparse, batchPartialCheckout] = await Promise.all([
+            resolvedSparseProfile ? true : hasInheritedSparseCheckout(baseRepo, worktreePath, signal),
+            partialClone && needsBatchCheckout(worktreePath, partialDeadline, signal),
+          ]);
           requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
           if (requireCompleteCheckout) {
+            const remainingPartialMs = partialDeadline - performance.now();
             const gitOptions: GitExecOpts = {
               disableAutoMaintenance: true,
               timeoutMs: CHECKOUT_TIMEOUT_MS,
@@ -1907,7 +1949,8 @@ async function createWorktreeInner(
                   gitOptions,
                   () => { snap.checkoutIncomplete = false; },
                 );
-              } else if (sparse) {
+              } else if (sparse || batchPartialCheckout) {
+                if (!sparse) gitOptions.deadlineAtMs = performance.now() + remainingPartialMs;
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
                 await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {

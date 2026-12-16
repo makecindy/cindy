@@ -241,7 +241,7 @@ it.each(['codex', 'claude-code'] as const)(
     );
     const enqueue = vi.fn(async (params) => build(params));
     const bindings = {
-      assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false,
+      assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
       sessionQueueOriginForDispatcher: () => undefined, readSenderIdentity: async () => ({}),
       extractPlainText: (text: string) => text,
       getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) } }),

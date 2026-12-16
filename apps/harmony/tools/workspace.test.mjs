@@ -5,7 +5,17 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
-import './build-protocol.mjs';
+import { matchesImporter } from './build-protocol.mjs';
+
+test('Harmony protocol overrides match Windows and POSIX importers at the same path boundary', () => {
+  const suffix = '/agent-net/src/portableBytes.ts';
+  assert.equal(matchesImporter('/repo/packages/agent-net/src/portableBytes.ts', suffix), true);
+  assert.equal(matchesImporter(String.raw`D:\repo\packages\agent-net\src\portableBytes.ts`, suffix), true);
+  assert.equal(matchesImporter(String.raw`\\server\repo\packages\agent-net/src\portableBytes.ts`, suffix), true);
+  assert.equal(matchesImporter(String.raw`D:\repo\packages\other-agent-net\src\portableBytes.ts`, suffix), false);
+  assert.equal(matchesImporter('/repo/packages/agent-net/src/portableBytes.tsx', suffix), false);
+  assert.equal(matchesImporter('', suffix), false);
+});
 
 const bundled = await build({
   stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",

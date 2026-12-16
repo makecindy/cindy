@@ -962,3 +962,41 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     expect(screen.getByText('settings.providers.menu.disableProvider')).toBeTruthy();
   });
 });
+
+it('shows MiniMax quota in local provider details with no invented current window', async () => {
+  const fetchProviderAccountUsage = vi.fn(async () => ({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(), windows: [
+      { id: 'weekly', remainingPercent: 46, resetsAt: null, durationMs: null },
+    ] },
+  }));
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: {
+    fetchProviderAccountUsage, onProvidersChanged: vi.fn(() => () => undefined),
+  } };
+  const provider = {
+    id: 'mini-test', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.minimaxi.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('46%')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.kimi.limit_7d')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.kimi.limit_5h')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
+});
+
+it.each([false, true])('offers MiniMax retry only after a failed read (cached: %s)', async (cached) => {
+  const ready = { status: 'ready', stale: false, snapshot: { kind: 'minimax-plan-quota', fetchedAt: 1,
+    windows: [{ id: 'weekly', remainingPercent: 46, resetsAt: null, durationMs: null }] } };
+  const fetchProviderAccountUsage = vi.fn().mockResolvedValueOnce(cached
+    ? { ...ready, stale: true, error: 'unknown' }
+    : { status: 'unavailable', error: 'unknown' }).mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const provider = { id: 'mini-test', auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.minimaxi.com/v1' } } } as ProviderView;
+  render(<ProviderAccountUsageModule provider={provider} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'providerAccountUsage.kimi.refresh' }));
+  await waitFor(() => expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2));
+  expect(fetchProviderAccountUsage).toHaveBeenLastCalledWith({ providerId: 'mini-test', forceRefresh: true });
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull());
+  expect(screen.getByText('46%')).toBeTruthy();
+});

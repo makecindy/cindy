@@ -357,6 +357,7 @@ import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
+import { TaskActionBar } from './TaskActionBar';
 import {
   commandsForHelpCard,
   findSelectedWindowCollision,
@@ -379,6 +380,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
+import { watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
@@ -1202,6 +1204,7 @@ function CCAgentSessionContent({
         navigationMode !== 'sidebar-embedded' &&
         navigationMode !== 'split-pane'));
   const isMac = window.electronAPI?.platform === 'darwin';
+  const showTaskActionBar = !isMac && ownsRoute && !botChatIdentity && !compactToolbar && !inCompanionSplitPane;
   const {
     containerRef,
     messageWidth,
@@ -1857,7 +1860,7 @@ function CCAgentSessionContent({
     sendMessage,
     compactSession,
     steerMessage,
-    steerQueuedMessage,
+    steerQueuedMessage: sendQueuedSteer,
     stopSession,
     clearSession,
     clearError,
@@ -2706,6 +2709,34 @@ function CCAgentSessionContent({
     effectiveQueuePaused, credentialSwitchWait,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
+  const steerFeedback = useRef(new Map<string, () => void>());
+  useLayoutEffect(() => {
+    const active = steerFeedback.current;
+    return () => {
+      for (const cancel of active.values()) cancel();
+      active.clear();
+    };
+  }, [sessionId, viewVisible]);
+  const steerQueuedMessage = useCallback((clientId: string) => {
+    if (!sessionId || !viewVisible) return Promise.resolve(false);
+    const active = steerFeedback.current;
+    active.get(clientId)?.();
+    const cancel = watchQueuedSteer(
+      clientId,
+      () => makerChatStore.getSnapshot(sessionId),
+      check => makerChatStore.subscribe(sessionId, check),
+      result => {
+        if (result !== 'pending') active.delete(clientId);
+        if (result === 'steered') toast.success(t('newChat.pendingQueue.steerDelivered'));
+        else if (result === 'turn') toast.info(t('newChat.pendingQueue.steerTurn'));
+        else if (result === 'queued') toast.info(t('newChat.pendingQueue.steerQueued'));
+        else if (result === 'pending') toast.info(t('newChat.pendingQueue.steerWaiting'));
+        else toast.warning(t('newChat.pendingQueue.steerUnconfirmed'));
+      },
+    );
+    active.set(clientId, cancel);
+    return sendQueuedSteer(clientId).catch(() => false);
+  }, [sendQueuedSteer, sessionId, viewVisible, t]);
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
   const visiblePendingQueue = useMemo(
@@ -7085,6 +7116,7 @@ function CCAgentSessionContent({
             />
           )
         ) : null}
+        {showTaskActionBar && <TaskActionBar syncing={remoteLoading === 'inline-syncing'} />}
         {ownsRoute && session?.sideChatPromoted && (
           <LinkedSideChatOrigin
             key={JSON.stringify([session.id, session.parentSessionId, originDeviceId, originAccessAvailable])}
@@ -7156,7 +7188,7 @@ function CCAgentSessionContent({
         {sessionId && !remoteDeviceId && !botChatIdentity && !firstMessagePreview && !historyLoaded && !messages.length && !pendingQueue.length && (
           <LocalHistoryLoading key={sessionId} sessionId={sessionId} />
         )}
-        {remoteLoading === 'inline-syncing' && (
+        {!showTaskActionBar && remoteLoading === 'inline-syncing' && (
           <RemoteSessionLoading
             compact
             reserveCornerActions={ownsRoute && !compactToolbar && !inCompanionSplitPane}
@@ -7223,6 +7255,7 @@ function CCAgentSessionContent({
                 <SessionRunningStatusBar
                   key={sessionId}
                   liveSessionId={confirmedSessionId}
+                  agentKind={session?.agentKind}
                   waitingRemoteStart={waitingRemoteStart}
                   sessionKey={sessionId ?? null}
                   clockDeviceId={turnActiveDeviceId}
@@ -8135,6 +8168,7 @@ export function RunningStatusBar({
   preparing = false,
   queuedWaiting = false,
   reconnectStatus = null,
+  agentKind,
   tokenUsage,
   outputTokens = 0,
   generationDurationMs = 0,
@@ -8168,6 +8202,7 @@ export function RunningStatusBar({
   preparing?: boolean;
   queuedWaiting?: boolean;
   reconnectStatus?: string | null;
+  agentKind?: string | null;
   tokenUsage: number;
   outputTokens?: number;
   generationDurationMs?: number;
@@ -8311,6 +8346,9 @@ export function RunningStatusBar({
   const tokenCountText = t('chat.runningStatus.tokenCount', {
     tokens: formatRunningTokenCount(displayTokens),
   });
+  const tokenCountHint = agentKind === 'cc' && tokenUsage > 0
+    ? t('chat.runningStatus.claudeTokenCountHint')
+    : undefined;
   const rateHistory = useRunningTokenRateHistory({
     sessionKey,
     startedAt,
@@ -8458,6 +8496,7 @@ export function RunningStatusBar({
                   (usageMeta.kind === 'rate' && (rateText === null || elapsedText === null) && displayTokens > 0)
                 }
                 tokenUsage={displayTokens}
+                tokenCountHint={tokenCountHint}
                 averageRate={averageRate}
                 outputTokens={tokenSpeed?.totalOutputTokens ?? rateOutputTokens}
                 history={rateHistory}
@@ -8492,9 +8531,15 @@ export function RunningStatusBar({
                   <>
                     {elapsedText && <span className="text-13 font-medium text-[var(--status-bar-meta)]">&middot;</span>}
                     <ArrowDown size={13} className="shrink-0 text-[var(--status-bar-meta)]" />
-                    <span className="text-13 font-medium text-[var(--status-bar-meta)]">
-                      <RunningTokenCount tokenUsage={tokenUsage} />
-                    </span>
+                    <Tip text={tokenCountHint} contentClassName="max-w-72 break-normal">
+                      <span
+                        className="text-13 font-medium text-[var(--status-bar-meta)]"
+                        aria-description={tokenCountHint}
+                        tabIndex={tokenCountHint ? 0 : undefined}
+                      >
+                        <RunningTokenCount tokenUsage={tokenUsage} />
+                      </span>
+                    </Tip>
                   </>
                 )}
               </>
