@@ -212,7 +212,7 @@ export function writePersistedLocalComposerDraftReplay(
   }
 }
 
-export function updateMissingHostDraft(key: string, text?: JSONContent | null): void {
+export function updateMissingHostDraft(key: string, text?: JSONContent | null, through?: number): void {
   try {
     const store = storage();
     const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
@@ -220,7 +220,7 @@ export function updateMissingHostDraft(key: string, text?: JSONContent | null): 
     const staged = raw && parseStored(raw);
     if (!store || !staged) return;
     if (text === undefined) {
-      if (staged.missingHostHandler) store.removeItem(storageKey);
+      if (staged.missingHostHandler && (through === undefined || staged.updatedAt <= through)) store.removeItem(storageKey);
     } else if (JSON.stringify(staged.text) === JSON.stringify(text)) {
       store.setItem(storageKey, JSON.stringify({ ...staged, missingHostHandler: true }));
     }

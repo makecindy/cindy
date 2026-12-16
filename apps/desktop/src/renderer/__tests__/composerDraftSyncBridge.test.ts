@@ -19,6 +19,8 @@ import {
   type DraftSyncAdapter,
 } from '@/lib/composerDraftSyncBridge';
 import {
+  readMissingHostDrafts,
+  writePersistedLocalComposerDraftReplay,
   writePersistedComposerDraft,
   writePersistedRemoteComposerDraft,
   readPersistedComposerDrafts,
@@ -1466,6 +1468,103 @@ describe('composerDraftSyncBridge', () => {
     localList.mockResolvedValue({ drafts: [draft], revision: 2 });
     await createBridge().hydrateOwner(ownerId, ownerPrefix);
     expect(activeText.get(sessionKey)).toEqual(text);
+    expect(localMutate).toHaveBeenCalledOnce();
+  });
+
+  it('flushes buffered remote typing before handling a rejected text write', async () => {
+    const sessionKey = 'remote-sess-buffer';
+    const original = plainTextToComposerDocument('before clear');
+    const typed = plainTextToComposerDocument('new input');
+    const response = Promise.withResolvers<unknown>();
+    remoteInvoke.mockReturnValueOnce(response.promise);
+    const flushEditor = vi.fn();
+    const bridge = createBridge({ flushEditor });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    activeText.set(sessionKey, original);
+    const write = bridge.pushText(sessionKey, original);
+    flushEditor.mockImplementationOnce(() => {
+      activeText.set(sessionKey, typed);
+      pendingLocalTimerKeys.add(sessionKey);
+    });
+    response.resolve({ applied: false, draft: null, revision: 7, clearedAt: Date.now() + 1 });
+    await write;
+    expect(activeText.get(sessionKey)).toEqual(typed);
+    expect(appliedCalls).not.toContainEqual(expect.objectContaining({ update: expect.objectContaining({ op: 'clear' }) }));
+    pendingLocalTimerKeys.delete(sessionKey);
+    await bridge.pushText(sessionKey, typed);
+    expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL,
+      [expect.objectContaining({ op: 'setText', text: 'new input', baseRevision: 7 })]);
+  });
+
+  async function seedMissingHandlerDraft(sessionKey: string) {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const text = plainTextToComposerDocument('fallback');
+    localMutate.mockRejectedValueOnce(new Error('No handler registered'));
+    const first = createBridge();
+    await first.hydrateOwner(ownerId, ownerPrefix);
+    first.stageLocalTextEdit(sessionKey, text);
+    await first.pushText(sessionKey, text);
+    first.resetForTest();
+    activeText.clear();
+    return text;
+  }
+
+  it.each(['typing', 'deleting', 'composing'] as const)('protects buffered %s during Host fallback hydration', async mode => {
+    const sessionKey = 'local-buffer';
+    await seedMissingHandlerDraft(sessionKey);
+    const typed = mode === 'typing' ? plainTextToComposerDocument('fresh') : null;
+    const flushEditor = vi.fn();
+    const bridge = createBridge({ flushEditor });
+    const list = Promise.withResolvers<unknown>();
+    localList.mockReturnValueOnce(list.promise);
+    const hydration = bridge.hydrateOwner(ownerId, ownerPrefix);
+    if (mode === 'composing') bridge.setImeComposing(true, sessionKey);
+    else flushEditor.mockImplementationOnce(() => {
+      activeText.set(sessionKey, typed);
+      pendingLocalTimerKeys.add(sessionKey);
+    });
+    list.resolve({ drafts: [], revision: 2 });
+    await hydration;
+    expect(activeText.get(sessionKey) ?? null).toEqual(typed);
+    expect(appliedCalls).toEqual([]);
+  });
+
+  it.each(['reconnect', 'live', 'edited', 'older', 'older-first', 'other-window'] as const)('reconciles a visible Host fallback with a clear: %s', async mode => {
+    const sessionKey = 'local-visible';
+    const fallback = await seedMissingHandlerDraft(sessionKey);
+    const flushEditor = vi.fn();
+    const { bridge, connect, reconnect } = connectableHostBridge({ flushEditor });
+    localList.mockRejectedValueOnce(new Error('UNSUPPORTED_CAPABILITY'));
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    expect(activeText.get(sessionKey)).toEqual(fallback);
+    const typed = plainTextToComposerDocument('fresh');
+    if (mode === 'edited') flushEditor.mockImplementationOnce(() => {
+      activeText.set(sessionKey, typed);
+      bridge.stageLocalTextEdit(sessionKey, typed);
+      pendingLocalTimerKeys.add(sessionKey);
+    });
+    const clearedAt = mode === 'older' ? 1 : Date.now() + 1;
+    if (mode === 'older-first') {
+      localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 6, updatedAt: 1, clearedAt: 1 },
+        { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(activeText.get(sessionKey)).toEqual(fallback);
+    }
+    if (mode === 'other-window') {
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+        v: 1, text: typed, updatedAt: clearedAt + 1, missingHostHandler: true,
+      })).toBe(true);
+    }
+    if (mode === 'live' || mode === 'other-window') {
+      localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 7, updatedAt: clearedAt, clearedAt },
+        { dataOwnerId: ownerId, ownerGeneration: 1 });
+    } else {
+      localList.mockResolvedValueOnce({ drafts: [], revision: 7, clearedBySessionKey: { [sessionKey]: clearedAt } });
+      await reconnect(2);
+    }
+    if (mode === 'other-window') expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: typed }]);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'edited' ? typed : mode === 'older' ? fallback : null);
     expect(localMutate).toHaveBeenCalledOnce();
   });
 
