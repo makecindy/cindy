@@ -296,6 +296,34 @@ export async function runModelGroupBeforeSend(
       && (row.fastMode ?? false) === (savedScheduledBaseline.fastMode ?? false)
       && (savedScheduledBaseline.permissionMode === undefined
         || savedScheduledBaseline.permissionMode === row.permissionMode);
+    const current: ModelGroupTurnCurrentRoute = {
+      source: row.source,
+      agentKind,
+      providerId: row.providerId ?? '',
+      model: row.model ?? '',
+      agentDeviceId: row.agentDeviceId ?? null,
+      effort: row.effort ?? null,
+      fastMode: row.fastMode ?? false,
+      remoteHostId: row.remoteHostId ?? null,
+      ...(row.readOnlyLocal ? { readOnlyLocal: true } : {}),
+      sdkSessionId: row.sdkSessionId ?? null,
+      lastTurnEndedAt: row.lastTurnEndedAt ?? null,
+      contextTokens: row.contextTokens ?? null,
+      contextWindow: row.contextWindow ?? null,
+    };
+    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
+      ? {
+          ...current,
+          agentKind: makerToDbEngineKind(savedScheduledBaseline.agentKind),
+          providerId: savedScheduledBaseline.providerId ?? '',
+          model: savedScheduledBaseline.model,
+          agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
+            ? savedScheduledBaseline.agentDeviceId
+            : (row.agentDeviceId ?? null),
+          effort: savedScheduledBaseline.effort ?? null,
+          fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
+        }
+      : current;
     if (scheduledBaselineHold && !baselineMatchesRow) {
       if (!binding?.alignment || !savedScheduledBaseline) return { switched: false };
       const alignment = binding.alignment;
@@ -313,6 +341,14 @@ export async function runModelGroupBeforeSend(
         accountId: liveAccountId,
       });
       if (alignment.targetKey !== liveKey) return { switched: false };
+      const validation = await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
+        hasImages: options.hasImages === true,
+        autoResume: options.autoResume === true,
+        scheduled: true,
+        alignmentOnly: true,
+        useBindingAccount: true,
+      });
+      if (validation.action !== 'switch' || validation.cause !== 'alignment') return { switched: false };
       const release = claimModelGroupAlignment(sessionId, alignment);
       if (!release) return { switched: false };
       try {
@@ -343,35 +379,6 @@ export async function runModelGroupBeforeSend(
     const overrideSelection = detached ? null : baselineSelection ?? (
       row.source === 'bot' ? await ports.readBotProfileModelGroup?.(sessionId).catch(() => null) : null
     ) ?? options.fallbackSelection ?? null;
-
-    const current: ModelGroupTurnCurrentRoute = {
-      source: row.source,
-      agentKind,
-      providerId: row.providerId ?? '',
-      model: row.model ?? '',
-      agentDeviceId: row.agentDeviceId ?? null,
-      effort: row.effort ?? null,
-      fastMode: row.fastMode ?? false,
-      remoteHostId: row.remoteHostId ?? null,
-      ...(row.readOnlyLocal ? { readOnlyLocal: true } : {}),
-      sdkSessionId: row.sdkSessionId ?? null,
-      lastTurnEndedAt: row.lastTurnEndedAt ?? null,
-      contextTokens: row.contextTokens ?? null,
-      contextWindow: row.contextWindow ?? null,
-    };
-    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
-      ? {
-          ...current,
-          agentKind: makerToDbEngineKind(savedScheduledBaseline.agentKind),
-          providerId: savedScheduledBaseline.providerId ?? '',
-          model: savedScheduledBaseline.model,
-          agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
-            ? savedScheduledBaseline.agentDeviceId
-            : (row.agentDeviceId ?? null),
-          effort: savedScheduledBaseline.effort ?? null,
-          fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
-        }
-      : current;
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
     let deferredBindingOptions: { taskEffort: boolean; taskEffortLevel?: string } | undefined;
