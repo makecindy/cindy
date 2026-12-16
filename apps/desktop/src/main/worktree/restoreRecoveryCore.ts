@@ -36,13 +36,13 @@ import {
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
 import {
-  assertNoUncapturedWorktreeGitState, LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE,
+  assertNoUncapturedWorktreeGitState, createSparseRestoreFilter, LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE,
   presentLfsRecoveryFilesMatch, verifyLosslessWorktreeCoverage,
 } from './hibernateWorktreeCore';
 import { lfsRecoveryEnv, releaseLfsRecovery, restoreLfsFiles } from './restoreRecoveryLfsCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 import {
-  configureWorktreeSparseProfile, requireWorktreeSparseProfile,
+  configureWorktreeSparseProfile, createConeSparsePathMatcher, readSparseCheckoutIgnoreCase, requireWorktreeSparseProfile,
   shouldSkipLfsSmudgeForSparseProfile, WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
 } from './sparseProfiles';
 
@@ -438,7 +438,11 @@ export async function restoreRecordedWorktreeWith(
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       if (!legacyGuardHeld()) return false;
       if (lfsTree) {
-        await restoreLfsFiles(worktreePath, lfsTree, recoveryEnv!, posixUmask, legacyGuardHeld);
+        const shouldRestore = sparseProfile && await createSparseRestoreFilter(
+          record.meta.baseRepo, record.snapshot,
+          createConeSparsePathMatcher(sparseProfile.sparsePaths, await readSparseCheckoutIgnoreCase(worktreePath)),
+        );
+        await restoreLfsFiles(worktreePath, lfsTree, recoveryEnv!, posixUmask, legacyGuardHeld, shouldRestore);
       } else await checkoutMissingSnapshotFiles(
         worktreePath, record.snapshot.tree, posixUmask,
         sparseProfile ? {
@@ -458,9 +462,7 @@ export async function restoreRecordedWorktreeWith(
             mode: 'restore',
             recoveryEnv,
             checkPermissions: posixUmask !== undefined,
-            ...(sparseProfile
-              ? { sparseProfile, sparseBaselines: [record.snapshot.head, record.snapshot.indexTree] }
-              : {}),
+            ...(sparseProfile ? { sparseProfile, sparseSnapshot: record.snapshot } : {}),
             ...(record.multiboxRestore
               ? { allowExtraFile: (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative) }
               : {}),

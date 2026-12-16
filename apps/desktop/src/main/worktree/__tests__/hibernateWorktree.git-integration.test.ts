@@ -514,7 +514,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
   }, 20_000);
 
-  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'isolated', 'packed', 'legacy', 'full', 'receipt', 'collision', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
+  it.each(['hydrated', 'sparse', 'pointer', 'tampered', 'mirror', 'isolated', 'packed', 'legacy', 'full', 'receipt', 'collision', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
     const f = await createWorktreeFixture('lfs');
     const data = Buffer.alloc(256 * 1024 + 7, 0x81);
     const sha = createHash('sha256').update(data).digest('hex');
@@ -529,7 +529,22 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.writeFile(path.join(f.worktreePath, '.gitattributes'), '*.bin filter=lfs -text\n');
     await fs.writeFile(file, expected);
     git(f.worktreePath, 'add', '.gitattributes', 'model space.bin');
+    if (scenario === 'sparse') {
+      await fs.mkdir(path.join(f.worktreePath, 'omitted'));
+      await fs.writeFile(path.join(f.worktreePath, 'omitted', 'asset.txt'), 'outside\n');
+      git(f.worktreePath, 'add', 'omitted');
+    }
     git(f.worktreePath, 'commit', '-m', 'add LFS pointer');
+    if (scenario === 'sparse') {
+      await fs.mkdir(path.join(f.repoDir, '.cindy'));
+      await fs.writeFile(path.join(f.repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+        schema_version: 1, profiles: { docs: { sparse_paths: ['docs'] } },
+      }));
+      await configureWorktreeSparseProfile(f.worktreePath, await requireWorktreeSparseProfile(f.repoDir, 'docs'));
+      f.meta.sparseProfile = 'docs';
+      await store.set(f.sessionId, f.meta, undefined, { syncDb: false });
+      await expect(fs.access(path.join(f.worktreePath, 'omitted', 'asset.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
     const head = git(f.worktreePath, 'rev-parse', 'HEAD');
     if (scenario === 'hydrated') {
       expect(await runHibernate(f.meta, { requireClean: true, automatic: true })).toMatchObject({
@@ -633,6 +648,10 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     }
     expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
     expect((await fs.readFile(file)).equals(expected)).toBe(true);
+    if (scenario === 'sparse') {
+      await expect(fs.access(path.join(f.worktreePath, 'omitted', 'asset.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(git(f.worktreePath, 'ls-files', '-v', '--', 'omitted/asset.txt')).toBe('S omitted/asset.txt');
+    }
     if (scenario === 'isolated') expect(await fs.readFile(unrelated, 'utf8')).toBe('invalid\n');
     expect(git(f.worktreePath, 'rev-parse', 'HEAD')).toBe(head);
     expect(git(f.worktreePath, 'branch', '--show-current')).toBe(f.branch);

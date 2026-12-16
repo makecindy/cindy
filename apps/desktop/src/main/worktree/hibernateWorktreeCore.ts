@@ -49,7 +49,7 @@ import { parseManagedWorktreePath } from './restorePlanCore';
 import {
   expectedConeSparseCheckoutLines,
   foldGitPathCase,
-  createConeSparsePathMatcher, isPathCoveredByConeSparsePathMatcher,
+  createConeSparsePathMatcher, isPathCoveredByConeSparsePathMatcher, type ConeSparsePathMatcher,
   readSparseCheckoutIgnoreCase,
   resolveWorktreeSparseProfile,
   WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
@@ -816,6 +816,13 @@ function matchesPosixCheckoutMode(mode: bigint, treeMode: string): boolean {
   return (mode & 0o7777n) === BigInt(creationMode & ~LOSSLESS_POSIX_CHECKOUT_UMASK);
 }
 
+type SparseSnapshot = Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'head' | 'indexTree' | 'tree'>;
+
+export async function createSparseRestoreFilter(baseRepo: string, snapshot: SparseSnapshot, matcher: ConeSparsePathMatcher) {
+  const changed = await readChangedPathsAgainstBaselines(baseRepo, [snapshot.head, snapshot.indexTree], snapshot.tree);
+  return (relPath: string) => changed.has(relPath) || isPathCoveredByConeSparsePathMatcher(relPath, matcher);
+}
+
 async function verifyLosslessWorktreeCoverageInternal(
   worktreePath: string,
   baseRepo: string,
@@ -831,7 +838,7 @@ async function verifyLosslessWorktreeCoverageInternal(
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
     sparseProfile?: Pick<SparseWorktreeCheckoutProfile, 'sparsePaths' | 'ignoreCase'>;
-    sparseBaselines?: readonly [head: string, indexTree: string];
+    sparseSnapshot?: SparseSnapshot;
   },
 ): Promise<{ ok: true; diskEntries: Map<string, DiskEntry>; sparseOmissions: string[] } | HibernateFailureResult> {
   const oidAlgorithm: 'sha1' | 'sha256' = oidLength === 64 ? 'sha256' : 'sha1';
@@ -869,13 +876,13 @@ async function verifyLosslessWorktreeCoverageInternal(
   if (sparseProfile?.ignoreCase !== undefined && sparseProfile.ignoreCase !== ignoreCase) {
     return fail('WORKTREE_BUSY', 'worktree-changed-during-verify', 'Git core.ignoreCase differs from the captured sparse worktree setting.');
   }
-  const changedFromBaselines = sparseProfile && options?.sparseBaselines?.length
-    ? await readChangedPathsAgainstBaselines(baseRepo, options.sparseBaselines, snapshotTree)
-    : null;
   const skipWorktreePaths = sparseProfile && !isRestore ? await readSkipWorktreePaths(worktreePath) : null;
   const sparseMatcher = sparseProfile ? createConeSparsePathMatcher(sparseProfile.sparsePaths, ignoreCase) : null;
-  if (sparseMatcher && !isRestore && options?.sparseBaselines) {
-    const [head, indexTree] = options.sparseBaselines;
+  const shouldRestore = sparseMatcher && options?.sparseSnapshot
+    ? await createSparseRestoreFilter(baseRepo, options.sparseSnapshot, sparseMatcher)
+    : undefined;
+  if (sparseMatcher && !isRestore && options?.sparseSnapshot) {
+    const { head, indexTree } = options.sparseSnapshot;
     for (const [baseline, target, stage] of [[head, indexTree, 'Staged'], [indexTree, snapshotTree, 'Unstaged']]) {
       const deletions = await readChangedPathsAgainstBaselines(baseRepo, [baseline], target, 'D');
       for (const relPath of deletions) {
@@ -893,8 +900,7 @@ async function verifyLosslessWorktreeCoverageInternal(
   for (const relPath of treeEntries.keys()) {
     const present = diskEntries.has(relPath);
     if (!present && isRestore && options.allowMissing) continue;
-    const outsideCone = sparseMatcher && !isPathCoveredByConeSparsePathMatcher(relPath, sparseMatcher);
-    const omittedOnRestore = outsideCone && changedFromBaselines !== null && !changedFromBaselines.has(relPath);
+    const omittedOnRestore = shouldRestore?.(relPath) === false;
     if (present && omittedOnRestore && (!isRestore || sparseProfile?.ignoreCase !== undefined)) {
       return fail(
         'WORKTREE_UNSUPPORTED_STATE',
@@ -1071,7 +1077,7 @@ export async function verifyLosslessWorktreeCoverage(
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
     sparseProfile?: Pick<SparseWorktreeCheckoutProfile, 'sparsePaths' | 'ignoreCase'>;
-    sparseBaselines?: readonly [head: string, indexTree: string];
+    sparseSnapshot?: SparseSnapshot;
   },
 ): Promise<LosslessCoverageCheckResult> {
   const result = await verifyLosslessWorktreeCoverageInternal(
@@ -1677,7 +1683,7 @@ export async function hibernateManagedWorktreeWith(
               platform: ports.platform,
               checkPermissions,
               sparseProfile: expectedSparseProfile,
-              sparseBaselines: [snapshot.head, snapshot.indexTree] as const,
+              sparseSnapshot: snapshot,
             };
             const lfsFiles: LfsRecoveryFile[] = [];
             const coverage = await verifyLosslessWorktreeCoverageInternal(
