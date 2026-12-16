@@ -76,11 +76,12 @@ vi.mock('expo-file-system/legacy', () => ({
 vi.mock('@/session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: vi.fn() }));
 const failAdd = vi.hoisted(() => ({ current: false }));
 const disk = vi.hoisted(() => new Map<string, string>());
+const readItem = vi.hoisted(() => vi.fn(async (key: string) => disk.get(key) ?? null));
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getAllKeys: async () => [...disk.keys()],
     multiGet: async (keys: string[]) => keys.map(key => [key, disk.get(key) ?? null]),
-    getItem: async (key: string) => disk.get(key) ?? null,
+    getItem: readItem,
     setItem: async (key: string, value: string) => {
       if (failAdd.current && key.startsWith(DURABLE_OUTBOX_PREFIX)) throw new Error('save failed');
       disk.set(key, value);
@@ -716,7 +717,8 @@ describe('reopening a rewound draft', () => {
     return sent.files!.map(item => item.name);
   }
 
-  it.each(['online', 'offline', 'unmount', 'failed write', 'offscreen', 'text only', 'offscreen text only', 'new text', 'retyped'] as const)(
+  it.each(['online', 'offline', 'unmount', 'failed write', 'offscreen', 'text only', 'offscreen text only', 'new text', 'retyped',
+    'offline removal', 'failed removal', 'offscreen removal'] as const)(
     'settles only the sent replacement text across a restart (%s)', async mode => {
       const { next, snapshot, old, pick, writes } = await startReplacement(19);
       const text = 'already sent';
@@ -724,12 +726,18 @@ describe('reopening a rewound draft', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(snapshot.text).toBe(text);
       if (!mode.endsWith('text only')) {
-        await pick('a.png');
+        const upload = await pick('a.png');
         const push = vi.mocked(subscribeRemoteComposerDraftChanged).mock.lastCall![0];
         act(() => push('host', { ...snapshot, op: 'addAttachment', draft: snapshot }));
+        if (mode.endsWith('removal')) {
+          await next.render({ connected: false });
+          next.b.attachmentsRef.current = [];
+          next.b.syncedComposerDraftRef.current!.syncRemovedAttachment(upload.id);
+        }
       }
       if (mode === 'offline') await next.render({ connected: false });
       const record = await prepareDelivery(next.b.attachmentsRef.current, text);
+      if (mode.endsWith('removal')) expect(outboxItemAttachments(record.item)).toEqual([]);
       await mobileDurableOutbox.activate(record.accountId);
       next.b.sendInFlightRef.current = true;
       await mobileDurableOutbox.add(record);
@@ -757,18 +765,23 @@ describe('reopening a rewound draft', () => {
       await mobileDurableOutbox.reconcileDrafts('s1');
       const back = await open();
       expect(back.b.draftRef.current).toBe(expected);
+      if (mode === 'failed removal') invoke.mockRejectedValueOnce(new Error('disconnected'));
       await back.render({ connected: true });
       expect(back.b.draftRef.current).toBe(expected);
       expect(back.b.attachmentsRef.current).toEqual([]);
       expect(snapshot.text).toBe(expected);
       expect(snapshot.attachments.slice(0, 19)).toEqual(old);
-      expect(writes.filter(op => op !== 'addAttachment')).toEqual(Array(mode === 'retyped' ? 3 : 2).fill('setText'));
+      const textWrites = Array(mode === 'retyped' ? 3 : 2).fill('setText');
+      expect(writes.filter(op => op === 'setText')).toEqual(textWrites);
       expect(mobileDurableOutbox.getSnapshot().map(row => row.item.text)).toEqual([text]);
       leave();
       const online = await open('host', 's1', true);
       expect(online.b.draftRef.current).toBe(expected);
       expect(online.b.attachmentsRef.current).toEqual([]);
       expect(readSyncedComposerDraftSync('host', 's1')?.dirtyText).toBeFalsy();
+      if (mode.endsWith('removal')) textWrites.splice(mode === 'failed removal' ? 2 : 1, 0, 'removeAttachment');
+      expect(writes.filter(op => op !== 'addAttachment')).toEqual(textWrites);
+      if (mode.endsWith('removal')) expect(snapshot.attachments).toEqual(old);
     },
   );
 
@@ -933,17 +946,76 @@ describe('reopening a rewound draft', () => {
     expect(snapshot.attachments.slice(0, 19)).toEqual(old);
   });
 
-  it('keeps skipped local and host uploads out of a newer draft', async () => {
-    const { b } = await fillDraft(19, 'png');
-    const local = localDraftAttachment('host', 's1', b.id)!;
-    leave();
-    const next = await open('host', 's1', true, 'typing');
-    expect(next.b.attachmentsRef.current).toEqual([]);
-    next.applyComposerDocument(textComposerDocument('newer'));
-    await vi.advanceTimersByTimeAsync(500);
-    expect(bytes.has(local.path)).toBe(false);
-    leave();
-    expect((await open()).b.attachmentsRef.current).toEqual([]);
+  it.each(['typing', 'uploading', 'picked', 'reconnect', 'warm', 'confirmed', 'clean',
+    'first read failed', 'first read late', 'second read failed'])(
+    'keeps skipped uploads and their offline text out of a newer draft (%s)', async mode => {
+      const { b, next, snapshot, writes } = await fillDraft(mode === 'confirmed' ? 18 : 19, mode === 'clean' ? 'png' : 'txt');
+      const local = localDraftAttachment('host', 's1', b.id);
+      expect(!!local).toBe(mode !== 'confirmed');
+      await next.render({ connected: false });
+      const previous = mode === 'clean' ? '' : 'offline';
+      if (previous) next.applyComposerDocument(textComposerDocument(previous));
+      await vi.advanceTimersByTimeAsync(500);
+      if (mode === 'warm') unmount();
+      else leave();
+      let finishRead: (() => void) | undefined;
+      if (mode === 'first read failed') readItem.mockRejectedValueOnce(new Error('read failed'));
+      if (mode === 'first read late' || mode === 'second read failed') {
+        readItem.mockImplementationOnce(key => {
+          const value = disk.get(key) ?? null;
+          return new Promise(resolve => { finishRead = () => resolve(value); });
+        });
+        if (mode === 'second read failed') readItem.mockRejectedValueOnce(new Error('read failed'));
+      }
+      const text = mode === 'picked' || mode === 'uploading' ? '' : 'fresh';
+      const current = await open('host', 's1', mode !== 'reconnect', text ? undefined : mode, text);
+      if (finishRead) await act(async () => finishRead?.());
+      if (mode === 'reconnect') await current.render({ connected: true });
+      expect(current.b.draftRef.current).toBe(text);
+      expect(snapshot.text).toBe('');
+      expect(writes).toEqual(['addAttachment', 'addAttachment']);
+      const expected = mode === 'picked' ? [picked] : [];
+      expect(current.b.attachmentsRef.current).toEqual(expected);
+      expect(readSyncedComposerDraftSync('host', 's1')?.text).toBe(previous);
+      current.applyComposerDocument(textComposerDocument('newer'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(snapshot.text).toBe('newer');
+      expect(current.b.attachmentsRef.current).toEqual(expected);
+      if (local) expect(bytes.has(local.path)).toBe(false);
+      leave();
+      const back = await open();
+      expect(back.b.attachmentsRef.current).toEqual([]);
+      expect((await back.resend()).text).toBe('newer');
+    },
+  );
+
+  it.each(['remove', 'success', 'failure'])('ignores a skipped draft settling after reopen (%s)', async mode => {
+    const { a, next, snapshot, writes } = await fillDraft(19, 'png');
+    next.applyComposerDocument(textComposerDocument('previous'));
+    let settle!: () => void;
+    if (mode === 'remove') {
+      await vi.advanceTimersByTimeAsync(500);
+      await next.render({ connected: false });
+      next.b.attachmentsRef.current = next.b.attachmentsRef.current.filter(item => item.id !== a.id);
+      next.b.syncedComposerDraftRef.current!.syncRemovedAttachment(a.id);
+    } else {
+      invoke.mockReturnValueOnce(new Promise((resolve, reject) => {
+        settle = () => {
+          if (mode === 'failure') return reject(new Error('offline'));
+          snapshot.text = 'previous';
+          snapshot.revision++;
+          resolve({ applied: true, draft: snapshot, revision: snapshot.revision });
+        };
+      }));
+    }
+    unmount();
+    const current = await open('host', 's1', true, undefined, 'fresh');
+    if (mode !== 'remove') await act(async () => settle());
+    await current.render({ connected: false });
+    await current.render({ connected: true });
+    expect((await current.resend()).text).toBe('fresh');
+    expect(current.b.attachmentsRef.current).toEqual([]);
+    expect(writes.slice(2)).toEqual(mode === 'remove' ? ['setText', 'removeAttachment'] : []);
   });
 
   it('keeps the first deadline through retries and an unusable host reference', async () => {

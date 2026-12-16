@@ -160,7 +160,8 @@ function readAttachmentIds(value: unknown): string[] | undefined {
 function visibleDraftEntry(entry: SyncedComposerDraftCacheEntry) {
   const skipped = entry.skippedHostAttachmentIds;
   if (!skipped?.length) return entry;
-  return { ...entry, attachments: entry.attachments.filter(item => !skipped.includes(item.id)) };
+  return { ...entry, attachments: entry.attachments.filter(item =>
+    !skipped.includes(item.id) && !entry.pendingRemovedAttachmentIds?.includes(item.id)) };
 }
 
 function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | null {
