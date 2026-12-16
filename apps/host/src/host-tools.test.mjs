@@ -869,6 +869,8 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
       const hostPickedStat = await fs.lstat(hostPickedReal, { bigint: true });
       const hostPickedDir = { path: hostPickedReal, dev: hostPickedStat.dev.toString(), ino: hostPickedStat.ino.toString() };
       let hostFsSlot;
+      let composedService;
+      const directHostFileResolvers = [];
       const composedLookup = composePendingGhostCallLookup(
         dispatcher,
         { hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id) },
@@ -876,7 +878,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         [
           { hasPendingSharedGuestWorkFor: id => hostNetwork.hasPendingSharedGuestWorkFor(id) },
           { hasPendingSharedGuestWorkFor: id => hostFsSlot.hasPendingSharedGuestWorkFor(id) },
-          hostTerminal,
+          { hasPendingSharedGuestWorkFor: id => composedService.hasPendingSharedGuestWorkFor(id) },
         ],
       );
       hostFsSlot = new GhostFsSlot({
@@ -912,7 +914,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         saveGhostMedia: async () => ({ url: 'cindy://media/1', hash: 'h1', ext: 'png' }),
         isSupportedMediaMime: () => false,
       });
-      const composedService = createHostToolService({
+      composedService = createHostToolService({
         profileDir: hostTerminalDir,
         ownerId: 'owner',
         current: () => ownerCurrent,
@@ -921,6 +923,12 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         getSession: () => undefined,
         confirmations,
         terminal: hostTerminal,
+        files: () => ({
+          handleFsRequest: async () => {
+            await new Promise(resolve => { directHostFileResolvers.push(resolve); });
+            return { ok: true, entries: [] };
+          },
+        }),
         groupChat: groupService,
         getPluginPendingCallLookup: () => composedLookup,
         t: key => key,
@@ -1403,6 +1411,33 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         }
         assert.equal(body(await callFromWorker('host-reused-child-after-exit', 'after reused host child exit')).ok, true);
         assert.equal(writes.length, 15);
+
+        const directHostParent = dispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-page-direct-host-tool',
+          sharedGuest: true,
+        });
+        await Promise.resolve();
+        const directHostCall = composedService.request('tavern', {
+          type: 'host-tool-request',
+          server: 'cindy_helper',
+          tool: 'file_request',
+          args: { op: 'list', directoryRef: 'host-dir-1' },
+        }, () => true);
+        while (directHostFileResolvers.length < 1) await new Promise(resolve => setTimeout(resolve, 1));
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[11], ok: true, result: { started: true } });
+        await directHostParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(composedService.hasPendingSharedGuestWorkFor('tavern'), true);
+        assert.equal(body(await callFromWorker('host-direct-inflight-denied', 'while direct host tool inflight')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 15);
+        directHostFileResolvers[0]();
+        assert.equal(body(await directHostCall).ok, true);
+        assert.equal(composedService.hasPendingSharedGuestWorkFor('tavern'), false);
+        assert.equal(body(await callFromWorker('host-direct-inflight-settled', 'after direct host tool settled')).ok, true);
+        assert.equal(writes.length, 16);
       } finally {
         hostFsSlot.disposeAll();
         await hostNetwork.disposeAll();

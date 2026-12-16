@@ -15,6 +15,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
 import { GhostPipeDispatcher } from '../../../desktop/src/main/cindy-brain/pipeDispatcher.js';
 import {
+  SharedGuestInflightTracker,
   composePendingGhostCallLookup,
   isPluginHostToolSharedGuestCaller,
   type PendingGhostBackgroundLookup,
@@ -512,13 +513,26 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
   };
+  const sharedGuestPipeInflight = new SharedGuestInflightTracker({
+    getOwnerScopeKey: () => owner,
+    isOwnerBoundaryPending: () => !current(),
+  });
   const hostToolRequest = options.hostToolRequest;
   const requestHostTool: PluginRuntimeOptions['hostToolRequest'] = hostToolRequest && ((id, payload, isPageCurrent) => {
     const refusal = pluginPauseFailure();
     if (refusal) return Promise.resolve(refusal);
     const signal = delivery.signal;
+    const rawCallId = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as { callId?: unknown }).callId
+      : undefined;
+    const callId = typeof rawCallId === 'string' && rawCallId.length > 0 ? rawCallId : undefined;
+    const sharedGuest = isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive) === true;
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
-    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).finally(() => {
+    return sharedGuestPipeInflight.track(
+      id,
+      sharedGuest,
+      () => retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)),
+    ).finally(() => {
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;
       if (left > 0) hostToolsInFlight.set(id, left);
       else hostToolsInFlight.delete(id);
@@ -623,6 +637,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (refusal) return Promise.resolve(refusal);
       const signal = delivery.signal;
       const id = installedGhostStoragePart(ghost);
+      const raw = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? payload as { type?: unknown; callId?: unknown }
+        : null;
+      const rawType = typeof raw?.type === 'string' ? raw.type : '';
+      const trackPipe = rawType !== 'tool-result' && rawType !== 'tool-progress' && rawType !== 'event-verdict';
+      const rawCallId = typeof raw?.callId === 'string' && raw.callId.length > 0 ? raw.callId : undefined;
+      const pipeGuest = trackPipe
+        && isPluginHostToolSharedGuestCaller(id, rawCallId, pendingCallLookup, isSharedGuestTurnActive) === true;
+      const runSend = (): Promise<unknown> => {
       const card = cardDelivery.receive(ghost, payload);
       if (card) return Promise.resolve(card);
       const result = pipe(id, payload, () => !signal.aborted && isCurrent(ghost));
@@ -694,6 +717,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         return Promise.resolve(updated);
       }
       return Promise.reject(new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected'));
+      };
+      return pipeGuest ? sharedGuestPipeInflight.track(id, true, runSend) : runSend();
     },
     pageHandler: (ghost, origin, pageCurrent) => createGhostPageHandler({ ghost, origin, isCurrent: () => !pausedReason() && pageCurrent(),
       ghostKvStore: { read: id => { guard(id)(); return kv.read(id); }, write: (id, value) => { guard(id)(); kv.write(id, value); authorization.changes.emit(id, { source: 'kv' }); },
@@ -826,7 +851,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     dispatcher,
     node,
     taskPlugins,
-    [network, fsSlot, download, ...(options.backgroundGuestWork ?? [])],
+    [network, fsSlot, download, sharedGuestPipeInflight, ...(options.backgroundGuestWork ?? [])],
   )!;
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),

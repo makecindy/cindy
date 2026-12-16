@@ -11,7 +11,7 @@ import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.j
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { SharedGuestInflightTracker, composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { hasPluginHostToolGroupApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
@@ -360,9 +360,18 @@ export function createHostToolService(options: Options) {
     },
   });
 
+  const sharedGuestInflight = new SharedGuestInflightTracker({
+    getOwnerScopeKey: () => {
+      const stamp = options.owner();
+      return `${stamp.dataOwnerId ?? ''}:${stamp.ownerGeneration}`;
+    },
+    isOwnerBoundaryPending: () => !current(),
+  });
   services.replace(providers);
   return {
     providers, terminal, services,
+    hasPendingSharedGuestWorkFor: (pluginId: string) =>
+      terminal.hasPendingSharedGuestWorkFor(pluginId) || sharedGuestInflight.hasPendingSharedGuestWorkFor(pluginId),
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
     hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
@@ -375,6 +384,7 @@ export function createHostToolService(options: Options) {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         isSharedGuestCaller: (pluginId, callId) => isSharedGuestPluginCall(pluginId, callId),
+        sharedGuestInflight,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'

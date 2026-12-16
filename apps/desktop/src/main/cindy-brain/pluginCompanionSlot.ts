@@ -17,6 +17,7 @@ export interface PluginCompanionAdapter {
 export interface PluginCompanionContext {
   ghostId: string;
   assertAuthorized(): void;
+  sharedGuest?: boolean;
 }
 
 const COMPANION_ERROR_CODES = new Set(['PERMISSION_DENIED', 'HOST_NOT_READY', 'INVALID_PARAMS', 'TARGET_UNAVAILABLE', 'TASK_BUSY', 'ALLOW_IN_CINDY']);
@@ -115,7 +116,7 @@ export async function handlePluginCompanionRequest(
         return { ok: true as const, data: result };
       }
       case 'watch':
-        return { ok: true as const, data: { subscriptionId: hub.watch(ctx.ghostId) } };
+        return { ok: true as const, data: { subscriptionId: hub.watch(ctx.ghostId, ctx.sharedGuest === true) } };
       case 'unwatch': {
         const subscriptionId = idParam(request.subscriptionId);
         if (!subscriptionId) return fail('INVALID_PARAMS');
@@ -136,10 +137,12 @@ export const COMPANION_HEARTBEAT_MS = 5000;
 export function createCompanionWatchHub(deps: {
   send(ghostId: string, payload: GhostPipeCompanionsChanged): boolean;
   approved(ghostId: string): boolean;
+  ownerScopeKey?: () => string;
+  isOwnerBoundaryPending?: () => boolean;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
-  const watchers = new Map<string, { subscriptionId: string; seq: number }>();
+  const watchers = new Map<string, { subscriptionId: string; seq: number; sharedGuest?: boolean; ownerScopeKey?: string }>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let lastFlush = 0;
@@ -165,11 +168,25 @@ export function createCompanionWatchHub(deps: {
   };
 
   const hub = {
-    watch(ghostId: string): string {
-      const watcher = { subscriptionId: randomUUID(), seq: 0 };
+    watch(ghostId: string, sharedGuest = false): string {
+      const existing = watchers.get(ghostId);
+      const markGuest = sharedGuest || existing?.sharedGuest === true;
+      const ownerScopeKey = markGuest ? deps.ownerScopeKey?.() : undefined;
+      const watcher = {
+        subscriptionId: randomUUID(),
+        seq: 0,
+        ...(markGuest ? { sharedGuest: true, ...(ownerScopeKey !== undefined ? { ownerScopeKey } : {}) } : {}),
+      };
       watchers.set(ghostId, watcher);
       refresh();
       return watcher.subscriptionId;
+    },
+    hasPendingSharedGuestWorkFor(ghostId: string): boolean {
+      if (deps.isOwnerBoundaryPending?.() === true) return false;
+      const watcher = watchers.get(ghostId);
+      if (!watcher?.sharedGuest) return false;
+      if (deps.ownerScopeKey && watcher.ownerScopeKey !== deps.ownerScopeKey()) return false;
+      return true;
     },
     unwatch(ghostId: string, subscriptionId: string): boolean {
       if (watchers.get(ghostId)?.subscriptionId !== subscriptionId) return false;

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
+import { SharedGuestInflightTracker, composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
+import { createCompanionWatchHub, handlePluginCompanionRequest } from '../pluginCompanionSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { ModelPriceOverridesSnapshot } from '../../usage/modelPriceOverrideStore.js';
 
@@ -2796,6 +2797,204 @@ it('retains shared-guest isolation while an in-flight non-submit Cindy model req
   expect(posted).toHaveLength(2);
   mediaResolvers[1]!();
   await expect(ownerGenImage).resolves.toMatchObject({ ok: true });
+});
+
+it('retains shared-guest isolation while a direct host-tool call or companion watch is pending', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000101';
+  const SELF_ID = '10000000-0000-4000-8000-000000000101';
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['docs', 'groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+
+  let ownerScope = 'owner-scope-1';
+  const sharedGuestInflight = new SharedGuestInflightTracker({
+    getOwnerScopeKey: () => ownerScope,
+    isOwnerBoundaryPending: () => false,
+  });
+  const companionHub = createCompanionWatchHub({
+    send: () => true,
+    approved: () => true,
+    ownerScopeKey: () => ownerScope,
+    isOwnerBoundaryPending: () => false,
+  });
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    null,
+    null,
+    [sharedGuestInflight, companionHub],
+  )!;
+
+  const docsResolvers: Array<() => void> = [];
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-16T05:30:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000007${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    sharedGuestInflight,
+    createRuntime: (server, caller) => {
+      if (server === 'cindy_docs') {
+        return {
+          describe: (tool: string) => (tool === 'render_pdf'
+            ? { name: 'render_pdf', description: 'render', inputSchema: { type: 'object' } }
+            : null),
+          call: async () => {
+            await new Promise<void>(resolve => { docsResolvers.push(resolve); });
+            return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, pages: 1 }) }] };
+          },
+          close: async () => {},
+        };
+      }
+      const helper = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...helper.hostTools, close: () => helper.close() };
+    },
+  };
+  const sendGroup = (text: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool: 'send_group_message',
+    args: { group_id: ROOM_ID, text },
+  }, () => true, ports);
+  const renderPdf = () => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_docs',
+    tool: 'render_pdf',
+    args: {},
+  }, () => true, ports);
+
+  try {
+    const guestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-direct-host-tool',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+    const guestDocs = renderPdf();
+    await vi.waitFor(() => expect(docsResolvers).toHaveLength(1));
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { started: true } });
+    await expect(guestCall).resolves.toMatchObject({ ok: true });
+
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(sharedGuestInflight.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('while direct guest host tool inflight'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(0);
+
+    docsResolvers[0]!();
+    expect(payload(await guestDocs)).toMatchObject({ ok: true, pages: 1 });
+    expect(sharedGuestInflight.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner after guest host tool settled'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(1);
+
+    const ownerDocs = renderPdf();
+    await vi.waitFor(() => expect(docsResolvers).toHaveLength(2));
+    expect(sharedGuestInflight.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner during owner host tool'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+    docsResolvers[1]!();
+    expect(payload(await ownerDocs)).toMatchObject({ ok: true, pages: 1 });
+
+    const companionAdapter = {
+      list: async () => [],
+      avatar: async () => ({ ok: false as const }),
+      reply: async () => null,
+      history: async () => null,
+      open: async () => {},
+      interaction: async () => { throw new Error('unused'); },
+      answer: async () => ({ answered: false }),
+    };
+    const watchGuestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-companion-watch',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    const watchRes = await handlePluginCompanionRequest(companionAdapter as never, companionHub, { kind: 'watch' }, {
+      ghostId: 'dashboard',
+      sharedGuest: isPluginHostToolSharedGuestCaller('dashboard', undefined, lookup, isSharedGuestTurnActive),
+      assertAuthorized: () => {},
+    }) as { ok: boolean; data?: { subscriptionId: string } };
+    expect(watchRes.ok).toBe(true);
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { ok: true } });
+    await expect(watchGuestCall).resolves.toMatchObject({ ok: true });
+    expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('while guest companion watch live'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+    await handlePluginCompanionRequest(companionAdapter as never, companionHub, {
+      kind: 'unwatch',
+      subscriptionId: watchRes.data!.subscriptionId,
+    }, { ghostId: 'dashboard', assertAuthorized: () => {} });
+    expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner after companion unwatch'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+  } finally {
+    companionHub.dispose();
+  }
 });
 
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {

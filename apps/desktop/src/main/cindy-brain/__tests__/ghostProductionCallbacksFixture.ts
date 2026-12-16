@@ -17,7 +17,7 @@ import { createCardDelivery } from '../../../../../host/src/agent/wave4/plugin43
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
-import { isPluginHostToolSharedGuestCaller } from '../hostToolSlot.js';
+import { SharedGuestInflightTracker, isPluginHostToolSharedGuestCaller } from '../hostToolSlot.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
 import { ghostInstallTargetContext, resolveForgeInstallTarget, resolveLegacyForgeUpdateTarget } from '../ghostInstallTarget.js';
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
@@ -105,6 +105,11 @@ const productionIdentityDeps = {
   invalidatePluginUsageEnabledSample: (): void => {},
   captureManagedPluginOperation: () => undefined,
   inFlightHostToolCalls: new Map<string, number>(),
+  sharedGuestPipeInflight: new SharedGuestInflightTracker({
+    getOwnerScopeKey: () => 'fixture-owner',
+    isOwnerBoundaryPending: () => false,
+  }),
+  runTrackedGhostPipeRequest: (_id: string, _payload: unknown, run: () => unknown) => Promise.resolve(run()),
   hostToolPollGuardSingleton: null as { clearPlugin: (id: string) => void; clear: () => void } | null,
   getHostToolPollGuard: () => ({
     pace: async () => ({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false }),

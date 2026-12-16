@@ -336,6 +336,27 @@ function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost |
 }
 
 const inFlightHostToolCalls = new Map<string, number>();
+const sharedGuestPipeInflight = new SharedGuestInflightTracker({
+  getOwnerScopeKey: activeOwnerScopeKey,
+  isOwnerBoundaryPending: isAppSessionBoundaryPending,
+});
+const UNTRACKED_GHOST_PIPE_TYPES = new Set([
+  'tool-result',
+  'tool-progress',
+  'event-verdict',
+  'file-open-result',
+  'change-check-result',
+]);
+function runTrackedGhostPipeRequest<T>(id: string, payload: unknown, run: () => Promise<T> | T): Promise<T> {
+  const raw = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as { type?: unknown; callId?: unknown }
+    : null;
+  const type = typeof raw?.type === 'string' ? raw.type : '';
+  if (UNTRACKED_GHOST_PIPE_TYPES.has(type)) return Promise.resolve(run());
+  const callId = typeof raw?.callId === 'string' && raw.callId.length > 0 ? raw.callId : undefined;
+  const sharedGuest = isPluginHostToolSharedGuestCaller(id, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive);
+  return sharedGuestPipeInflight.track(id, sharedGuest, run);
+}
 let hostToolPollGuardSingleton: PluginHostToolPollGuard | null = null;
 function isPluginPollForegroundActive(pluginId: string): boolean {
   return errandSlotSingleton?.hasActiveUserGesture(pluginId) === true ||
@@ -364,6 +385,7 @@ async function requestCurrentPluginHostToolCall(id: string, payload: unknown, cu
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
     isSharedGuestCaller: (pluginId, callId) =>
       isPluginHostToolSharedGuestCaller(pluginId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+    sharedGuestInflight: sharedGuestPipeInflight,
     ...desktopPluginHostToolReaders,
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
@@ -1057,7 +1079,7 @@ import {
   reconcilePluginHostTools,
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
+import { SharedGuestInflightTracker, composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
 import { isSharedGuestTurnActive, isSharedGuestTurnEvent, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
@@ -3130,6 +3152,8 @@ export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
       errandSlotSingleton,
       cindySlotSingleton,
       getDesktopHostTerminalService(false),
+      sharedGuestPipeInflight,
+      pluginCompanionHub,
     ],
   );
 }
@@ -3278,6 +3302,8 @@ export function setPluginCompanionAdapter(adapter: PluginCompanionAdapter | null
   pluginCompanionHub = adapter ? createCompanionWatchHub({
     send: sendToGhostLogic,
     approved: id => hasPluginCompanionsApproval(findGhostForInstanceId(id)),
+    ownerScopeKey: activeOwnerScopeKey,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
   }) : null;
   return pluginCompanionHub;
 }
@@ -10748,6 +10774,7 @@ export function registerGhostIpc(
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
     const type = (payload as { type?: unknown } | null)?.type;
+    return runTrackedGhostPipeRequest(id, payload, async () => {
     const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
     if (coreResult !== undefined) return coreResult;
     if (type === 'session-state-request') {
@@ -10896,6 +10923,7 @@ export function registerGhostIpc(
       const targetRevision = answering ? pluginTargetAuthorizationRevision(id) : null;
       return handlePluginCompanionRequest(pluginCompanionAdapter, pluginCompanionHub, payload, {
         ghostId: id,
+        sharedGuest: isPluginHostToolSharedGuestCaller(id, undefined, getPendingGhostCallLookup(), isSharedGuestTurnActive),
         assertAuthorized: () => {
           if (!isCurrent() || !revision || pluginCompanionAuthorizationRevision(id) !== revision ||
               (answering && (!targetRevision || pluginTargetAuthorizationRevision(id) !== targetRevision)))
@@ -11073,6 +11101,7 @@ export function registerGhostIpc(
         target !== null && ghostInstallMutationTargetFor(id) === target);
     }
     throwIpcError('INVALID_PARAMS', '未知的管子消息类型');
+    });
   });
   }, false);
 
