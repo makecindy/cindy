@@ -370,6 +370,7 @@ import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
+import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { assertGhostComposerOwner, createHostGhostsIpcService } from './plugins/ghosts-ipc-service.js';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.js';
@@ -2097,7 +2098,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
         resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id ?? null,
+          .find(session => session.requestSessionId === sdkSessionId)?.id
+          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
       });
       await claudeProxy.ready();
     }
@@ -6378,6 +6380,17 @@ function startDeviceLink(): void {
       managedSkills: async () => (await plugins?.listManagedSkills() ?? []).flatMap(skill =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
+    remoteAgentBuiltinHosting: createHostBuiltinRemoteHosting({
+      getMaker: () => agentGraph?.maker ?? null,
+      readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+      isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
+      modelAccess: () => pluginEngines?.remoteModelAccess ?? null,
+      piAgentHome: () => path.join(resolveHostDataDir(), 'pi-agent-home'),
+      settleContextWindowBudget: (kind, providerId, model, budget) =>
+        agentGraph?.modelWindow.resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget) ?? null,
+      createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
+        codexRuntime?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+    }),
   });
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
