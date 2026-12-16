@@ -359,7 +359,6 @@ describe('permission ceiling', () => {
     if (process.platform === 'win32') {
       vi.stubEnv('CLAUDE_CODE_GIT_BASH_PATH', '');
       vi.stubEnv('PATH', '');
-      vi.stubEnv('Path', '');
       vi.stubEnv('ProgramFiles', '');
       vi.stubEnv('ProgramFiles(x86)', '');
       vi.stubEnv('LOCALAPPDATA', '');
