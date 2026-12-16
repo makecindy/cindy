@@ -266,8 +266,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
   const manualHeight = sidebarSection && mode === 'inline' ? sidebarHeight : undefined;
-  const fixed = sizing === 'fill' || mode === 'fullscreen' || manualHeight !== undefined;
+  const fixed = sizing === 'fill' || mode === 'fullscreen';
+  const fixedViewport = fixed || manualHeight !== undefined;
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
+  const fixedViewportRef = useRef(fixedViewport); fixedViewportRef.current = fixedViewport;
   const [border, setBorder] = useState(true);
   const [visible, setVisible] = useState(false);
   const locale = i18n.resolvedLanguage ?? i18n.language;
@@ -593,7 +595,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       setLoading(false);
     };
     window.addEventListener('message', receive);
-    const readContext = () => ({ ...hostContext(localeRef.current, element, fixedRef.current),
+    const readContext = () => ({ ...hostContext(localeRef.current, element, fixedViewportRef.current),
       ...(contextSourceRef.current || petSurface ? { cindy: {
         ...contextSourceRef.current?.read(), ...(petSurface ? { composerPet: true } : {}),
       } } : {}) });
@@ -619,7 +621,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       queued = true;
       queueMicrotask(() => {
         queued = false;
-        if (disposed || !visibleRef.current || (fixedRef.current && (element.clientWidth <= 0 || element.clientHeight <= 0))) return;
+        if (disposed || !visibleRef.current || (fixedViewportRef.current && (element.clientWidth <= 0 || element.clientHeight <= 0))) return;
         const context = readContext();
         const serialized = JSON.stringify(context);
         if (serialized === lastContext) return;
@@ -810,12 +812,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     return () => {
       dialog.close();
       dialog.setAttribute('open', '');
-      if (root.current && visibleRef.current) void controllerRef.current?.context(hostContext(localeRef.current, root.current, fixedRef.current)).catch(() => {});
+      if (root.current && visibleRef.current) void controllerRef.current?.context(hostContext(localeRef.current, root.current, fixedViewportRef.current)).catch(() => {});
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [mode]);
-  useLayoutEffect(() => { backdropPaintRef.current?.(); }, [fixed, mode, chrome, sizing]);
-  useLayoutEffect(() => { updateContextRef.current?.(); }, [fixed, mode, manualHeight]);
+  useLayoutEffect(() => { backdropPaintRef.current?.(); }, [fixedViewport, mode, chrome, sizing]);
+  useLayoutEffect(() => { updateContextRef.current?.(); }, [fixedViewport, mode, manualHeight]);
   const exitFullscreen = () => {
     setMode('inline');
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
@@ -830,7 +832,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     <div
       ref={root}
       aria-busy={visible && !revealed ? true : undefined}
-      style={{ height: error ? 0 : fixed ? undefined : frameHeight, flex: fixed ? 1 : undefined, minHeight: 0 }}
+      style={{ height: error ? 0 : fixedViewport ? undefined : frameHeight, flex: fixedViewport ? 1 : undefined, minHeight: 0 }}
     />
   );
   if (petSurface) return (
@@ -845,7 +847,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       className={
         mode === 'fullscreen'
           ? 'mcp-app-fullscreen fixed inset-4 z-float m-0 flex h-auto max-h-none w-auto max-w-none flex-col rounded-xl border border-border bg-[var(--surface-elevated)] p-0 text-inherit'
-          : chrome === 'panel' ? `static m-0 flex w-full min-h-0 max-w-none flex-col border-0 bg-transparent p-0 text-inherit ${fixed ? 'h-full flex-1' : ''}` : `static mx-0 my-3 w-full max-w-none overflow-hidden rounded-xl bg-transparent p-0 text-inherit ${border ? 'border border-border' : 'border-0'}`
+          : chrome === 'panel' ? `static m-0 flex w-full min-h-0 max-w-none flex-col border-0 bg-transparent p-0 text-inherit ${fixedViewport ? 'h-full flex-1' : ''}` : `static mx-0 my-3 w-full max-w-none overflow-hidden rounded-xl bg-transparent p-0 text-inherit ${border ? 'border border-border' : 'border-0'}`
       }
       style={mode === 'fullscreen' && window.electronAPI?.platform === 'darwin'
         ? { marginTop: CONTENT_HEADER_HEIGHT_PX }

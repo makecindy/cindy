@@ -79,6 +79,29 @@ it('supports keyboard sizing, cancels a pointer drag on Escape and hides the han
   expect(result.current.handle).toBe(false);
 });
 
+it('discards an unfinished drag when the section hides and accepts a new drag on return', () => {
+  localStorage.setItem('height.panel', '0.4');
+  const { result, rerender } = renderHook(
+    (active) => useSidebarSectionSize('height.panel', 500, 400, active, 'Panel'),
+    { initialProps: true },
+  );
+  act(() => controls(result.current.handle).onPointerDown(pointer(300)));
+  act(() => controls(result.current.handle).onPointerMove(pointer(220)));
+  expect(result.current.height).toBe(280);
+
+  rerender(false);
+  expect(result.current.height).toBe(200);
+  expect(localStorage.getItem('height.panel')).toBe('0.4');
+
+  rerender(true);
+  act(() => controls(result.current.handle).onPointerMove(pointer(250)));
+  expect(result.current.height).toBe(200);
+  act(() => controls(result.current.handle).onPointerDown(pointer(250)));
+  act(() => controls(result.current.handle).onPointerUp(pointer(220)));
+  expect(result.current.height).toBe(230);
+  expect(localStorage.getItem('height.panel')).toBe('0.46');
+});
+
 it('ignores malformed saved ratios and restores each plugin section key independently', () => {
   expect(readSavedRatio(localStorage, 'height.a')).toBeUndefined();
   localStorage.setItem('height.a', '1.5');

@@ -39,9 +39,10 @@ export default {
     await separator.focus();
     await page.keyboard.press('ArrowUp');
     await page.waitForFunction(expected => Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - expected) < 1, 132 + dragBy + 8);
+    assert.ok(await separator.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).boxShadow !== 'none'), 'keyboard focus has a visible ring');
+    await ui.capture('resized');
     await page.keyboard.press('Enter');
     assert.equal(await page.evaluate(() => Object.entries(localStorage).some(([key]) => key.startsWith('height.'))), false);
     await page.waitForFunction(() => Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - 132) < 1);
-    await ui.capture('resized');
   },
 };

@@ -51,12 +51,11 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const height = available ? preview ?? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
   const current = height ?? Math.max(minimum, Math.min(measured, maximum));
   useLayoutEffect(() => {
-    if (!active && !drag.current) {
+    if (!active) {
       drag.current = null;
       setPreview(undefined);
       return;
     }
-    if (!active) return;
     const element = body.current;
     if (!element || height !== undefined) return;
     const measure = () => setMeasured(element.clientHeight);
@@ -85,7 +84,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       aria-valuemin={Math.round(Math.min(minimum, current) / available * 100)}
       aria-valuemax={Math.round(maximum / available * 100)} aria-valuenow={Math.round(current / available * 100)}
       data-manual-height={height !== undefined || undefined}
-      className="group flex h-3 touch-none cursor-row-resize select-none items-center justify-center rounded-full focus-visible:outline focus-visible:outline-sidebar-action-icon"
+      className="group flex h-3 touch-none cursor-row-resize select-none items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
       onDoubleClick={() => commit()}
       onKeyDown={event => {
         if (event.key === 'Escape' && drag.current) cancel();
