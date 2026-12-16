@@ -7145,14 +7145,16 @@ export async function prepareUnhealthySessionForSend(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
+  userInitiatedRecovery = false,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery));
 }
 
 async function prepareSessionAccountsAndHistory(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
+  userInitiatedRecovery = false,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7177,7 +7179,8 @@ async function prepareSessionAccountsAndHistory(
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
   const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput) ?? false);
+  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
+    userInitiatedRecovery || !!freshInputClientId) ?? false);
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;

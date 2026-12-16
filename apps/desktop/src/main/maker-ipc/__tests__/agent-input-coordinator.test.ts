@@ -6801,6 +6801,7 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT });
+    expect(h.sendToAgent.mock.calls[1]?.[3]).toMatchObject({ userInitiatedRecovery: true });
     expect(item.chatMessage.content).toBe('FIRST_TEXT');
     expect(item.files).toEqual([{ id: 'bad', name: 'bad.png', path: '/bad.png', ext: '.png', size: 77, category: 'image', mimeType: 'image/png' }]);
   });

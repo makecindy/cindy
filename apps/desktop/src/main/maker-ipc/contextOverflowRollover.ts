@@ -645,7 +645,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     errorData: unknown,
     turnIdentity?: RecoveryTurnIdentity,
   ): Promise<boolean>;
-  prepareUnhealthySession(sessionId: string, freshInputClientId?: string): Promise<boolean>;
+  prepareUnhealthySession(sessionId: string, freshInputClientId?: string, userInitiatedRecovery?: boolean): Promise<boolean>;
   prepareNativeSessionRecovery(
     sessionId: string,
     target: NativeSessionRecoveryTarget | 'retain-route' | null,
@@ -1122,7 +1122,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     return 'rebuilt';
   };
 
-  const runPrepare = async (sessionId: string, signal: AbortSignal, freshInputClientId?: string): Promise<boolean> => {
+  const runPrepare = async (sessionId: string, signal: AbortSignal, freshInputClientId?: string, userInitiatedRecovery = false): Promise<boolean> => {
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
     if (!sessionRow || sessionRow.status === 'deleted') return false;
@@ -1146,7 +1146,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const botChat = isBotChatContext(sessionRow);
     const source = await deps.listMessages(sessionId);
     const lastError = findLatestRebuildableError(source, sessionRow.agentKind === 'pi', botChat, sessionRow.agentKind === 'cc');
-    let claudeInvalidImage = sessionRow.agentKind === 'cc' && isClaudeInvalidImageError(lastError);
+    let claudeInvalidImage = (!!freshInputClientId || userInitiatedRecovery)
+      && sessionRow.agentKind === 'cc' && isClaudeInvalidImageError(lastError);
     if (claudeInvalidImage) {
       const rebuilt = await deps.findLatestRebuildMeta(sessionId);
       const error = source.findLast(message => message.role === 'error');
@@ -1460,7 +1461,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       }
     },
 
-    async prepareUnhealthySession(sessionId: string, freshInputClientId?: string): Promise<boolean> {
+    async prepareUnhealthySession(sessionId: string, freshInputClientId?: string, userInitiatedRecovery = false): Promise<boolean> {
       if (inFlight.has(sessionId)) {
         if (deps.needsSharedAccountIndexRebuild) {
           const row = await deps.getSessionRow(sessionId);
@@ -1473,7 +1474,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const controller = new AbortController();
       inFlight.set(sessionId, controller);
       try {
-        return await deps.withCloseSuppressed(sessionId, () => runPrepare(sessionId, controller.signal, freshInputClientId));
+        return await deps.withCloseSuppressed(sessionId, () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery));
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {
           sessionId,

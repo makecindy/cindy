@@ -6546,6 +6546,17 @@ for (const [scenario, rebuild] of [
   });
 }
 
+test('pre-send recovery: background preparation does not recover Claude invalid-image history', async t => {
+  const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
+  await r.db.persistMessage(r.id, { clientId: 'media-error', role: 'error', content: {
+    message: 'API Error: 400 The image data you provided does not represent a valid image.',
+  } });
+  assert.equal(await r.h.queue.contextRecoveryRollover().prepareUnhealthySession(r.id), false);
+  assert.equal(r.close.mock.callCount(), 0);
+  assert.equal(r.markers().length, 0);
+  assert.deepEqual(r.first.sent, ['first']);
+});
+
 test('pre-send recovery: Claude invalid-image history rebuilds only on user input and retains completed work', async t => {
   const r = await preSendRecovery(lifoCleanup(t), 'claude-code');
   const error = 'API Error: 400 The image data you provided does not represent a valid image.';

@@ -406,7 +406,7 @@ describe('createContextOverflowRollover', () => {
     ];
     const original = JSON.stringify(source);
     const deps = makeDeps(source, agentKind);
-    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s')).toBe(agentKind === 'cc');
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).toBe(agentKind === 'cc');
     if (agentKind === 'cc') {
       expect(deps.commitRebuild).toHaveBeenCalledWith('s', expect.stringContaining('FIRST_TEXT keep this request'),
         expect.objectContaining({ reason: 'native-session-recovery', expectedSdkSessionId: '/tmp/dead.jsonl' }), expect.any(AbortSignal));
@@ -418,13 +418,24 @@ describe('createContextOverflowRollover', () => {
     expect(JSON.stringify(source)).toBe(original);
   });
 
+  it('does not rebuild Claude invalid-image history for a background preparation', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s')).toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   it.each([[3, 1, false], [4, 1, true], [3, 3, true]])('compares media errors with durable recovery metadata: %s / %s', async (createdAt, rowid, expected) => {
     const deps = makeDeps([
       { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
       { clientId: 'err', role: 'error', createdAt: createdAt as number, rowid: rowid as number, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
     ], 'cc');
     deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 3, rowid: 2, reason: 'native-session-recovery' });
-    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s')).toBe(expected);
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).toBe(expected);
     expect(deps.commitRebuild).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 
@@ -434,7 +445,7 @@ describe('createContextOverflowRollover', () => {
       { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
     ], 'cc');
     deps.commitRebuild.mockRejectedValueOnce(new Error('commit rejected'));
-    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s')).rejects.toThrow('commit rejected');
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).rejects.toThrow('commit rejected');
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
@@ -446,10 +457,10 @@ describe('createContextOverflowRollover', () => {
     ], 'cc');
     const rollover = createContextOverflowRollover(deps);
     deps.closeSession.mockImplementationOnce(async () => {
-      expect(await rollover.prepareUnhealthySession('s')).toBe(false);
+      expect(await rollover.prepareUnhealthySession('s', undefined, true)).toBe(false);
       rollover.cancelRecovery('s');
     });
-    await expect(rollover.prepareUnhealthySession('s')).rejects.toThrow();
+    await expect(rollover.prepareUnhealthySession('s', undefined, true)).rejects.toThrow();
     expect(deps.closeSession).toHaveBeenCalledOnce();
     expect(deps.commitRebuild).not.toHaveBeenCalled();
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
