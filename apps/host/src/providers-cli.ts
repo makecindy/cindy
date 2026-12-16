@@ -6,6 +6,7 @@ interface CliModel {
   readonly id?: unknown;
   readonly name?: unknown;
   readonly contextWindow?: unknown;
+  readonly contextWindowOverride?: unknown;
   readonly disabled?: unknown;
 }
 
@@ -108,8 +109,10 @@ function collectModels(provider: CliProvider): ProviderModelDetail[] {
       if (!id) continue;
       const entry = byId.get(id) ?? { name: text(model.name) || id, engines: new Set<EngineKind>(), contextWindow: null, disabled: true };
       entry.engines.add(engine);
-      if (typeof model.contextWindow === 'number' && model.contextWindow > 0)
-        entry.contextWindow = Math.max(entry.contextWindow ?? 0, model.contextWindow);
+      const override = model.contextWindowOverride;
+      const limit = typeof override === 'number' && Number.isFinite(override) && override > 0 ? override : model.contextWindow;
+      if (typeof limit === 'number' && limit > 0)
+        entry.contextWindow = Math.max(entry.contextWindow ?? 0, limit);
       if (model.disabled !== true) entry.disabled = false;
       byId.set(id, entry);
     }
