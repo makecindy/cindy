@@ -64,8 +64,6 @@ import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
 import { applyRegExpPolicy } from './process-monitor/v8-regexp-policy.js';
 
-const regExpPolicy = applyRegExpPolicy();
-
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
 } else {
@@ -76,6 +74,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  const regExpPolicy = applyRegExpPolicy();
   registerGpuCompositingBroadcast();
   const instanceConfig = initializeInstanceConfig();
   if (instanceConfig) {
