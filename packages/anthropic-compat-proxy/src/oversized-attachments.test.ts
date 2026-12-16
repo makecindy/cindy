@@ -83,6 +83,32 @@ describe('overflow-only attachment recovery', () => {
     expect(keep).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['function_call', 'custom_tool_call'])('recovers only inline audio from direct Responses %s outputs', async type => {
+    const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVEfmt '), data]);
+    const audio = { type: 'input_audio', audio_url: `data:audio/wav;base64,${wav.toString('base64')}` };
+    const user = { role: 'user', content: [audio] };
+    const call = { type, call_id: 'one', name: 'listen' };
+    const untouched = [
+      { ...audio, audio_url: 'https://example.org/clip.wav' },
+      { ...audio, audio_url: url },
+      { ...audio, audio_url: 'YQ==' },
+      { type: 'input_text', text: 'Listen to this' },
+      { nested: [audio] },
+    ];
+    const output = { type: `${type}_output`, call_id: 'one', output: [...untouched, audio, audio] };
+    const f = await fixture({ input: [user, call, output] });
+    const keep = vi.fn(async (a: RecoveredAttachment) => {
+      expect(a.mimeType).toBe('audio/wav');
+      expect((await readFile(a.filePath)).equals(wav)).toBe(true);
+      return path.join(f.dir, 'saved.wav');
+    });
+    const result = await recoverInlineAttachments(f.body, f.raw.length - 1, keep);
+    expect(keep).toHaveBeenCalledOnce();
+    expect(JSON.parse(result!.toString()).input).toEqual([user, call, {
+      ...output, output: [...untouched, { type: 'input_text', text: expect.stringContaining('saved.wav') }, audio],
+    }]);
+  });
+
   it('restores large untouched text, JSON escapes and Unicode exactly', async () => {
     const text = `${'文\\"\n'.repeat(30_000)} tail`;
     const value = { instructions: text, input: [{ role: 'user', content: [{ type: 'input_text', text }, image()] }] };
