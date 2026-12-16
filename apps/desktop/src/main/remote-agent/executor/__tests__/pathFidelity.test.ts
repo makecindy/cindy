@@ -483,6 +483,8 @@ describe('remote provider file paths', () => {
       const startedAt = performance.now();
       expect(workspace.mapCommand(manyQuoted))
         .toBe('echo ' + "'abcdefghij' ".repeat(4000) + agentStyle(workingDir));
+      const repeatedOptionPayload = 'bash ' + '-o '.repeat(40) + "-?c 'x'";
+      expect(workspace.mapCommand(repeatedOptionPayload)).toBe(repeatedOptionPayload);
       expect(performance.now() - startedAt).toBeLessThan(250);
 
       const windowsWorkspace = new ExecutorWorkspace({ workingDir, aliases: [{ from: 'C:/Agent/workspace', to: workingDir }] });

@@ -942,13 +942,50 @@ export class ExecutorWorkspace {
       while (probe >= segmentStart && /\s/.test(input[probe])) probe -= 1;
       if (probe < segmentStart || !/[cCkKrRdDmMnNoOaA:=]/.test(input[probe])) return null;
       const before = stripCommandPrefixes(input.slice(segmentStart, quoteStart));
-      if (/^(?:[^\s;|&()'"]*[\\/])?(?:ba|z|da|k|a)?sh(?:\.exe)?\s+(?:-(?:o\s+[^\s;|&()'"]+|[a-bd-zA-Z]+|-[a-zA-Z0-9-]+)\s+)*-[a-zA-Z]*c\s*$/.test(before)) {
+      if (!before) return null;
+      const trailingSpace = /\s$/.test(before);
+      const tokens = before.trim().split(/\s+/);
+      if (tokens.length < 2) return null;
+      const exe = tokens[0];
+      if (/['";|&()<>]/.test(exe)) return null;
+      const base = exe.slice(Math.max(exe.lastIndexOf('/'), exe.lastIndexOf('\\')) + 1).toLowerCase();
+      const last = tokens[tokens.length - 1];
+      const middle = tokens.slice(1, -1);
+      if (/^(?:ba|z|da|k|a)?sh(?:\.exe)?$/.test(base)) {
+        if (!trailingSpace || !/^-[a-zA-Z]*c$/.test(last)) return null;
+        for (let i = 0; i < middle.length; i += 1) {
+          const tok = middle[i];
+          if (tok === '-o' || tok === '+o') {
+            if (i + 1 >= middle.length || /['";|&()<>]/.test(middle[i + 1])) return null;
+            i += 1;
+            continue;
+          }
+          if (/^-(?:[a-bd-zA-Z]+|-[a-zA-Z0-9-]+)$/.test(tok)) continue;
+          return null;
+        }
         return 'bash';
       }
-      if (/^(?:[^\s;|&()'"]*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:-(?!(?:f|fi|fil|file|c|co|com|comm|comma|comman|command)\b)[a-zA-Z]+(?:\s+[^\s;|&()'"-]+)?\s+)*-(?:c|co|com|comm|comma|comman|command)(?:\s+|[:=])$/i.test(before)) {
+      if (/^(?:powershell|pwsh)(?:\.exe)?$/.test(base)) {
+        const isCommandFlag = trailingSpace
+          ? /^-(?:c|co|com|comm|comma|comman|command)$/i.test(last)
+          : /^-(?:c|co|com|comm|comma|comman|command)[:=]$/i.test(last);
+        if (!isCommandFlag) return null;
+        for (let i = 0; i < middle.length; i += 1) {
+          const tok = middle[i];
+          if (!/^-[a-zA-Z]+$/.test(tok)) return null;
+          if (/^-(?:f|fi|fil|file|c|co|com|comm|comma|comman|command)$/i.test(tok)) return null;
+          if (i + 1 < middle.length && !middle[i + 1].startsWith('-')) {
+            if (/['";|&()<>]/.test(middle[i + 1])) return null;
+            i += 1;
+          }
+        }
         return 'powershell';
       }
-      if (/^(?:[^\s;|&()'"]*[\\/])?cmd(?:\.exe)?\s+(?:\/\/?(?![ckr]\b)[a-zA-Z](?::[^\s;|&()'"]*)?\s+)*\/\/?[ckr]\s*$/i.test(before)) {
+      if (/^cmd(?:\.exe)?$/.test(base)) {
+        if (!/^\/\/?[ckr]$/i.test(last)) return null;
+        for (const tok of middle) {
+          if (!/^\/\/?(?![ckr]\b)[a-zA-Z](?::[^\s;|&()'"]*)?$/i.test(tok)) return null;
+        }
         return 'cmd';
       }
       return null;
