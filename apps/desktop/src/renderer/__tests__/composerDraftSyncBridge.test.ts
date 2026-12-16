@@ -49,6 +49,7 @@ import {
   saveDraft,
   setComposerDraftImeComposing,
   setComposerDraftOwner,
+  setComposerDraftRemoteSessionResolver,
 } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -1484,6 +1485,31 @@ describe('composerDraftSyncBridge', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['original', 'edited'])('keeps %s text through a pending attachment save during remote handoff', async mode => {
+    const sessionKey = 'pending-attachment';
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    remoteInvoke.mockRejectedValue(new Error('offline'));
+    const expected = plainTextToComposerDocument(mode);
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, plainTextToComposerDocument('original'))).toBe(true);
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      expect(getDraft(sessionKey)?.text).toBeFalsy();
+      if (mode === 'edited') saveDraft(sessionKey, { text: expected, attachments: [] });
+      saveDraft(sessionKey, { text: getDraft(sessionKey)?.text ?? null, attachments: [droppedImage] });
+      setComposerDraftRemoteSessionResolver(() => 'mac-mini');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      flushComposerDraftPersistence();
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ localKey: sessionKey, snapshot: { text: expected } }]);
+      expect(getDraft(sessionKey)).toMatchObject({ text: expected, attachments: [{ id: droppedImage.id }] });
+    } finally {
+      setComposerDraftOwner(null);
+      setComposerDraftRemoteSessionResolver(undefined);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
   it.each(['saved', 'restart', 'offline', 'deleted', 'older snapshot', 'older clear'] as const)('hands off the latest deferred edit: %s', async mode => {
     const sessionKey = 'waiting-for-device';
     const key = ownerPrefix + sessionKey;
@@ -1713,7 +1739,7 @@ describe('composerDraftSyncBridge', () => {
     expect(appliedCalls).toEqual([]);
   });
 
-  it.each(['reconnect', 'live', 'edited', 'older', 'older-first', 'other-window'] as const)('reconciles a visible Host fallback with a clear: %s', async mode => {
+  it.each(['reconnect', 'live', 'edited', 'older', 'older-first', 'other-window', 'remount'] as const)('reconciles a visible Host fallback with a clear: %s', async mode => {
     const sessionKey = 'local-visible';
     const fallback = await seedMissingHandlerDraft(sessionKey);
     const flushEditor = vi.fn();
@@ -1722,6 +1748,12 @@ describe('composerDraftSyncBridge', () => {
     await bridge.hydrateOwner(ownerId, ownerPrefix);
     connect();
     expect(activeText.get(sessionKey)).toEqual(fallback);
+    if (mode === 'remount') {
+      const copy = { ...fallback };
+      activeText.set(sessionKey, copy);
+      localMutate.mockRejectedValueOnce(new Error('No handler registered'));
+      await bridge.pushText(sessionKey, copy);
+    }
     const typed = plainTextToComposerDocument('fresh');
     if (mode === 'edited') flushEditor.mockImplementationOnce(() => {
       activeText.set(sessionKey, typed);
@@ -1748,7 +1780,7 @@ describe('composerDraftSyncBridge', () => {
     }
     if (mode === 'other-window') expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: typed }]);
     expect(activeText.get(sessionKey)).toEqual(mode === 'edited' ? typed : mode === 'older' ? fallback : null);
-    expect(localMutate).toHaveBeenCalledOnce();
+    expect(localMutate).toHaveBeenCalledTimes(mode === 'remount' ? 2 : 1);
   });
 
   it.each(['local', 'remote', 'resolved-before-clear', 'newer'] as const)('retires deferred draft on clear: %s', async mode => {

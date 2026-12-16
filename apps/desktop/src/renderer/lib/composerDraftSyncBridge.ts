@@ -948,7 +948,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!current) return false;
     const key = scopedKey(localKey);
     const restored = restoredHostFallbacks.get(key);
-    if (restored && current.text === restored.text) {
+    if (restored && JSON.stringify(current.text) === JSON.stringify(restored.text)) {
       if (clearedAt !== undefined && clearedAt >= restored.updatedAt) {
         restoredHostFallbacks.delete(key);
         adapter.applySyncedState(localKey, { op: 'hydrate', text: null });

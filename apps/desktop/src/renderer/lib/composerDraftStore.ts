@@ -324,7 +324,7 @@ export function setComposerDraftOwner(ownerId: string | null): void {
     activeHydrationPromise = null;
     activeHydrationPrefix = null;
     setBotGroupThreadAttachmentUrls([]);
-    for (const timer of persistTimers.values()) clearTimeout(timer);
+    for (const { timer } of persistTimers.values()) clearTimeout(timer);
     persistTimers.clear();
   }
   activeDataOwnerId = ownerId;
@@ -339,7 +339,7 @@ const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
 const hydratedOwnerPrefixes = new Set<string>();
 let activeHydrationPromise: Promise<void> | null = null;
 let activeHydrationPrefix: string | null = null;
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const persistTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; textChanged: boolean }>();
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
 let crossWindowSyncRegistered = false;
@@ -462,7 +462,7 @@ const syncBridge = createComposerDraftSyncBridge({
     return {
       text: existing?.text ?? null,
       attachments: existing?.attachments ?? [],
-      hasPendingLocalTextTimer: persistTimers.has(key),
+      hasPendingLocalTextTimer: persistTimers.get(key)?.textChanged ?? false,
     };
   },
   flushEditor: (localKey) => {
@@ -723,7 +723,7 @@ function persistDraftText(sessionId: string, key: string): void {
 
 function cancelPersistDraft(key: string): void {
   const pending = persistTimers.get(key);
-  if (pending !== undefined) clearTimeout(pending);
+  if (pending !== undefined) clearTimeout(pending.timer);
   persistTimers.delete(key);
 }
 
@@ -734,19 +734,18 @@ export function syncDraftAttachments(sessionId: string): void {
   }
 }
 
-function schedulePersistDraft(sessionId: string, key: string): void {
+function schedulePersistDraft(sessionId: string, key: string, textChanged: boolean): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
   }
+  const pendingText = textChanged || !!persistTimers.get(key)?.textChanged;
   cancelPersistDraft(key);
-  persistTimers.set(
-    key,
-    setTimeout(() => {
-      persistTimers.delete(key);
-      persistDraftText(sessionId, key);
-    }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS),
-  );
+  const timer = setTimeout(() => {
+    persistTimers.delete(key);
+    persistDraftText(sessionId, key);
+  }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS);
+  persistTimers.set(key, { timer, textChanged: pendingText });
   if (!flushOnPageHideRegistered) {
     flushOnPageHideRegistered = true;
     try {
@@ -986,8 +985,9 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
-  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
-      JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
+  const textChanged = key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
+    JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null);
+  if (textChanged) {
     syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }
   storeDraft(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
@@ -1006,7 +1006,7 @@ function saveDraftAtKey(
   }
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
-  schedulePersistDraft(sessionId, key);
+  schedulePersistDraft(sessionId, key, textChanged);
 }
 
 export function clearDraft(
@@ -1527,7 +1527,7 @@ export function resetComposerDraftSyncForTest(): void {
   activeHydrationPromise = null;
   activeHydrationPrefix = null;
   persistedTextSnapshots.clear();
-  for (const timer of persistTimers.values()) clearTimeout(timer);
+  for (const { timer } of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   for (const key of drafts.keys()) deleteStoredDraft(key);
   pendingDraftAttachments.clear();
