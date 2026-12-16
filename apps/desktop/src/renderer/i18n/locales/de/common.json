@@ -17757,6 +17757,7 @@
       "label": "Branch",
       "loading": "Branches werden geladen…",
       "loadFailed": "Branches konnten nicht geladen werden — zum Wiederholen klicken",
+      "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "currentTooltip": "Aktueller Branch",
       "sourceTooltip": "Quellbranch des Worktrees",
       "searchPlaceholder": "Branches suchen",

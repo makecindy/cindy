@@ -17671,6 +17671,7 @@
       "label": "分支",
       "loading": "方载分支…",
       "loadFailed": "分支录加载未成，点此再试",
+      "empty": "暂无分支可择，点此刷新",
       "currentTooltip": "今之分支",
       "sourceTooltip": "worktree 源分支",
       "searchPlaceholder": "寻分支",
