@@ -427,6 +427,7 @@ it.each([
     manager: desktop.manager, installAndDock, obtainGhostInstallConsent,
     createWindowGhostInstallConsentPrompt: () => prompt,
     assertTrustedAppRendererEvent: noop, captureGhostMutationOwner: activeOwnerScopeKey,
+    isSameGhostMutationOwner: (captured: string) => captured === activeOwnerScopeKey(), broadcastGhostsChanged: noop,
     beginGhostMutation: () => noop, rejectReservedGhostId: noop,
     rejectBrokerWithoutDeclaredRedirectPort: noop, rejectUnauthorizedTokenBroker: noop,
     throwIpcError, throwInstallError: desktop.throwInstallError, markGhostRecommendationInstalled: noop, log,

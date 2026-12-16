@@ -11628,22 +11628,20 @@ export function registerGhostIpc(
     const enable = installOpts?.enable === true;
     const releaseMutation = beginGhostMutation(mutationOwner);
     try {
-      return {
-        ghost: await installAndDock(manager, lizFilePath, {
-          ghostId: probe.manifest.id,
-          enable,
-          expectedPackageSha256,
-          consent: { decision: consent, manifest: probe.manifest },
-          namespace: LOCAL_PLUGIN_NAMESPACE,
-        }).then((ghost) => {
-          try {
-            markGhostRecommendationInstalled(installedGhostStoragePart(ghost));
-          } catch {
-            log.warn('ghost recommendation install history unavailable');
-          }
-          return ghost;
-        }),
-      };
+      const ghost = await installAndDock(manager, lizFilePath, {
+        ghostId: probe.manifest.id,
+        enable,
+        expectedPackageSha256,
+        consent: { decision: consent, manifest: probe.manifest },
+        namespace: LOCAL_PLUGIN_NAMESPACE,
+      });
+      if (isSameGhostMutationOwner(mutationOwner)) {
+        try { markGhostRecommendationInstalled(installedGhostStoragePart(ghost)); }
+        catch { log.warn('ghost recommendation install history unavailable'); }
+        try { broadcastGhostsChanged(manager.list(), false, { projectionOnly: true }); }
+        catch { log.warn('ghost list refresh unavailable after local install'); }
+      }
+      return { ghost };
     } finally {
       releaseMutation();
     }
