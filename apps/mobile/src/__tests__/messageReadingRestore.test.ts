@@ -43,6 +43,7 @@ function restore(
     Platform: { OS: 'ios' },
     historyPositioning: true,
     initialAnchorDoneRef: { current: false },
+    nativeInitialBookmarkRef: { current: null },
     listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: vi.fn(),

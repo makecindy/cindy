@@ -34,6 +34,7 @@ function fixture(focused: string | null = null, saved?: object) {
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    nativeInitialBookmarkRef: ref(null),
     anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
@@ -77,6 +78,25 @@ describe('message entry lifecycle', () => {
       viewOffset: 24,
       animated: false,
     });
+  });
+
+  it('does not seek again when the native list initializes at the saved bookmark', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
+    h.bindings.nativeInitialBookmarkRef.current = { key: 'older', index: 0, viewOffset: 24, pending: true };
+    h.layout();
+    expect(h.bindings.listRef.current.scrollToIndex).not.toHaveBeenCalled();
+    expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
+    expect(h.bindings.reopeningAnchorRef.current).toMatchObject({ source: 'bookmark', nativeSeeded: true });
+  });
+
+  it('seeks a replacement bookmark when it differs from the native initial position', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 40 } });
+    h.bindings.nativeInitialBookmarkRef.current = { key: 'older', index: 0, viewOffset: 24, pending: true };
+    h.layout();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      animated: false, index: 0, viewPosition: 0, viewOffset: 40,
+    });
+    expect(h.bindings.reopeningAnchorRef.current?.nativeSeeded).toBeUndefined();
   });
 
   it('defers an explicit message seek while the task is hidden and applies it once on return', async () => {
@@ -156,6 +176,32 @@ describe('message entry lifecycle', () => {
     expect(h.bindings.scrollToEndProgrammatically).not.toHaveBeenCalled();
     const linked = fixture('latest', saved); linked.layout(); linked.focus();
     expect(linked.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 1, viewPosition: 0.45, animated: false });
+  });
+
+  it.each([
+    { revealed: false, active: true, nearBottom: true, streaming: false, expected: undefined },
+    { revealed: true, active: false, nearBottom: true, streaming: false, expected: undefined },
+    { revealed: true, active: true, nearBottom: false, streaming: false, expected: undefined },
+    { revealed: true, active: true, nearBottom: true, streaming: true, expected: undefined },
+    { revealed: true, active: true, nearBottom: true, streaming: false, expected: 100 },
+  ])('advances the unread receipt only for visible settled replies (%j)', ({ revealed, active, nearBottom, streaming, expected }) => {
+    const onCompanionReadThrough = vi.fn();
+    callback('for (const key of visibleCompanionReplyKeysRef.current)', {
+      companion: true,
+      onCompanionReadThrough,
+      listRevealed: revealed,
+      initialAnchorDoneRef: ref(true),
+      historyActiveRef: ref(active),
+      nearBottomRef: ref(nearBottom),
+      isSessionStreaming: streaming,
+      isReadingPositionActive: () => true,
+      scrollMetricsRef: ref({ contentHeight: 1200, offsetY: 400, viewportHeight: 800 }),
+      mobileMessageListNearBottomThreshold: () => 100,
+      bottomOverlayHeight: 150,
+      visibleCompanionReplyKeysRef: ref(new Set(['visible'])),
+      companionReplyTimes: new Map([['visible', 100], ['offscreen', 200]]),
+    })();
+    expect(onCompanionReadThrough.mock.calls).toEqual(expected === undefined ? [] : [[expected]]);
   });
 });
 

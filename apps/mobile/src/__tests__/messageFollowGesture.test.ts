@@ -78,6 +78,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     programmaticScrollSettleAtRef: ref(0), mvcpSettleAtRef: ref(0),
     tailFollowerRef: ref(null),
     initialAnchorDoneRef: ref(true),
+    nativeInitialBookmarkRef: ref(null),
     reopeningAnchorRef: ref<{
       anchor: { key: string; viewportOffset: number };
       expires: number;
