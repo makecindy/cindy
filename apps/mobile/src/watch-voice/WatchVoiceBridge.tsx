@@ -1130,7 +1130,8 @@ export function WatchVoiceBridge({
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
       let written = false;
       const onRequestWritten = () => { written = true; };
-      const unconfirmed = (error: unknown) => stable && (isInFlightDeviceLinkError(error) ||
+      const unconfirmed = (error: unknown) => stable && (
+        previous?.receipt?.error === 'unconfirmed' || isInFlightDeviceLinkError(error) ||
         (written && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error) ||
           (error instanceof Error && 'code' in error && error.code === 'PEER_RESET'))));
       try {

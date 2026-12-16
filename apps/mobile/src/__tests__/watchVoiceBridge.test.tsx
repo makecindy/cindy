@@ -435,7 +435,11 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
       const writes: string[] = [];
       let dropped = false;
+      let failRetryRead = false;
       h.invoke.mockImplementation(async (_device, channel, args, options) => {
+        if (failRetryRead && (channel === 'maker:get-new-maker-defaults' || channel === 'local-db:sessions:get')) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'before write');
+        }
         if (channel === 'maker:get-new-maker-defaults') return { model: 'default' };
         if (channel === 'local-db:sessions:get') return { id, agentKind: 'cc', workingDir: '/repo', model: 'default' };
         if (channel === 'maker:create-session' || channel === 'maker:input:enqueue') {
@@ -456,6 +460,12 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       await act(async () => { bus.sendCommandFromWatch({ type: 'check_dispatch', clientRequestId: id, deviceId: 'pc' }); });
       expect(receipts).toMatchObject([{ ok: false, error: 'unconfirmed' }, { ok: false, error: 'unconfirmed' }]);
       expect(writes).toEqual(before);
+      failRetryRead = true;
+      await act(async () => { bus.sendCommandFromWatch(create); });
+      await act(async () => { bus.sendCommandFromWatch({ type: 'check_dispatch', clientRequestId: id, deviceId: 'pc' }); });
+      expect(receipts.slice(2)).toMatchObject([{ ok: false, error: 'unconfirmed' }, { ok: false, error: 'unconfirmed' }]);
+      expect(writes).toEqual(before);
+      failRetryRead = false;
       await act(async () => { bus.sendCommandFromWatch(create); });
       expect(receipts.at(-1)?.ok).toBe(true);
       expect(writes).toEqual(stage === 'maker:create-session'
