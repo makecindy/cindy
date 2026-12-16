@@ -32,9 +32,8 @@ import {
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
-import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
-import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
