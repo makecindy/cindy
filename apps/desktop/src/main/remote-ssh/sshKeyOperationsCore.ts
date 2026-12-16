@@ -8,6 +8,8 @@ import path from 'node:path';
 import { captureKeyDirectory, captureSshLocalFile, comparableSshPath, changedSshSelection as changed } from './sshLocalFileCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+export const SSH_PUBLIC_KEY_MAX_BYTES = 4096;
+
 export function captureSshKeySelection(directory: string, pubkeyPath: string) {
   if (!path.isAbsolute(pubkeyPath) || comparableSshPath(path.dirname(pubkeyPath)) !== comparableSshPath(directory) ||
       !comparableSshPath(pubkeyPath).endsWith('.pub') || path.basename(pubkeyPath) === '.pub') changed();
@@ -15,13 +17,19 @@ export function captureSshKeySelection(directory: string, pubkeyPath: string) {
   const publicFile = captureSshLocalFile(pubkeyPath);
   const privateFile = captureSshLocalFile(privateKeyPath);
   const check = () => { publicFile.check(); privateFile.check(); };
+  const admit = (checkCaller: () => void) => { checkCaller(); check(); };
+  async function read(checkCaller: () => void) {
+    const bytes = await publicFile.read(SSH_PUBLIC_KEY_MAX_BYTES, () => admit(checkCaller));
+    admit(checkCaller);
+    return bytes.toString('utf8').trim();
+  }
   return {
-    check, pubkeyPath, privateKeyPath,
-    async read(checkCaller: () => void) {
-      const bytes = await publicFile.read(4096, () => { checkCaller(); check(); });
-      checkCaller();
-      check();
-      return bytes.toString('utf8').trim();
+    check, pubkeyPath, privateKeyPath, read,
+    async readForList(checkCaller: () => void) {
+      if (publicFile.size <= BigInt(SSH_PUBLIC_KEY_MAX_BYTES)) return read(checkCaller);
+      await publicFile.verifyReadable(() => admit(checkCaller));
+      admit(checkCaller);
+      return null;
     },
   };
 }
@@ -48,22 +56,50 @@ function windowsAgentIdentity(address: string): string {
   } finally { close(handle); }
 }
 
+const linuxOpenPath = 0o10000000;
+const agentDescriptors = new FinalizationRegistry<number>(fd => fs.closeSync(fd));
+
+function unixAgentIdentity(info: fs.BigIntStats) {
+  if (!info.isSocket() || info.ino === 0n || info.nlink === 0n || info.ctimeNs <= 0n) changed();
+  return [info.dev, info.ino, info.birthtimeNs, info.ctimeNs].join(':');
+}
+
 export function captureSshAgentSession(socket: () => string | undefined,
   platform = process.platform, pipeIdentity = windowsAgentIdentity) {
   const addressOf = () => socket() || (platform === 'win32' ? String.raw`\\.\pipe\openssh-ssh-agent` : undefined);
   const address = addressOf();
   if (!address) return () => changed();
+  let pinned: number | undefined;
   const inspect = () => {
     if (addressOf() !== address) changed();
     if (platform === 'win32' && /^\\\\\.\\pipe\\[\w.-]+$/i.test(address)) return pipeIdentity(address);
     if (platform === 'win32' || !path.isAbsolute(address)) changed();
-    const info = fs.statSync(address, { bigint: true });
-    if (!info.isSocket() || info.ino === 0n) changed();
-    return [info.dev, info.ino, fs.realpathSync.native(address)].join(':');
+    const identity = unixAgentIdentity(fs.statSync(address, { bigint: true }));
+    if (pinned !== undefined && unixAgentIdentity(fs.fstatSync(pinned, { bigint: true })) !== identity) changed();
+    return [identity, fs.realpathSync.native(address)].join(':');
   };
   let initial: string;
-  try { initial = inspect(); } catch { return () => changed(); }
-  return () => { if (inspect() !== initial) changed(); };
+  let valid = true;
+  const release = () => {
+    valid = false;
+    if (pinned !== undefined) {
+      agentDescriptors.unregister(check);
+      fs.closeSync(pinned);
+      pinned = undefined;
+    }
+  };
+  function check() {
+    if (!valid) changed();
+    try { if (inspect() === initial) return; } catch {}
+    release();
+    changed();
+  }
+  try {
+    if (platform === 'linux' && path.isAbsolute(address)) pinned = fs.openSync(address, linuxOpenPath);
+    initial = inspect();
+    if (pinned !== undefined) agentDescriptors.register(check, pinned, check);
+  } catch { release(); }
+  return Object.assign(check, { release });
 }
 
 interface KeyPorts {

@@ -1,5 +1,11 @@
 import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 
+import {
+  createRemoteSubagentPoll,
+  type RemoteSubagentPoll,
+  type SubagentPollRound,
+} from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
+
 export const REMOTE_SUBAGENT_DISCOVERY_POLL_MS = 5_000;
 
 export const REMOTE_SUBAGENT_PRESENCE_POLL_MS = 20_000;
@@ -10,7 +16,8 @@ export interface SubagentTabDiscoveryOptions {
   readonly sessionId: string;
   readonly deviceId?: string | null;
   readonly listLocal: () => Promise<SubagentRunsListResponse>;
-  readonly listRemote: (deviceId: string) => Promise<SubagentRunsListResponse>;
+  readonly remotePoll?: RemoteSubagentPoll | null;
+  readonly listRemote: (deviceId: string, scheduling?: { background: true }) => Promise<SubagentRunsListResponse>;
   readonly subscribeLocalChanges: (onChanged: () => void) => () => void;
   readonly subscribeRemoteChanges?: (onChanged: () => void) => () => void;
   readonly registerTab: () => Promise<void>;
@@ -42,28 +49,32 @@ export function startSubagentTabDiscovery(options: SubagentTabDiscoveryOptions):
   let registered = false;
   let observedRuns: Map<string, boolean> | undefined;
   let remotePushDriven = false;
-  let poll: ReturnType<typeof setTimeout> | null = null;
+  const poll = remote ? options.remotePoll ?? createRemoteSubagentPoll(deviceId) : null;
+  let stopPolling: (() => void) | undefined;
   let unsubscribe: (() => void) | null = null;
   let unsubscribeRemote: (() => void) | null = null;
 
-  const stopPolling = (): void => {
-    if (poll === null) return;
-    clearTimeout(poll);
-    poll = null;
-  };
+  const current = () => !disposed && Boolean(sessionId) && (!registered || Boolean(onPresenceChange))
+    && isRequestOwnerCurrent();
 
-  const discover = async (): Promise<void> => {
-    if (disposed || !sessionId || (registered && !onPresenceChange)) return;
-    const response = remote ? await listRemote(deviceId as string) : await listLocal();
-    if (disposed || !isRequestOwnerCurrent()) return;
+  const discover = async (round?: SubagentPollRound): Promise<void> => {
+    if (!current()) return;
+    const response = remote
+      ? round?.background ? await listRemote(deviceId, { background: true }) : await listRemote(deviceId)
+      : await listLocal();
+    if (!current() || (round && !round.current())) return;
+    round?.succeeded('list');
     if (remote && response.changePush === true && subscribeRemoteChanges && !unsubscribeRemote) {
       remotePushDriven = true;
       unsubscribeRemote = subscribeRemoteChanges(onChange);
-      changeDuringRound = true;
+      onChange();
     }
     const runs = response.supported ? response.runs : [];
     onPresenceChange?.(runs.length > 0);
-    if (!response.supported) return;
+    if (!response.supported) {
+      round?.report('list', { code: 'UNSUPPORTED_CAPABILITY' });
+      return;
+    }
     const previous = observedRuns;
     const shouldRegister = runs.some((run) =>
       (run.status === 'running' && !previous?.get(run.id)) ||
@@ -75,56 +86,48 @@ export function startSubagentTabDiscovery(options: SubagentTabDiscoveryOptions):
     if (!shouldRegister || disposed) return;
     registered = true;
     if (onPresenceChange) return;
-    stopPolling();
+    stopPolling?.();
     unsubscribe?.();
     unsubscribe = null;
     unsubscribeRemote?.();
     unsubscribeRemote = null;
   };
 
-  let roundInFlight = false;
-  let changeDuringRound = false;
-  const runDiscovery = (): void => {
-    stopPolling();
-    roundInFlight = true;
-    void discover().catch(() => undefined).finally(() => {
-      roundInFlight = false;
-      if (disposed) return;
-      if (registered && !onPresenceChange) return;
-      if (changeDuringRound) {
-        changeDuringRound = false;
-        runDiscovery();
-        return;
-      }
-      if (!remote) return;
-      const historyFound = Boolean(observedRuns?.size);
-      const delay = remotePushDriven ? pushFallbackPollMs : historyFound ? presencePollMs : pollMs;
-      poll = setTimeout(runDiscovery, delay);
-    });
-  };
-
+  let localBusy = false;
+  let localPending = false;
   function onChange(): void {
-    if (disposed) return;
-    if (roundInFlight) {
-      changeDuringRound = true;
+    if (!current()) return;
+    if (poll) return poll.request();
+    if (localBusy) {
+      localPending = true;
       return;
     }
-    runDiscovery();
+    localBusy = true;
+    void discover().catch(() => undefined).finally(() => {
+      localBusy = false;
+      if (localPending) {
+        localPending = false;
+        onChange();
+      }
+    });
   }
 
-  if (remote) {
-    runDiscovery();
+  if (poll) {
+    stopPolling = poll.start({
+      read: discover,
+      current,
+      interval: () => remotePushDriven ? pushFallbackPollMs : observedRuns?.size ? presencePollMs : pollMs,
+    });
   } else {
-    runDiscovery();
+    onChange();
     unsubscribe = subscribeLocalChanges(onChange);
   }
 
   return () => {
     disposed = true;
-    stopPolling();
+    stopPolling?.();
+    if (!options.remotePoll) poll?.dispose();
     unsubscribe?.();
-    unsubscribe = null;
     unsubscribeRemote?.();
-    unsubscribeRemote = null;
   };
 }

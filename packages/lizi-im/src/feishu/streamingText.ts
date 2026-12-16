@@ -9,8 +9,10 @@ import {
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
+  resolveGroupTopicReplyAnchor,
   type ReplyPin,
 } from './outbound.js';
+import { decodeLaneUserId } from './codec.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
@@ -517,7 +519,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
 
 function personalDeps(
   openId: string,
-  opts: { threadTs?: string } | undefined,
+  opts: { threadTs?: string; assertCurrent?: () => void } | undefined,
   claimedOpener: boolean,
   resultOnly = false,
   pin: ReplyPin | null = null,
@@ -525,7 +527,10 @@ function personalDeps(
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
   const log = getLog();
-  const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
+  const isCurrent = (): boolean => {
+    if (getAccountEpoch() !== accountEpoch) return false;
+    try { opts?.assertCurrent?.(); return true; } catch { return false; }
+  };
   const stay = { ...opts, advanceRound: false };
   const answerAt = resultOnly && pin ? { ...stay, replyTo: pin } : stay;
   return {
@@ -592,21 +597,31 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string },
+  opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
-  const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
+  const assertCurrent = opts?.verifyGroupTopic;
+  const lane = assertCurrent ? decodeLaneUserId(openId) : null;
+  let target: { threadTs?: string; assertCurrent?: () => void } | undefined = opts;
+  if (lane?.threadId) {
+    const accountEpoch = getAccountEpoch();
+    const anchor = await resolveGroupTopicReplyAnchor(openId, assertCurrent, opts?.readTopicBindingCreatedAt);
+    if (getAccountEpoch() !== accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
+    if (!anchor) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+    target = { threadTs: `feishu-topic:${anchor}:${lane.threadId}:${lane.chatId}`, assertCurrent };
+  }
+  const claimed = target?.threadTs ? null : claimPatchableOpener(openId);
   const resultOnly = delivery?.resultOnly === true;
   if (claimed) {
-    const openerDeps = personalDeps(openId, opts, true, resultOnly, { messageId: claimed, replyInThread: false });
+    const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
     return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
   }
   if (resultOnly) {
-    const pin = advanceRoundAnchor(openId) ?? null;
-    return new FeishuStreamingTextHandle(personalDeps(openId, opts, false, true, pin), null, '');
+    const pin = lane?.threadId ? null : advanceRoundAnchor(openId);
+    return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
-  const deps = personalDeps(openId, opts, false);
-  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);
+  const deps = personalDeps(openId, target, false);
+  const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), target);
   return new FeishuStreamingTextHandle(deps, messageId, initial);
 }
 

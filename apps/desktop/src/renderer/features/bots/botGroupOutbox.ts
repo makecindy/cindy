@@ -14,10 +14,12 @@ import type {
   BotGroupQuoteView,
   BotGroupSendInput,
   BotGroupSendResult,
+  BotGroupSlowmodeScope,
 } from '../../../shared/botGroupChat';
 import { toBotGroupAttachmentInputs } from './botGroupAttachments';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
+import { recordBotGroupSlowmodeLimit, recordBotGroupSlowmodeSent } from './botGroupSlowmode';
 import { botGroupApi, getBotGroupListSnapshot, subscribeBotGroups } from './botGroupStore';
 import {
   isNonRetryableChatAuthErrorCode,
@@ -38,6 +40,7 @@ export interface BotGroupOutboxDraft {
   quote?: BotGroupQuoteView | null;
   files: readonly AttachedFile[];
   attachmentScope: string;
+  slowmodeScope?: BotGroupSlowmodeScope;
   enqueueOperationId?: string;
   editSource?: { groupId: string; clientId: string; revision: number };
 }
@@ -82,7 +85,7 @@ interface GroupOutbox {
 
 const CLAIMED_LIMIT = 64;
 const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
-  'TOPIC_POST_FORBIDDEN', 'QUOTE_UNAVAILABLE',
+  'TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'QUOTE_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS',
   'INVALID_ATTACHMENT',
@@ -661,13 +664,19 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     if (!owned()) return false;
     const current = group.entries.find(row => row.input.clientId === clientId);
     if (current?.entryRevision !== execution.entryRevision || current.editHold) return false;
+    const mainScope = entry.slowmodeScope ?? (getBotGroupListSnapshot().groups.find(item => item.id === groupId)?.chatMode === 'topic' ? 'topic_post' : 'message');
     if (result.ok) {
+      recordBotGroupSlowmodeSent(groupId, mainScope);
       confirmSent(group, entry, result.messageId);
       resumeAuthControls();
-    } else if (result.retryAt !== undefined && !isRecoverableOnAuthStateChange(result.errorCode)) {
+    } else if (result.retryAt !== undefined && result.errorCode !== 'SLOWMODE_LIMITED' && !isRecoverableOnAuthStateChange(result.errorCode)) {
       resumeAuthControls();
       await refreshCoordinator();
     } else {
+      if (result.errorCode === 'SLOWMODE_LIMITED') {
+        const retryAt = result.retryAt ?? (result.retryAfterMs ? Date.now() + result.retryAfterMs : Date.now() + 5_000);
+        recordBotGroupSlowmodeLimit(groupId, result.slowmodeScope ?? mainScope, retryAt);
+      }
       if (isRecoverableOnAuthStateChange(result.errorCode)) {
         if (pauseAuthControls(sendAuthEpochs)) retryAfterAuthRecovery = true;
       } else if (!CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode)) {
@@ -719,9 +728,15 @@ async function submitOwned(
       if (!result.ok && !durable()) releaseStaged(files);
       return;
     }
+    const mainScope = entry.slowmodeScope ?? (getBotGroupListSnapshot().groups.find(item => item.id === groupId)?.chatMode === 'topic' ? 'topic_post' : 'message');
     if (result.ok) {
+      recordBotGroupSlowmodeSent(groupId, mainScope);
       confirmSent(group, entry, result.messageId);
       return;
+    }
+    if (result.errorCode === 'SLOWMODE_LIMITED') {
+      const retryAt = result.retryAt ?? (result.retryAfterMs ? Date.now() + result.retryAfterMs : Date.now() + 5_000);
+      recordBotGroupSlowmodeLimit(groupId, result.slowmodeScope ?? mainScope, retryAt);
     }
     if (result.errorCode === 'QUOTE_UNAVAILABLE') update(groupId, clientId, { quote: null });
     retryable = !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode);

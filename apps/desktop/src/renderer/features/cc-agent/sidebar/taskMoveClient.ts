@@ -106,14 +106,27 @@ export async function openMovedTask(
   navigate('/cc-agent/' + encodeURIComponent(sessionId));
 }
 
-export function canContinueElsewhere(session: Session): boolean {
+export type TaskMoveElsewhereBlockedReason = 'remote-agent';
+
+function isEligibleBaseForContinueElsewhere(session: Session): boolean {
   return (
     ['desktop', 'shared'].includes(session.source ?? 'desktop') &&
     session.status === 'active' &&
     session.orcaRole !== 'worker' &&
-    !session.agentDeviceId &&
     !session.orcaRemoteLead &&
     !session.remoteHostId &&
     !session.taskMove
   );
+}
+
+export function canContinueElsewhere(session: Session): boolean {
+  return isEligibleBaseForContinueElsewhere(session) && !session.agentDeviceId;
+}
+
+export function continueElsewhereBlockedReason(
+  session: Session,
+): TaskMoveElsewhereBlockedReason | null {
+  return isEligibleBaseForContinueElsewhere(session) && Boolean(session.agentDeviceId)
+    ? 'remote-agent'
+    : null;
 }

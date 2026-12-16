@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
-import { clampLiveRowCreatedAt } from '@/session/messagePaging';
+import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
+import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
@@ -3064,6 +3065,52 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(false);
   });
 
+  it('treats a canonical preview change as stale even when timestamp and count are unchanged', () => {
+    const meta = session('s1', {
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      preview: 'old reply',
+      _count: { messages: 2 },
+    });
+    remoteSessionStore.markSessionMessagesSynced('s1', meta);
+
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', {
+      ...meta,
+      preview: 'new reply',
+    })).toBe(false);
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', {
+      ...meta,
+      preview: 'new reply',
+      _count: undefined,
+    })).toBe(false);
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(true);
+  });
+
+  const emptyPreviews = [undefined, null, '', '   '];
+  it.each([
+    ...emptyPreviews.flatMap(previous => emptyPreviews.map(next => ({ previous, next, reads: 0 }))),
+    { previous: 'old reply', next: 'new reply', reads: 1 },
+    { previous: 'old reply', next: '', reads: 1 },
+    { previous: null, next: 'new reply', reads: 1 },
+  ])('reads the raw latest page $reads time(s) on reopen for preview [$previous] → [$next]', async ({ previous, next, reads }) => {
+    const storedSession = session('s1', { source: 'bot', preview: previous, _count: { messages: 1 } });
+    const rows = [message('m1', 's1')];
+    remoteSessionStore.setMessages('s1', rows);
+    remoteSessionStore.markSessionMessagesSynced('s1', storedSession);
+    const listMessages = vi.fn(async () => rows);
+
+    await syncSessionMessageWindow({
+      isReopen: true,
+      storedSession,
+      readMetadata: async () => ({ ...storedSession, preview: next }),
+      isWindowSynced: meta => remoteSessionStore.isSessionMessageWindowSynced('s1', meta),
+      readLatest: () => listMessagesWithPayloadRetry(listMessages),
+      isCurrent: () => true,
+      commit: vi.fn(),
+    });
+
+    expect(listMessages).toHaveBeenCalledTimes(reads);
+  });
+
   it('appends local mobile system cards as transient messages', () => {
     const id = remoteSessionStore.appendLocalSystemCard(
       's1',
@@ -4858,6 +4905,89 @@ describe('remoteSessionStore', () => {
     });
 
     expect(remoteSessionStore.getPendingInteractions('s1')).toHaveLength(0);
+  });
+
+  it('reconciles untouched requests while preserving a push and a dismissal not yet in the store', async () => {
+    const question = pending('ask_user_question', 'new');
+    const missed = pending('permission', 'missed');
+    remoteSessionStore.setPendingInteractions('s1', [pending('plan_review', 'stale')]);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1',
+      async () => [missed, pending('permission', 'gone')], () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-request', { sessionId: 's1', ...question });
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'gone' });
+    await expect(sync).resolves.toBe(true);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([missed, question]);
+    expect(remoteSessionStore.hasAuthoritativePendingInteractions('s1')).toBe(true);
+  });
+
+  it('invalidates a shared read even if a dismissal leaves the empty list unchanged', async () => {
+    const versions: object[] = [];
+    const read = Promise.withResolvers<PendingInteraction[]>();
+    const old = remoteSessionStore.syncPendingInteractions('s1', 'd1', version => {
+      versions.push(version);
+      return read.promise;
+    }, () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'gone' });
+    await remoteSessionStore.syncPendingInteractions('s1', 'd1', async version => {
+      versions.push(version);
+      return [];
+    }, () => true);
+    expect(versions[1]).not.toBe(versions[0]);
+    read.resolve([pending('permission', 'gone'), pending('permission', 'old')]);
+    await expect(old).resolves.toBe(false);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+  });
+
+  it('respects higher revisions and does not expire an optimistic dismissal on an earlier read', async () => {
+    const setup = (revision: number) => ({ request: { kind: 'plugin_setup', requestId: 'setup', revision } });
+    const old = pending('permission', 'old');
+    remoteSessionStore.setPendingInteractions('s1', [old]);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [setup(3)], () => true);
+    remoteSessionStore.applyInteractionRequest('s1', setup(2));
+    remoteSessionStore.beginOptimisticInteractionDismiss('s1', 'old');
+    remoteSessionStore.settleOptimisticInteractionDismiss('s1', 'old', { kind: 'confirmed' });
+    await sync;
+    remoteSessionStore.applyInteractionRequest('s1', old);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([setup(3)]);
+    await remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [], () => true);
+    remoteSessionStore.applyInteractionRequest('s1', old);
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([old]);
+  });
+
+  it('isolates other sessions and rejects a late snapshot from a displaced device', async () => {
+    const question = pending('ask_user_question', 'q');
+    const wrong = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [], () => true);
+    const other = remoteSessionStore.syncPendingInteractions('s2', 'd1', async () => [question], () => true);
+    remoteSessionStore.applyRemotePush('d2', 'maker:interaction-request', { sessionId: 's1', ...question });
+    await expect(wrong).resolves.toBe(false);
+    await expect(other).resolves.toBe(true);
+    expect(remoteSessionStore.getPendingInteractions('s1', 'd2')).toEqual([question]);
+    expect(remoteSessionStore.getPendingInteractions('s1', 'd1')).toEqual([]);
+    expect(remoteSessionStore.getPendingInteractions('s2', 'd1')).toEqual([question]);
+  });
+
+  it('discards results after reset or loss of the calling scope', async () => {
+    const read = async () => [pending('permission', 'old')];
+    const old = remoteSessionStore.syncPendingInteractions('s1', 'd1', read, () => true);
+    remoteSessionStore.clear();
+    const stale = remoteSessionStore.syncPendingInteractions('s1', 'd1', read, () => false);
+    await expect(Promise.all([old, stale])).resolves.toEqual([false, false]);
+    expect(remoteSessionStore.hasAuthoritativePendingInteractions('s1')).toBe(false);
+  });
+
+  it('keeps a protected draft out of the raw list when its question was withdrawn during a read', async () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'q', delivery: 'async' } };
+    remoteSessionStore.setPendingInteractions('s1', [question]);
+    remoteSessionStore.protectAsyncQuestion('s1', question);
+    const sync = remoteSessionStore.syncPendingInteractions('s1', 'd1', async () => [question], () => true);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+      sessionId: 's1', requestId: 'q', reason: 'question_withdrawn', withdrawalReason: 'done',
+    });
+    await sync;
+    expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([
+      { retainedDraft: true, request: { requestId: 'q', withdrawalReason: 'done' } },
+    ]);
   });
 
   it('keeps pending interactions sorted by desktop priority and preserves invalid requests', () => {
@@ -8455,6 +8585,126 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('applies refreshed fields to carried teammate tasks when nothing changed during enrichment', () => {
+    const teammate = { id: 'bot-1', name: 'Helper' };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
+      session('s-carried', {
+        title: 'Old title', source: 'bot', taskTeammate: teammate,
+        createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
+      }),
+    ]);
+    const membershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('dev-1');
+    const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+    const applied = remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+      'dev-1',
+      'Mac Studio',
+      [
+        session('s-carried', {
+          title: 'Fresh title', source: 'bot', taskTeammate: teammate,
+          createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:05:00Z',
+        }),
+      ],
+      new Set(['s-carried']),
+      membershipEpoch,
+      mutationEpoch,
+    );
+    expect(applied).toBe(true);
+    const row = remoteSessionStore.getSessions().find((item) => item.id === 's-carried');
+    expect(row?.title).toBe('Fresh title');
+    expect(row?.updatedAt).toBe('2026-12-15T00:05:00Z');
+  });
+
+  it('keeps live usage totals on carried teammate tasks when a timestamp-free patch lands during enrichment', () => {
+    const teammate = { id: 'bot-1', name: 'Helper' };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
+      session('s-usage', {
+        title: 'Old title', source: 'bot', taskTeammate: teammate, totalTokenUsage: 10,
+        createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z',
+      }),
+    ]);
+    const membershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('dev-1');
+    const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
+    remoteSessionStore.applyRemotePush('dev-1', 'usage:session-tokens-changed', {
+      sessionId: 's-usage',
+      totalTokens: 999,
+    });
+    remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+      'dev-1',
+      'Mac Studio',
+      [
+        session('s-usage', {
+          title: 'Fresh title', source: 'bot', taskTeammate: teammate, totalTokenUsage: 10,
+          createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:05:00Z',
+        }),
+      ],
+      new Set(['s-usage']),
+      membershipEpoch,
+      mutationEpoch,
+    );
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's-usage')?.totalTokenUsage).toBe(999);
+  });
+
+  it('batches MAKER_EVENT_BATCH_CHANNEL notifications and merges teammate enrichment without clobbering live patches', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [
+      session('s-live', {
+        title: 'Initial title',
+        createdAt: '2026-12-15T00:00:00Z',
+        updatedAt: '2026-12-15T00:00:00Z',
+      }),
+    ]);
+    const membershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('dev-1');
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's-live',
+      patch: { title: 'Live patched title', updatedAt: '2026-12-15T00:05:00Z' },
+    });
+    const applied = remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+      'dev-1',
+      'Mac Studio',
+      [
+        session('s-live', {
+          title: 'Stale snapshot title',
+          createdAt: '2026-12-15T00:00:00Z',
+          updatedAt: '2026-12-15T00:00:00Z',
+          taskTeammate: { id: 'bot-1', name: 'Helper' },
+        }),
+        session('s-bot-task', {
+          title: 'Bot task',
+          source: 'bot',
+          companion: { id: 'bot-1', role: 'routine' },
+          createdAt: '2026-12-15T00:01:00Z',
+          updatedAt: '2026-12-15T00:01:00Z',
+          taskTeammate: { id: 'bot-1', name: 'Helper' },
+        }),
+      ],
+      undefined,
+      membershipEpoch,
+    );
+    expect(applied).toBe(true);
+    const mergedLive = remoteSessionStore.getSessions().find((row) => row.id === 's-live');
+    expect(mergedLive?.title).toBe('Live patched title');
+    expect(mergedLive?.taskTeammate).toEqual({ id: 'bot-1', name: 'Helper' });
+    const botTask = remoteSessionStore.getSessions().find((row) => row.id === 's-bot-task');
+    expect(botTask?.taskTeammate).toEqual({ id: 'bot-1', name: 'Helper' });
+
+    remoteSessionStore.setMessages('s-live', []);
+    const sub = vi.fn();
+    const off = remoteSessionStore.subscribe(sub);
+    try {
+      remoteSessionStore.applyRemotePush('dev-1', MAKER_EVENT_BATCH_CHANNEL, {
+        sessionId: 's-live',
+        events: [
+          { sessionId: 's-live', persistId: 'p-1', event: { type: 'text', data: { text: 'one', isFinal: true } } },
+          { sessionId: 's-live', persistId: 'p-2', event: { type: 'text', data: { text: 'two', isFinal: true } } },
+          { sessionId: 's-live', persistId: 'p-3', event: { type: 'text', data: { text: 'three', isFinal: true } } },
+        ],
+      });
+      expect(sub).toHaveBeenCalledTimes(1);
+      expect(remoteSessionStore.getMessages('s-live')).toHaveLength(3);
+    } finally {
+      off();
     }
   });
 });

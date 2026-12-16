@@ -2,7 +2,7 @@ export type DiffLineType = 'add' | 'del' | 'ctx';
 
 export function* classifyDiffLines(
   lines: Iterable<string>,
-): Generator<{ text: string; type: DiffLineType }> {
+): Generator<{ text: string; type: DiffLineType; inHunk: boolean }> {
   let oldRemaining = 0;
   let newRemaining = 0;
   for (const text of lines) {
@@ -10,7 +10,7 @@ export function* classifyDiffLines(
     if (hunk) {
       oldRemaining = Number(hunk[1] ?? 1);
       newRemaining = Number(hunk[2] ?? 1);
-      yield { text, type: 'ctx' };
+      yield { text, type: 'ctx', inHunk: false };
       continue;
     }
     if (!/^[ +\\-]/.test(text)) oldRemaining = newRemaining = 0;
@@ -24,6 +24,6 @@ export function* classifyDiffLines(
       if (text.startsWith('+') || text.startsWith(' '))
         newRemaining = Math.max(0, newRemaining - 1);
     }
-    yield { text, type };
+    yield { text, type, inHunk };
   }
 }

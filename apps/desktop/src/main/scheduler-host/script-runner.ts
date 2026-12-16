@@ -249,6 +249,7 @@ export class ScriptScheduleRunner {
       const webhookHealthy = this.deps.isPrWebhookHealthy?.(schedule) === true;
       const onReport = this.deps.onPreRunHookReport;
       const hook = await withPreRunHookDiagnosis(await runPreRunHookWithReport({
+        assertCurrent: ctx.assertFireContext,
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: schedule.workingDir,

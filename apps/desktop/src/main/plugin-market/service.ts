@@ -3450,7 +3450,9 @@ export class PluginMarketService {
     includeReadme = false,
   ): Promise<PluginMarketDetail> {
     return this.runForOwner(async (owner) => {
-      const iconProjectionGeneration = this.customIconProjectionGeneration;
+      const iconProjectionGeneration = this.ports.desktopEffects
+        ? this.customIconProjectionGeneration
+        : this.nextCustomIconProjectionGeneration();
       const manager = marketOperation() ? this.readOnlySources(owner) : this.sourceManagerForOwner(owner);
       return manager.withDiscoveredSource(ref.marketName, async (discovered) => {
         if (!discovered.result.ok) {

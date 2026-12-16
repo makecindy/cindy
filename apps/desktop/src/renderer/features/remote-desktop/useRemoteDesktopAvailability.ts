@@ -92,11 +92,13 @@ export function useRemoteDesktopAvailability(deviceId: string) {
     [api, owner, waitingForAssignment],
   );
   const subscribeHub = hub?.subscribe ?? subscribeInert;
-  const cached = useSyncExternalStore(
+  const snapshot = useSyncExternalStore(
     subscribeHub,
-    () => hub?.getCachedCapabilities(deviceId) ?? getNullCapabilities(),
+    () => hub?.getCapabilitySnapshot(deviceId) ?? getNullCapabilities(),
     getNullCapabilities,
   );
+  const expired = snapshot === 'expired';
+  const cached = expired ? null : snapshot;
   const resetEpoch = useSyncExternalStore(
     subscribeHub,
     () => hub?.getResetEpoch(deviceId) ?? getZeroEpoch(),
@@ -139,7 +141,7 @@ export function useRemoteDesktopAvailability(deviceId: string) {
     return () => {
       current = false;
     };
-  }, [hub, waitingForAssignment, blockedReason, reachability, deviceId, fingerprint, resetEpoch, attempt]);
+  }, [hub, waitingForAssignment, blockedReason, reachability, deviceId, fingerprint, resetEpoch, attempt, expired]);
 
   const retainedDuringRenewal =
     !device &&

@@ -376,6 +376,8 @@
     "loadingOriginal": "正在載入原圖…",
     "sourceMissing": "原始圖片已不在這台電腦上，請重新匯入原始檔案。",
     "deviceOffline": "電腦尚未連線，請恢復連線後重試。",
+    "agentNetUnavailable": "請確認手機和電腦都已開啟 Agent-Net，重新連線後再試。",
+    "checkAgentNet": "請檢查 Agent-Net 設定",
     "cancelAnnotation": "取消標註",
     "cancel": "取消",
     "undoLastStroke": "撤銷上一筆",
@@ -398,6 +400,7 @@
     "annotateImageUnavailable": "標註圖片（暫不可用）"
   },
   "queue": {
+    "savingLocally": "正在儲存…",
     "continueSystemInstruction": "繼續未完成的任務（系統指令）",
     "systemInstruction": "系統指令",
     "withSource": "{{source}}：{{message}}",

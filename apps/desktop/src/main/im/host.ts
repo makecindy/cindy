@@ -68,6 +68,7 @@ import './transportText';
 import { imChatMembersAllowed } from './shared/chatSettingsStore';
 import { clearPersonalChannelState } from './shared/personalChannelIpc';
 import { readPersonalChannelChoice, type PersonalChannel } from './shared/personalChannelStore';
+import { regionalClientGate } from './regionalClientHandoff.js';
 
 const PERSONAL_DISCONNECT_CHANNEL: Partial<Record<string, PersonalChannel>> = {
   'telegramBot:disconnect': 'telegram',
@@ -161,7 +162,7 @@ const host: IMHost = {
             return result;
           }
         : handler;
-      const routed = routePersonalImCall(channel, wrapped);
+      const routed = routePersonalImCall(channel, (payload: unknown) => regionalClientGate.run(channel, () => wrapped(payload)));
       registerCloudImCall(channel, routed);
       ipcMain.handle(channel, (e, payload) => {
         assertTrustedAppRendererEvent(e);
@@ -223,9 +224,11 @@ export const telegramIm = createPersonalTelegramTransport(host, {
   translate: key => t(key),
 });
 export const dingtalkIm = createDingTalkIM(host, {
+  get captureOwnership() { return regionalClientGate.personalOwnership('dingtalk'); },
   fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
 });
 export const wecomIm: WecomIM = createWecomIM(host, {
+  get captureOwnership() { return regionalClientGate.personalOwnership('wecom'); },
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   admitMember: (chatId) => personalChatMembersAllowed('wecom', wecomIm.getConfigState().botId ?? '', chatId),
 });
@@ -316,11 +319,13 @@ export const wechatIm = new WechatIM({
   isCompatibilityDisabled: () => wechatCompatibilityPolicy.isDisabled(),
 });
 wechatCompatibilityPolicy.subscribe((decision) => {
+  if (!regionalClientGate.admits('wechat')) return;
   void wechatIm.setCompatibilityDisabled(decision.disabled).catch(() => {
     log.warn('failed to apply personal WeChat compatibility policy');
   });
 });
 export const clientModeIm = createIM([wechatIm, dingtalkIm, wecomIm]);
+export const nonRegionalIm = createIM([feishuIm, discordIm, telegramIm]);
 export const im = createIM([
   feishuIm,
   discordIm,

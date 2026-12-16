@@ -292,6 +292,23 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     }
   });
 
+  it('lists Open API permission subjects without preselecting an ambiguous combination', async () => {
+    const refusal = Object.assign(new FakeFeishuApiError(99991672, 403, 'https://untrusted.example'), {
+      missingPermissions: ['im:message.group_msg', 'im:message:readonly'],
+      permissionApp: { service: 'lark', appId: 'cli_0123456789abcdef' },
+    });
+    const im = fakeTransport({ callApi: vi.fn().mockRejectedValue(refusal) });
+    const h = await harness(() => scopeOf(im));
+    try {
+      const api = await h.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/oc_here' });
+      expect(api.payload).toMatchObject({ code: 99991672, errorCode: 'FEISHU_API_ERROR' });
+      expect(api.payload.msg).toContain('[权限管理](https://open.larksuite.com/app/cli_0123456789abcdef/auth)');
+      expect(api.payload.msg).toContain('im:message.group_msg、im:message:readonly');
+      expect(api.payload.msg).not.toContain('?q=');
+      expect(api.payload.msg).not.toContain('untrusted.example');
+    } finally { await h.close(); }
+  });
+
   it('Open API 失败以业务码 + msg 回给模型; 其它异常不泄内部细节', async () => {
     const im = fakeTransport({
       callApi: vi.fn(async () => { throw new FakeFeishuApiError(99991663, 403, 'permission denied'); }),

@@ -1,0 +1,364 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
+import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
+import { hostRuntimeLayout } from '../../runtime-layout.mjs';
+import { configureHostOwner } from '../claude-auth.mjs';
+import { admitHostProfile } from '../handover-admission.js';
+import { createHostGroupEntry } from '../group-entry.js';
+import { createHostGroupToolAuthority } from '../group-execution-local.js';
+import { bindHostGroupExecutionRuntime } from '../group-execution-runtime.js';
+import { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
+import { createRequestDocumentRegistry } from '../../assembly/request-document.js';
+import { createRoomGrantSource } from './roomGrantSource.js';
+import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
+
+const unexpected = (): never => { throw Error('Unexpected operation'); };
+const self = randomUUID(), groupId = randomUUID();
+const update = 'maker:bot-group:update', remove = 'maker:bot-group:delete';
+const input = { groupId, name: 'Edited' };
+type Action = Parameters<ReturnType<typeof createRoomGrantSource>>[2];
+
+async function fixture(t: TestContext) {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'group-rooms-'));
+  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = previous;
+  });
+  const profile = join(dir, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+  const source = join(dir, 'source');
+  await mkdir(profile, { recursive: true });
+  await mkdir(source);
+  const state = { held: false, generation: 0, realm: 'global', writable: true,
+    detached: false, before: (): void => {}, after: (_id: string): void => {}, snapshot: (): void => {} };
+  const hold = () => { state.held = true; state.generation++; };
+  const layout = hostRuntimeLayout();
+  const occupancy = await admitHostProfile(profile, layout.drizzleDir, {
+    target: profile, importSource: source, assertCurrent() {},
+    verifyRetirement: async root => ({ profile: root, inventory: 'complete', writerPids: [],
+      telegram: 'closed', discord: 'unused', feishu: 'closed' }),
+  }, () => state.held);
+  const lease = occupancy.admission!;
+  const ownerId = 'original';
+  configureHostOwner({ userDataDir: profile, ownerId, mode: 'cloud' });
+  configureAppDataDir(dir);
+  const owner = getActiveDataOwnerPushStamp();
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH || layout.sqliteVecPath });
+  const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
+  setCurrentDbClient(db, ownerId);
+  let server: WebSocketServer | undefined;
+  let entry: ReturnType<typeof createHostGroupEntry> | null = null;
+  t.after(async () => {
+    entry?.dispose();
+    if (server) {
+      for (const ws of server.clients) ws.terminate();
+      await new Promise<void>(resolve => server!.close(() => resolve()));
+    }
+    clearCurrentDbClient(db);
+    await db.dispose();
+    opened.db.close();
+    occupancy.release();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const person = { id: self, externalId: ownerId, kind: 'human', name: 'Human' };
+  const member = { ...person, ownerActorId: self, state: 'joined', role: 'owner', guestAccess: 'none', accessRevision: 1 };
+  const bot = { ...member, kind: 'bot', id: randomUUID(), role: 'member' };
+  const room = { id: groupId, kind: 'group', revision: 1, archived: false, state: 'joined' };
+  const writes: string[] = [], requests: string[] = [], changes: string[] = [];
+  let client: WebSocket, peer: WebSocket;
+  let cursor = 0;
+  const frame = (change: object, scope = 'actor:' + self) => JSON.stringify({
+    type: 'changes', scope, cursor: String(++cursor), changes: [{ entityId: groupId, ...change }],
+  });
+  const raw = (change: object, scope?: string) => client.emit('message', frame(change, scope));
+  const dispatch = (route: string, method: string, body: Record<string, unknown>) => {
+    requests.push(route);
+    if (route === '/me') return { actor: person, deviceId: 'device', capabilities: {
+      companionHome: true, workAvailabilityVersion: 1, workNotificationsVersion: 1 } };
+    if (route === '/actors') return [person];
+    if (route === '/executions/availability') return { items: [] };
+    if (route === '/conversations/' + groupId + '/snapshot') {
+      const result = structuredClone({ room, members: [member, bot], messages: [], cursor: '1' });
+      state.snapshot();
+      return result;
+    }
+    if (method === 'GET') return unexpected();
+    writes.push(route);
+    state.after(String(body.operationId));
+    return { ...room, ...body };
+  };
+  server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const subscribed = Promise.withResolvers<void>();
+  server.on('connection', ws => (peer = ws).on('message', bytes => {
+    const { type } = JSON.parse(bytes.toString());
+    if (type === 'auth') ws.send(JSON.stringify({ type: 'ready', actorId: self }));
+    if (type === 'subscribe') subscribed.resolve();
+  }));
+  entry = createHostGroupEntry({
+    endpoint: () => 'http://127.0.0.1:' + address.port, token: () => 'fixture', openSocket: async url => client = new WebSocket(url),
+    changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
+    captureAccess: unexpected,
+    async request<T>(route: string, signal: AbortSignal, method = 'GET', body?: unknown, _actor?: string,
+      check?: () => void, _readOnly?: boolean, prepare?: () => void | Promise<void>, beforeDispatch?: () => void) {
+      signal.throwIfAborted();
+      await prepare?.();
+      check?.();
+      const mutation = method !== 'GET' && route.startsWith('/conversations');
+      if (mutation) state.before();
+      beforeDispatch?.();
+      const response = dispatch(route, method, body as Record<string, unknown>);
+      return response as T;
+    },
+    execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
+      bind: scope => bindHostGroupExecutionRuntime(scope, {
+        input: { dispatchGroup: unexpected, isGroupInputLive: unexpected, stopGroupInput: unexpected, closeRuntime: unexpected },
+        authority: createHostGroupToolAuthority(key => key), maker: () => null, companionCanClaim: () => false,
+        readPrimaryRoute: unexpected, openDefaults: unexpected, readLocalActivity: unexpected, pendingInteraction: unexpected,
+        worktree: createHostWorktreeLifecycle(profile), sessionCreated: unexpected, sessionPatched: unexpected,
+        decidePlan: unexpected, translate: key => key, log: { warn: unexpected },
+      }),
+    },
+  });
+  entry.refreshExecution();
+  await subscribed.promise;
+  assert.equal(entry.executionReady(), true);
+  changes.length = 0;
+
+  const registry = createRequestDocumentRegistry();
+  const admission = () => lease;
+  const groupEntry = () => state.detached ? null : entry;
+  const window = () => {
+    const life = new AbortController();
+    const registration = { connection: Symbol(), document: randomUUID(), owner, signal: life.signal };
+    const prefetch = createRoomGrantSource({ profile, admission, groupEntry, realm: () => state.realm }, registration);
+    function request() {
+      const abort = new AbortController(), replies: Array<() => boolean> = [], finish: Array<() => void> = [];
+      const ctx: HostIpcHandlerContext = { caller: 'local', callerDocument: registration.document, owner,
+        signal: abort.signal, registerReplyCheck: fn => replies.push(fn), onReplyFinished: fn => finish.push(fn),
+        assertCallerAuthorized() { if (!state.writable) throw Error('REVOKED'); } };
+      registry.bindAuthenticatedRequest(ctx, registration);
+      const original = registry.capture(ctx, getActiveDataOwnerPushStamp, { assertCurrent: lease.assertDeliveryCurrent })!;
+      const scope = { ...original, assertBeforeCommit: lease.assertCurrent };
+      const prepare = (channel: Action = update, payload: unknown = input) => prefetch(ctx, scope, channel, payload);
+      async function invoke(channel: typeof update | typeof remove = update, actual = channel) {
+        const payload = channel === remove ? groupId : input;
+        const grant = await prepare(channel, payload);
+        const execute = createGroupRoomsExecutionRuntime({ profile, lease: admission, groupEntry,
+          profileHeld: () => state.held, holdGeneration: () => state.generation, assertWritable: lease.assertCurrent,
+          capture: grant.capture, local: unexpected });
+        return grant.run(() => execute(actual, [payload], ctx));
+      }
+      return { prepare, invoke, ctx, abort, scope, prefetch, valid: () => replies.every(fn => fn()), finish: () => finish.forEach(fn => fn()) };
+    }
+    return { request, life };
+  };
+  return { entry, window, state, room, person, member, bot, raw, writes, changes, requests, hold, release: occupancy.release,
+    async disconnect() {
+      const closed = once(client, 'close');
+      peer.terminate();
+      await closed;
+    },
+    rebind: () => setCurrentDbClient(db, ownerId), switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'other' }),
+    reset: () => client.emit('message', JSON.stringify({ type: 'scope_error', scope: 'actor:' + self, code: 'RESET_REQUIRED',
+      error: { code: 'RESET_REQUIRED', details: { head: '5' } } })),
+    async change(row: object) {
+      const seen = once(client, 'message');
+      peer.send(frame(row));
+      await seen;
+    },
+  };
+}
+
+test('each original registration has one principal, each call a fresh id and exactly one target', async t => {
+  const f = await fixture(t);
+  const a = f.window(), b = f.window();
+  const req = a.request();
+  const first = await req.prepare();
+  const { authority, revision } = first.capture(req.ctx, groupId);
+  const second = a.request(), other = b.request();
+  const same = (await second.prepare()).capture(second.ctx, groupId).authority;
+  const distinct = (await other.prepare()).capture(other.ctx, groupId).authority;
+  assert.equal(authority.receiptLifetime, f.entry.captureConnectionLifetime()!.signal);
+  assert.equal(same.principal, authority.principal);
+  assert.notEqual(distinct.principal, authority.principal);
+  assert.notEqual(same.requestId, authority.requestId);
+  assert.throws(() => authority.assertWritable(groupId));
+  first.run(() => {
+    authority.assertWritable(groupId);
+    assert.throws(() => same.assertWritable(groupId));
+  });
+  assert.throws(() => first.run(unexpected), /Original room authorization/);
+  assert.throws(() => first.capture(other.ctx, groupId));
+  await assert.rejects(req.prefetch(req.ctx, { ...req.scope, registration: { ...req.scope.registration } }, update, input));
+  assert.throws(() => authority.assertReadable(randomUUID()));
+  f.bot.accessRevision++;
+  const next = a.request();
+  assert.notEqual((await next.prepare()).capture(next.ctx, groupId).revision, revision);
+  req.finish();
+  assert.throws(() => authority.assertReadable(groupId));
+  a.life.abort();
+  assert.equal(second.valid(), false);
+  assert.equal(other.valid(), true);
+  f.rebind();
+  assert.equal(other.valid(), false);
+});
+
+test('create and preview have no room privileges, reads cannot advance a thread without markRead', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  for (const key of ['maker:bot-group:create', 'maker:chat-server:previewInvite'] as const) {
+    const r = request();
+    const grant = await r.prepare(key, {});
+    const { authority } = grant.capture(r.ctx, undefined);
+    assert.throws(() => authority.assertReadable(groupId));
+    grant.run(() => {
+      if (key.endsWith('create')) authority.assertWritable();
+      else assert.throws(() => authority.assertWritable());
+    });
+  }
+  assert.ok(!f.requests.some(route => route.endsWith('/snapshot')));
+  for (const markRead of [true, false]) {
+    const r = request();
+    const grant = await r.prepare('maker:chat-server:thread', { groupId, markRead });
+    const { authority } = grant.capture(r.ctx, groupId);
+    grant.run(() => {
+      if (markRead) authority.assertWritable(groupId);
+      else assert.throws(() => authority.assertWritable(groupId));
+    });
+  }
+  f.state.generation++;
+  f.state.held = true;
+  const count = f.requests.length;
+  await assert.rejects(request().prepare());
+  assert.equal(f.requests.length, count);
+});
+
+test('missing membership, wrong actor, inactive room and malformed access never reach a mutation', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  for (const patch of [{ state: 'removed' }, { role: 'member' }, { ownerActorId: randomUUID() },
+    { accessRevision: -1 }, { guestAccess: 'bad' }, { role: 'guest', guestAccess: 'tools' }]) {
+    const prior = { ...f.member };
+    Object.assign(f.member, patch);
+    await assert.rejects(request().prepare());
+    Object.assign(f.member, prior);
+  }
+  f.member.role = 'guest';
+  await assert.rejects(request().prepare('maker:chat-server:reply'));
+  f.member.guestAccess = 'chat';
+  await request().prepare('maker:chat-server:reply');
+  await assert.rejects(request().prepare('maker:bot-group:plan-start'));
+  f.member.role = 'owner';
+  f.room.archived = true;
+  await assert.rejects(request().prepare());
+  f.room.archived = false;
+  f.person.id = randomUUID();
+  await assert.rejects(request().prepare());
+  assert.deepEqual(f.writes, []);
+});
+
+test('uncoalesced changes fence an in-flight snapshot and the final dispatch with no viewer', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  f.state.snapshot = () => f.raw({ type: 'membership.changed', data: { actorId: self, state: 'removed' } });
+  await assert.rejects(request().prepare());
+  f.state.snapshot = () => {};
+  f.state.before = () => f.raw({ type: 'membership.changed', data: { actorId: self, role: 'member' } });
+  await assert.rejects(request().invoke());
+  f.state.before = f.hold;
+  await assert.rejects(request().invoke());
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.changes, []);
+});
+
+test('actor and room deltas, reset, abort and loss of the original lease invalidate delivery immediately', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  const r = request();
+  await r.prepare();
+  await f.change({ type: 'membership.changed', entityId: randomUUID() });
+  assert.ok(r.valid());
+  await f.change({ type: 'membership.changed', data: { actorId: self, state: 'removed' } });
+  assert.equal(r.valid(), false);
+  for (const revoke of [(q: typeof r) => q.abort.abort(), () => f.raw({ type: 'membership.changed', entityId: f.bot.id,
+    data: { accessRevision: 3 } }, 'conversation:' + groupId), () => f.reset(), () => f.raw({ type: 'actor.changed' }),
+    () => { f.state.realm = 'next'; }, () => { f.state.writable = false; }, f.release]) {
+    f.state.writable = true;
+    const q = request();
+    await q.prepare();
+    revoke(q);
+    assert.equal(q.valid(), false);
+  }
+});
+
+test('only the confirmed original update survives its echo and a hold stopping the last executor', async t => {
+  const f = await fixture(t);
+  const r = f.window().request();
+  f.state.after = operationId => {
+    f.raw({ type: 'conversation.updated', data: { operationId } });
+    f.hold();
+    f.entry.stopExecution();
+  };
+  assert.deepEqual(await r.invoke(), { ok: true });
+  assert.equal(f.writes.length, 1);
+  assert.ok(r.valid());
+  assert.ok(f.entry.captureConnectionLifetime());
+  await f.disconnect();
+  assert.equal(r.valid(), false);
+});
+
+test('unconfirmed echo and membership drift during a second snapshot cannot authorize a reply', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  await assert.rejects(request().invoke(remove, update), /Room action changed/);
+  f.state.snapshot = () => { f.bot.accessRevision++; };
+  await assert.rejects(request().invoke());
+  assert.deepEqual(f.writes, []);
+  f.state.snapshot = () => {};
+  f.state.after = operationId => {
+    f.raw({ type: 'conversation.updated', data: { operationId } });
+    throw Error('LOST_RECEIPT');
+  };
+  const lost = request();
+  await assert.rejects(lost.invoke());
+  assert.equal(lost.valid(), false);
+  assert.equal(f.writes.length, 1);
+});
+
+test('correlated archive delivers, external revision and subsequent owner replacement deny the receipt', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  f.state.after = operationId => f.raw({ type: 'conversation.updated', data: { operationId, archived: true } });
+  const r = request();
+  assert.deepEqual(await r.invoke(remove), { ok: true });
+  assert.ok(r.valid());
+  f.member.role = 'member';
+  f.state.after = operationId => f.raw({ type: 'membership.changed', data: { operationId, actorId: self, state: 'left' } });
+  const leave = request();
+  assert.deepEqual(await leave.invoke(remove), { ok: true });
+  assert.ok(leave.valid());
+  f.member.role = 'owner';
+  f.state.after = () => f.raw({ type: 'conversation.updated', data: { operationId: randomUUID() } });
+  await assert.rejects(request().invoke());
+  assert.equal(r.valid(), false);
+  const last = request();
+  await last.prepare();
+  f.switchOwner();
+  assert.equal(last.valid(), false);
+});

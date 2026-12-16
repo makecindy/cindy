@@ -19,7 +19,7 @@ const mock = vi.hoisted(() => ({
   receiving: undefined as undefined | { sink: string; reply: () => void },
   closeCommands: [] as string[],
   contentsMode: 'live' as 'live' | 'destroyed-getter' | 'send-throws' | 'destroyed-contents',
-  beforeQuit: undefined as (() => void) | undefined,
+  appOn: vi.fn(),
 }));
 vi.mock('@cindy/device-link', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/device-link')>();
@@ -36,9 +36,7 @@ vi.mock('node:crypto', async (importOriginal) => {
 vi.mock('electron', () => ({
   ipcMain: { handle: (key: string, fn: (...args: any[]) => any) => mock.handlers.set(key, fn) },
   app: {
-    on: vi.fn((event: string, fn: () => void) => {
-      if (event === 'before-quit') mock.beforeQuit = fn;
-    }),
+    on: mock.appOn,
     getPath: (kind: string) => kind === 'userData' && mock.userData ? mock.userData : os.tmpdir(),
   },
 }));
@@ -410,6 +408,7 @@ describe('authorized file peer source', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
   let directory: string, file: string;
+  let disposeFilePeers: () => void;
   beforeEach(async () => {
     mock.current = true;
     mock.receiving = undefined;
@@ -424,7 +423,8 @@ describe('authorized file peer source', () => {
     mock.commandReply.mockReset().mockReturnValue('v=0');
     mock.settings = { remoteControlEnabled: true, revokedControllers: [] };
     mock.handlers.clear();
-    registerFilePeerIpc();
+    mock.appOn.mockClear();
+    disposeFilePeers = registerFilePeerIpc();
     directory = await mkdtemp(path.join(os.tmpdir(), 'cindy-file-peer-test-'));
     file = path.join(directory, 'input');
     await writeFile(file, 'hello');
@@ -1696,7 +1696,7 @@ describe('authorized file peer source', () => {
   });
 
   it.each(['destroyed-getter', 'send-throws', 'destroyed-contents'] as const)(
-    'finishes multi-connection before-quit cleanup without throwing when capture window is %s',
+    'finishes multi-connection cleanup via the quit disposer when capture window is %s',
     async (mode) => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
       const opened = vi.spyOn(fsPromises, 'open');
@@ -1728,7 +1728,8 @@ describe('authorized file peer source', () => {
         const source = await tracked(before);
 
         mock.contentsMode = mode;
-        expect(() => mock.beforeQuit?.()).not.toThrow();
+        expect(mock.appOn).not.toHaveBeenCalledWith('before-quit', expect.any(Function));
+        expect(disposeFilePeers).not.toThrow();
 
         await expect(transfer).rejects.toThrow('FILE_PEER_CANCELLED');
         await vi.waitFor(() => expect(sink.closed && source.closed).toBe(true));

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ProviderView } from '@cindy/model-providers';
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,24 +41,25 @@ import { accountRemainingPercent } from '@cindy/maker-shared/mixed-balance';
 import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
 import { capacityGroupPoolKey } from '@cindy/maker-shared/subscription-capacity';
 
-import type { ModelGroupRoute, ModelGroupsConfig, ModelGroupSourceRoute } from '../../../../shared/modelGroups';
+import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
+import { modelGroupSourceKey, type ModelGroupRoute, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
 import { accountResetSoon, shareAccountLeftPercent } from '../providerAccountPools';
 import {
   buildRelationGraph,
+  createRelationGraphTraversal,
   quotaProbes,
   reachableCredits,
   referenceBalanceKey,
-  relatedGraph,
   routeBalanceKey,
   routeBalanceSignature,
-  scopedAccountLeft,
   useRelationGraphData,
   useSelectionBalance,
   type CandidateNames,
   type MapNode,
   type RelationGraphInput,
 } from '../relationGraph';
+import { candidateStatus, quotaResetText, wholeSourceStatus } from '../sourceAvailability';
 
 beforeEach(() => {
   mockState.providers = [];
@@ -67,6 +69,43 @@ beforeEach(() => {
 
 const HOUR = 3_600;
 const nowSec = () => Math.floor(Date.now() / 1000);
+it('reuses the visible graph for repeated hover and indexes a new graph after folding', () => {
+  const route = 'route:main';
+  const ref = 'source:ref';
+  const owner = 'route:auto';
+  const member = 'source:member';
+  const first = 'account:first';
+  const second = 'account:second';
+  const nodes = new Map<string, MapNode>([
+    [ref, { id: ref, name: 'Reference', kind: 'source', scopedLeft: { [first]: 24, [second]: 71 } }],
+    [first, { id: first, name: 'First', kind: 'account' }],
+    [second, { id: second, name: 'Second', kind: 'account' }],
+  ]);
+  const readUnrelatedFrom = vi.fn(() => 'route:unrelated');
+  const readUnrelatedTo = vi.fn(() => 'source:unrelated');
+  const edges = [
+    { from: route, to: ref },
+    { from: ref, to: owner, back: true, scopedMembers: [member], scopedMemberAccounts: { [member]: [first] } },
+    { from: owner, to: member },
+    { from: member, to: first },
+    { from: member, to: second },
+    { get from() { return readUnrelatedFrom(); }, get to() { return readUnrelatedTo(); } },
+  ];
+  const graph = createRelationGraphTraversal(edges, nodes);
+
+  expect([...graph.related(route).nodes]).toEqual([route, ref, owner, member, first]);
+  expect([...graph.accountLeft(route)]).toEqual([[first, 24]]);
+  expect(graph.related(first).nodes.has(route)).toBe(true);
+  expect(graph.related(second).nodes.has(route)).toBe(false);
+  expect([...graph.accountLeft(ref)]).toEqual([[first, 24]]);
+  expect(readUnrelatedFrom).toHaveBeenCalledTimes(1);
+  expect(readUnrelatedTo).toHaveBeenCalledTimes(1);
+
+  const folded = createRelationGraphTraversal(edges.slice(0, 2), nodes);
+  expect([...folded.related(route).nodes]).toEqual([route, ref, owner]);
+  expect([...folded.accountLeft(route)]).toEqual([]);
+});
+
 it('loads the single local subscription used by the overview', () => {
   const providerId = 'openai';
   mockState.providers = [{ id: providerId, connected: true }];
@@ -168,6 +207,110 @@ it.each([false, true])('counts each independent quota group of a verified plugin
   const route = graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'));
   expect(route?.left).toBe(10);
   expect(route?.poolSummary?.measuredMemberCount).toBe(2);
+});
+
+it.each([
+  { kind: 'remote', models: ['gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 1, exhausted: false },
+  { kind: 'remote', models: ['gpt-5.3-codex-spark'], sparkUsed: 100, accountCount: 1, exhausted: true },
+  { kind: 'remote', models: ['gpt-5.3-codex', 'gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 1, exhausted: false },
+  { kind: 'local model route', models: ['gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 2, exhausted: false },
+  { kind: 'local model route', models: ['gpt-5.3-codex-spark'], sparkUsed: 100, accountCount: 1, exhausted: true },
+  { kind: 'local provider route', models: ['gpt-5.3-codex', 'gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 2, exhausted: false },
+  { kind: 'local provider route', models: ['gpt-5.3-codex-spark'], sparkUsed: 25, accountCount: 1, exhausted: false },
+  { kind: 'local provider route', models: ['gpt-5.3-codex-spark'], sparkUsed: 100, accountCount: 1, exhausted: true },
+  { kind: 'merged model route', models: ['gpt-5.3-codex-spark', 'gpt-5.3-codex'], sparkUsed: 100, accountCount: 1, exhausted: false },
+])('checks the buckets used by a Codex route ($kind, $models, Spark used $sparkUsed%, $accountCount accounts)', ({ kind, models, sparkUsed, accountCount, exhausted }) => {
+  const remote = kind === 'remote';
+  const modelRoute = kind === 'local model route';
+  const mergedRoute = kind === 'merged model route';
+  const source = { providerId: 'openai', ...(remote ? { agentDeviceId: 'laptop' } : {}) };
+  const route: ModelGroupSourceRoute = { id: 'openai-route', name: 'OpenAI', strategy: 'order', sources: [source] };
+  const children: ModelGroupRoute[] = models.map((model) => ({
+    id: model, name: model, strategy: 'order', parent: { id: route.id, name: route.name, model },
+    candidates: [{ ...source, model, agentKind: 'codex' }],
+  }));
+  const resetsAt = nowSec() + HOUR;
+  const now = Date.now();
+  const quotaAccount = account(remote ? 'laptop-account' : 'local-one', 0, HOUR, {
+    status: 'limited',
+    usage: { codex: { credits: null, buckets: {
+      codex: { limitId: 'codex', limitName: null, updatedAt: now, primary: { usedPercent: mergedRoute ? 25 : 100, resetsAt, windowMinutes: 300 }, secondary: null },
+      spark: { limitId: 'spark', limitName: 'GPT-5.3-Codex-Spark', updatedAt: now, primary: { usedPercent: sparkUsed, resetsAt, windowMinutes: 300 }, secondary: null },
+    } } },
+  });
+  const accounts = accountCount === 1 ? [quotaAccount] : [quotaAccount, { ...quotaAccount, id: 'local-two' }];
+  const pool: SubscriptionPoolView = { providerId: 'openai', configured: true, strategy: 'expiring', accounts };
+  const options: SourceOption[] = [{ ...source, key: modelGroupSourceKey(source), label: route.name, usable: true, ...(remote ? { remotePool: pool } : { pool }) }];
+  const graph = buildRelationGraph({
+    userRoutes: modelRoute ? [{ ...children[0]!, id: route.id, parent: undefined }]
+      : mergedRoute ? [{
+        id: 'merged-model',
+        name: 'Merged model',
+        strategy: 'order',
+        candidates: [{ ...children[0]!.candidates[0]!, merged: { id: route.id, model: models[0]! } }],
+      }]
+        : [],
+    providerRoutes: modelRoute ? [] : [{ route, children }], standalone: [],
+    pools: new Map(remote ? [] : [['openai', pool]]), remotePools: new Map(remote ? [['laptop\u0000openai', pool]] : []),
+    shareQuota: new Map(), providerGroups: {},
+    providerName: () => route.name, providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: route.name, sourceLabel: route.name, known: true, connected: true }),
+    availability: {
+      candidate: (route, candidate, context) => candidateStatus(route, candidate, options, new Map(), t, true, context),
+      source: (source, context) => wholeSourceStatus(options, source, t, true, undefined, context),
+    },
+    t, locale: 'en',
+  });
+  const member = graph.groups.find((group) => group.key === (modelRoute ? 'model' : 'provider'))!.sources[0]!;
+  const routeEdge = graph.edges.find((edge) => edge.from === routeBalanceKey(route.id) && edge.to === member.id)!;
+  const accountEdges = graph.edges.filter((edge) => edge.from === member.id && graph.accounts.some((node) => edge.to === node.id));
+  expect(accountEdges).toHaveLength(remote || accountCount > 1 ? accountCount : 0);
+  if (exhausted || mergedRoute) expect(graph.nextQuotaResetAtMs).toBe(resetsAt * 1000);
+  for (const edge of [routeEdge, ...accountEdges]) {
+    if (exhausted) expect(edge.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+    else expect(edge.unavailable).toBeUndefined();
+  }
+});
+
+it.each([
+  { latestPercent: 75, remoteKey: 'verified-plugin', expected: 75 },
+  { latestPercent: 0, remoteKey: 'verified-plugin', expected: 0 },
+  { latestPercent: 75, remoteKey: 'different-plugin-account', expected: 0 },
+])('uses the reconciled plugin account for the displayed balance and incoming edge ($remoteKey, $latestPercent%)', ({ latestPercent, remoteKey, expected }) => {
+  const providerId = 'acp-plugin:antigravity:agy';
+  const candidate = { agentKind: 'acp', providerId, model: 'gemini-4-neon' } as const;
+  const route: ModelGroupRoute = { id: 'plugin-quota', name: 'Plugin', strategy: 'order', candidates: [candidate] };
+  const now = Date.now();
+  const pluginPool = (id: string, accountKey: string, remainingPercent: number, updatedAt: number): SubscriptionPoolView => ({
+    providerId, configured: true, strategy: 'expiring', accounts: [account(id, 0, HOUR, {
+      accountKey,
+      usage: { plugin: { updatedAt, windows: [{
+        label: 'Gemini · weekly', models: [candidate.model], remainingPercent,
+        windowMinutes: 10_080, resetsAt: now + HOUR * 1000,
+      }] } },
+    })],
+  });
+  const local = pluginPool('local', 'verified-plugin', 0, now - 1_000);
+  const remote = pluginPool('remote', remoteKey, latestPercent, now);
+  const options: SourceOption[] = [{ providerId, key: modelGroupSourceKey(candidate), label: 'Antigravity', usable: true, pool: local }];
+  const graph = buildRelationGraph({
+    userRoutes: [route], providerRoutes: [], standalone: [],
+    pools: new Map([[providerId, local]]), remotePools: new Map([[`laptop\u0000${providerId}`, remote]]),
+    shareQuota: new Map(), providerGroups: {}, providerName: () => 'Antigravity', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: candidate.model, sourceName: 'Antigravity', sourceLabel: 'Antigravity', known: true, connected: true }),
+    availability: {
+      candidate: (route, candidate, context) => candidateStatus(route, candidate, options, new Map(), t, true, context),
+      source: () => undefined,
+    },
+    t, locale: 'en',
+  });
+  const source = graph.groups.flatMap((group) => group.sources)[0]!;
+  const edge = graph.edges.find((item) => item.to === source.id)!;
+  expect(source.left).toBe(expected);
+  if (expected > 0) expect(edge.unavailable).toBeUndefined();
+  else expect(edge.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
 });
 
 it('flags only quota that is about to reset unused: long windows within a day, never the 5-hour window', () => {
@@ -974,8 +1117,9 @@ it('scopes merged model reference edges, source counts, and hover highlights str
   expect(fableRef.scopedLeft?.['account:anthropic\u0000sub1']).toBe(0);
   expect(fableRef.scopedLeft?.[`account:${agyProviderId}\u0000agy-1`]).toBeUndefined();
 
+  const traversal = createRelationGraphTraversal(graph.edges, new Map());
   for (const hoveredId of [routeBalanceKey('top'), fableRef.id]) {
-    const rel = relatedGraph(hoveredId, graph.edges);
+    const rel = traversal.related(hoveredId);
     expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
     expect(rel.nodes.has(localAnthropicMember.id)).toBe(true);
     expect(rel.nodes.has(miniAnthropicMember.id)).toBe(true);
@@ -985,13 +1129,13 @@ it('scopes merged model reference edges, source counts, and hover highlights str
     for (const accId of agyAccountIds) expect(rel.nodes.has(accId)).toBe(false);
   }
 
-  const opusRel = relatedGraph(opusRef.id, graph.edges);
+  const opusRel = traversal.related(opusRef.id);
   expect(opusRel.nodes.has(agyMember.id)).toBe(true);
   expect(opusRel.edges.has(`route:auto:anthropic>${agyMember.id}`)).toBe(true);
   for (const accId of agyAccountIds) expect(opusRel.nodes.has(accId)).toBe(true);
 
   for (const hoveredId of [agyMember.id, agyAccountIds[0]!]) {
-    const rel = relatedGraph(hoveredId, graph.edges);
+    const rel = traversal.related(hoveredId);
     expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
     expect(rel.nodes.has(opusRef.id)).toBe(true);
     expect(rel.nodes.has(routeBalanceKey('work'))).toBe(true);
@@ -1000,7 +1144,7 @@ it('scopes merged model reference edges, source counts, and hover highlights str
     expect(rel.edges.has(`${fableRef.id}>route:auto:anthropic`)).toBe(false);
   }
 
-  const ownerRel = relatedGraph('route:auto:anthropic', graph.edges);
+  const ownerRel = traversal.related('route:auto:anthropic');
   expect(ownerRel.nodes.has(agyMember.id)).toBe(true);
   expect(ownerRel.nodes.has(fableRef.id)).toBe(true);
   expect(ownerRel.nodes.has(opusRef.id)).toBe(true);
@@ -1390,13 +1534,14 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
     deltaPercent: 8,
     projectedPercent: 100,
   });
-  const geminiHover = scopedAccountLeft(geminiNode.id, graph.edges, allNodes);
+  const traversal = createRelationGraphTraversal(graph.edges, allNodes);
+  const geminiHover = traversal.accountLeft(geminiNode.id);
   expect(geminiHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(80);
   expect(geminiHover.get(`account:${agyProviderId}\u0000dash`)).toBe(100);
   expect(geminiHover.get(`account:${agyProviderId}\u0000sub2`)).toBe(60);
   expect(geminiHover.get(`account:mini\u0000${agyProviderId}\u0000cherry`)).toBe(92);
 
-  const anthropicHover = scopedAccountLeft(anthropicNode.id, graph.edges, allNodes);
+  const anthropicHover = traversal.accountLeft(anthropicNode.id);
   expect(anthropicHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(0);
   expect(anthropicHover.get(`account:mini\u0000${agyProviderId}\u0000cherry`)).toBe(0);
 
@@ -1422,7 +1567,7 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
   for (const node of [...legacyGraph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...legacyGraph.accounts]) {
     legacyAllNodes.set(node.id, node);
   }
-  const legacyHover = scopedAccountLeft(legacyGeminiRoute.id, legacyGraph.edges, legacyAllNodes);
+  const legacyHover = createRelationGraphTraversal(legacyGraph.edges, legacyAllNodes).accountLeft(legacyGeminiRoute.id);
   expect(legacyHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(80);
   expect(legacyHover.get(`account:${agyProviderId}\u0000legacy`)).toBeNull();
 
@@ -1489,6 +1634,47 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
   const customSources = customRefGraph.groups.find((group) => group.key === 'model')!.sources;
   expect(customSources.find((node) => node.id === referenceBalanceKey(claudeRefCandidate))?.left).toBe(0);
   expect(customSources.find((node) => node.id === referenceBalanceKey(geminiRefCandidate))?.left).toBe(83);
+});
+
+it.each([
+  { placement: 'route', remaining: 0, partial: false },
+  { placement: 'standalone', remaining: 0, partial: false },
+  { placement: 'route', remaining: 40, partial: false },
+  { placement: 'route', remaining: 0, partial: true },
+])('includes hidden accounts in the shared source recovery for $placement ($remaining%, partial: $partial)', ({ placement, remaining, partial }) => {
+  const providerId = 'anthropic';
+  const shareId = 'share-many-accounts';
+  const agentDeviceId = `share:${shareId}`;
+  const now = Date.now();
+  const early = now + HOUR * 1000;
+  const late = now + 72 * HOUR * 1000;
+  const account = (remainingPercent: number, resetsAt: number) => ({
+    state: 'ready' as const, updatedAt: now, balance: null,
+    windows: [{ kind: 'week' as const, label: null, remainingPercent, resetsAt, windowMinutes: 10_080 }],
+  });
+  const routeGraph = buildRelationGraph({
+    userRoutes: placement === 'route' ? [{ id: 'shared', name: 'Shared Claude', strategy: 'order', candidates: [
+      { agentKind: 'cc', providerId, agentDeviceId, model: 'claude-sonnet-4-6' },
+    ] }] : [],
+    providerRoutes: [],
+    standalone: placement === 'standalone' ? [{ providerId, agentDeviceId, name: 'Shared Claude' }] : [],
+    pools: new Map(), remotePools: new Map(), providerGroups: {},
+    shareQuota: new Map([[shareId, { group: true, partial, accounts: [
+      ...Array.from({ length: 12 }, () => account(0, late)), account(0, early), account(remaining, late),
+    ] }]]),
+    providerName: () => 'Claude', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: 'Claude', sourceLabel: 'Claude', known: true, connected: true }),
+    t, locale: 'en',
+  });
+  const accountIds = new Set(routeGraph.accounts.map((node) => node.id));
+  expect(accountIds.size).toBe(12);
+  const parentEdge = routeGraph.edges.find((edge) => !accountIds.has(edge.to))!;
+  expect(parentEdge).toBeDefined();
+  expect(parentEdge.unavailable).toBe(remaining > 0 || partial ? undefined : quotaResetText(early, t, routeGraph.nowMs, 'en'));
+  for (const edge of routeGraph.edges.filter((item) => accountIds.has(item.to))) {
+    expect(edge.unavailable).toBe(quotaResetText(late, t, routeGraph.nowMs, 'en'));
+  }
 });
 
 it('uses tightest aggregation for multi-model scoped share routes while keeping unscoped share accounts on highest weekly pool', () => {
@@ -1615,6 +1801,380 @@ it('uses tightest aggregation for multi-model scoped share routes while keeping 
   });
 });
 
+it('defaults Antigravity local, remote, and shared account nodes to Gemini weekly even when Claude and GPT weekly is higher', () => {
+  const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const shareBareId = 'share-agy-gemini-default';
+  const shareDeviceId = `share:${shareBareId}`;
+  const now = Date.now();
+  const geminiReset = now + 46 * HOUR * 1000;
+  const claudeReset = now + 63 * HOUR * 1000;
+  const shortReset = now + 3 * HOUR * 1000;
+
+  const makeAgyAccount = (
+    id: string,
+    identity: string,
+    geminiWeekly: number,
+    claudeWeekly: number,
+    capacity?: SubscriptionAccountView['capacity'],
+  ): SubscriptionAccountView => ({
+    id,
+    identity,
+    accountKey: `plugin:agy:${id}`,
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: id,
+    status: 'ready',
+    running: 0,
+    ...(capacity ? { capacity } : {}),
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: geminiWeekly, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+          { label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: claudeWeekly, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+          { label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+        ],
+      },
+    },
+  });
+
+  const makeReadyEstimate = (poolKey: string, fullTokens: number, fullUsd: number, windowMinutes = 10_080) => ({
+    poolKey,
+    windowMinutes,
+    status: 'ready' as const,
+    fullUsd,
+    fullTokens,
+    remainingUsd: null,
+    remainingTokens: null,
+    remainingPercent: null,
+    currentWindowUsd: 0,
+    currentWindowTokens: 0,
+    cacheReadRatio: null,
+    sampleCount: 4,
+    observedDeltaPercent: 40,
+    requiredDeltaPercent: 10,
+    updatedAtMs: now - 1_000,
+  });
+
+  const localExpiredGeminiWithUnlabeled: SubscriptionAccountView = {
+    id: 'local-expired-gemini',
+    identity: 'expired-gemini@example.com',
+    accountKey: 'plugin:agy:local-expired-gemini',
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: 'local-expired-gemini',
+    status: 'ready',
+    running: 0,
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: '5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300 },
+          { label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: now - 60_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    },
+  };
+
+  const localMultiSubmodel: SubscriptionAccountView = {
+    id: 'local-multi-submodel',
+    identity: 'multi-submodel@example.com',
+    accountKey: 'plugin:agy:local-multi-submodel',
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: 'local-multi-submodel',
+    status: 'ready',
+    running: 0,
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+          { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    },
+  };
+
+  const localGenericLabelDisjointModels: SubscriptionAccountView = {
+    id: 'local-generic-label-disjoint',
+    identity: 'generic-disjoint@example.com',
+    accountKey: 'plugin:agy:local-generic-label-disjoint',
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: 'local-generic-label-disjoint',
+    status: 'ready',
+    running: 0,
+    capacity: [
+      makeReadyEstimate('weekly', 1_000_000, 100),
+      makeReadyEstimate('5h', 100_000, 10, 300),
+    ],
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: 'Models · 5h', remainingPercent: 10, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+          { label: 'Models · weekly', remainingPercent: 80, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+        ],
+      },
+    },
+  };
+
+  const sharedAccount0 = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+    ],
+  };
+  const sharedAccount1 = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+      { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+      { kind: 'session' as const, label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+    ],
+  };
+  const sharedMultiSubmodel = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+      { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+    ],
+  };
+  const sharedExpiredGemini = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: now - 60_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+    ],
+  };
+  const sharedClaudeOnlyWithUnlabeled = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'session' as const, label: 'Account · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300 },
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: now - 60_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 72, resetsAt: claudeReset, windowMinutes: 10_080 },
+    ],
+  };
+
+  const anthropicRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId, sameModelsOnly: true },
+      { providerId: agyProviderId, agentDeviceId: 'mini', sameModelsOnly: true },
+      { providerId: agyProviderId, agentDeviceId: shareDeviceId, sameModelsOnly: true },
+    ],
+  };
+  const anthropicOpusChild: ModelGroupRoute = {
+    id: 'auto:anthropic:opus',
+    name: 'Claude Opus 4.6',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-6-thinking' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-4-6-thinking' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'mini', model: 'claude-opus-4-6-thinking' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: shareDeviceId, model: 'claude-opus-4-6-thinking' },
+    ],
+  };
+  const geminiRoute: ModelGroupSourceRoute = {
+    id: 'auto:antigravity',
+    name: 'Google Gemini',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId },
+      { providerId: agyProviderId, agentDeviceId: 'mini' },
+      { providerId: agyProviderId, agentDeviceId: shareDeviceId },
+    ],
+  };
+  const agyGeminiChild: ModelGroupRoute = {
+    id: 'auto:antigravity:gemini',
+    name: 'Gemini 4 Neon',
+    strategy: 'expiring',
+    parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'mini', model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: shareDeviceId, model: 'gemini-4-neon' },
+    ],
+  };
+
+  const namesOf = ((candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    provider: undefined,
+    pluginEngine: {
+      providerId: candidate.providerId,
+      name: 'Google Gemini',
+      harnessBrand: 'antigravity',
+      accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+    },
+    modelName: candidate.model === 'claude-opus-4-6-thinking' ? 'Claude Opus 4.6' : 'Gemini 4 Neon',
+    sourceName: 'Google Gemini',
+    sourceLabel: candidate.agentDeviceId === shareDeviceId
+      ? 'Google Gemini · Shared'
+      : candidate.agentDeviceId
+        ? 'Google Gemini · Mac mini'
+        : 'Google Gemini',
+    ...(candidate.agentDeviceId === shareDeviceId
+      ? { location: 'Shared' }
+      : candidate.agentDeviceId
+        ? { location: 'Mac mini' }
+        : {}),
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const graph = buildRelationGraph({
+    userRoutes: [],
+    providerRoutes: [
+      { route: anthropicRoute, children: [anthropicOpusChild] },
+      { route: geminiRoute, children: [agyGeminiChild] },
+    ],
+    standalone: [],
+    pools: new Map<string, SubscriptionPoolView>([
+      [agyProviderId, {
+        providerId: agyProviderId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [
+          makeAgyAccount('local-1', 'local-1@example.com', 21, 84, [
+            makeReadyEstimate('pool:gemini', 1_000_000, 100),
+            makeReadyEstimate('pool:gemini:5h', 400_000, 40, 300),
+            makeReadyEstimate('pool:claude-gpt', 500_000, 50),
+          ]),
+          makeAgyAccount('local-2', 'local-2@example.com', 55, 92, [
+            makeReadyEstimate('weekly', 2_000_000, 200),
+          ]),
+          localExpiredGeminiWithUnlabeled,
+          localMultiSubmodel,
+          localGenericLabelDisjointModels,
+        ],
+      }],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      [`mini\u0000${agyProviderId}`, {
+        providerId: agyProviderId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [makeAgyAccount('remote-1', 'remote-1@example.com', 21, 84)],
+      }],
+    ]),
+    shareQuota: new Map([[shareBareId, {
+      group: false,
+      accounts: [sharedAccount0, sharedAccount1, sharedMultiSubmodel, sharedExpiredGemini, sharedClaudeOnlyWithUnlabeled],
+    }]]),
+    providerGroups: {},
+    providerName: () => 'Google Gemini',
+    providerIcon: () => null,
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map(),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: null,
+    namesOf,
+    t,
+    locale: 'en',
+  });
+
+  const allNodes = new Map<string, MapNode>();
+  for (const node of [...graph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...graph.accounts]) {
+    allNodes.set(node.id, node);
+  }
+  const localAccount = allNodes.get(`account:${agyProviderId}\u0000local-1`)!;
+  const localLegacyCapacity = allNodes.get(`account:${agyProviderId}\u0000local-2`)!;
+  const localExpiredAccount = allNodes.get(`account:${agyProviderId}\u0000local-expired-gemini`)!;
+  const localMultiSubmodelAccount = allNodes.get(`account:${agyProviderId}\u0000local-multi-submodel`)!;
+  const localGenericDisjointAccount = allNodes.get(`account:${agyProviderId}\u0000local-generic-label-disjoint`)!;
+  const remoteAccount = allNodes.get(`account:mini\u0000${agyProviderId}\u0000remote-1`)!;
+  const shareAccount1 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#1`)!;
+  const shareAccount2 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#2`)!;
+  const shareAccount3 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#3`)!;
+  const shareAccount4 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#4`)!;
+
+  expect(localAccount.left).toBe(21);
+  expect(localAccount.poolSummary?.totalFullTokens).toBe(1_000_000);
+  expect(localAccount.poolSummary?.totalUsableTokens).toBe(210_000);
+  expect(localAccount.poolSummary?.members[0]?.weightSource).toBe('calibrated');
+  expect(localAccount.poolSummary?.recovery.nextWave).toMatchObject({
+    atMs: geminiReset,
+    deltaPercent: 79,
+    projectedPercent: 100,
+    deltaTokens: 190_000,
+  });
+  expect(localAccount.usageCard?.windows).toHaveLength(4);
+
+  expect(localLegacyCapacity.left).toBe(55);
+  expect(localLegacyCapacity.poolSummary?.totalFullTokens).toBeNull();
+
+  expect(localExpiredAccount.left).toBe(84);
+  expect(localMultiSubmodelAccount.left).toBe(8);
+  expect(localMultiSubmodelAccount.poolSummary?.recovery.nextWave).toMatchObject({
+    atMs: geminiReset,
+    deltaPercent: 92,
+    projectedPercent: 100,
+  });
+
+  expect(localGenericDisjointAccount.left).toBe(80);
+  expect(localGenericDisjointAccount.poolSummary?.totalFullTokens).toBeNull();
+  expect(localGenericDisjointAccount.poolSummary?.totalUsableTokens).toBeNull();
+  expect(localGenericDisjointAccount.poolSummary?.recovery.nextWave).toMatchObject({
+    atMs: geminiReset,
+    projectedPercent: 100,
+    deltaTokens: null,
+    deltaUsd: null,
+  });
+
+  expect(remoteAccount.left).toBe(21);
+  expect(remoteAccount.poolSummary?.recovery.nextWave).toMatchObject({ atMs: geminiReset, deltaPercent: 79, projectedPercent: 100 });
+  expect(remoteAccount.usageCard?.windows).toHaveLength(4);
+
+  expect(shareAccount1.left).toBe(21);
+  expect(shareAccount1.poolSummary?.recovery.nextWave).toMatchObject({ atMs: geminiReset, deltaPercent: 79, projectedPercent: 100 });
+  expect(shareAccount1.usageCard?.windows).toHaveLength(4);
+
+  expect(shareAccount2.left).toBe(8);
+  expect(shareAccount2.poolSummary?.recovery.nextWave).toMatchObject({ atMs: geminiReset, deltaPercent: 92, projectedPercent: 100 });
+
+  expect(shareAccount3.left).toBe(84);
+  expect(shareAccount4.left).toBe(72);
+
+  const traversal = createRelationGraphTraversal(graph.edges, allNodes);
+  const anthropicHover = traversal.accountLeft(routeBalanceKey('auto:anthropic'));
+  expect(anthropicHover.get(localAccount.id)).toBe(84);
+  expect(anthropicHover.get(remoteAccount.id)).toBe(84);
+  expect(anthropicHover.get(shareAccount1.id)).toBe(84);
+
+  const geminiHover = traversal.accountLeft(routeBalanceKey('auto:antigravity'));
+  expect(geminiHover.get(localAccount.id)).toBe(21);
+  expect(geminiHover.get(remoteAccount.id)).toBe(21);
+  expect(geminiHover.get(shareAccount1.id)).toBe(21);
+});
+
 describe('credits left on spent OpenAI subscriptions', () => {
   const spent = (id: string, credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, extra: Partial<SubscriptionAccountView> = {}): SubscriptionAccountView => ({
     ...account(id, 0, HOUR), accountKey: `codex:${id}`,
@@ -1634,9 +2194,21 @@ describe('credits left on spent OpenAI subscriptions', () => {
       remotePools: new Map(remote ? [['laptop\u0000openai', remote]] : []),
       shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
       decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
-      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+      namesOf: () => ({ provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' } } as ProviderView, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
     });
   };
+
+  it('keeps the tighter remote subscription window visible with zero credits', () => {
+    const remote = spent('remote', { hasCredits: false, unlimited: false, balance: '0' });
+    const bucket = remote.usage!.codex!.buckets.codex!;
+    bucket.primary!.usedPercent = 86;
+    bucket.secondary!.usedPercent = 50;
+    const graph = graphOf(pool(spent('local', null)), pool(remote));
+    const source = graph.groups.flatMap(group => group.sources).find(node => node.candidate?.agentDeviceId === 'laptop');
+    expect(source?.subscriptionQuota?.left).toBe(14);
+    expect(source?.remoteCredits).toBeNull();
+    expect(graph.accounts.find(node => node.id === 'account:laptop\u0000openai\u0000remote')?.subscriptionQuota?.left).toBe(14);
+  });
 
   it('marks a single local account source with its remaining credits', () => {
     const source = graphOf(pool(spent('only', { hasCredits: true, unlimited: false, balance: '33,804.31' }))).groups.flatMap((group) => group.sources)[0]!;
@@ -1692,5 +2264,159 @@ describe('credits left on spent OpenAI subscriptions', () => {
     expect(creditsAt(reference.id)).toEqual({ unlimited: false, balance: 100 });
     expect(creditsAt(routeBalanceKey('r'))).toEqual({ unlimited: false, balance: 100 });
     expect(creditsAt(routeBalanceKey(sourceRoute.id))).toEqual({ unlimited: false, balance: 1000 });
+  });
+
+  it('matches shared ACP windows by group label when every window has empty models and ignores empty windows once resolved', () => {
+    const nowMs = Date.now();
+    const resetsAt = nowMs + 4 * HOUR * 1000;
+    const unresolvedAccount = {
+      state: 'ready' as const,
+      updatedAt: nowMs,
+      balance: null,
+      windows: [
+        { kind: 'session' as const, label: 'Gemini models · 5h', remainingPercent: 85, resetsAt, windowMinutes: 300, models: [] },
+        { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 32, resetsAt, windowMinutes: 10_080, models: [] },
+        { kind: 'session' as const, label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+      ],
+    };
+    expect(shareAccountLeftPercent(unresolvedAccount, nowMs, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' })).toBe(85);
+    expect(shareAccountLeftPercent(unresolvedAccount, nowMs, { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' })).toBe(32);
+
+    const resolvedAccount = {
+      ...unresolvedAccount,
+      windows: [
+        { kind: 'session' as const, label: 'Gemini models · 5h', remainingPercent: 85, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+        { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+      ],
+    };
+    expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' })).toBe(85);
+    expect(shareAccountLeftPercent(resolvedAccount, nowMs, { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' })).toBeNull();
+  });
+
+  it('dashes standard Codex share models on summary exhaustion and reserves model-scoped guarding for separate Codex buckets', () => {
+    const shareId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const shareDeviceId = `share:${shareId}`;
+    const now = Date.now();
+    const resetsAtMs = now + 2 * HOUR * 1000;
+    const resetsAtSec = Math.floor(resetsAtMs / 1000);
+    const localPool: SubscriptionPoolView = {
+      providerId: 'openai',
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        ...account('local-1', 50, HOUR),
+        accountKey: 'codex:local-1',
+        usage: {
+          codex: {
+            credits: null,
+            buckets: {
+              codex: {
+                limitId: 'codex',
+                limitName: null,
+                updatedAt: now,
+                primary: { usedPercent: 50, windowMinutes: 300, resetsAt: resetsAtSec },
+                secondary: null,
+              },
+              codex_broad: {
+                limitId: 'codex_broad',
+                limitName: 'Codex',
+                updatedAt: now,
+                primary: { usedPercent: 50, windowMinutes: 300, resetsAt: resetsAtSec },
+                secondary: null,
+              },
+              codex_promo: {
+                limitId: 'codex_promo',
+                limitName: 'GPT-6.2-Promo',
+                updatedAt: now,
+                primary: { usedPercent: 20, windowMinutes: 300, resetsAt: resetsAtSec },
+                secondary: null,
+              },
+            },
+          },
+        },
+      }],
+    };
+    const spentShareAccount = {
+      state: 'ready' as const,
+      updatedAt: now,
+      balance: null,
+      windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetsAtMs, windowMinutes: 10_080 }],
+    };
+    const sameModelsRoute: ModelGroupSourceRoute = {
+      id: 'auto:openai-mixed',
+      name: 'OpenAI Mixed',
+      strategy: 'expiring',
+      auto: true,
+      sources: [{ providerId: 'openai', agentDeviceId: shareDeviceId, sameModelsOnly: true }],
+    };
+    const graph = buildRelationGraph({
+      userRoutes: [{
+        id: 'r:mixed',
+        name: 'Mixed',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: shareDeviceId },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex', agentDeviceId: shareDeviceId },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: shareDeviceId },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-promo', agentDeviceId: shareDeviceId },
+        ],
+      }],
+      providerRoutes: [{
+        route: sameModelsRoute,
+        children: [
+          {
+            id: 'src:sol',
+            name: 'GPT-6.2-Sol',
+            strategy: 'expiring',
+            parent: { id: sameModelsRoute.id, name: sameModelsRoute.name, model: 'gpt-6.2-sol' },
+            candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: shareDeviceId }],
+          },
+          {
+            id: 'src:spark',
+            name: 'GPT-5.3-Codex-Spark',
+            strategy: 'expiring',
+            parent: { id: sameModelsRoute.id, name: sameModelsRoute.name, model: 'gpt-5.3-codex-spark' },
+            candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: shareDeviceId }],
+          },
+        ],
+      }],
+      standalone: [],
+      pools: new Map([['openai', localPool]]),
+      remotePools: new Map(),
+      shareQuota: new Map([[shareId, { group: true, partial: false, accounts: [spentShareAccount, spentShareAccount] }]]),
+      providerGroups: {},
+      providerName: () => 'OpenAI',
+      providerIcon: () => null,
+      payAsYouGo: () => false,
+      decisions: [],
+      liveQuota: new Map(),
+      liveNames: new Map(),
+      onOpenRoute: () => {},
+      providerOpener: null,
+      namesOf: (candidate) => ({
+        provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' } } as ProviderView,
+        modelName: candidate.model,
+        sourceName: 'OpenAI',
+        sourceLabel: 'OpenAI',
+        known: true,
+        connected: true,
+      }),
+      t,
+      locale: 'en',
+    });
+    const edgeToAcc0 = (modelFragment: string) => {
+      const source = graph.groups
+        .find((group) => group.key === 'model')!
+        .sources.find((node) => node.candidate?.model === modelFragment)!;
+      return graph.edges.find((edge) => edge.from === source.id && edge.to === `account:${shareDeviceId}\u0000openai\u0000#0`)!;
+    };
+    const providerSource = graph.groups.find((group) => group.key === 'provider')!.sources[0]!;
+    const mixedProviderEdge = graph.edges.find((edge) => edge.from === providerSource.id && edge.to === `account:${shareDeviceId}\u0000openai\u0000#0`)!;
+
+    expect(edgeToAcc0('gpt-6.2-sol').unavailable).toBeTruthy();
+    expect(edgeToAcc0('gpt-5.3-codex').unavailable).toBeTruthy();
+    expect(edgeToAcc0('gpt-5.3-codex-spark').unavailable).toBeUndefined();
+    expect(edgeToAcc0('gpt-6.2-promo').unavailable).toBeUndefined();
+    expect(mixedProviderEdge.unavailable).toBeUndefined();
   });
 });

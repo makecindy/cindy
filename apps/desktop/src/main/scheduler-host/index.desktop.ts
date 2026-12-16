@@ -28,6 +28,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
+  applyScheduledModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
   readSessionPermanentModelGroupSelection,
   recoverScheduledBoundModelGroup,
@@ -70,7 +71,7 @@ import { ScriptScheduleRunner } from './script-runner.desktop';
 import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desktop';
 import { DesktopNotifier } from './notifier.desktop';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
-import { wecomGroupNotificationService } from '../wecomGroupNotification';
+import { wecomNotificationPublisher } from '../wecomGroupNotification';
 import { withTeammateHomeGuard } from './teammateHomeGuard.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTeammateProject.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
@@ -88,7 +89,7 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
-import { createSleepSchedulerGate } from '../sleepAware.js';
+import { createSleepSchedulerGate, didSystemSuspendSince } from '../sleepAware.js';
 import { forwardOrcaFollowUpEvent } from './orcaFollowUpEvent.desktop.js';
 import type { OnPreRunHookReport } from './pre-run-hook-report.js';
 
@@ -149,7 +150,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       shouldNotifyDesktop: getDesktopNotificationsEnabled,
       isRunAlertShownElsewhere: (run) =>
         getAgentIslandService()?.ownsTaskAlert(run.status === 'failed' ? 'error' : 'done') === true,
-      wecomGroupPublisher: wecomGroupNotificationService,
+      wecomGroupPublisher: { publishMarkdown: text => wecomNotificationPublisher.publishMarkdown(text) },
     });
     const promptRunner = new MakerScheduleRunner({
       replyRequest: scheduledReplyRequest,
@@ -186,6 +187,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         acquirePendingAgentSwitchForDirectSend(
           sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
+      applyQueuedModelSelection: (sessionId, selection, signal, assertModelCurrent) =>
+        applyScheduledModelSelectionUnderLock(sessionId, selection, signal, assertModelCurrent),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,
@@ -211,7 +214,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       resolveRouteCopyCapabilities,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
       admitPluginEngine: async (route) => {
-        const target = { providerId: route.providerId, model: route.model, effort: route.effort };
+        const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
@@ -268,6 +271,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     probeConnectivity: () => checkHostOutboundConnectivity(),
     log: (message, fields) => sleepAwareLog.info(message, fields),
   }),
+  didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),

@@ -1,3 +1,5 @@
+import { admitHostProfile } from '../agent/handover-admission.ts';
+import { resolveHostRegion } from '../profile-path.mjs';
 import { captureSshKeySelection, createSshKeyOperations } from '../../../desktop/src/main/remote-ssh/sshKeyOperationsCore.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -493,4 +495,65 @@ test('the closed SSH key executor retains the original document, file pair, agen
   beforeLoad = () => { f.state.current = false; };
   await assert.rejects(f.api.addKeyToAgent({ privateKeyPath: priv }), /PERMISSION_DENIED/);
   assert.deepEqual([generates, loads, f.state.connects], [1, 1, 0]);
+});
+
+test('worktree names keep the original document and lease across dispatch and delivery', async t => {
+  const f = await fixture(t);
+  const root = f.ports.directory.homeDir;
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
+  await mkdir(profile, { recursive: true });
+  const prior = process.env.CINDY_HOST_APP_DATA_DIR;
+  if (process.platform === 'linux') process.env.CINDY_HOST_APP_DATA_DIR = root;
+  let held = false;
+  const occupancy = await admitHostProfile(profile, root, {
+    target: profile, importSource: f.ports.directory.profileDir, assertCurrent() {},
+    async verifyRetirement(profile) {
+      return { profile, inventory: 'complete', telegram: 'unused', discord: 'unused', feishu: 'unused', writerPids: [] };
+    },
+  }, () => held);
+  try {
+    const lease = occupancy.admission;
+    assert.ok(lease);
+    f.ports.directory.profileDir = profile;
+    f.ports.directory.captureWriteAdmission = () => lease.assertCurrent;
+    async function request(change, point = 'result', admission = lease) {
+      const caller = new AbortController();
+      let owner = 'A', generation = 1, live = true, calls = 0;
+      const changeState = () => {
+        if (change === 'hold') held = true;
+        if (change === 'owner') owner = 'B';
+        if (change === 'generation') generation++;
+        if (change === 'document') live = false;
+        if (change === 'abort') caller.abort();
+        if (change === 'release') occupancy.release();
+      };
+      f.ports.loadModel = async () => {
+        if (point === 'load') changeState();
+        return async () => {
+          calls++;
+          if (point === 'result') changeState();
+          return { ok: true, text: 'update handbook' };
+        };
+      };
+      const document = { source: 'local', current: () => owner === 'A' && generation === 1 && live };
+      const api = assembleSshDirectoryOperations(f.ports, admission)(document, caller.signal);
+      try {
+        const response = api.generateName({ taskText: 'update handbook' });
+        if (change === 'hold' && point === 'result' && admission === lease) {
+          assert.deepEqual(await response, { name: 'update-handbook' });
+        } else {
+          await assert.rejects(response, /WRITER_STILL_RUNNING|PERMISSION_DENIED|AbortError|HANDOVER_UNVERIFIED/);
+        }
+        assert.equal(calls, point === 'load' ? 0 : 1);
+      } finally { held = false; }
+    }
+    await request('hold', 'load');
+    await request('hold');
+    await request('hold', 'result', { profile, assertCurrent: lease.assertCurrent });
+    for (const change of ['owner', 'generation', 'document', 'abort', 'release']) await request(change);
+  } finally {
+    occupancy.release();
+    if (prior === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = prior;
+  }
 });

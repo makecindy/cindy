@@ -42,7 +42,7 @@ interface DirectoryOperationPorts {
   accessController(): Parameters<typeof handleSshDeviceHostsRequest>[0];
 }
 
-export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, lease: DomainAdmissionLease) {
+export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, lease: DomainAdmissionLease & { assertDeliveryCurrent?(): void }) {
   const { directory, pool } = ports;
   const files = sshDirectoryPaths(directory.profileDir, directory.homeDir);
   async function disk() {
@@ -246,7 +246,13 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
           } });
       },
       generateName(raw: unknown) {
-        return generateDocumentWorktreeName({ source: document.source, current() { check(); return true; } }, raw, ports.loadModel);
+        const beforeDispatch = { source: document.source, current() { check(); return true; } };
+        return generateDocumentWorktreeName(beforeDispatch, raw, ports.loadModel, () => {
+          signal.throwIfAborted();
+          assertSshDocument(document);
+          if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+          else admitted();
+        });
       },
     };
   };

@@ -36,12 +36,14 @@ const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() 
 const manifest = (id: string) => ({ schemaVersion: 3, minCindyVersion: '0.1.61', id, name: 'Mount test',
   kind: 'chip', version: '1.0.0', entry: 'main.js', tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }] });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { withHandoverLease?: boolean } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugins-mount-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
-  const occupancy = await acquireHostAdmission(profile, { async verifyRetirement(root) { assert.equal(root, profile); }, async fenceDatabases() {} }, true);
-  cleanup.after(occupancy.release);
+  const occupancy = options.withHandoverLease === false
+    ? null
+    : await acquireHostAdmission(profile, { async verifyRetirement(root) { assert.equal(root, profile); }, async fenceDatabases() {} }, true);
+  if (occupancy) cleanup.after(occupancy.release);
   configureHostOwner({ userDataDir: profile, ownerId: owner });
   commitVolatileAppSession('cloud', owner, true);
   configureAppDataDir(path.join(profile, 'app-data'));
@@ -61,7 +63,7 @@ async function fixture(t: TestContext) {
   const state = { hold: 0, runtime: runtime as typeof runtime | null };
   const admission = { readOwnerStamp: getActiveDataOwnerPushStamp, profileHoldGeneration: () => state.hold,
     isOwnerBoundaryPending: () => false, assertWritable() {} };
-  const ctx = testAssemblyContext({ profileDir: profile, admission: occupancy.admission, localDbAdmission: admission,
+  const ctx = testAssemblyContext({ profileDir: profile, admission: occupancy?.admission ?? null, localDbAdmission: admission,
     pluginLifecycleEnvironment: pluginLifecycleEnvironment({ get plugins() { return state.runtime; }, layout,
       hostLog: log, account: { authenticated: false, realm: null }, accountUser: null }),
   });
@@ -114,14 +116,25 @@ for (const loss of ['hold', 'lease', 'caller', 'owner', 'runtime'] as const) {
     let valid = true;
     const pending = f.call('plugin-market:remove-source', ['fixture'], { assertCallerAuthorized() { assert.ok(valid); } });
     if (loss === 'hold') f.state.hold++;
-    if (loss === 'lease') f.occupancy.release();
+    if (loss === 'lease') f.occupancy!.release();
     if (loss === 'caller') valid = false;
     if (loss === 'owner') { commitVolatileAppSession('cloud', 'second', true); commitVolatileAppSession('cloud', owner, true); }
     if (loss === 'runtime') f.state.runtime = null;
     gate.resolve();
     await held;
     assert.deepEqual(await fs.readFile(f.file), bytes);
-    assert.equal((await pending).body.ok, false);
+    const reply = await pending;
+    assert.equal(reply.body.ok, false);
+    if (loss === 'lease') {
+      assert.equal(reply.status, 409);
+      assert.equal(reply.body.error.code, 'PRECONDITION_FAILED');
+      assert.match(reply.body.error.message, /HANDOVER_UNVERIFIED/);
+      const postRelease = await f.call('ghosts:legacy-recovery-status', []);
+      assert.equal(postRelease.status, 409);
+      assert.equal(postRelease.body.ok, false);
+      assert.equal(postRelease.body.error.code, 'PRECONDITION_FAILED');
+      assert.match(postRelease.body.error.message, /HANDOVER_UNVERIFIED/);
+    }
     assert.deepEqual(await fs.readFile(f.file), bytes, 'original source must survive dequeue');
   });
 }
@@ -209,3 +222,29 @@ for (const channel of ['ghosts:uninstall', 'plugin-market:uninstall']) {
     await assert.rejects(fs.stat(g.dir), { code: 'ENOENT' });
   });
 }
+
+test('dev client mode without a handover lease serves plugins-mount routes while enforcing hold guards', async t => {
+  const f = await fixture(t, { withHandoverLease: false });
+  const status = await f.call('ghosts:legacy-recovery-status', []);
+  assert.equal(status.status, 200, JSON.stringify(status.body));
+  assert.deepEqual(status.body, { ok: true, result: { state: 'none', legacyPluginCount: 0, canRetry: false } });
+
+  f.seedSource();
+  const removed = await f.call('plugin-market:remove-source', ['fixture']);
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(f.store.get('fixture', { repair: false }), null);
+
+  f.seedSource();
+  const bytes = await fs.readFile(f.file);
+  const gate = Promise.withResolvers<void>();
+  const held = withGhostInstallLock('plugin-market:sources:' + f.runtime.root('plugin-market'), () => gate.promise);
+  const pending = f.call('plugin-market:remove-source', ['fixture']);
+  f.state.hold++;
+  gate.resolve();
+  await held;
+  const reply = await pending;
+  assert.equal(reply.status, 409);
+  assert.equal(reply.body.ok, false);
+  assert.equal(reply.body.error.code, 'PRECONDITION_FAILED');
+  assert.deepEqual(await fs.readFile(f.file), bytes);
+});

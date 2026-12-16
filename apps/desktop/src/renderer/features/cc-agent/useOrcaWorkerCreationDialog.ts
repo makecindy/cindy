@@ -3,16 +3,17 @@ import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import type { CreateWorkerPopoverProps } from './CreateWorkerPopover';
-import type { WorkerCreationRefreshResult, WorkerInfo } from './hooks/workerProjectionStore';
+import { revalidateWorkersProjection, type WorkerCreationRefreshResult, type WorkerInfo } from './hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from './OrcaTeamEnableDialog';
 import { useOrcaTeamCanvasProgress } from './OrcaTeamEnableProgress';
-import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns, type TeamEnableMember } from './orcaTeamEnableRun';
 import { requestCreateOrcaMember } from './orcaMemberCreation';
 import { readOrcaCreationRoster, rosterTeamId } from './orcaMemberCreationState';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
-import type { WorkerTeamAppend, WorkerTeamLimits } from './workerTeamDraft';
+import type { WorkerTeamAppend, WorkerTeamCanvas, WorkerTeamDraft, WorkerTeamLimits } from './workerTeamDraft';
 import { archiveOrcaWorker, confirmWorkerArchive, type WorkerArchiveConfirm } from './workerArchive';
 import { snapshotWorkerTeamAppend } from './workerTeamAppend';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
@@ -53,6 +54,7 @@ export function useOrcaWorkerCreationDialog({
   const viewId = useId();
   const { run, viewing, blockingRun } = useOrcaTeamEnableRun(leadSessionId, viewId);
   const appendAllowed = canOpenOrcaAppendDialog(deviceId, sshRemote);
+  const singleCardAllowed = appendAllowed && !isSidebarWindow();
   const [entry, setEntry] = useState<{
     leadSessionId: string;
     deviceId: typeof deviceId;
@@ -148,8 +150,8 @@ export function useOrcaWorkerCreationDialog({
   };
   const archiveExistingMember = async (workerId: string, confirm: WorkerArchiveConfirm) => {
     if (!appendTeam || !currentEntry || viewing || archivePending.current) return;
-    const target = currentEntry.workers.find(worker =>
-      worker.workerId === workerId && isActiveWorkerStatus(worker.status));
+    const existingWorkers = currentEntry.workers.filter(worker => isActiveWorkerStatus(worker.status));
+    const target = existingWorkers.find(worker => worker.workerId === workerId);
     const isCurrent = () => route.current.viewVisible && route.current.open && !route.current.viewing
       && route.current.leadSessionId === leadSessionId && route.current.deviceId === deviceId
       && revision.current === currentEntry.revision && isDataOwnerGenerationCurrent(currentEntry.owner)
@@ -161,7 +163,7 @@ export function useOrcaWorkerCreationDialog({
     archivePending.current = true;
     setArchiving(true);
     try {
-      if (!await confirmWorkerArchive(confirm, t, target) || !isCurrent()) return;
+      if (!await confirmWorkerArchive(confirm, t, target, existingWorkers) || !isCurrent()) return;
       if (!await archiveOrcaWorker(leadSessionId, workerId) || !isCurrent()) return;
       const result = await refreshCreationState().catch(() => null);
       if (!isCurrent()) return;
@@ -191,6 +193,27 @@ export function useOrcaWorkerCreationDialog({
   };
   const limits = currentEntry?.limits;
   const reachedHardLimit = limits && limits.activeCount >= limits.hardLimit;
+  const submit = (members: readonly TeamEnableMember[], draft: WorkerTeamDraft, canvas?: WorkerTeamCanvas) => {
+    if (!appendTeam || !currentEntry || !route.current.viewVisible || !route.current.open
+      || revision.current !== currentEntry.revision || route.current.leadSessionId !== leadSessionId
+      || route.current.deviceId !== deviceId || (getSessionDeviceId(leadSessionId) ?? null) !== deviceId
+      || archivePending.current || !limits || reachedHardLimit
+      || !isDataOwnerGenerationCurrent(currentEntry.owner)) return false;
+    const single = canvas === undefined;
+    const started = orcaTeamEnableRuns.start({
+      translate: t,
+      leadSessionId,
+      leadDeviceId: deviceId ?? undefined,
+      expectedTeamId: appendTeam.id,
+      members,
+      single: single ? true : undefined,
+      append: single ? request => requestCreateOrcaMember(request, 'single') : requestCreateOrcaMember,
+    }, draft, single ? () => { void revalidateWorkersProjection(leadSessionId).catch(() => undefined); } : undefined, {
+      viewId: single ? undefined : viewId, canvas, leadTitle, appendTeam,
+    });
+    if (started) close();
+    return Boolean(started);
+  };
   const dialog = {
     leadSessionId,
     open: viewVisible && creationOpen && !viewing,
@@ -205,24 +228,8 @@ export function useOrcaWorkerCreationDialog({
     appendMemberArchive: appendTeam && !viewing ? { pending: archiving, request: archiveExistingMember } : undefined,
     teamProgress: progress,
     favoritesContext: activeAppendTeam ? { leadSessionId, leadIsOnCurrentComputer: deviceId === null, capabilities: null } : undefined,
-    teamEnable: appendTeam && currentEntry ? {
-      leadName: leadTitle,
-      onSubmit: (members, draft, canvas) => {
-        if (!route.current.viewVisible || !route.current.open || revision.current !== currentEntry.revision
-          || route.current.leadSessionId !== leadSessionId || route.current.deviceId !== deviceId
-          || (getSessionDeviceId(leadSessionId) ?? null) !== deviceId
-          || archivePending.current || !limits || reachedHardLimit || !isDataOwnerGenerationCurrent(currentEntry.owner)) return false;
-        const started = orcaTeamEnableRuns.start({
-          leadSessionId,
-          leadDeviceId: deviceId ?? undefined,
-          expectedTeamId: appendTeam.id,
-          members,
-          append: requestCreateOrcaMember,
-        }, draft, undefined, { viewId, canvas, leadTitle, appendTeam });
-        if (started) close();
-        return Boolean(started);
-      },
-    } : undefined,
+    onSingleSubmit: singleCardAllowed && appendTeam ? (member, draft) => submit([member], draft) : undefined,
+    teamEnable: appendTeam && currentEntry ? { leadName: leadTitle, onSubmit: submit } : undefined,
   } satisfies Omit<CreateWorkerPopoverProps, 'onCreate'>;
   return { openCreate, dialog };
 }

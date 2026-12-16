@@ -30,6 +30,7 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
 import { SheetModal } from './SheetModal';
 import { SheetSurface } from './SheetSurface';
 import type { ContextSheetSnap } from './contextSheetModel';
@@ -46,6 +47,12 @@ export interface WorktreeBranchSheetProps {
   onSnapChange: (snap: ContextSheetSnap) => void;
   bottomInset: number;
   worktreeEnabled: boolean;
+  creationMode?: {
+    onDemand: boolean;
+    disabled: boolean;
+    hint: string;
+    onChange: (onDemand: boolean) => void;
+  };
   supportsCheckout?: boolean;
   activeBranch: string;
   remoteDefaultBranch?: string;
@@ -77,6 +84,7 @@ export function WorktreeBranchSheet({
   onSnapChange,
   bottomInset,
   worktreeEnabled,
+  creationMode,
   supportsCheckout = true,
   activeBranch,
   remoteDefaultBranch,
@@ -132,9 +140,11 @@ export function WorktreeBranchSheet({
     if (!visible) setQuery('');
   }, [visible]);
 
-  const title = worktreeEnabled || !supportsCheckout
-    ? t('session.new.worktreeSourceBranch')
-    : t('session.checkout.switchBranchTitle');
+  const title = creationMode
+    ? t('session.new.branchAndWorkspace')
+    : worktreeEnabled || !supportsCheckout
+      ? t('session.new.worktreeSourceBranch')
+      : t('session.checkout.switchBranchTitle');
 
   const showSyncCard = !sync.unsupported && Boolean(activeBranch) && activeBranch !== 'HEAD';
   const syncButtonDisabled = Boolean(sync.disabled || checkout.busy || disabled);
@@ -213,6 +223,24 @@ export function WorktreeBranchSheet({
                   {sync.busy ? t('session.branchSync.syncingShort') : t('session.branchSync.syncButton')}
                 </Text>
               </Pressable>
+            </View>
+          ) : null}
+
+          {creationMode ? (
+            <View style={styles.noticeStack}>
+              <Text style={styles.groupLabel}>{t('session.new.worktreeShortLabel')}</Text>
+              <FileBrowserSegmentedControl
+                accessibilityLabel={t('session.new.worktreeShortLabel')}
+                disabled={creationMode.disabled}
+                value={creationMode.onDemand ? 'on-demand' : 'immediate'}
+                onChange={(mode) => creationMode.onChange(mode === 'on-demand')}
+                options={[
+                  { value: 'on-demand', label: t('session.new.isolateOnDemand'), testID: 'newSession.worktreeOnDemand' },
+                  { value: 'immediate', label: t('session.new.isolateNow'), testID: 'newSession.worktreeImmediate' },
+                ]}
+                testID="newSession.worktreeMode"
+              />
+              <Text style={styles.syncMetaText}>{creationMode.hint}</Text>
             </View>
           ) : null}
 
