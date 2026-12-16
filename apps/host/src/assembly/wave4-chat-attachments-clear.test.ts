@@ -82,7 +82,7 @@ async function createZeroSocketFixture(context: TestContext, initialOwner = 'syn
     ['sessionData', businessDir],
   ]);
   const preparedClient = prepareAttachedClientDataDir({
-    platform: process.platform,
+    platform: process.platform === 'linux' ? 'darwin' : process.platform,
     appDataDir: root,
     profileDir: businessDir,
     region: process.env.CINDY_HOST_REGION === 'cn' ? 'cn' : 'global',
