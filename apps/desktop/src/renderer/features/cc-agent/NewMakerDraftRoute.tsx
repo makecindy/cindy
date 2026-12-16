@@ -88,6 +88,7 @@ import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { stripDraftProjectMentions, stripLocalMentionChips } from './lib/draftProjectMentions';
 import { useNewMakerWorkspaceVisibility } from './hooks/useNewMakerWorkspaceVisibility';
+import { usePendingWorkdirRestore } from './hooks/usePendingWorkdirRestore';
 import {
   WorktreeChipsRow,
   type DivergedBranchResolveInfo,
@@ -386,7 +387,6 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
-  type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -1204,13 +1204,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [isDeviceLinkDraft, effectiveWorkingDir, effectiveRemoteHostId],
   );
   const dirPickBeforeSignatureRef = useRef<string | null>(null);
-  const pendingWorkdirRestoreRef = useRef<{
-    workdirKey: string;
-    remoteHostId: string | null;
-    ownerGeneration: DataOwnerGeneration;
-    choice: WorkdirModelChoice;
-  } | null>(null);
-  const [pendingWorkdirModelRestore, setPendingWorkdirModelRestore] = useState(false);
+  const { pendingWorkdirRestoreRef, pendingWorkdirModelRestore, setPendingWorkdirModelRestore } =
+    usePendingWorkdirRestore(currentWorkdirKey, currentWorkdirRemoteHostId);
   const localModelGroupsRef = useRef<{ allowed: boolean; config: ModelGroupsConfig }>({
     allowed: false,
     config: MODEL_GROUPS_DEFAULTS,
