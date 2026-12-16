@@ -3,6 +3,11 @@ import { useFocusEffect } from 'expo-router';
 import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from './remoteSessionStore';
+import {
+  captureSideChatsCacheScope,
+  getCachedSideChats,
+  putCachedSideChats,
+} from './sideChatsCache';
 
 export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending }: {
   deviceId: string;
@@ -21,13 +26,26 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     owner: MobileAuthOwnerGeneration;
     confirmedHostIds?: ReadonlySet<string>;
     count: number;
-  } | null>(null);
+  } | null>(() => {
+    if (!enabled || !owner.accountKey.trim() || owner.switching) return null;
+    const cached = getCachedSideChats(deviceId, sessionId);
+    if (!cached) return null;
+    const count = cached.count ?? cached.rows.length;
+    return {
+      deviceId,
+      sessionId,
+      owner,
+      confirmedHostIds: cached.confirmedHostIds ? new Set(cached.confirmedHostIds) : undefined,
+      count,
+    };
+  });
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     let active = true;
     let request = 0;
     const refresh = () => {
       const epoch = ++request;
+      const cacheScope = captureSideChatsCacheScope();
       const readHostIds = remoteAvailable
         ? maker.listSideChats(sessionId).then(rows => new Set(rows.map(row => row.id))).catch(() => undefined)
         : Promise.resolve(undefined);
@@ -44,8 +62,28 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
           }
           setSnapshot(previous => {
             const sameTask = previous?.deviceId === deviceId && previous.sessionId === sessionId && previous.owner === owner;
-            const confirmedHostIds = hostIds ?? (sameTask ? previous.confirmedHostIds : undefined);
-            const count = new Set([...(confirmedHostIds ?? []), ...localIds]).size;
+            const cached = !sameTask && owner.accountKey.trim() && !owner.switching
+              ? getCachedSideChats(deviceId, sessionId)
+              : null;
+            const confirmedHostIds = hostIds
+              ?? (sameTask
+                ? previous.confirmedHostIds
+                : cached?.confirmedHostIds
+                  ? new Set(cached.confirmedHostIds)
+                  : undefined);
+            const cachedForCount = confirmedHostIds || !owner.accountKey.trim() || owner.switching
+              ? null
+              : (cached ?? getCachedSideChats(deviceId, sessionId));
+            const knownCount = cachedForCount ? (cachedForCount.count ?? cachedForCount.rows.length) : undefined;
+            const count = confirmedHostIds
+              ? new Set([...confirmedHostIds, ...localIds]).size
+              : Math.max(knownCount ?? 0, new Set([...(cachedForCount?.rows.map(row => row.id) ?? []), ...localIds]).size);
+            if (hostIds) {
+              putCachedSideChats(cacheScope, deviceId, sessionId, {
+                confirmedHostIds: [...hostIds],
+                count,
+              });
+            }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
         }
@@ -77,6 +115,13 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     refresh();
     return () => { active = false; unsubscribe(); unsubscribeReseed?.(); unsubscribePending?.(); };
   }, [deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending]));
-  return enabled && snapshot?.deviceId === deviceId && snapshot.sessionId === sessionId
-    && snapshot.owner === owner ? snapshot.count : 0;
+  if (!enabled) return 0;
+  if (snapshot?.deviceId === deviceId && snapshot.sessionId === sessionId && snapshot.owner === owner) {
+    return snapshot.count;
+  }
+  if (owner.accountKey.trim() && !owner.switching) {
+    const cached = getCachedSideChats(deviceId, sessionId);
+    if (cached) return cached.count ?? cached.rows.length;
+  }
+  return 0;
 }

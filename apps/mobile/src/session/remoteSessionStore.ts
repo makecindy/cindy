@@ -2287,6 +2287,14 @@ function invalidateInputProjectionForOffline(sessionId: string): boolean {
 
 function commitInputProjection(sessionId: string, next: InputProjection, source?: QueueProjectionSource): boolean {
   const previous = inputProjections.get(sessionId);
+  const known = previous?.clearBoundary;
+  const incoming = next.clearBoundary;
+  if (next.sessionId !== sessionId || !incoming) {
+    if (known) next.clearBoundary = known;
+    else delete next.clearBoundary;
+  } else if (known?.deviceId === incoming.deviceId && known.value !== null) {
+    incoming.value = Math.max(known.value, incoming.value ?? 0);
+  }
   if (next.sessionId === sessionId && next.pendingQueue.length) {
     const ids = next.pendingQueue.map(item => item.clientId);
     if (source) {
@@ -5199,7 +5207,7 @@ export const remoteSessionStore = {
     emit();
   },
 
-  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt'>): boolean {
+  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt' | 'preview'>): boolean {
     const marker = sessionMessageSyncMarkers.get(sessionId);
     if (!marker) return false;
     return sessionMessageSyncMarkersEqual(marker, buildSessionMessageSyncMarker(session));
@@ -5567,11 +5575,12 @@ export const remoteSessionStore = {
     emit();
   },
 
-  setInputProjection(sessionId: string, projection: unknown, source?: QueueProjectionSource): void {
-    const next = normalizeInputProjection(projection, sessionId);
+  setInputProjection(sessionId: string, projection: unknown, source?: { deviceId: string; connectionEpoch?: number }): void {
+    const next = normalizeInputProjection(projection, sessionId, source?.deviceId ?? sessionDeviceIndex.get(sessionId));
     bumpInputProjectionAuthorityEpoch(sessionId);
     recordInputProjectionRemoteEvidence(sessionId, next.pendingQueue.map((item) => item.clientId));
-    commitInputProjection(sessionId, next, source);
+    commitInputProjection(sessionId, next, source?.connectionEpoch === undefined
+      ? undefined : { deviceId: source.deviceId, connectionEpoch: source.connectionEpoch });
   },
 
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
@@ -5616,7 +5625,8 @@ export const remoteSessionStore = {
       }
       return false;
     }
-    const next = normalizeInputProjection(projection, sessionId);
+    const deviceId = source?.deviceId ?? options.expectedDeviceId ?? sessionDeviceIndex.get(sessionId);
+    const next = normalizeInputProjection(projection, sessionId, deviceId);
     const queuedClientIds = new Set(next.pendingQueue.map((item) => item.clientId));
     if (acceptedClientId) queuedClientIds.add(acceptedClientId);
     recordInputProjectionRemoteEvidence(sessionId, queuedClientIds);
@@ -6224,8 +6234,7 @@ export const remoteSessionStore = {
     }
     if (channel === 'maker:input:projection' && isRecord(payload)) {
       const sessionId = readString(payload, 'sessionId');
-      if (sessionId) this.setInputProjection(sessionId, payload,
-        connectionEpoch === undefined ? undefined : { deviceId, connectionEpoch });
+      if (sessionId) this.setInputProjection(sessionId, payload, { deviceId, connectionEpoch });
       return;
     }
     if (channel === 'maker:goal:status-changed' && isRecord(payload)) {
@@ -7105,6 +7114,18 @@ export const remoteSessionStore = {
     return inputProjections.get(sessionId) ?? EMPTY_INPUT_PROJECTION;
   },
 
+  getInputClearBoundary(deviceId: string, sessionId: string): number | null | undefined {
+    const boundary = inputProjections.get(sessionId)?.clearBoundary;
+    const projected = boundary?.deviceId === deviceId ? boundary.value : undefined;
+    const session = sessionById(sessionId);
+    const clearedAt = session?.deviceLinkDeviceId === deviceId || session?.canonicalDeviceId === deviceId
+      ? session.clearedAt : undefined;
+    const parsed = typeof clearedAt === 'string' ? Date.parse(clearedAt) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.max(parsed, projected ?? 0);
+    if (projected !== undefined) return projected;
+    return clearedAt === null ? null : undefined;
+  },
+
   getSessionLiveActivity(sessionId: string, deviceId?: string): RemoteSessionLiveActivity | null {
     if (!sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources)) return null;
     const activity = sessionLiveActivity.get(sessionId) ?? null;
@@ -7448,11 +7469,16 @@ function buildSessionMessageSyncMarker(session: Pick<RemoteSession, '_count' | '
   };
 }
 
+function canonicalSyncPreview(preview: RemoteSession['preview']): string | null {
+  return preview?.trim() ? preview : null;
+}
+
 function sessionMessageSyncMarkersEqual(
   marker: SessionMessageSyncMarker,
   next: SessionMessageSyncMarker,
 ): boolean {
   if (marker.updatedAt !== next.updatedAt) return false;
+  if (canonicalSyncPreview(marker.preview) !== canonicalSyncPreview(next.preview)) return false;
   if (next.messageCount === null) return true;
   return marker.messageCount === next.messageCount;
 }

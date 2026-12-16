@@ -42,6 +42,11 @@ export function useMessageViewport(options: Options) {
   const [keyboardRows, setKeyboardRows] = useState<ReadonlySet<string>>(() => new Set());
   const [pageTextAccess, setPageTextAccess] = useState(isPageTextAccessActive);
   const pageTextAccessRef = useRef(pageTextAccess);
+  const virtualizationActive = !small && !options.disabled && !accessibilitySupport && !pageTextAccess && !keyboardOrSelection;
+  const virtualizationActiveRef = useRef(virtualizationActive);
+  virtualizationActiveRef.current = virtualizationActive;
+  const forceReconcileRef = useRef(false);
+  const wasVirtualizationActiveRef = useRef(virtualizationActive);
   const [mounted, setMounted] = useState(() => {
     const index = options.initialAnchor
       ? Math.max(0, options.entries.findIndex(e => e.key === options.initialAnchor))
@@ -75,6 +80,17 @@ export function useMessageViewport(options: Options) {
   } | null>(null);
   const mutations = useRef<MutationObserver | null>(null);
   const [geometry] = useState(() => new MessageViewportGeometry());
+  const renderedVirtualizationActiveRef = useRef(virtualizationActive);
+  if (renderedVirtualizationActiveRef.current !== virtualizationActive) {
+    renderedVirtualizationActiveRef.current = virtualizationActive;
+    if (virtualizationActive) {
+      const root = options.scrollRef.current;
+      const items = options.itemsRef.current;
+      if (root && items && root.clientHeight) geometry.refresh(root, items, heights.current);
+      geometry.markStructurePending();
+      measurement.current = null;
+    }
+  }
   const getViewportTopRow = useCallback(() => {
     const root = latest.current.scrollRef.current;
     const items = latest.current.itemsRef.current;
@@ -92,7 +108,7 @@ export function useMessageViewport(options: Options) {
   const frame = useRef(0);
   const reconcileViewport = useCallback((target?: HTMLElement) => reconcileRef.current(true, false, target), []);
   const scheduleViewportReconcile = useCallback(() => {
-    if (frame.current) return;
+    if (frame.current || !virtualizationActiveRef.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       reconcileRef.current(true, true);
@@ -152,6 +168,15 @@ export function useMessageViewport(options: Options) {
     return unsubscribe;
   }, [preserveTextAccessAnchor]);
 
+  useLayoutEffect(() => {
+    if (wasVirtualizationActiveRef.current === virtualizationActive) return;
+    wasVirtualizationActiveRef.current = virtualizationActive;
+    if (!virtualizationActive) return;
+    measurement.current = null;
+    preserveTextAccessAnchor();
+    scheduleViewportReconcile();
+  }, [virtualizationActive, preserveTextAccessAnchor, scheduleViewportReconcile]);
+
   const connectViewport = () => {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
@@ -171,6 +196,7 @@ export function useMessageViewport(options: Options) {
     const anchor = pendingAnchor.current;
     pendingAnchor.current = null;
     if (anchor) {
+      forceReconcileRef.current = true;
       if (options.followRef.current && (!anchor.wasFollowing || anchor.atBottom)) {
         if (Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) > 1) writeScrollTop(root, root.scrollHeight);
         lastSettledScroll.current = { top: root.scrollTop, atBottom: true };
@@ -201,6 +227,10 @@ export function useMessageViewport(options: Options) {
     };
     needsReconcileRef.current = needsReconcile;
     const reconcile = (preserveAnchor = true, sync = false, target?: HTMLElement) => {
+      if (!virtualizationActiveRef.current) {
+        if (!forceReconcileRef.current) return;
+        forceReconcileRef.current = false;
+      }
       if (!root.clientHeight || !needsReconcile()) return;
       const current = latest.current;
       const prevSettled = lastSettledScroll.current;
@@ -373,7 +403,7 @@ export function useMessageViewport(options: Options) {
     geometry.observe(observer);
     const mutationObserver = new MutationObserver(invalidate);
     mutations.current = mutationObserver;
-    mutationObserver.observe(items, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+    mutationObserver.observe(items, { subtree: true, childList: true, characterData: true });
     root.addEventListener('scroll', onScroll, { passive: true });
     root.addEventListener('pointerdown', retainInteraction, true);
     root.addEventListener('focusin', retainInteraction);

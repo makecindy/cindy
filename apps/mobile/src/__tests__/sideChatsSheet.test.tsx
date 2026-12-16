@@ -8,7 +8,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { getMobileAuthOwner } from '../auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
+import { captureSideChatsCacheScope, getCachedSideChats, putCachedSideChats } from '../session/sideChatsCache';
 import { useSideChatCount } from '../session/useSideChatCount';
 import { summarizeSessionOverview } from '../session/sessionOverview';
 import { projectMobileSessionActions } from '../session/sessionActionProjection';
@@ -481,6 +482,45 @@ describe('side chat summary count', () => {
       listSideChats.mockResolvedValue([child]);
       await ui.render({ refreshKey: 'reconnected' });
       expect(ui.count()).toBe(2);
+    } finally { ui.close(); }
+  });
+
+  it('keeps the cached host count when the refresh fails before any host IDs are confirmed', async () => {
+    setMobileAuthOwner('acct-side-count', 'global');
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', { rows: [], count: 3 });
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => []));
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(3);
+      await ui.render({ refreshKey: 'retry' });
+      expect(ui.count()).toBe(3);
+      expect(getCachedSideChats('device', 'main')?.count).toBe(3);
+    } finally { ui.close(); }
+  });
+
+  it('does not shadow store-hydrated rows with an empty entry when the host refresh fails and no cache exists', async () => {
+    setMobileAuthOwner('acct-side-hydrate', 'global');
+    const stored = { ...child, id: 'stored-child', parentSessionId: 'main', deviceLinkDeviceId: 'device', canonicalDeviceId: 'device' };
+    summaryStore.rows = [stored];
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => []));
+    summaryStore.rows = [stored];
+    try {
+      await ui.render();
+      expect(getCachedSideChats('device', 'main')?.rows.map(row => row.id)).toEqual(['stored-child']);
+    } finally { summaryStore.rows = []; ui.close(); }
+  });
+
+  it('counts the union of cached rows and pending drafts when host IDs are unavailable', async () => {
+    setMobileAuthOwner('acct-side-union', 'global');
+    const rows = ['r1', 'r2', 'r3'].map(id => ({ ...child, id }));
+    putCachedSideChats(captureSideChatsCacheScope(), 'device', 'main', { rows: rows as unknown as RemoteSession[] });
+    const listSideChats = vi.fn().mockRejectedValue(new Error('OFFLINE'));
+    const ui = mount({ listSideChats }, vi.fn(async (): Promise<string[]> => ['draft-1', 'draft-2']));
+    try {
+      await ui.render();
+      expect(ui.count()).toBe(5);
     } finally { ui.close(); }
   });
 

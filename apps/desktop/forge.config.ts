@@ -27,6 +27,7 @@ import {
   resolveCindyRegion,
 } from '@cindy/maker-shared/brand-identity';
 import { preparePackagedNodePty } from './forge-node-pty';
+import { stageBetaRecoveryMetadata } from './forge-beta-recovery';
 import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-prune-runtime';
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
@@ -1952,9 +1953,11 @@ const config: ForgeConfig = {
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
         try {
-          prunePackagedMigrationSnapshots(packagedResourcesPath(buildPath, platform));
+          const resources = packagedResourcesPath(buildPath, platform);
+          prunePackagedMigrationSnapshots(resources);
+          stageBetaRecoveryMetadata(resources);
           if (platform === 'darwin' || platform === 'mas') {
-            stageMacPermissionLocales(packagedResourcesPath(buildPath, platform));
+            stageMacPermissionLocales(resources);
           }
           callback();
         } catch (err) {
@@ -2131,6 +2134,11 @@ const config: ForgeConfig = {
         },
         {
           entry: 'src/main/localDb/dbSlimmingMaintenanceProcess.ts',
+          config: 'vite.db-slimming-worker.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/localDb/betaProbeProcess.ts',
           config: 'vite.db-slimming-worker.config.ts',
           target: 'preload',
         },

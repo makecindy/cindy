@@ -136,6 +136,7 @@ export interface IMMessageEvent {
   text: string;
   invoked?: boolean;
   speaker?: { id: string; name: string; username?: string; isOwner: boolean };
+  verifiedOwnerRespondentId?: string;
   ambient?: boolean;
   protectedContent?: boolean;
   attachments: IMAttachment[];
@@ -159,6 +160,7 @@ export interface IMMessageEvent {
 }
 
 export interface IMCardActionEvent {
+  actorIsOwner?: boolean;
   actorId?: string;
   channelName: string;
   senderId: string;
