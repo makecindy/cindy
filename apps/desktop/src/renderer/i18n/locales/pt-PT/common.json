@@ -28037,6 +28037,7 @@
     "loginSignedInElsewhere": "A linha de comandos ainda tem sessão iniciada noutra conta, por isso iniciar sessão novamente não a muda. Termine primeiro a sessão na linha de comandos e depois escolha Iniciar sessão novamente. Se adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta por atribuir",
     "boundUnavailable": "Conta indisponível",
+    "codexLoginUnconfirmed": "Não foi possível confirmar o início de sessão do ChatGPT no Codex. Verifique se iniciou sessão no Codex com uma conta do ChatGPT e tente novamente.",
     "providerManagedAuth": "O fornecedor atual do Codex não disponibiliza informações da conta ChatGPT. Ao adicionar o fornecedor, selecione «$t(subscriptionAccounts.signIn.anotherAccount)» para usar uma pasta separada.",
     "signIn": {
       "checking": "A verificar a conta local…",
