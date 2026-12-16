@@ -774,6 +774,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   listen(image, "load", () => scheduleBackgroundDraw());
   listen(video, "timeupdate", () => {
+    if (recoveryTime !== null && video.currentTime > recoveryTime) {
+      cancelVideoHandoff();
+      waitForVideoFrame(generation);
+    }
     if (videoPresented && typeof video.requestVideoFrameCallback !== "function")
       scheduleBackgroundDraw();
   });
@@ -1316,7 +1320,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   }
   function queue(event, deferFlush = false) {
-    if (!control || (uploadingFiles && event.kind !== "release")) return;
+    if (!control || ((uploadingFiles || recoveringVideo) && event.kind !== "release")) return;
     if (event.kind === "button" || event.kind === "scroll") sendDeferredCommand();
     if (!pending.length) pendingSince = performance.now();
     if (event.kind === "move" && (mode === "pointer" || nativeTouchpad)) localCursorAwake = true;
@@ -1459,7 +1463,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearTimeout(dcFlushTimer);
     dcFlushTimer = null;
   });
-  function release() {
+  function release(disconnected = false) {
+    if (disconnected) pending = [];
     deviceContacts.clear();
     nativeTouchpad = null;
     stopEdgePan();
@@ -2581,6 +2586,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let configPending = false;
   let relayAfterDirect = false;
   let videoPresented = false,
+    recoveringVideo = false,
+    recoveryTime = null,
     videoFrameCallback = null,
     videoPaintCallback = null,
     videoFrameFallbackTimer = null;
@@ -2589,17 +2596,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       video.cancelVideoFrameCallback?.(videoFrameCallback);
     if (videoPaintCallback !== null) cancelAnimationFrame(videoPaintCallback);
     clearTimeout(videoFrameFallbackTimer);
-    videoFrameCallback = videoPaintCallback = videoFrameFallbackTimer = null;
+    videoFrameCallback = videoPaintCallback = videoFrameFallbackTimer = recoveryTime = null;
   }
   function revealVideo(g) {
     clearTimeout(videoFrameFallbackTimer);
-    videoFrameFallbackTimer = null;
+    videoFrameFallbackTimer = recoveryTime = null;
     post({ type: "videoFrameReady", attemptId });
     videoPaintCallback = requestAnimationFrame(() => {
       if (g !== generation) return;
       videoPaintCallback = requestAnimationFrame(() => {
         if (g !== generation) return;
         videoPaintCallback = null;
+        if (recoveringVideo) {
+          clearTimeout(deadlineTimer);
+          recoveringVideo = false;
+        }
         videoPresented = true;
         updateFirstFrameDeadline();
         armStableTimer(g);
@@ -2726,6 +2737,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     videoPresented = false;
     clearTimeout(hostFirst?.timer);
     hostFirst = null;
+    recoveringVideo = false;
     localCandidates = [];
     localAck = remoteAfter = 0;
     icePending = null;
@@ -3153,7 +3165,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const watchFirstFrame = () => {
         if (
           g !== generation ||
-          videoPresented ||
+          (videoPresented && !recoveringVideo) ||
+          disconnectTimer ||
+          recoveryTime !== null ||
           videoFrameCallback !== null ||
           videoPaintCallback !== null
         )
@@ -3162,12 +3176,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         render();
         if (typeof scheduleBackgroundDraw === "function")
           scheduleBackgroundDraw();
+        if (recoveringVideo) recoveryTime = video.currentTime;
         if (typeof video.requestVideoFrameCallback === "function") {
-          videoFrameCallback = video.requestVideoFrameCallback(() => {
-            if (g !== generation) return;
+          const callback = video.requestVideoFrameCallback(() => {
+            if (g !== generation || callback !== videoFrameCallback) return;
             videoFrameCallback = null;
             revealVideo(g);
           });
+          videoFrameCallback = callback;
+          if (recoveringVideo) return;
           const scheduleStaticVideoFallback = () => {
             clearTimeout(videoFrameFallbackTimer);
             videoFrameFallbackTimer = setTimeout(() => {
@@ -3186,7 +3203,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             }, 350);
           };
           scheduleStaticVideoFallback();
-        } else waitForVideoFrame(g);
+        } else if (!recoveringVideo) waitForVideoFrame(g);
       };
       video.onplaying = watchFirstFrame;
       rtc.onconnectionstatechange = () => {
@@ -3213,18 +3230,27 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           clearTimeout(stableTimer);
           stableTimer = null;
           if (!disconnectTimer) {
-            release();
+            recoveringVideo = true;
+            cancelVideoHandoff();
+            release(true);
             post({ type: "reconnecting", attemptId });
             disconnectTimer = setTimeout(() => {
               if (g === generation) failRtc("disconnected");
             }, net.disconnectedMs);
           }
         } else if (rtc.connectionState === "connected") {
+          const resuming = disconnectTimer !== null;
+          if (recoveringVideo && !resuming) return;
           clearTimeout(disconnectTimer);
           disconnectTimer = null;
           clearTimeout(deadlineTimer);
           armStableTimer(g);
-          if (videoPresented) post({ type: "streaming", attemptId });
+          if (resuming) {
+            deadlineTimer = setTimeout(() => {
+              if (g === generation && recoveringVideo) failRtc("disconnected");
+            }, net.disconnectedMs);
+            video.onplaying();
+          }
         }
       };
       await rtc.setLocalDescription(await rtc.createOffer());
