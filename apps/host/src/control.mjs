@@ -41,11 +41,11 @@ export function readHostEndpoint(profile) {
   return record;
 }
 
-async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000) {
+export async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_000, headers = {}) {
   const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
   const response = await fetch(`${endpoint.baseUrl}${pathname}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { authorization: `Bearer ${token}`,
+    headers: { ...headers, authorization: `Bearer ${token}`,
       ...(endpoint.instanceId ? { 'x-cindy-host-instance': endpoint.instanceId } : {}),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -53,7 +53,9 @@ async function controlRequest(profile, endpoint, pathname, body, timeoutMs = 5_0
   });
   if (!response.ok) {
     const failure = await response.json().catch(() => null);
-    const code = failure && typeof failure.error === 'string' ? failure.error : null;
+    const reported = failure?.error;
+    const code = typeof reported === 'string' ? reported
+      : reported && typeof reported.code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(reported.code) ? reported.code : null;
     const error = new Error(code
       ? `Host control request failed (${response.status}): ${code}`
       : `Host control request failed (${response.status})`);
