@@ -398,6 +398,7 @@
     "annotateImageUnavailable": "Anotar imagem (indisponível)"
   },
   "queue": {
+    "savingLocally": "A guardar…",
     "continueSystemInstruction": "Continuar a tarefa inacabada (instrução do sistema)",
     "systemInstruction": "Instrução do sistema",
     "withSource": "{{source}}: {{message}}",
