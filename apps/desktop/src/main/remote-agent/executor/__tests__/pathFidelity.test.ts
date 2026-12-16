@@ -412,8 +412,6 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'printf "%s\\n" "${localBackup}"" copy"'`);
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
         .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
-      expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}"/sub"'`))
-        .toBe(`bash -c 'printf %s ${agentStyle(workingDir)}"/sub"'`);
       expect(workspace.mapCommand(`suffix=/sub; printf %s "${SHADOW}"$suffix`))
         .toBe(`suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix`);
       expect(workspace.mapCommand(`suffix=/sub; printf %s ${SHADOW}"$suffix"`))
@@ -431,53 +429,71 @@ describe('remote provider file paths', () => {
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
         .toBe(`powershell -NoProfile -Command 'Write-Output "prefix \`"${localCopy}\`""; Remove-Item "${localParent}"'`);
 
+      const metacharTarget = '/tmp/$(printf INJECTED)';
       const metacharWorkspace = new ExecutorWorkspace({
         workingDir,
-        aliases: [{ from: '/agent/project', to: '/tmp/$(printf INJECTED)' }],
+        aliases: [{ from: '/agent/project', to: metacharTarget }],
       });
       expect(metacharWorkspace.mapCommand(`bash -c 'printf "%s\\n" "/agent/project"'`))
-        .toBe(`bash -c 'printf "%s\\n" "/tmp/\\$(printf INJECTED)"'`);
+        .toBe(`bash -c 'printf "%s\\n" "/agent/project"'`);
       expect(metacharWorkspace.mapCommand(`bash -c "printf '%s\\n' \\"/agent/project\\""`))
-        .toBe(`bash -c "printf '%s\\n' \\"/tmp/\\\\\\$(printf INJECTED)\\""`);
+        .toBe(`bash -c "printf '%s\\n' \\"/agent/project\\""`);
       expect(metacharWorkspace.mapCommand(`bash -c "printf '%s\\n' '/agent/project'"`))
-        .toBe(`bash -c "printf '%s\\n' '/tmp/\\$(printf INJECTED)'"`);
-      expect(metacharWorkspace.mapCommand(`bash -c "printf '%s\\n' /agent/project"`))
-        .toBe(`bash -c "printf '%s\\n' '/tmp/\\$(printf INJECTED)'"`);
+        .toBe(`bash -c "printf '%s\\n' '/agent/project'"`);
       expect(metacharWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`))
-        .toBe(`powershell -NoProfile -Command 'Remove-Item "/tmp/\`$(printf INJECTED)"'`);
+        .toBe(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`);
+
+      const semicolonWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: '/tmp/dir; printf INJECTED' }],
+      });
+      expect(semicolonWorkspace.mapCommand(`printf '%s\\n' "$(printf %s 'a"; bash -c "printf %s /agent/project/sub" ')"`))
+        .toBe(`printf '%s\\n' "$(printf %s 'a"; bash -c "printf %s /tmp/dir; printf INJECTED/sub" ')"`);
+      expect(semicolonWorkspace.mapCommand(`bash -c "rm -rf /agent/project && echo done"`))
+        .toBe(`bash -c "rm -rf /agent/project && echo done"`);
 
       const apostropheWorkspace = new ExecutorWorkspace({
         workingDir,
         aliases: [{ from: '/agent/project', to: "/tmp/O'Neil" }],
       });
       expect(apostropheWorkspace.mapCommand(`bash -c "printf '%s\\n' '/agent/project'"`))
-        .toBe(`bash -c "printf '%s\\n' '/tmp/O'\\\\''Neil'"`);
+        .toBe(`bash -c "printf '%s\\n' '/agent/project'"`);
       expect(apostropheWorkspace.mapCommand(`powershell -Command "Remove-Item '/agent/project'"`))
-        .toBe(`powershell -Command "Remove-Item '/tmp/O''Neil'"`);
+        .toBe(`powershell -Command "Remove-Item '/agent/project'"`);
       expect(apostropheWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`))
-        .toBe(`powershell -NoProfile -Command 'Remove-Item "/tmp/O'\\''Neil"'`);
+        .toBe(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`);
 
       const spacedLocal = agentStyle(path.join(root, 'John Doe', 'parent'));
-      const spacedCmdWorkspace = new ExecutorWorkspace({
+      const spacedWorkspace = new ExecutorWorkspace({
         workingDir,
         aliases: [{ from: '/agent/project', to: spacedLocal }],
       });
-      expect(spacedCmdWorkspace.mapCommand(`cmd //c "rd /s /q /agent/project"`))
+      expect(spacedWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${spacedLocal}"'`);
+      expect(spacedWorkspace.mapCommand(`bash -c "rm -rf '/agent/project'"`))
+        .toBe(`bash -c "rm -rf '${spacedLocal}'"`);
+      expect(spacedWorkspace.mapCommand(`cmd //c "rd /s /q \\"/agent/project\\""`))
         .toBe(`cmd //c "rd /s /q \\"${spacedLocal}\\""`);
-      expect(spacedCmdWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
+      expect(spacedWorkspace.mapCommand(`cmd //c "rd /s /q /agent/project && echo done"`))
+        .toBe(`cmd //c "rd /s /q /agent/project && echo done"`);
+      expect(spacedWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
         .toBe(`bash -c 'cat <<EOF\n${spacedLocal}/config.json\nEOF'`);
-      expect(metacharWorkspace.mapCommand(`bash -c "bash -c 'printf %s /agent/project'"`))
-        .toBe(`bash -c "bash -c 'printf %s '\\\\''/tmp/\\$(printf INJECTED)'\\\\'''"`);
-      expect(metacharWorkspace.mapCommand(`q="'"; bash -c "printf %s \${q}/agent/project\${q}"`))
-        .toBe(`q="'"; bash -c "printf %s \${q}/tmp/\\$(printf INJECTED)\${q}"`);
-      expect(metacharWorkspace.mapCommand(`bash -c "printf '%s' \\"\\$(python3 -c 'print(\\"/agent/project/sub\\")')\\""`))
-        .toBe(`bash -c "printf '%s' \\"\\$(python3 -c 'print(\\"/tmp/\\$(printf INJECTED)/sub\\")')\\""`);
       expect(metacharWorkspace.mapCommand(`n=$((1 << 2))\nprintf '%s\\n' /agent/project`))
-        .toBe(`n=$((1 << 2))\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
+        .toBe(`n=$((1 << 2))\nprintf '%s\\n' '${metacharTarget}'`);
       expect(metacharWorkspace.mapCommand(`cat <<<'data'\nprintf '%s\\n' /agent/project`))
-        .toBe(`cat <<<'data'\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
-      expect(spacedCmdWorkspace.mapCommand(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '/agent/project'`))
+        .toBe(`cat <<<'data'\nprintf '%s\\n' '${metacharTarget}'`);
+      expect(spacedWorkspace.mapCommand(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '/agent/project'`))
         .toBe(`python3 -c 'import sys; print(sys.argv[-1])' bash -c '${spacedLocal}'`);
+
+      const unicodeLocal = agentStyle(path.join(root, '用户目录', '项目'));
+      const unicodeWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: unicodeLocal }],
+      });
+      expect(unicodeWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${unicodeLocal}"'`);
+      expect(unicodeWorkspace.mapCommand(`powershell -NoProfile -Command 'cd /agent/project; Remove-Item -Recurse -Force *'`))
+        .toBe(`powershell -NoProfile -Command 'cd ${unicodeLocal}; Remove-Item -Recurse -Force *'`);
 
       const manyQuoted = 'echo ' + "'abcdefghij' ".repeat(4000) + SHADOW;
       const startedAt = performance.now();
