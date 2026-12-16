@@ -689,12 +689,12 @@ describe('Chat Server result delivery and refresh', () => {
     const result = await service.getGroup(roomId);
     if (!result.ok) throw new Error(result.errorCode);
     const owner = name?.trim() || 'Account B';
-    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: `Companion X (${owner})`, ownerName: owner, ownerActorId: ownerId, isOwned: false });
-    expect(result.group.messages[0]).toMatchObject({ authorName: `Companion X (${owner})`, authorBotId: botId });
+    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: 'Companion X', ownerName: owner, ownerActorId: ownerId, isOwned: false });
+    expect(result.group.messages[0]).toMatchObject({ authorName: 'Companion X', authorBotId: botId });
     if (name !== null) expect(result.group.messages[1]).toMatchObject({ authorName: name, authorBotId: ownerId, authorKind: 'user' });
     expect(bot).toMatchObject({ name: 'Companion X', ownerName: 'Account B', ownerActorId: ownerId });
   });
-  it.each(['Account B', ''])('keeps direct owner labels from account %s', async ownerName => {
+  it.each(['Account B', ''])('keeps direct companion plain while preserving ownerName %s', async ownerName => {
     const bot = { id: botId, kind: 'bot', name: 'Companion X', state: 'joined', role: 'member', ownerActorId: selfId, ownerName };
     const members = [bot, { id: selfId, kind: 'human', name: 'Nickname A', state: 'joined', role: 'member', ownerActorId: selfId }];
     const messages = [{ id: execution.source_message_id, seq: '1', authorId: botId, author: { kind: 'bot', name: 'Companion X' },
@@ -703,9 +703,8 @@ describe('Chat Server result delivery and refresh', () => {
       : route.includes('/messages?') ? { body: messages } : response(route));
     const result = await service.getGroup(roomId, { conversationKind: 'direct' });
     if (!result.ok) throw new Error(result.errorCode);
-    const label = ownerName ? 'Companion X (Account B)' : 'Companion X';
-    expect(result.group).toMatchObject({ name: label, messages: [{ authorName: label }], lastMessage: { authorName: label } });
-    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: label, ownerName });
+    expect(result.group).toMatchObject({ name: 'Companion X', messages: [{ authorName: 'Companion X' }], lastMessage: { authorName: 'Companion X' } });
+    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: 'Companion X', ownerName });
     expect(bot.ownerName).toBe(ownerName);
   });
   describe('分工 auto-continue on this computer (bot-group-chat.md §7.4)', () => {
@@ -1003,7 +1002,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(result.reactors.map(r => r.actorId)).toEqual(all);
     const byId = new Map(result.reactors.map(r => [r.actorId, r]));
     expect(byId.get(selfId)).toEqual({ actorId: selfId, name: 'Dash', isSelf: true, formerMember: false });
-    expect(byId.get(botId)).toEqual({ actorId: botId, name: 'Cindy (Chris)', isSelf: false, formerMember: false });
+    expect(byId.get(botId)).toEqual({ actorId: botId, name: 'Cindy', isSelf: false, formerMember: false });
     expect(byId.get(former)).toEqual({ actorId: former, name: 'Ada', isSelf: false, formerMember: true });
     expect(byId.get(unknown)).toEqual({ actorId: unknown, name: null, isSelf: false, formerMember: false });
     expect(fixture.handle.mock.calls.filter(([route]) => String(route).includes('/reactions'))).toHaveLength(12);
@@ -1238,7 +1237,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) throw new Error(result.errorCode);
       expect(result.readers).toEqual({ messageId: target, eligibleCount: 3, readCount: 3, listed: true,
         readers: [{ actorId: peer, name: 'Peer', readAt: Date.parse('2026-10-03T00:00:05Z'), formerMember: false },
-          { actorId: bot, name: 'Cindy (Me)', readAt: null, formerMember: false },
+          { actorId: bot, name: 'Cindy', readAt: null, formerMember: false },
           { actorId: former, name: 'Ada', readAt: null, formerMember: true }] });
       const reads = () => fixture.handle.mock.calls.filter(([route]) => String(route).endsWith('/readers')).length;
       await service.chatServer!.readers({ groupId: roomId, messageId: target });
@@ -1525,7 +1524,7 @@ describe('Chat Server result delivery and refresh', () => {
         quote: { messageId: quotedId } })).toEqual({ ok: true, messageId: 'saved-quote' });
       const body = posts()[0]![2];
       expect(body.content).toEqual([
-        buildBotGroupQuoteCard({ messageId: quotedId, authorName: 'Bot (Dash)', authorKind: 'bot', excerpt: 'Original words',
+        buildBotGroupQuoteCard({ messageId: quotedId, authorName: 'Bot', authorKind: 'bot', excerpt: 'Original words',
           attachmentCount: 1, attachmentName: 'plan.pdf', sequence: 7 }),
         { type: 'text', text: 'Agreed' },
       ]);
@@ -2538,7 +2537,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(data.currentRequest.replyToMention).toBe(supported ? `@${requesterName} (Owner)` : undefined);
     const shown = await service.getGroup(roomId);
     if (!shown.ok) throw new Error(shown.errorCode);
-    expect(shown.group.members.filter(m => m.isOwned && m.actorKind === 'bot').map(m => m.name)).toEqual(['Bot', 'Luna', 'Cindy']);
+    expect(shown.group.members.filter(m => m.isOwned && m.actorKind === 'bot').map(m => m.name))
+      .toEqual(['Bot', namesake ? 'Luna (Owner)' : 'Luna', 'Cindy (Owner)']);
     await service.settleLaneTurn({ ...terminal, resultText: `${data.currentRequest.replyToMention ?? ''} review done. @Bot is done. @Cindy, anything to add?` });
     if (supported) expect(deliveries()[0][2].mentions).toEqual([requesterId, groupCindy]);
     else expect(deliveries()[0][2]).not.toHaveProperty('mentions');
@@ -2674,7 +2674,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(box.message?.content).toEqual([
       { type: 'text', text: 'Started working on login' },
       expect.objectContaining({ namespace: 'cindy.task', schemaRevision: 2,
-        data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Owner', botName: 'Bot (Owner)' } }),
+        data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Owner', botName: 'Bot' } }),
       expect.objectContaining({ namespace: 'cindy.work-record' }),
     ]);
     await vi.advanceTimersByTimeAsync(15_000);
@@ -8071,7 +8071,7 @@ describe('Chat Server result delivery and refresh', () => {
         .toEqual([{ name: 'Attachment', category: 'file' }]);
       expect((await service.chatServer!.shareToMain({ groupId: roomId, messageId: botReply })).ok).toBe(true);
       const posted = fixture.handle.mock.calls.find(([route, method]) => route === `/conversations/${roomId}/messages` && method === 'POST')![2];
-      expect(posted).toMatchObject({ content: [{ fallback: '↪ Bot (Me): Attachment' }] });
+      expect(posted).toMatchObject({ content: [{ fallback: '↪ Bot: Attachment' }] });
     });
 
     it('resolves every loaded old reference without a 200-card cutoff', async () => {
@@ -8876,7 +8876,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(posts[0][2]).toEqual(posts[1][2]);
       expect(posts[0][2]).toEqual({
         operationId: `thread-share:${botReply}`, mentions: [selfId],
-        content: [{ type: 'card', namespace: 'cindy.thread-share', schemaRevision: 1, fallback: '↪ Bot (Me): @Alice 去爬山', data: { messageId: botReply, threadRootId: rootId } }],
+        content: [{ type: 'card', namespace: 'cindy.thread-share', schemaRevision: 1, fallback: '↪ Bot: @Alice 去爬山', data: { messageId: botReply, threadRootId: rootId } }],
       });
       expect(posts[0][2]).not.toHaveProperty('threadRootId');
       expect(posts[0][2]).not.toHaveProperty('deferExecution');

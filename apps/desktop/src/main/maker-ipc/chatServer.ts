@@ -2794,7 +2794,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const fullPage = summaryOnly ? rawSnapshot.messages : savedPage?.messages ?? await (messagesRead ?? readMessages());
     const page = shownMessages(fullPage, s.members, s.room.assistant_device_id ?? null);
     if (!summaryOnly) prefetchMessageMedia(roomId, page);
-    const ownerMembers = direct ? [] : s.members;
+    const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
     const metadata: DetailMetadata | undefined = direct || summaryOnly ? undefined
       : previous?.revision === revision ? previous
       : { revision, executions: { retryAt: previous?.executions.retryAt }, failures: { retryAt: previous?.failures.retryAt }, plans: { retryAt: previous?.plans.retryAt } };

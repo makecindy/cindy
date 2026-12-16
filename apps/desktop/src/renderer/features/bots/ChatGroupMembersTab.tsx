@@ -74,8 +74,9 @@ function MemberRow({ member, group, owner, manager, busy, actions }: {
   const orgInfo = !bot
     ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null))
     : null;
+  const botOwner = bot && !assistant ? member.ownerName?.trim() : '';
   const hint = assistant ? t(key('assistantHint')) : bot
-    ? `${t(key('teammateTag'))} · ${t(paused ? key('paused') : ACCESS_LABELS[member.guestAccess ?? 'chat'])}`
+    ? `${botOwner ? t(key('companionOf'), { name: botOwner }) : t(key('teammateTag'))} · ${t(paused ? key('paused') : ACCESS_LABELS[member.guestAccess ?? 'chat'])}`
     : [t(key(member.role ?? 'member')), orgInfo].filter(Boolean).join(' · ');
   const avatarNode = <BotAvatar bot={member} size="sm" className={paused ? 'h-8 w-8 opacity-60' : 'h-8 w-8'} />;
   const titleText = mentionable ? (

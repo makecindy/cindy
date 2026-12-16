@@ -123,8 +123,10 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>): string[] {
-  const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
+export function chatGroupOwnedCompanionLabels(
+  member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>,
+): string[] {
+  const owner = member.actorKind === 'bot' && member.assistant !== true ? member.ownerName?.trim() : '';
   if (!owner) return [];
   const name = member.name.trim();
   const raw = member.nickname?.trim() || member.displayName?.trim();
@@ -228,27 +230,37 @@ function chatGroupQualifiedName(name: string, owner: string): string {
   return `${name} (${owner})`;
 }
 
-export function chatGroupMemberName(
-  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], selfId?: string,
-  options: { everyNamesake?: boolean } = {},
-): string {
+/** Legacy 「伙伴名 (所属成员昵称)」 spelling used as a backwards-compatible @mention alias. */
+export function chatGroupQualifiedMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
   const owner = chatGroupOwnerName(member, members);
-  if (member.kind !== 'bot' || !owner) return member.name;
+  return member.kind === 'bot' && member.assistant !== true && owner ? chatGroupQualifiedName(member.name, owner) : member.name;
+}
+
+export function chatGroupMemberName(
+  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], _selfId?: string,
+  options: { assistantEnabled?: boolean; everyNamesake?: boolean } = {},
+): string {
+  if (member.kind !== 'bot' || member.assistant === true) return member.name;
+  const owner = chatGroupOwnerName(member, members);
+  if (!owner) return member.name;
   const labelled = chatGroupQualifiedName(member.name, owner);
-  if (!selfId || member.ownerActorId !== selfId
-    || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
-  const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
-  if (!othersHere && !options.everyNamesake) return member.name;
   const plain = member.name.trim();
+  if (!plain) return member.name;
+  const assistantActive = options.assistantEnabled !== false;
+  const plainLower = plain.toLowerCase();
   const occupied = members.some(other => {
     if (other.id === member.id || other.state !== 'joined') return false;
     const raw = other.name.trim();
-    if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
-    if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
-    if (other.ownerActorId !== selfId && raw === plain) return true;
-    if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
+    const rawLower = raw.toLowerCase();
+    if (other.assistant === true) return assistantActive && (rawLower === plainLower || BOT_GROUP_ASSISTANT_NAME.toLowerCase() === plainLower);
+    if (other.kind !== 'bot') return rawLower === plainLower || chatGroupHumanDisplayName(other).toLowerCase() === plainLower;
+    const sameOwner = member.ownerActorId && other.ownerActorId
+      ? other.ownerActorId === member.ownerActorId
+      : chatGroupOwnerName(other, members) === owner;
+    if (!sameOwner && rawLower === plainLower) return true;
+    if (!plainLower.startsWith(`${rawLower} (`)) return false;
     const otherOwner = chatGroupOwnerName(other, members);
-    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim() === plain;
+    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim().toLowerCase() === plainLower;
   });
   return occupied ? labelled : member.name;
 }

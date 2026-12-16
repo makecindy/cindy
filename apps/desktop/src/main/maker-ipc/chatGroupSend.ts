@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { botGroupMentionAudience, splitBotGroupRelaySteps } from '@cindy/maker-shared/botGroupMentions';
+import { chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import { buildBotGroupQuoteCard, canPostNewBotGroupTopic, normalizeBotGroupTopicTitle, readBotGroupThreadShareCard, type BotGroupAttachment, type BotGroupFailure,
   type BotGroupMention, type BotGroupQuoteView } from '../../shared/botGroupChat.js';
 import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
@@ -186,7 +187,7 @@ export function createChatGroupSend(ports: {
     const written = splitBotGroupRelaySteps(text, { allLabels: [],
       members: s.members.filter(m => m.kind === 'bot' && m.state === 'joined')
         .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname,
-          aliases: [publicMemberName(m, s.members)] })) });
+          aliases: [publicMemberName(m, s.members), chatGroupQualifiedMemberName(m, s.members)] })) });
     if (written && !picked.every(target => written.some(step => step.botId === target || localBot(step.botId)?.id === target))) return null;
     const assignable = (botId: string) => bots.some(m => m.id === botId && (m.ownerActorId === ports.self() || m.guestAccess !== 'none')
       && (!localBot(m.id) || localBot(m.id)?.status === 'active'));
