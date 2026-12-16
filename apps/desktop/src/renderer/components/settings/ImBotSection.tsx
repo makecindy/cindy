@@ -247,7 +247,7 @@ function ImBotPages({
     if (!target) return;
     setNav(target);
     if (targetConnectionId) setPendingConnectionId(targetConnectionId);
-    onConsumeTarget?.();
+    if (onConsumeTarget) queueMicrotask(onConsumeTarget);
   }, [targetApp, targetGroup, targetConnectionId, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
 
   useEffect(() => {

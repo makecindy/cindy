@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
+    "minimax": {
+      "title": "Quota do plano MiniMax",
+      "currentWindow": "Janela atual",
+      "thirdPartyTitle": "Quotas de planos de terceiros"
+    },
     "mimo": {
       "usage": "Ver utilização do MiMo Token Plan",
       "period": "Ciclo atual",
@@ -1360,6 +1365,7 @@
     "live": "Em direto",
     "controlling": "A controlar",
     "viewOnly": "Apenas visualização",
+    "encryptionRequired": "Não foi possível estabelecer uma ligação encriptada. Verifique se tem sessão iniciada no Cindy e se está online nos dois dispositivos e tente novamente.",
     "upgrade": "Atualize Cindy no computador para usar o ambiente de trabalho remoto.",
     "disabled": "No computador, ative o ambiente de trabalho remoto em Definições → Controlo remoto.",
     "busy": "Outro dispositivo ou Agent está a usar o computador. Deixe de o controlar a partir do outro dispositivo ou aguarde que o Agent termine.",
@@ -8967,12 +8973,14 @@
         "fullAccessConfirm": {
           "title": "Utilizar Acesso total em {{name}}?",
           "description": "As novas tarefas deste grupo vão ser executadas sem confirmar cada passo, seja quem for que mencione o bot. As mensagens do grupo são controladas pelos membros, por isso faça-o apenas se confiar em todos.",
+          "dmDescription": "As novas tarefas de qualquer conversa privada com este bot vão usar Acesso total e ser executadas sem confirmar cada passo.",
           "confirm": "Utilizar Acesso total",
           "cancel": "Cancelar"
         },
         "widerConfirm": {
           "title": "Alargar as permissões de {{name}}?",
           "description": "As novas tarefas deste grupo vão passar de «{{current}}» para «{{next}}», seja quem for que mencione o bot. As mensagens do grupo são controladas pelos membros, por isso faça-o apenas se confiar em todos.",
+          "dmDescription": "As permissões das novas tarefas de qualquer conversa privada com este bot vão passar de «{{current}}» para «{{next}}».",
           "confirm": "Alterar mesmo assim",
           "cancel": "Cancelar"
         },
@@ -19186,6 +19194,8 @@
       "accountBoundaryPending": "O Cindy ainda está a alterar o estado da conta, pelo que esta tarefa ainda não pode começar. Aguarde um momento e prima Tentar novamente. Se isto persistir, reinicie o Cindy.",
       "codexThreadStale": "O modo de autenticação do Codex mudou — esta tarefa não pode continuar. Inicie uma nova tarefa para o aplicar.",
       "codexStartupAuthBlocked": "O Codex não conseguiu iniciar porque a origem do modelo precisa de autorização. A sua mensagem ainda não foi enviada. Restabeleça o acesso no computador ou serviço que fornece o modelo desta tarefa e tente novamente.",
+      "codexFallbackMetadataStale": "Não foi possível iniciar esta tarefa: a versão do Codex não corresponde à esperada por esta versão do {{appName}}.",
+      "codexFallbackMetadataStaleRecovery": "Atualiza o {{appName}} e o Codex para a versão mais recente e seleciona «Tentar novamente». Se continuar a falhar, partilha este erro com a equipa do {{appName}}.",
       "codexTaskLoginDisconnected": "O início de sessão do Codex usado nesta tarefa foi desligado. Volte a iniciar sessão no ChatGPT e tente novamente.",
       "codexSharedAuthLinkUnavailable": "Neste computador o Codex já tem um início de sessão ativo, mas esta tarefa não o consegue usar: não é possível criar a ligação a essa conta (com uma conta padrão do Windows, normalmente não é). Verifique se o {{appName}} neste computador tem permissão para criar essa ligação (no Windows, execute-o uma vez como administrador ou ative o modo de programador) e clique em «Tentar novamente». Também pode clicar em «Iniciar sessão novamente no ChatGPT» para que a Cindy use um início de sessão próprio para esta tarefa.",
       "codexResumeNotReady": "O Codex não consegue retomar esta tarefa neste momento. Tente novamente daqui a pouco.",
@@ -22475,6 +22485,7 @@
         "menu": "Promover a automatização de projeto",
         "noWorkingDir": "Não é possível promover um agendamento sem diretório de trabalho",
         "pluginEngine": "Os motores de plugin só funcionam neste computador; não é possível promover este agendamento a automação do projeto",
+        "script": "As automatizações de projeto não suportam o modo «Apenas script»",
         "success": "Promovido a automatização de projeto"
       },
       "editProject": {
@@ -28027,6 +28038,7 @@
     "loginSignedInElsewhere": "A linha de comandos ainda tem sessão iniciada noutra conta, por isso iniciar sessão novamente não a muda. Termine primeiro a sessão na linha de comandos e depois escolha Iniciar sessão novamente. Se adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta por atribuir",
     "boundUnavailable": "Conta indisponível",
+    "codexLoginUnconfirmed": "Não foi possível confirmar o início de sessão do ChatGPT no Codex. Verifique se iniciou sessão no Codex com uma conta do ChatGPT e tente novamente.",
     "providerManagedAuth": "O fornecedor atual do Codex não disponibiliza informações da conta ChatGPT. Ao adicionar o fornecedor, selecione «$t(subscriptionAccounts.signIn.anotherAccount)» para usar uma pasta separada.",
     "signIn": {
       "checking": "A verificar a conta local…",

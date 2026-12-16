@@ -5,6 +5,7 @@ import { createLogger } from '../logger';
 import { DesktopHeartbeatHistory } from '../../shared/remoteDesktopDiagnostics';
 import type { ViewerDisplayHandle } from './viewerDisplay';
 import {
+  distinguishDesktopDisplays,
   parseRemoteDesktopRequest,
   REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
   REMOTE_DESKTOP_INVOKE_MS,
@@ -193,6 +194,7 @@ export interface DesktopControllerDeps {
     ice?: DesktopOfferIceContext,
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
+  editableAvailable?(): Promise<boolean>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
   displayPresent?(displayId: string): boolean | Promise<boolean>;
@@ -257,6 +259,7 @@ export class RemoteDesktopController {
           stopReason?: DesktopStopReason;
         };
         sequence: number;
+        moveSequence: number;
         lastClick?: {
           x: number;
           y: number;
@@ -1034,7 +1037,7 @@ export class RemoteDesktopController {
       this.switchingScreen = this.displayChanging = false;
     }
   }
-  input(lease: string, sequence: number, events: unknown): void {
+  input(lease: string, sequence: number, events: unknown, unordered = false): void {
     const active = this.active;
     if (!active)
       throw new Error(
@@ -1053,14 +1056,31 @@ export class RemoteDesktopController {
       )
     )
       throw new Error('INVALID_REQUEST');
-    if (sequence <= active.sequence) return;
-    active.sequence = sequence;
+    if (unordered) {
+      if (
+        !request.events.every(
+          (event) =>
+            event.kind === 'move' ||
+            (event.kind === 'touch' &&
+              event.touches.every(
+                (touch) => touch.phase === 'moved' || touch.phase === 'stationary',
+              )),
+        )
+      )
+        throw new Error('INVALID_REQUEST');
+      if (sequence <= active.moveSequence) return;
+      active.moveSequence = sequence;
+    } else {
+      if (sequence <= active.sequence) return;
+      active.sequence = sequence;
+    }
     const generation = this.controlGeneration;
     const follow = this.deps.windowDisplay && !active.handoff && !active.screen;
     if (follow && request.events.some((event) => event.kind !== 'move' && event.kind !== 'release')) {
       active.windowSequence = sequence;
       active.windowTarget = undefined;
     }
+    active.lastClick = undefined;
     const delivered = follow ? this.deps.input(request.events, sequence) : this.deps.input(request.events);
     const last = request.events.at(-1);
     active.lastClick =
@@ -1069,7 +1089,10 @@ export class RemoteDesktopController {
             x: last.x,
             y: last.y,
             generation,
-            delivered: Promise.resolve(delivered).then((value) => value !== false),
+            delivered: Promise.resolve(delivered).then(
+              (value) => this.deps.editableAvailable ? value === true : value !== false,
+              () => false,
+            ),
           }
         : undefined;
     if (request.events.some((event) => event.kind !== 'release'))
@@ -1084,6 +1107,8 @@ export class RemoteDesktopController {
       if (session !== undefined && !this.deps.authorized(peer)) throw new Error('DESKTOP_DISABLED');
       const viewerDisplay = this.viewerDisplay;
       const caps = await this.deps.capabilities();
+      const editableClick = this.deps.editableAt && (!this.deps.editableAvailable ||
+        (caps.enabled && caps.canControl && await this.deps.editableAvailable()));
       if (!this.authenticationCurrent(peer, session))
         throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
       if (session !== undefined && !this.deps.authorized(peer)) throw new Error('DESKTOP_DISABLED');
@@ -1093,7 +1118,7 @@ export class RemoteDesktopController {
       );
       return {
         ...caps,
-        displays: publicDisplays,
+        displays: distinguishDesktopDisplays(publicDisplays),
         automaticReconnect: true,
         idleLock: Boolean(this.deps.lockScreen && caps.lockOnExit !== false),
         ...(this.deps.lockScreen && this.deps.hostIdle?.() ? { hostIdle: true } : {}),
@@ -1102,7 +1127,7 @@ export class RemoteDesktopController {
           : {}),
         connectionTakeover: true,
         autoControl: caps.canControl === true,
-        ...(this.deps.editableAt ? { editableClick: true } : {}),
+        ...(editableClick ? { editableClick: true } : {}),
         ...(this.deps.windowDisplay && caps.canControl && publicDisplays.length > 1 ? { windowDisplay: true } : {}),
         resolutionRestore: Boolean(
           caps.displayModes && this.deps.resolution && this.deps.displayModes,
@@ -1272,6 +1297,7 @@ export class RemoteDesktopController {
           heartbeats: new DesktopHeartbeatHistory(),
         },
         sequence: -1,
+        moveSequence: -1,
         authenticationSession,
         lockOnExit: handoff ? undefined : request.lockOnExit,
         ...(handoff ? { handoff } : {}),
@@ -1372,6 +1398,7 @@ export class RemoteDesktopController {
           heartbeats: new DesktopHeartbeatHistory(),
         },
         sequence: -1,
+        moveSequence: -1,
         authenticationSession,
         lastInputAt: this.idleNow(),
       };
@@ -1739,6 +1766,7 @@ export class RemoteDesktopController {
           active.display === display &&
           !this.displayChanging;
         if (!(await click.delivered) || !isCurrent()) return { editable: false };
+        this.require(peer, request.lease);
         const editable = await this.deps.editableAt(display.id, click.x, click.y);
         this.require(peer, request.lease);
         return { editable: editable && isCurrent() };

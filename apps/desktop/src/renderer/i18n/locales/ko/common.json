@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "남은 credits {{remaining}} / {{total}}"
     },
+    "minimax": {
+      "title": "MiniMax 요금제 잔여량",
+      "currentWindow": "현재 기간",
+      "thirdPartyTitle": "외부 서비스 요금제 잔여량"
+    },
     "mimo": {
       "usage": "MiMo Token Plan 사용량 보기",
       "period": "현재 주기",
@@ -1330,6 +1335,7 @@
     "live": "실시간 화면",
     "controlling": "제어 중",
     "viewOnly": "보기 전용",
+    "encryptionRequired": "암호화된 연결을 설정할 수 없습니다. 두 기기 모두 Cindy에 로그인되어 있고 온라인인지 확인한 후 다시 시도하세요.",
     "upgrade": "원격 데스크톱을 사용하려면 컴퓨터의 Cindy를 업데이트하세요.",
     "disabled": "컴퓨터의 설정 → 원격 제어에서 원격 데스크톱을 켜주세요.",
     "busy": "다른 기기 또는 Agent가 컴퓨터를 사용 중입니다. 다른 기기에서 제어를 중지하거나 Agent의 작업이 끝날 때까지 기다리세요.",
@@ -8812,12 +8818,14 @@
         "fullAccessConfirm": {
           "title": "{{name}}에서 전체 액세스로 실행할까요?",
           "description": "이 그룹에서 새로 만드는 작업은 누가 봇을 @하든 단계별 확인 없이 바로 실행됩니다. 그룹 메시지는 멤버가 작성하므로 모든 멤버를 신뢰할 때만 선택하세요.",
+          "dmDescription": "이 봇과의 모든 다이렉트 메시지에서 새로 만든 작업은 전체 액세스로 실행되며, 단계별 확인을 하지 않습니다.",
           "confirm": "전체 액세스로 변경",
           "cancel": "취소"
         },
         "widerConfirm": {
           "title": "{{name}}의 권한을 넓힐까요?",
           "description": "이 그룹에서 새로 만드는 작업은 누가 봇을 @하든 '{{current}}'에서 '{{next}}'(으)로 바뀝니다. 그룹 메시지는 멤버가 작성하므로 모든 멤버를 신뢰할 때만 바꾸세요.",
+          "dmDescription": "이 봇과의 모든 다이렉트 메시지에서 새로 만든 작업의 권한이 ‘{{current}}’에서 ‘{{next}}’(으)로 바뀝니다.",
           "confirm": "그래도 변경",
           "cancel": "취소"
         },
@@ -18934,6 +18942,8 @@
       "accountBoundaryPending": "Cindy가 계정 상태를 전환하는 중이라 아직 이 작업을 시작할 수 없습니다. 잠시 후 ‘다시 시도’를 눌러 주세요. 계속 표시되면 Cindy를 다시 시작해 주세요.",
       "codexThreadStale": "Codex 인증 모드가 변경되었습니다. 이 작업은 계속할 수 없습니다. 새 작업을 시작하세요.",
       "codexStartupAuthBlocked": "모델 제공처의 인증이 필요해 Codex를 시작할 수 없습니다. 메시지는 아직 전송되지 않았습니다. 이 작업에 모델을 제공하는 컴퓨터나 서비스에서 인증을 복구한 후 다시 시도하세요.",
+      "codexFallbackMetadataStale": "이 작업을 시작하지 못했습니다: Codex 버전이 이 {{appName}} 빌드가 기대하는 버전과 맞지 않습니다.",
+      "codexFallbackMetadataStaleRecovery": "{{appName}}와 Codex를 최신 버전으로 업데이트한 다음 ‘다시 시도’를 누르세요. 그래도 계속 실패하면 이 오류를 {{appName}} 팀에 알려 주세요.",
       "codexTaskLoginDisconnected": "이 작업에 사용하는 Codex 연결이 해제되었습니다. ChatGPT에 다시 로그인한 후 재시도하세요.",
       "codexSharedAuthLinkUnavailable": "이 컴퓨터에서 Codex에 로그인되어 있지만 이 작업은 해당 로그인을 사용할 수 없습니다. 그 로그인으로 가는 링크를 만들 수 없기 때문입니다(Windows 표준 계정에서는 보통 만들 수 없습니다). 이 컴퓨터의 {{appName}}이 링크를 만들 수 있는 권한이 있는지 확인해 주세요(Windows에서는 관리자 권한으로 한 번 실행하거나 개발자 모드를 켜면 됩니다). 이후 ‘다시 시도’를 눌러 주세요. ‘ChatGPT 다시 로그인’을 눌러 Cindy가 이 작업을 위해 자체 로그인을 사용하도록 할 수도 있습니다.",
       "codexResumeNotReady": "Codex에서 현재 이 작업을 재개할 수 없습니다. 잠시 후 다시 시도해 주세요.",
@@ -22082,6 +22092,7 @@
         "menu": "프로젝트 자동화로 승격",
         "noWorkingDir": "작업 디렉터리가 없는 일정은 승격할 수 없습니다",
         "pluginEngine": "플러그인 엔진은 이 컴퓨터에서만 실행되므로 프로젝트 자동화로 승격할 수 없습니다",
+        "script": "프로젝트 자동화는 ‘스크립트만 실행’ 모드를 지원하지 않습니다",
         "success": "프로젝트 자동화로 승격되었습니다"
       },
       "editProject": {
@@ -27544,6 +27555,7 @@
     "loginSignedInElsewhere": "명령줄이 아직 다른 계정으로 로그인되어 있어 다시 로그인해도 계정이 바뀌지 않습니다. 먼저 명령줄에서 로그아웃한 다음 '다시 로그인'을 선택하세요. 따로 추가한 계정은 제거한 뒤 다시 추가하세요.",
     "unassigned": "계정 미배정",
     "boundUnavailable": "계정을 사용할 수 없음",
+    "codexLoginUnconfirmed": "Codex에서 ChatGPT 로그인 상태를 확인할 수 없습니다. ChatGPT 계정으로 Codex에 로그인했는지 확인한 후 다시 시도하세요.",
     "providerManagedAuth": "현재 Codex 제공자에서는 ChatGPT 계정 정보를 확인할 수 없습니다. 제공자를 추가할 때 ‘$t(subscriptionAccounts.signIn.anotherAccount)’를 선택하면 별도 폴더를 사용할 수 있습니다.",
     "signIn": {
       "checking": "로컬 계정 확인 중…",

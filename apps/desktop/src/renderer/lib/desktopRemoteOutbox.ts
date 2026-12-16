@@ -36,6 +36,7 @@ interface PendingSessionRemovalState extends PendingRemovalState {
 }
 
 const pendingCreations = new Map<string, DesktopRemoteOutboxCreationRecord>();
+const failedCreationRemovals = new Map<string, { clientId: string; deviceId: string }>();
 const creationWaiters = new Map<string, Set<() => void>>();
 const persistedMessagesByKey = new Map<string, DesktopRemoteOutboxMessageRecord>();
 const pendingMessageRemovals = new Map<string, PendingRemovalState>();
@@ -219,14 +220,19 @@ export function registerDesktopRemoteOutboxHandlers(
   handlers = { ...handlers, ...next };
 }
 
-export function hasPendingRemoteCreation(sessionId: string): boolean {
+export function isRemoteCreationBlockingSend(sessionId: string): boolean {
   return pendingCreations.has(sessionId);
+}
+
+export function hasPendingRemoteCreation(sessionId: string): boolean {
+  return getPendingRemoteCreation(sessionId) !== undefined;
 }
 
 export function getPendingRemoteCreation(
   sessionId: string,
 ): DesktopRemoteOutboxCreationRecord | undefined {
-  return pendingCreations.get(sessionId);
+  const record = pendingCreations.get(sessionId);
+  return record?.state === 'failed' ? undefined : record;
 }
 
 export async function recordPendingRemoteCreation(input: {
@@ -278,6 +284,14 @@ export async function recordPendingRemoteCreation(input: {
   }
   const epoch = hydrationEpoch;
   const owner = getDataOwnerGeneration();
+  const removal = failedCreationRemovals.get(input.sessionId);
+  if (removal && removal.deviceId === input.deviceId) {
+    await window.electronAPI!.remoteOutbox!.remove({
+      sessionId: input.sessionId, clientId: removal.clientId, kind: 'creation',
+    });
+    if (epoch !== hydrationEpoch || !isDataOwnerGenerationCurrent(owner)) throw new Error('Remote outbox owner changed');
+    if (failedCreationRemovals.get(input.sessionId) === removal) failedCreationRemovals.delete(input.sessionId);
+  }
   await window.electronAPI!.remoteOutbox!.upsert(record);
   if (epoch !== hydrationEpoch || !isDataOwnerGenerationCurrent(owner)) throw new Error('Remote outbox owner changed');
   pendingCreations.set(input.sessionId, record);
@@ -299,7 +313,9 @@ export function updatePendingRemoteCreationAttachments(
     },
   };
   pendingCreations.set(sessionId, updated);
-  if (isRemoteOutboxPersistenceAvailable()) {
+  if (updated.state === 'failed') {
+    persistFailedCreation(updated);
+  } else if (isRemoteOutboxPersistenceAvailable()) {
     void window.electronAPI!.remoteOutbox!.upsert(updated).catch((err) => {
       log.warn('remote outbox update creation attachments failed', err);
     });
@@ -315,7 +331,7 @@ export function updatePendingRemoteCreationWorktree(
     createArgs?: Record<string, unknown>;
   },
 ): void {
-  const existing = pendingCreations.get(sessionId);
+  const existing = getPendingRemoteCreation(sessionId);
   if (!existing) return;
   const nextCreateArgs = update.createArgs
     ? { ...update.createArgs, workingDir: update.createdPath }
@@ -351,7 +367,7 @@ export function updatePendingRemoteCreationWorktree(
 }
 
 export function markPendingRemoteCreationHostStarted(sessionId: string): void {
-  const existing = pendingCreations.get(sessionId);
+  const existing = getPendingRemoteCreation(sessionId);
   if (!existing) return;
   if (existing.hostCreateStarted && existing.state === 'queued') return;
   const updated: DesktopRemoteOutboxCreationRecord = {
@@ -405,9 +421,16 @@ export function completePendingRemoteCreation(sessionId: string): void {
     : null;
   const epoch = hydrationEpoch;
   if (isRemoteOutboxPersistenceAvailable() && normalizedSessionId && normalizedClientId) {
+    const removal = existing?.state === 'failed'
+      ? { clientId: normalizedClientId, deviceId: existing.deviceId }
+      : undefined;
+    if (removal) failedCreationRemovals.set(normalizedSessionId, removal);
     void window.electronAPI!.remoteOutbox!
       .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'creation' })
       .then(() => {
+        if (removal && failedCreationRemovals.get(normalizedSessionId) === removal) {
+          failedCreationRemovals.delete(normalizedSessionId);
+        }
         if (epoch === hydrationEpoch && succeededDuringHydration) {
           succeededDuringHydration.add(normalizedClientId);
         }
@@ -416,9 +439,30 @@ export function completePendingRemoteCreation(sessionId: string): void {
         log.warn('remote outbox remove creation failed', err);
       });
   }
-  if (existed) {
+  if (existed && existing?.state !== 'failed') {
     handlers.onCreationCompleted?.(sessionId);
   }
+}
+
+export function retainFailedRemoteCreation(sessionId: string, clientId: string): void {
+  const existing = getPendingRemoteCreation(sessionId);
+  if (!existing || existing.clientId !== clientId) return;
+  const failed: DesktopRemoteOutboxCreationRecord = { ...existing, state: 'failed', updatedAt: Date.now() };
+  pendingCreations.set(sessionId, failed);
+  wakeWaitersForSession(sessionId);
+  persistFailedCreation(failed);
+}
+
+function persistFailedCreation(failed: DesktopRemoteOutboxCreationRecord): void {
+  if (!isRemoteOutboxPersistenceAvailable()) return;
+  const owner = getDataOwnerGeneration();
+  const outbox = window.electronAPI!.remoteOutbox!;
+  void outbox.upsert(failed).catch(() => {
+    if (pendingCreations.get(failed.sessionId) !== failed || !isDataOwnerGenerationCurrent(owner)) return;
+    return outbox.upsert(failed);
+  }).catch(() => {
+    log.warn('remote outbox failed creation status not saved');
+  });
 }
 
 export function failPendingRemoteCreation(sessionId: string): void {
@@ -464,7 +508,7 @@ export function waitForRemoteCreationReconnect(
   _deviceId: string,
   delayMs: number,
 ): Promise<'retry' | 'cancelled'> {
-  if (!pendingCreations.has(sessionId)) return Promise.resolve('cancelled');
+  if (!hasPendingRemoteCreation(sessionId)) return Promise.resolve('cancelled');
   return new Promise<'retry' | 'cancelled'>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -474,7 +518,7 @@ export function waitForRemoteCreationReconnect(
       const set = creationWaiters.get(sessionId);
       set?.delete(finish);
       if (set && set.size === 0) creationWaiters.delete(sessionId);
-      resolve(pendingCreations.has(sessionId) ? 'retry' : 'cancelled');
+      resolve(hasPendingRemoteCreation(sessionId) ? 'retry' : 'cancelled');
     };
     let set = creationWaiters.get(sessionId);
     if (!set) {
@@ -511,6 +555,9 @@ export async function persistRemoteOutboxMessage(input: {
   const now = Date.now();
   const key = messageRecordKey(sessionId, clientId);
   const existing = persistedMessagesByKey.get(key);
+  const creation = pendingCreations.get(sessionId);
+  const firstMessageSeq = creation?.deviceId === deviceId && creation.clientId === clientId
+    ? creation.localSeq : undefined;
   const record: DesktopRemoteOutboxMessageRecord = {
     kind: 'message',
     id: existing?.id ?? messageRecordId(clientId),
@@ -519,7 +566,7 @@ export async function persistRemoteOutboxMessage(input: {
     clientId,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
-    localSeq: existing?.localSeq ?? allocSeq(),
+    localSeq: existing?.localSeq ?? firstMessageSeq ?? allocSeq(),
     deliveryMode: input.deliveryMode,
     state: 'queued',
     queued: input.queued,
@@ -763,6 +810,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
     hydrationState = 'idle';
     pendingMessageRemovals.clear();
     pendingSessionRemovals.clear();
+    failedCreationRemovals.clear();
     removedCreationsDuringHydration = null;
     removedMessagesDuringHydration = null;
     removedSessionsDuringHydration = null;
@@ -787,6 +835,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
   persistedMessagesByKey.clear();
   pendingMessageRemovals.clear();
   pendingSessionRemovals.clear();
+  failedCreationRemovals.clear();
   try {
     const listed = await window.electronAPI!.remoteOutbox!.list();
     if (epoch !== hydrationEpoch || hydratedOwnerId !== ownerId) return;
@@ -795,9 +844,8 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
       if (rec.localSeq >= nextLocalSeq) nextLocalSeq = rec.localSeq + 1;
     }
     const creations = records.filter(
-      (rec): rec is DesktopRemoteOutboxCreationRecord =>
-        rec.kind === 'creation' && rec.state !== 'failed',
-    );
+      (rec): rec is DesktopRemoteOutboxCreationRecord => rec.kind === 'creation',
+    ).sort((a, b) => Number(a.state === 'failed') - Number(b.state === 'failed'));
     const messages = records.filter(
       (rec): rec is DesktopRemoteOutboxMessageRecord => rec.kind === 'message',
     );
@@ -901,6 +949,7 @@ export function clearDesktopRemoteOutboxRuntimeState(): void {
   persistedMessagesByKey.clear();
   pendingMessageRemovals.clear();
   pendingSessionRemovals.clear();
+  failedCreationRemovals.clear();
   hydratedOwnerId = undefined;
   hydrationState = 'idle';
   removedCreationsDuringHydration = null;
