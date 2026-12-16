@@ -7,6 +7,7 @@ import nativeFallbackPrompt from '../codex-native-fallback-prompt.md?raw';
 
 import {
   extractBundledCodexModelCatalog,
+  prepareCodexAccountReadCatalog,
   prepareCodexCustomContextCatalog,
   prepareCodexGuestModelCatalog,
   patchCodexModelMaxContextWindow,
@@ -147,6 +148,21 @@ describe('Codex custom context model catalog', () => {
     expect(prepared.extraArgs).toEqual(['-c', `model_catalog_json=${JSON.stringify(prepared.catalogPath)}`]);
     await expect(prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: [] })).rejects.toThrow('no authorized models');
   });
+  it('materializes one reusable account-only catalog without altering profile settings or model caches', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'account read catalog-'));
+    tempRoots.push(root);
+    const [first, second] = await Promise.all([prepareCodexAccountReadCatalog(root), prepareCodexAccountReadCatalog(root)]);
+    expect(second).toEqual(first);
+    const file = JSON.parse(first[1].slice('model_catalog_json='.length));
+    expect(first).toEqual(['-c', 'model_catalog_json=' + JSON.stringify(file)]);
+    expect(path.dirname(file)).toBe(path.join(root, 'cindy-runtime', 'model-catalogs'));
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ models: [nativeCodexFallbackModel('cindy-account-probe', '')] });
+    expect(await fs.readdir(root)).toEqual(['cindy-runtime']);
+    await fs.writeFile(file, 'changed');
+    await expect(prepareCodexAccountReadCatalog(root)).rejects.toThrow('corruption');
+    expect(await fs.readFile(file, 'utf8')).toBe('changed');
+  });
+
   it('extracts the complete embedded catalog across chunk boundaries', async () => {
     const catalog = {
       models: [

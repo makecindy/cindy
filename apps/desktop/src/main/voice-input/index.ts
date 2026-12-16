@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import {
   registerVoiceConversationIpc,
   type VoiceConversationDictationCoordinator,
@@ -576,7 +577,7 @@ function registerVoiceInputWebContentsDestroyedCleanup(sender: WebContents): voi
   const webContentsId = sender.id;
   if (destroyedWebContentsListeners.has(webContentsId)) return;
   destroyedWebContentsListeners.add(webContentsId);
-  sender.once('destroyed', () => {
+  onceWebContentsEvent(sender, 'destroyed', () => {
     destroyedWebContentsListeners.delete(webContentsId);
     const active = activeByWebContentsId.get(webContentsId);
     unregisterActiveInlineVoiceInputWebContents(webContentsId);

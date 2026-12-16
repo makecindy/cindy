@@ -27,13 +27,48 @@ export interface SyncedComposerDraftCacheEntry {
 const STORAGE_PREFIX = '@cindy/synced-composer-drafts:v1:';
 const STORAGE_INDEX_PREFIX = '@cindy/synced-composer-drafts-index:v1:';
 const PERSIST_DEBOUNCE_MS = 250;
+const MAX_MEMORY_ENTRIES = 128;
+const MAX_MUTATION_EPOCH_ENTRIES = 256;
 
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const entryMutationEpochs = new Map<string, number>();
+let mutationCounter = 0;
+let mutationEpochFloor = 0;
 const ownerIndexEdits = new Map<string, Map<string, boolean>>();
 let storeResetEpoch = 0;
+
+function trimMemoryCache(protectedKey?: string): void {
+  if (memoryCache.size <= MAX_MEMORY_ENTRIES) return;
+  for (const [key, entry] of [...memoryCache]) {
+    if (memoryCache.size <= MAX_MEMORY_ENTRIES) break;
+    if (
+      key === protectedKey ||
+      persistTimers.has(key) ||
+      entry.dirtyText === true ||
+      Boolean(entry.pendingClear) ||
+      (entry.pendingRemovedAttachmentIds?.length ?? 0) > 0
+    ) {
+      continue;
+    }
+    memoryCache.delete(key);
+  }
+}
+
+function trimMutationEpochs(protectedKey?: string): void {
+  if (entryMutationEpochs.size <= MAX_MUTATION_EPOCH_ENTRIES) return;
+  for (const key of [...entryMutationEpochs.keys()]) {
+    if (entryMutationEpochs.size <= MAX_MUTATION_EPOCH_ENTRIES) break;
+    if (key === protectedKey || persistTimers.has(key) || memoryCache.has(key)) continue;
+    entryMutationEpochs.delete(key);
+    mutationEpochFloor = ++mutationCounter;
+  }
+}
+
+function readEntryMutationEpoch(cKey: string): number {
+  return entryMutationEpochs.get(cKey) ?? mutationEpochFloor;
+}
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   try {
@@ -243,19 +278,21 @@ export async function readSyncedComposerDraft(
   const cached = memoryCache.get(cKey);
   if (cached) return cached;
   const resetEpochAtRead = storeResetEpoch;
-  const entryEpochAtRead = entryMutationEpochs.get(cKey) ?? 0;
+  const entryEpochAtRead = readEntryMutationEpoch(cKey);
   try {
     const raw = await AsyncStorage.getItem(makeStorageKey(accountKey, deviceId, sessionKey));
     if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
       return undefined;
     }
     const current = memoryCache.get(cKey);
-    if (current || (entryMutationEpochs.get(cKey) ?? 0) !== entryEpochAtRead) {
+    if (current || readEntryMutationEpoch(cKey) !== entryEpochAtRead) {
       return current;
     }
     const parsed = parseStoredEntry(raw);
     if (!parsed) return undefined;
+    memoryCache.delete(cKey);
     memoryCache.set(cKey, parsed);
+    trimMemoryCache(cKey);
     updatePresenceIndex(accountKey, deviceId, sessionKey, parsed);
     return parsed;
   } catch {
@@ -272,7 +309,9 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
-  entryMutationEpochs.set(cKey, (entryMutationEpochs.get(cKey) ?? 0) + 1);
+  entryMutationEpochs.delete(cKey);
+  entryMutationEpochs.set(cKey, ++mutationCounter);
+  trimMutationEpochs(cKey);
   const prevTimer = persistTimers.get(cKey);
   if (prevTimer) {
     clearTimeout(prevTimer);
@@ -284,10 +323,12 @@ export function writeSyncedComposerDraft(
     flushEntryToStorage(accountKey, deviceId, sessionKey, undefined);
     return;
   }
+  memoryCache.delete(cKey);
   memoryCache.set(cKey, entry);
   updatePresenceIndex(accountKey, deviceId, sessionKey, entry);
   if (options?.immediate) {
     flushEntryToStorage(accountKey, deviceId, sessionKey, entry);
+    trimMemoryCache(cKey);
     return;
   }
   const timer = setTimeout(() => {
@@ -296,6 +337,7 @@ export function writeSyncedComposerDraft(
     flushEntryToStorage(accountKey, deviceId, sessionKey, latest);
   }, PERSIST_DEBOUNCE_MS);
   persistTimers.set(cKey, timer);
+  trimMemoryCache(cKey);
 }
 
 export function recordPendingRemoteDraftClear(

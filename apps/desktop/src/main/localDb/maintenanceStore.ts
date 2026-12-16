@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getSystemErrorMap } from 'node:util';
 
 import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
@@ -8,9 +9,12 @@ import {
   DbSlimmingFailureReason,
   DbSlimmingResult,
 } from '../../shared/localDbMaintenance';
+import { createLogger } from '../logger.js';
 import { isSafeTurnChangeSetSessionId } from '../turn-change-set/storagePaths';
-import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { describeErrorChain } from '../utils/errorChain.js';
 
+const log = createLogger('localDb:maintenance-store');
 const REQUEST_FILE_NAME = 'db-slimming-request.json';
 const RESULT_FILE_NAME = 'db-slimming-result.json';
 const BACKUP_INDEX_FILE_NAME = 'db-slimming-backups.json';
@@ -53,6 +57,13 @@ export class InvalidDbSlimmingRequestMarkerError extends Error {
     this.name = 'InvalidDbSlimmingRequestMarkerError';
     if (cause !== undefined) this.cause = cause;
   }
+}
+
+export function describeDbMaintenanceFileFailure(error: unknown): string {
+  if (error instanceof InvalidDbSlimmingRequestMarkerError) return describeErrorChain(error);
+  if (error instanceof AtomicBackupUnrecoverableError) return error.code;
+  const errno = (error as NodeJS.ErrnoException | null)?.errno;
+  return getSystemErrorMap().get(errno ?? 0)?.[0] ?? 'UNKNOWN';
 }
 
 export type DbSlimmingResultRecord =
@@ -166,7 +177,8 @@ export function adoptDbSlimmingBackup(
     index.owners[ownerId] = { currentPath: backupPath, stalePaths: remaining };
     try {
       writeDbSlimmingBackupIndex(userDataDir, index);
-    } catch {
+    } catch (error) {
+      log.warn(`database slimming backup index cleanup write failed: ${describeDbMaintenanceFileFailure(error)}`);
     }
   }
 }

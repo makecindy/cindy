@@ -112,6 +112,7 @@ export interface GroupSessionsOptions {
   includeDraftsInProjects?: boolean;
   provisionalDraftTaskId?: string | null;
   persistentLocalProjects?: readonly PersistentLocalProject[];
+  includeEmptyLocalProjects?: boolean;
   persistentRemoteProjects?: readonly PersistentRemoteProject[];
   includeEmptyRemoteProjects?: boolean;
   localPlatform?: string;
@@ -195,6 +196,33 @@ export function persistentProjectMatchesVendor(
   return typeof vendor === 'string'
     ? knownKinds.includes(vendor)
     : knownKinds.some((agentKind) => vendor({ agentKind }));
+}
+
+export function filterSidebarProjectNodes(
+  projects: readonly ProjectNode[],
+  options: {
+    vendorPredicate?: ((session: { agentKind: string; providerId?: string | null; source?: string | null }) => boolean) | null;
+    hideEmptyProjects?: boolean;
+  } = {},
+): ProjectNode[] {
+  const { vendorPredicate, hideEmptyProjects = false } = options;
+  return projects.flatMap((project) => {
+    const matchingSessions = vendorPredicate
+      ? project.sessions.filter(vendorPredicate)
+      : project.sessions;
+    const unpinnedSessions = matchingSessions.filter((session) => session.pinnedAt == null);
+    if (hideEmptyProjects) {
+      return unpinnedSessions.length > 0 ? [withProjectSessions(project, unpinnedSessions)] : [];
+    }
+    if (
+      matchingSessions.length === 0 &&
+      ((!project.isPersistentLocal && !project.isPersistentRemote) ||
+        (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
+    ) {
+      return [];
+    }
+    return [withProjectSessions(project, unpinnedSessions)];
+  });
 }
 
 export function projectIdentityKeyForSession(
@@ -547,6 +575,7 @@ export function groupSessions(
     const comparisonKey = projectKeyComparisonKey(seedKey, localPlatform);
     const projectKey = (comparisonKey && localProjectKeyByComparison.get(comparisonKey)) ?? seedKey;
     if (!groups.has(projectKey)) {
+      if (options.includeEmptyLocalProjects === false) continue;
       groups.set(projectKey, []);
       identityByKey.set(projectKey, {
         scope: 'local',

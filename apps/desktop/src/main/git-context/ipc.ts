@@ -444,7 +444,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     readToken: readGithubToken,
     invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
-    fetchGitlab: (token, query) => fetchGitlabMrStatus(token, query, outboundFetch),
+    fetchGitlab: (token, query, _signal, authHeader) => fetchGitlabMrStatus(token, query, outboundFetch, authHeader),
     rejectGitlabToken: (host) => gitlabTokens.rejectToken(host),
     invalidateGitlabTokenFailures: () => gitlabTokens.invalidateNegativeCache(),
     scope: githubReadScope,

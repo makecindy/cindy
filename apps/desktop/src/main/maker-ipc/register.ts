@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { createMemoryTaskCore } from './memoryTaskCore.js';
@@ -245,7 +246,7 @@ import { watchNetworkChanges } from '../device-link/networkChanges.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, retainGuardedProviderShareInvoke, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -5109,6 +5110,17 @@ export function stopOrcaRemoteWorkersForOwnerBoundary(): void {
   orcaRemoteWorkersForHost?.stop();
 }
 
+export function retryOrcaRemoteWorkerReleases(deviceId?: string): void {
+  const remote = orcaRemoteWorkersForHost;
+  if (!remote || !tryGetDbClient() || isAppSessionBoundaryPending()) return;
+  void remote.retryPendingReleases(deviceId).catch((err) =>
+    log.warn('orca remote workers: release retry failed', {
+      ...(deviceId ? { deviceId } : {}),
+      err: err instanceof Error ? err.message : String(err),
+    }),
+  );
+}
+
 export function captureRemoteWorkerReportSettlement(
   sessionId: string, reportedInputClientIds: readonly string[],
 ): () => Promise<void> {
@@ -8962,7 +8974,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
   ) => {
-    if (getDeviceLinkInvokeContext()?.sharedTask) return undefined;
+    const deviceLink = getDeviceLinkInvokeContext();
+    if (deviceLink?.sharedTask) return undefined;
     const saved = parseSessionModelChoice(target.pendingModelChoice ?? null)?.choice;
     const empty = { modelGroupBinding: null, modelGroupCurrentBinding: null };
     if (saved?.kind === 'applied' && !saved.binding) return empty;
@@ -8979,6 +8992,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         current: target,
         readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
+        includeRemoteAlignmentTarget: !deviceLink,
       });
     } catch {
       return empty;
@@ -11235,6 +11249,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onMetadataCreated(created: Session) { insertedSession = created; },
     };
     let claimedReconnectToken: string | undefined;
+    const assertQuotaReopenOffer = reconnect?.assertQuotaReopenOffer;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
     const creationSignal = reconnect?.signal && taskCreationSignal
@@ -11388,6 +11403,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     while (!session) {
       assertAccess?.();
+      if (reconnect?.reopenQuotaNativeId && (o.resumeSessionId !== reconnect.reopenQuotaNativeId
+        || o.agentDeviceId !== reconnect.shareDeviceId || o.remoteHostId)) throw reconnect.error;
       startTimer.attempt();
       try {
         if (!o.agentDeviceId && providerGroupStart?.agentKind === 'acp') {
@@ -11451,6 +11468,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           signal: creationSignal,
           onOpened: nativeId => { handoff.to = nativeId; },
           assertCurrent: assertResumeRecoveryCurrent,
+          assertQuotaReopenOffer,
         }, open) : open());
         try { assertAccess?.(); assertTaskPromptCurrent(session.id); } catch (error) {
           const cancelledSession = session;
@@ -11495,8 +11513,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertAccess?.();
         const guestRelocation = !next && o.id && o.resumeSessionId && isProviderShareAgentDeviceId(o.agentDeviceId)
           && (!reconnect || (o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId))
-          ? await providerGroupService?.prepareGuestStartSwitch(o.id, quotaProbe
-            ? { signal: creationSignal, ...(!quotaProbe.offer ? { directOnly: true as const } : {}) } : undefined)
+          ? await providerGroupService?.prepareGuestStartSwitch(o.id, reconnect?.reopenQuotaNativeId
+            ? { signal: creationSignal, offerOnly: true }
+            : quotaProbe ? { signal: creationSignal, ...(!quotaProbe.offer ? { directOnly: true as const } : {}) } : undefined)
           : null;
         if (!next && !guestRelocation) throw error;
         if (o.id && o.resumeSessionId) {
@@ -11510,7 +11529,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               if (!guestRelocation.isCurrent()) throw new Error(PROVIDER_GROUP_SUPERSEDED_ERROR);
               const guestSwitch = getProviderGroupGuestSwitch();
               claimedReconnectToken = guestSwitch.takeForOpen(o.id);
-              if (reconnect.liveQuotaNativeId && !claimedReconnectToken) throw reconnect.error;
+              if ((reconnect.liveQuotaNativeId || reconnect.reopenQuotaNativeId) && !claimedReconnectToken) throw reconnect.error;
+              assertQuotaReopenOffer?.(claimedReconnectToken);
               if (claimedReconnectToken && guestRelocation.isCurrent()) {
                 assertAccess?.();
                 guestSwitch.takeNewRound(o.id);
@@ -12576,7 +12596,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     promise: ReturnType<typeof readWorkerAgentLocations>;
   } | undefined;
   const readControlledCatalog = createControlledModelCatalogReader({
-    assertReceivedShareNotRemoved,
+    assertReceivedShareNotRemoved: (shareId, pluginEngineDeviceId) => {
+      assertReceivedShareNotRemoved(shareId);
+      if (pluginEngineDeviceId) resolveRemoteAgentTarget(pluginEngineDeviceId);
+    },
     isAccessRevokedByPeer,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
@@ -12607,7 +12630,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return promise;
     },
     invoke: (deviceId, channel, args, assertOwner) =>
-      remoteBackgroundInvoke(deviceId, channel, args, { preSend: assertOwner }),
+      remoteBackgroundInvoke(deviceId, channel, args, {
+        preSend: assertOwner,
+        emptyPluginListOnShareRefusal: true,
+      }),
   });
   makerSessionRegistry.handle(CONTROLLED_MODEL_CATALOG_CHANNEL, (_event, request) => readControlledCatalog(request));
   const notifyPluginSessionCreated = (input: { sessionId: string; workdir?: string }) => notifyGhostSessionEvent('created', input);
@@ -14957,7 +14983,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return lead?.agentKind ?? (leadRow ? dbToMakerEngineKind(leadRow.agentKind) : undefined);
   }
 
-  const captureSharedReconnectRecovery: NonNullable<MakerSendTransactionDeps['captureSharedReconnectRecovery']> = (session) => {
+  const captureSharedReconnectRecovery: NonNullable<MakerSendTransactionDeps['captureSharedReconnectRecovery']> = (session, watchReclaimedPermissions) => {
     const shareId = parseProviderShareAgentDeviceId(session.agentDeviceId);
     if (session.remoteHostId || !shareId || !providerGroupService) return undefined;
     const live = maker.getSession(session.id);
@@ -14971,9 +14997,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const device = live.agentDeviceId;
     const nativeId = live.sdkSessionId;
     const recovery = providerGroupService.trackGuestStartRecovery(session.id);
-    const permissions = liveSharedNativeId(live) && !live.hasReclaimedSharedRun()
+    const permissions = liveSharedNativeId(live) && (watchReclaimedPermissions || !live.hasReclaimedSharedRun())
       ? watchSessionPermissionChanges(session.id) : undefined;
     const signal = permissions ? AbortSignal.any([recovery.signal, permissions.signal]) : recovery.signal;
+    let releaseShareSwitch: (() => void) | undefined;
     let loggedRecoveryFailure: string | null = null;
     const logRecoveryFailure = (reason: string): void => {
       if (loggedRecoveryFailure === reason) return;
@@ -14995,19 +15022,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return true;
       },
-      close: async () => await withRehydrateCloseSuppressed(session.id, async () => {
+      close: async ({ signal: closeSignal, reopenQuota }) => await withRehydrateCloseSuppressed(session.id, async () => {
         if (live.model !== model || getSessionProvider(session.id) !== provider || live.agentKind !== agent
           || live.agentDeviceId !== device || live.sdkSessionId !== nativeId) {
           return false;
         }
+        if (reopenQuota && !releaseShareSwitch) {
+          closeSignal.throwIfAborted();
+          const release = retainGuardedProviderShareInvoke(shareId);
+          if (!release) {
+            logRecoveryFailure('unguarded-replacement-transport');
+            return false;
+          }
+          const releaseOnAbort = () => {
+            closeSignal.removeEventListener('abort', releaseOnAbort);
+            releaseShareSwitch = undefined;
+            release();
+          };
+          releaseShareSwitch = releaseOnAbort;
+          closeSignal.addEventListener('abort', releaseOnAbort, { once: true });
+        }
         return (await maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true })) === 'closed';
       }),
       takeOffer: takeStoppedSharedReconnectOffer,
+      releaseBeforeWriteGuard: () => releaseShareSwitch?.(),
       captureOffer: (send, evidence, replacement) =>
         withSharedReconnectOfferCapture(session.id, send, evidence, replacement),
       dispose: () => {
-        permissions?.dispose();
-        recovery.dispose();
+        try {
+          permissions?.dispose();
+          recovery.dispose();
+        } finally {
+          releaseShareSwitch?.();
+        }
       },
     };
   };
@@ -25905,7 +25952,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         settleTerminalChildTaskFailure(sessionId);
       }
     },
-    persistTerminalSendError: (sessionId, message, attemptToken) => {
+    persistTerminalSendError: (sessionId, message, attemptToken, actionRequired) => {
       if (attemptToken !== undefined) {
         autoResumeBookkeeping.stashSuppressedError(sessionId, { message }, attemptToken);
         return;
@@ -25914,7 +25961,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sessionId,
         {
           message,
-          ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
+          ...(actionRequired ? { reason: ACP_ACTION_REQUIRED_REASON, actionRequired } : {}),
+          ...(!actionRequired && isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
         },
         null,
       );
