@@ -218,6 +218,20 @@ cindy.send({
   `{ type: "event-verdict", hookId, action: "transform", request: { ...msg.data.request, max_tokens: 2048 } }`。
   可以处理参数和正文（如成批折叠历史工具调用／结果，不改落库历史），包括模型字段；宿主校验请求结构仍合法及序列化后最多 4 194 304 字符（4 MiB），不按字段设业务白名单。
   后选插件读取前一个插件处理后的正文。日志只记任务、来源插件和处理阶段，不记录正文。
+  - **Codex 子代理的原文取回工具**：返回 `transform` 裁决时，可在 `request` 同级的 `readbackTool` 字段填写本插件取回工具的名称：
+
+    ```js
+    cindy.send({
+      type: 'event-verdict', hookId: msg.hookId, action: 'transform',
+      request: transformedRequest, readbackTool: 'read_original',
+    });
+    ```
+
+    `readbackTool` 须匹配 `/^[A-Za-z0-9_-]{1,128}$/`，并与同一插件实例的 `tools[].name` 一致；实际工具名还须符合[工具声明规则](plugin-tools.md)。该字段不传工具参数、不调用工具，也不授予权限。插件须自行保证折叠原文可由该工具取回。
+
+    对需要取回检查的 Codex 子代理，宿主验证任务与子线程的关联、MCP 上下文、`ghost_call` 及该插件取回工具的可用性。所有 `transform` 裁决都受此检查，不论是否折叠内容。字段缺失或格式无效、工具不可调用或探测失败时，宿主跳过该插件的变换，继续使用该插件处理前的正文。处理期间线程身份、MCP 上下文或已验证的取回权限失效时，宿主放弃本次请求的整组变换并回退原始正文。
+
+    主线程不要求声明此字段，旧插件在主线程保持原有行为；在受检查的子代理中，未声明取回工具的旧插件变换不会生效。不认识该字段的旧宿主不会执行此项检查，须按执行宿主版本核验兼容性。
   - 宿主可在 `msg.data` 上附加 `requestId` 和 `requestStartedAt`。同一次 payload 处理中的插件收到同一随机 ID。时间为宿主开始处理该请求的 Unix 毫秒值。两者均独立于供应商正文和插件回复用的 `hookId`，无需回传。
   - 收到 payload 不能证明请求已发送或已计费。另订阅 `turn` 后，可以用同一会话内的 `requestId` 关联 [回合用量](plugin-event-subscriptions.md#元数据旁听与消息钩子)。本机 Pi 主请求，以及经本机代理且能唯一核对用量的 Codex、Claude Code 请求支持此关联，包括已进入钩子的子代理请求。Pi 子进程和跳过钩子的子代理仅提供可核对的用量，不提供正文关联。ACP 用量分段暂不提供对应 ID。
   - **大载荷上下文（超过 1 MiB 触发三档压缩，上限 4 MiB）**：请求正文超过 1 MiB 时，宿主按三档（> 4 000 字符留 2 000 字符预览 → > 512 字符留 256 字符预览 → > 256 字符零预览）把超长字符串字段替换为占位符 `__cindy_retained__:<token>`，并在 `msg.data.retained` 附 `[{ token, chars, preview }]`。`token` 为按会话与原文内容派生的确定性 16 位十六进制句柄（宿主进程内随机密钥 HMAC，不可猜测）：留存表按会话隔离，每个会话保留其**最近一次模型请求**的外置集合，跨轮未改动的历史长文本复用同一 `token` 且不重复写盘，退出最近请求的旧条目随即清理；当宿主总留存磁盘占用触达 512 MiB 上限时，超额新条目在写盘前直接跳过、读回如实返回空页，但不影响本次请求按内存快照逐字节还原。worker 空闲回收后仍可凭当前请求内的 `token` 通过 `cindy.host.call('lifecycle', 'original', { token, offset, limit })` 分页读回；内容变动或不同会话生成不同 `token`。插件删除或改写旧消息即可完成折叠，未改动的占位符在返回 `transform` 后由宿主按本次请求的原文**逐字节还原**（保住前缀缓存）。

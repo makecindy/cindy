@@ -79,6 +79,7 @@ describe('checkModelRoute', () => {
     const group = 'custom:demo';
     const embeddings = [
       'BAAI/BGE-M3', 'qwen3.7-text-embedding-flash', 'jina-embeddings-v3', 'google/embeddinggemma-300m',
+      'textembedding-gecko@003', 'google/textembedding-gecko-multilingual', 'multimodalembedding@001',
     ].map(id => model(id, { group }));
     const catalog = { version: 'test', providers: [
       provider('demo', [...embeddings, model('chat-alias', { group })], 'user'),

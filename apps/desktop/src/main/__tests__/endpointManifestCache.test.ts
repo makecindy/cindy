@@ -159,13 +159,14 @@ describe('缓存端点的受信任域约束(安全边界)', () => {
     expect(REGION_ENDPOINT_DOMAIN.global).toBe('cindy.app');
   });
 
-  it('跨区例外只允许共享聊天服务和 slack / telegram / x / feishu / discord hook', () => {
+  it('跨区例外只允许共享聊天服务和 slack / telegram / x / feishu / discord / wecom hook', () => {
     expect([...CROSS_REGION_ENDPOINT_KEYS].sort()).toEqual([
       'chatApiBaseUrl',
       'discordHookWsUrl',
       'feishuHookWsUrl',
       'slackHookWsUrl',
       'telegramHookWsUrl',
+      'wecomHookWsUrl',
       'xHookWsUrl',
     ]);
   });
@@ -230,6 +231,7 @@ describe('缓存端点的受信任域约束(安全边界)', () => {
           xHookWsUrl: 'wss://x-hook.cindy.app',
           feishuHookWsUrl: 'wss://feishu-hook.cindy.app',
           discordHookWsUrl: 'wss://telegram-hook.cindy.app/discord',
+          wecomHookWsUrl: 'wss://feishu-hook.cindy.app/wecom',
           websiteUrl: 'https://cindy.com.cn',
           cdnBaseUrl: 'https://hotfix.cindy.com.cn/cindy',
           authDesktopCallbackUrl: 'https://auth.cindy.com.cn/api/auth/desktop/callback',

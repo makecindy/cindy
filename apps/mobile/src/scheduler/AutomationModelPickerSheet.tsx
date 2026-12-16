@@ -297,8 +297,9 @@ export function AutomationModelPickerSheet({
         scope: JSON.stringify([auth.user?.id, deviceId, 'automation']),
         agents: ALL_AUTOMATION_AGENTS,
         ...(modelGroups ? { modelGroups } : {}),
-        loadCapabilities: (kind) => loadMobileAgentCapabilities({
+        loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
           deviceId,
+          isCurrent: isOpen,
           agentKind: kind,
           openLink: link.openLink,
           getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
