@@ -14845,6 +14845,8 @@
         "accept": "Accepter et rejoindre",
         "previewInvite": "Aperçu de l'invitation",
         "linkDescription": "Une fois que vous l'aurez rejoint, vous deviendrez membre et pourrez lire l'historique des conversations du groupe.",
+        "visibilityChanged": "La visibilité du groupe a changé. Réessayez.",
+        "hiddenInvite": "Vous faites déjà partie de ce groupe. Affichez-le à nouveau pour l’ouvrir et le retrouver dans votre liste.",
         "loadingInvite": "Chargement de l'invitation…",
         "retryInvite": "Recharger l'invitation",
         "malformedInvite": "Ce lien d'invitation est incomplet ou mal formé. Demandez un nouveau lien à la personne qui vous a invité.",

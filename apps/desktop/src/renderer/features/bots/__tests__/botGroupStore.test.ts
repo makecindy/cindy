@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BotGroupChangedPayload, BotGroupDetail, BotGroupSummary, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
-import { applyOptimisticBotGroupMainRead, applyOptimisticBotGroupThreadRead, getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups, subscribeOptimisticBotGroupThreadRead, syncBotGroupSummaryFromDetail } from '../botGroupStore';
+import { applyOptimisticBotGroupMainRead, applyOptimisticBotGroupThreadRead, botGroupVisibility, getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups, subscribeOptimisticBotGroupThreadRead, syncBotGroupSummaryFromDetail } from '../botGroupStore';
 import { beginBotGroupDetailRead, cachedBotGroupDetail } from '../botGroupDetailCache';
 import { getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
@@ -54,6 +54,24 @@ afterEach(() => {
 });
 
 describe('group list mirror', () => {
+  it('only trusts live visible groups and scopes personal hiding to the current owner', async () => {
+    const groups = [{ ...summary('Room'), serverBacked: true }];
+    chatDisplayCache.mockResolvedValueOnce(groups);
+    listBotGroups.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR' }).mockResolvedValue({ ok: true, groups });
+    const stop = startBotGroupSync();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(botGroupVisibility('g1')).toBe('unknown');
+      refreshBotGroups();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(botGroupVisibility('g1')).toBe('visible');
+      push({ groupId: 'g1', change: 'list', listState: { hidden: true, revision: 1 } });
+      expect(botGroupVisibility('g1')).toBe('hidden');
+      dataOwner.generation++;
+      expect(botGroupVisibility('g1')).toBe('unknown');
+    } finally { stop(); }
+  });
+
   it.each([6, 99])('updates read markers without guessing the group count from a partial thread and a count of %s', async count => {
     const group = { ...summary('Group'), serverUnread: { count, mentioned: true } };
     const thread: BotGroupThreadSummary = {

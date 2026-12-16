@@ -14845,6 +14845,8 @@
         "accept": "Aceitar e aderir",
         "previewInvite": "Pré-visualizar convite",
         "linkDescription": "Ao aderir, torna-se membro e pode ler o histórico de conversa do grupo.",
+        "visibilityChanged": "A visibilidade do grupo mudou. Tente novamente.",
+        "hiddenInvite": "Já faz parte deste grupo. Volte a mostrá-lo para o abrir e o ver na sua lista.",
         "loadingInvite": "A carregar convite…",
         "retryInvite": "Recarregar convite",
         "malformedInvite": "Esta ligação de convite está incompleta ou malformada. Peça uma nova ligação à pessoa que o convidou.",

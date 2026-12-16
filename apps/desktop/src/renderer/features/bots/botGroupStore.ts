@@ -36,6 +36,7 @@ type MakerApi = Window['electronAPI']['maker'];
 const EMPTY_SNAPSHOT: BotGroupListSnapshot = { groups: [], loaded: false };
 
 let snapshot: BotGroupListSnapshot = EMPTY_SNAPSHOT;
+let hasLiveList = false;
 let owner = getDataOwnerGeneration();
 let generation = 0;
 const personalList = new Map<string, { hidden: boolean; revision: number }>();
@@ -87,6 +88,7 @@ function ensureOwner(): void {
   restorePromise = null;
   restoredGroups = [];
   snapshot = EMPTY_SNAPSHOT;
+  hasLiveList = false;
   personalList.clear();
 }
 
@@ -253,6 +255,7 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
   const isCurrent = () =>
     requestGeneration === generation && isDataOwnerGenerationCurrent(requestOwner);
   const handleReadFailure = (nonRetryableAuthCode: string | undefined, retryAt?: number) => {
+    hasLiveList = false;
     if (nonRetryableAuthCode) {
       cancelRetryRefresh();
       retryDeadline = 0;
@@ -305,6 +308,7 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
         }
         if (newestUnread) void preloadBotGroupDetail(newestUnread.id, newestUnread.conversationKind === 'direct');
       }
+      hasLiveList = result.ok;
       if (result.ok && snapshot.loaded && JSON.stringify(nextGroups) === JSON.stringify(snapshot.groups)) return;
       if (!result.ok && snapshot.loaded) return;
       applySnapshot(result.ok ? { groups: nextGroups, loaded: true } : { ...snapshot, loaded: true });
@@ -376,6 +380,7 @@ export function startBotGroupSync(): () => void {
   return () => {
     syncUsers = Math.max(0, syncUsers - 1);
     if (syncUsers === 0) {
+      hasLiveList = false;
       unsubscribePush?.();
       unsubscribePush = null;
       unsubscribeAuth?.();
@@ -392,6 +397,12 @@ export function startBotGroupSync(): () => void {
 export function getBotGroupListSnapshot(): BotGroupListSnapshot {
   ensureOwner();
   return snapshot;
+}
+
+export function botGroupVisibility(id: string): 'visible' | 'hidden' | 'unknown' {
+  ensureOwner();
+  if (personalList.get(id)?.hidden) return 'hidden';
+  return hasLiveList && snapshot.groups.some(group => group.id === id && group.serverBacked) ? 'visible' : 'unknown';
 }
 
 export function subscribeBotGroups(listener: () => void): () => void {
@@ -483,6 +494,7 @@ async function settlePlanMutation(
 }
 
 export function resetBotGroupStoreForTests(): void {
+  hasLiveList = false;
   clearBotGroupDetails();
   hydratedOwner = ''; listReadVersion++;
   unsubscribePush?.();

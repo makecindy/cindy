@@ -9,6 +9,7 @@ export default {
   cases: {
     default: { about: 'New group success, creator avatar, invitation slot and copy action' },
     manual: { about: 'Group invitation with close, revoke and copy actions in the footer' },
+    hidden: { about: 'Already joined group awaiting explicit confirmation to unhide' },
     loading: { about: 'Automatic invitation generation pending' },
     failed: { about: 'Invitation generation failure with retry' },
     create: { about: 'Private-chat group creation with a focused name and no member picker' },
@@ -18,6 +19,11 @@ export default {
     await page.getByRole('dialog').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'hidden') {
+      await page.getByRole('button', { name: await ui.t('bots.groupChat.lifecycle.unhide'), exact: true }).waitFor();
+      assert.equal(await page.getByRole('button').count(), 2);
+      return;
+    }
     if (ui.case === 'create' || ui.case === 'name-error') {
       assert.equal(await page.getByRole('checkbox').count(), 0);
       if (ui.case === 'name-error') await page.getByText(await ui.t('bots.groupChat.create.nameRequired'), { exact: true }).waitFor();

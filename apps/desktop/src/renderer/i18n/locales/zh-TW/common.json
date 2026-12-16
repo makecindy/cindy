@@ -14646,6 +14646,8 @@
         "accept": "接受並加入",
         "previewInvite": "查看邀請",
         "linkDescription": "確認後你會成為群組成員，可閱讀群聊記錄。",
+        "visibilityChanged": "群聊的顯示狀態已變更，請重試。",
+        "hiddenInvite": "你已加入這個群聊，並將它從列表中隱藏了。取消隱藏後即可開啟。",
         "loadingInvite": "正在讀取邀請…",
         "retryInvite": "重新讀取邀請",
         "malformedInvite": "邀請連結不完整或格式不正確，請向邀請人重新取得連結。",

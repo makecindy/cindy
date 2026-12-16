@@ -14845,6 +14845,8 @@
         "accept": "Aceptar y unirse",
         "previewInvite": "Vista previa de la invitación",
         "linkDescription": "Al unirte, te conviertes en miembro y puedes leer el historial de chat del grupo.",
+        "visibilityChanged": "La visibilidad del grupo ha cambiado. Inténtalo de nuevo.",
+        "hiddenInvite": "Ya perteneces a este grupo. Vuelve a mostrarlo para abrirlo y verlo en tu lista.",
         "loadingInvite": "Cargando invitación…",
         "retryInvite": "Recargar invitación",
         "malformedInvite": "Este enlace de invitación está incompleto o tiene un formato incorrecto. Pide un enlace nuevo a quien te invitó.",

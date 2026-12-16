@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { mountPage, forbid } from '../../ui-page/harness';
 import { ChatInviteDialog } from '../../../src/renderer/features/bots/ChatInviteDialog';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { BotGroupCreateDialog } from '../../../src/renderer/features/bots/BotGroupCreateDialog';
 import accountAvatar from '../../../src/renderer/assets/cindy-avatar-account.png';
 
@@ -10,6 +11,7 @@ const members = [
 ];
 
 if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { value: () => '00000000-0000-4000-8000-000000000001' });
+setDataOwnerGeneration('fixture');
 
 function CreatePreview({ invalid }: { invalid: boolean }) {
   useEffect(() => {
@@ -26,6 +28,8 @@ mountPage({
     createBotGroup: forbid('maker.createBotGroup'),
     chatServer: {
       status: async () => ({ enabled: true }),
+      previewInvite: async () => ({ ok: true, groupId: 'preview-group', name: 'Cindy 反馈交流群', joined: true, publicAddress: 'cindy', expiresAt: null }),
+      hiddenGroups: async () => ({ ok: true, groups: [{ id: 'preview-group', name: 'Cindy 反馈交流群', revision: 3 }] }),
       createInvite: async () => ctx.case === 'loading' ? new Promise(() => {})
         : ctx.case === 'failed' ? { ok: false, errorCode: 'REQUEST_FAILED' }
         : { ok: true, link: 'https://example.invalid/invite/preview', expiresAt: null, reusable: true },
@@ -34,5 +38,6 @@ mountPage({
   } }),
   render: ctx => ctx.case === 'create' || ctx.case === 'name-error'
     ? <CreatePreview invalid={ctx.case === 'name-error'} />
+    : ctx.case === 'hidden' ? <ChatInviteDialog initialLink="cindy://public-group/cindy" onClose={() => {}} />
     : <ChatInviteDialog groupId="preview-group" created={ctx.case === 'default'} members={members} onClose={() => {}} />,
 });

@@ -14646,6 +14646,8 @@
         "accept": "受邀而入",
         "previewInvite": "覽邀請",
         "linkDescription": "確認後，君即為群中成員，可閱群議記錄。",
+        "visibilityChanged": "群之顯隱已變，請再試。",
+        "hiddenInvite": "君已入此群，惟隱於列表。復顯即可入。",
         "loadingInvite": "方讀邀請…",
         "retryInvite": "重讀邀請",
         "malformedInvite": "邀請連結不全或格式有誤，請向邀者重取連結。",

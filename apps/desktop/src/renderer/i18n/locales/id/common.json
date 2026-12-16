@@ -14699,6 +14699,8 @@
         "accept": "Terima dan bergabung",
         "previewInvite": "Lihat undangan",
         "linkDescription": "Setelah bergabung, kamu menjadi anggota dan bisa membaca riwayat obrolan grup.",
+        "visibilityChanged": "Visibilitas grup telah berubah. Coba lagi.",
+        "hiddenInvite": "Kamu sudah menjadi anggota grup ini. Tampilkan kembali grup untuk membukanya dan melihatnya di daftar kamu.",
         "loadingInvite": "Memuat undangan…",
         "retryInvite": "Muat ulang undangan",
         "malformedInvite": "Tautan undangan tidak lengkap atau formatnya salah. Minta tautan baru dari orang yang mengundangmu.",

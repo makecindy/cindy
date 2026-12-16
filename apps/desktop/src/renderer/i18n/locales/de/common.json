@@ -14715,6 +14715,8 @@
         "accept": "Annehmen und beitreten",
         "previewInvite": "Einladung ansehen",
         "linkDescription": "Nach deinem Beitritt bist du Mitglied und kannst den Chatverlauf der Gruppe lesen.",
+        "visibilityChanged": "Die Sichtbarkeit der Gruppe hat sich geändert. Versuche es erneut.",
+        "hiddenInvite": "Du bist bereits Mitglied dieser Gruppe. Blende sie wieder ein, um sie zu öffnen und in deiner Liste anzuzeigen.",
         "loadingInvite": "Einladung wird geladen…",
         "retryInvite": "Einladung neu laden",
         "malformedInvite": "Dieser Einladungslink ist unvollständig oder fehlerhaft. Bitte die Person, die dich eingeladen hat, um einen neuen Link.",

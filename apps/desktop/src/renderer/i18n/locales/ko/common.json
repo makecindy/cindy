@@ -14646,6 +14646,8 @@
         "accept": "수락하고 참여",
         "previewInvite": "초대 확인",
         "linkDescription": "참여하면 그룹 구성원이 되어 대화 기록을 볼 수 있습니다.",
+        "visibilityChanged": "그룹 표시 상태가 변경되었습니다. 다시 시도하세요.",
+        "hiddenInvite": "이미 참여한 그룹입니다. 숨기기를 해제하면 목록에 다시 표시되고 그룹을 열 수 있습니다.",
         "loadingInvite": "초대를 불러오는 중…",
         "retryInvite": "초대 다시 불러오기",
         "malformedInvite": "초대 링크가 불완전하거나 형식이 올바르지 않습니다. 초대한 사람에게 새 링크를 요청하세요.",

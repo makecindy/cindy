@@ -318,6 +318,10 @@ describe('Chat Server membership notices', () => {
     let hidden = true;
     let revision = 1;
     fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/public-addresses/preview') return { body: { groupId: roomId, name: 'Group', joined: true } };
+      if (route === '/invite-links/preview') return {
+        body: { groupId: roomId, name: 'Group', joined: true, inviterName: 'Host', expiresAt: null, reusable: true },
+      };
       if (route.startsWith('/conversation-list-state?')) return { body: [{ conversationId: roomId, hidden, revision }] };
       if (route === '/conversations?limit=100&includeHidden=true') return {
         body: [{ id: roomId, name: 'Group', kind: 'group', state: 'joined', archived: false, list_hidden: hidden, list_revision: revision }],
@@ -329,6 +333,11 @@ describe('Chat Server membership notices', () => {
       return original(route, method, body);
     });
     expect(await service.listGroups()).toEqual({ ok: true, groups: [] });
+    for (const link of ['cindy://public-group/cindy', 'cindy://chat-invite/' + 'a'.repeat(43)]) {
+      expect(await service.chatServer!.previewInvite({ link })).toMatchObject({ ok: true, joined: true, groupId: roomId });
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    }
+    expect(fixture.handle.mock.calls.some(([route]) => route.endsWith('/snapshot'))).toBe(false);
     expect(await service.chatServer!.hiddenGroups!({ type: 'list' })).toMatchObject({
       ok: true, groups: [{ id: roomId, name: 'Group', revision: 1 }],
     });
@@ -337,6 +346,7 @@ describe('Chat Server membership notices', () => {
       operationId: expect.any(String), hidden: false, expectedRevision: 1,
     });
     expect((await service.getGroup(roomId)).ok).toBe(true);
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [{ id: roomId }] });
     expect(changed).toHaveBeenCalledWith(expect.objectContaining({ change: 'list', listState: { conversationId: roomId, hidden: false, revision: 2 } }), undefined);
   });
 

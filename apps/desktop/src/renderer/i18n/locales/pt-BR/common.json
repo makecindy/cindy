@@ -14845,6 +14845,8 @@
         "accept": "Aceitar e entrar",
         "previewInvite": "Visualizar convite",
         "linkDescription": "Ao entrar, você se torna membro e pode ler o histórico da conversa do grupo.",
+        "visibilityChanged": "A visibilidade do grupo mudou. Tente de novo.",
+        "hiddenInvite": "Você já faz parte deste grupo. Volte a exibi-lo para abri-lo e vê-lo na sua lista.",
         "loadingInvite": "Carregando convite…",
         "retryInvite": "Recarregar convite",
         "malformedInvite": "Este link de convite está incompleto ou malformado. Peça um novo link à pessoa que convidou você.",

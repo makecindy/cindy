@@ -14714,6 +14714,8 @@
         "accept": "Accept and join",
         "previewInvite": "Preview invitation",
         "linkDescription": "Once you join, you become a member and can read the group’s chat history.",
+        "visibilityChanged": "Group visibility has changed. Try again.",
+        "hiddenInvite": "You’re already a member of this group. Unhide it to open it and show it in your list again.",
         "loadingInvite": "Loading invitation…",
         "retryInvite": "Reload Invitation",
         "malformedInvite": "This invitation link is incomplete or malformed. Ask the person who invited you for a new link.",
