@@ -543,6 +543,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   root.addEventListener('blur', () => {
     const pendingPaste = Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
     if (!pendingPaste) notify();
+    // Losing focus can end an Android IME session without compositionend.
+    if (config.platform === 'android') composing = false;
     post({ type: 'blur' });
   });
   root.addEventListener('keydown', (event) => {
@@ -550,6 +552,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     if (!backward && event.key !== 'Delete') return;
     const atom = adjacentAtom(backward);
     if (!atom) return;
+    // The IME owns deletion while editing a candidate next to a reference.
+    if (config.platform === 'android' && (composing || event.isComposing)) return;
     event.preventDefault();
     removeAtom(atom);
     notify();

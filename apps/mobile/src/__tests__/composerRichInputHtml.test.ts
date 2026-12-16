@@ -172,6 +172,64 @@ describe('mobile composer rich input HTML', () => {
     expect(html).not.toContain('https://');
   });
 
+  it.each([
+    { key: 'Backspace', signal: 'compositionstart', finish: 'compositionend' },
+    { key: 'Delete', signal: 'compositionstart', finish: 'compositioncancel' },
+    { key: 'Backspace', signal: 'isComposing', finish: 'none' },
+    { key: 'Delete', signal: 'isComposing', finish: 'none' },
+    { key: 'Backspace', signal: 'compositionstart', finish: 'blur' },
+  ])('leaves Android $key to the IME during $signal and restores chip deletion after $finish', ({ key, signal, finish }) => {
+    const html = buildComposerRichInputHtml({ ...config, platform: 'android' });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = html;
+    const messages: Array<Record<string, unknown>> = [];
+    Object.assign(window, { ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) } });
+    try {
+      runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node, ResizeObserver: class { observe() {} },
+      });
+      const composer = (window as unknown as { cindyComposer: { setConfig(value: unknown): void } }).cindyComposer;
+      const editor = window.document.getElementById('editor')!;
+      const chip = editor.querySelector('.atom')!;
+      const caret = () => key === 'Backspace'
+        ? window.getSelection()!.collapse(editor.lastChild!, 1)
+        : window.getSelection()!.collapse(editor, 0);
+      const press = (isComposing: boolean) => {
+        const event = new window.KeyboardEvent('keydown', { key, isComposing, cancelable: true });
+        editor.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      editor.tabIndex = 0;
+      editor.focus();
+      caret();
+      if (signal === 'compositionstart') editor.dispatchEvent(new window.CompositionEvent('compositionstart'));
+      composer.setConfig({ maxHeight: 112 });
+      const prevented = press(signal === 'isComposing');
+      expect({
+        prevented,
+        originalReference: editor.querySelector('.atom') === chip,
+        changes: messages.filter((message) => message.type === 'change'),
+      }).toEqual({ prevented: false, originalReference: true, changes: [] });
+      if (finish === 'blur') {
+        editor.blur();
+        editor.focus();
+      } else if (finish !== 'none') {
+        editor.dispatchEvent(new window.CompositionEvent(finish));
+      }
+      caret();
+      expect(press(false)).toBe(true);
+      expect(editor.querySelector('.atom')).toBeNull();
+      expect(messages.filter((message) => message.type === 'change')).toEqual([
+        { type: 'change', document: { version: 1, nodes: [] } },
+      ]);
+    } finally {
+      window.close();
+      frame.remove();
+    }
+  });
+
   it('counts selection prefixes without cloning or reading atom payloads', () => {
     const text = (nodeValue: string) => ({ nodeType: 3, nodeValue });
     const element = (tagName: string, childNodes: unknown[], atom = false) => ({
