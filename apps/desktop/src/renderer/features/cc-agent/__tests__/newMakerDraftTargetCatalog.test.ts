@@ -234,20 +234,17 @@ function harness(options: {
 }
 
 describe('remote project draft catalog ownership', () => {
-  it.each([
-    { currentHost: null, stored: 'remote-model', expected: 'pi' },
-    { currentHost: 'other-host', stored: 'remote-model', expected: 'pi' },
-    { currentHost: 'target-host', stored: 'remote-model', expected: 'cc' },
-    { currentHost: null, stored: 'retired-model', expected: 'cc' },
-    { currentHost: null, stored: null, expected: 'cc' },
-  ] as const)('adds an SSH project from $currentHost with $stored without saving automatic defaults', async ({
-    currentHost, stored, expected,
-  }) => {
+  function sshProject({
+    currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
+  }: {
+    currentHost?: string | null; stored?: string | null; loaded?: boolean; effort?: Effort;
+    preset?: Effort; fromDevice?: boolean; loadFailed?: boolean;
+  }) {
     const localProviders = [
       sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
       sshProvider('source-pi', [sshModel('remote-model')], 'pi'),
     ];
-    const memory = stored ? { kind: 'builtin', vendor: 'pi', model: stored, providerId: 'source-pi' } : null;
+    const memory = stored ? { kind: 'builtin', vendor: 'pi', model: stored, providerId: 'source-pi', effort } : null;
     const getWorkdirModelChoice = vi.fn(() => memory);
     const setWorkdirModelChoice = vi.fn();
     const createSession = vi.fn(async () => ({ id: 'new-session' }));
@@ -259,19 +256,36 @@ describe('remote project draft catalog ownership', () => {
       draft: { vendor: 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
       effectiveRemoteHostId: currentHost, effectiveWorkingDir: '/work', effectiveAgentDeviceId: null,
       workdirModelSelectabilityContext: {
-        availableVendors: new Set(['cc', 'pi']), availableAgentsLoaded: true, providers: localProviders,
+        availableVendors: new Set(['cc', 'pi']), availableAgentsLoaded: loaded, providers: localProviders,
       },
-      localProviders, localProvidersLoading: false, localProvidersLoadFailed: false,
+      localProviders, localProvidersLoading: false, localProvidersLoadFailed: loadFailed,
       capabilityAgentKind: 'claude-code', draftInitialModel: 'draft-model', chatInitialProviderId: 'source-cc',
-      draftInitialEffort: 'low', effectiveFastMode: false, getProviderModelEffort: () => undefined,
+      draftInitialEffort: 'low', effectiveFastMode: false, getProviderModelEffort: () => preset,
       getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
-      isDeviceLinkDraft: false, getComposerDraft: () => null, NEW_MAKER_DRAFT_KEY: 'new',
+      isDeviceLinkDraft: fromDevice, usesDeviceCatalog: fromDevice,
+      sshLocalVendors: new Set(['cc']), sshLocalAgentsLoaded: loaded, getComposerDraft: () => null, NEW_MAKER_DRAFT_KEY: 'new',
       chatInitialPermissionMode: 'acceptEdits', effectivePlanMode: false, effectiveCollab: { enabled: false },
       createSession, rememberCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: vi.fn(),
       makerChatStore: { setSessionRuntime }, setAlternateModel: vi.fn(), resetDraftWorkspaceAfterSend: vi.fn(),
       navigate: vi.fn(), log: { error: vi.fn() },
     });
-    await add({ kind: 'ssh', hostId: 'target-host', path: '/work' });
+    return {
+      add: () => add({ kind: 'ssh', hostId: 'target-host', path: '/work' }),
+      createSession, setSessionRuntime, setWorkdirModelChoice,
+    };
+  }
+
+  it.each([
+    { currentHost: null, stored: 'remote-model', expected: 'pi' },
+    { currentHost: 'other-host', stored: 'remote-model', expected: 'pi' },
+    { currentHost: 'target-host', stored: 'remote-model', expected: 'cc' },
+    { currentHost: null, stored: 'retired-model', expected: 'cc' },
+    { currentHost: null, stored: null, expected: 'cc' },
+  ] as const)('adds an SSH project from $currentHost with $stored without saving automatic defaults', async ({
+    currentHost, stored, expected,
+  }) => {
+    const { add, createSession, setSessionRuntime, setWorkdirModelChoice } = sshProject({ currentHost, stored });
+    await add();
     expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       remoteHostId: 'target-host', workingDir: '/work', agentKind: expected,
       model: expected === 'pi' ? 'remote-model' : 'draft-model',
@@ -282,6 +296,53 @@ describe('remote project draft catalog ownership', () => {
       remoteHostId: 'target-host', agentKind: dbToMakerAgentKind(expected),
     }));
     expect(setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
+  it('keeps direct SSH creation pending while the remembered engine roster loads and retries with Pi', async () => {
+    const loading = sshProject({ loaded: false });
+    await expect(loading.add()).rejects.toMatchObject({ reason: 'catalog-loading' });
+    expect(loading.createSession).not.toHaveBeenCalled();
+    expect(loading.setSessionRuntime).not.toHaveBeenCalled();
+    expect(loading.setWorkdirModelChoice).not.toHaveBeenCalled();
+    const ready = sshProject({});
+    await ready.add();
+    expect(ready.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'pi', model: 'remote-model',
+    }));
+  });
+
+  it('retains provider failure while checking an unresolved SSH engine roster', async () => {
+    const h = sshProject({ loaded: false, loadFailed: true });
+    await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-error' });
+    expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('can create with the current manual SSH choice while the saved engine roster loads', async () => {
+    const h = sshProject({ currentHost: 'target-host', loaded: false });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'cc' }));
+  });
+
+  it('checks the local engine roster for direct SSH creation from Device Link', async () => {
+    const h = sshProject({ fromDevice: true });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'cc', model: 'draft-model',
+    }));
+  });
+
+  it.each([
+    { effort: 'high', preset: 'low', expected: 'high' },
+    { effort: 'low', preset: 'high', expected: 'low' },
+    { effort: undefined, preset: 'low', expected: 'low' },
+  ] as const)('creates SSH tasks with project effort $effort and model preset $preset', async ({
+    effort, preset, expected,
+  }) => {
+    const h = sshProject({ effort, preset });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'pi', model: 'remote-model', effort: expected,
+    }));
   });
 
   it('only evicts the target host direct cache so its routed shared-model catalogs stay warm', async () => {

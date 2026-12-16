@@ -1182,6 +1182,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const { availableVendors, loaded: availableAgentsLoaded, loading: availableAgentsLoading } = useAvailableAgents(
     catalogDeviceId,
   );
+  const { availableVendors: sshLocalVendors, loaded: sshLocalAgentsLoaded } = useAvailableAgents(
+    null, usesDeviceCatalog && addRemoteProjectOpen,
+  );
   const hiddenSwitcherVendors = useMemo<MakerVendor[]>(() => {
     if (!availableAgentsLoaded) return [];
     return (['cc', 'codex', 'pi'] as const).filter((vendor) => !availableVendors.has(vendor));
@@ -3683,10 +3686,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           afterPatch: () => setRestoredWorkdirModel(null),
         };
       }
-      const status = evaluateWorkdirModelChoiceSelectability(
-        savedWorkdirChoice,
-        workdirModelSelectabilityContext,
-      );
+      const status = isDeviceLinkDraft
+        ? 'loading'
+        : evaluateWorkdirModelChoiceSelectability(savedWorkdirChoice, workdirModelSelectabilityContext);
       if (status === 'loading') {
         pendingWorkdirRestoreRef.current = {
           workdirKey,
@@ -3717,6 +3719,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       clearPendingLocalWorkdirModelRestore,
       effectiveAgentDeviceId,
+      isDeviceLinkDraft,
       workdirModelSelectabilityContext,
       shownModelSignature,
       setAlternateModel,
@@ -4171,12 +4174,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const sshOwner = getDataOwnerGeneration();
       const sameSshProject = effectiveRemoteHostId === target.hostId &&
         normalizeWorkdirMemoryKey(effectiveWorkingDir) === normalizeWorkdirMemoryKey(target.path);
-      const storedWorkdirChoice = getWorkdirModelChoice(target.path, { remoteHostId: target.hostId });
-      const selectableWorkdirChoice =
-        storedWorkdirChoice &&
-        evaluateWorkdirModelChoiceSelectability(storedWorkdirChoice, workdirModelSelectabilityContext) === 'selectable'
-          ? storedWorkdirChoice
-          : null;
+      const stored = getWorkdirModelChoice(target.path, { remoteHostId: target.hostId });
+      const remembered = stored?.kind === 'builtin' && (!sameSshProject || !draftModelChosenByUser)
+        ? stored
+        : null;
+      const sshContext = usesDeviceCatalog
+        ? {
+            ...workdirModelSelectabilityContext,
+            availableVendors: sshLocalVendors,
+            availableAgentsLoaded: sshLocalAgentsLoaded,
+          }
+        : workdirModelSelectabilityContext;
+      const status = remembered && evaluateWorkdirModelChoiceSelectability(remembered, sshContext);
+      if (status === 'loading') {
+        throw new SshModelSelectionError(localProvidersLoadFailed ? 'catalog-error' : 'catalog-loading');
+      }
+      const selectableWorkdirChoice = status === 'selectable' ? remembered : null;
       const sshPreference = workdirBuiltinSshModelPreference(selectableWorkdirChoice, {
         agentKind: capabilityAgentKind,
         preferred: {
@@ -4185,14 +4198,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(draftInitialEffort !== null ? { effort: draftInitialEffort } : {}),
           fastMode: effectiveFastMode,
         },
-      }, !sameSshProject || !draftModelChosenByUser);
+      });
       const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
       const selection = await loadSshSessionModelSelection(target.hostId, {
         providers: localProviders,
         loading: localProvidersLoading,
         loadFailed: localProvidersLoadFailed,
         ...sshPreference,
-        getPresetEffort: getProviderModelEffort,
+        getPresetEffort: selectableWorkdirChoice?.effort ? undefined : getProviderModelEffort,
       });
       if (!isDataOwnerGenerationCurrent(sshOwner)) return;
       if (!selection.ok) {
@@ -4301,6 +4314,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localProviders,
       localProvidersLoading,
       localProvidersLoadFailed,
+      usesDeviceCatalog,
+      sshLocalVendors,
+      sshLocalAgentsLoaded,
       workdirModelSelectabilityContext,
       effectiveRemoteHostId,
       effectiveWorkingDir,
