@@ -235,6 +235,7 @@ import {
   hasPersistedRemoteOutboxMessage,
   hasPersistedRemoteOutboxSession,
   isDesktopRemoteOutboxHydrated,
+  persistRemoteDispatchState,
   persistRemoteOutboxMessage,
   removeRemoteOutboxMessage,
   removeRemoteOutboxSession,
@@ -4956,10 +4957,18 @@ function applyInputProjection(
     } | null;
   } = { payload: null };
   const beforeProjection = sessions.get(projection.sessionId);
+  const persistedMessageIds = new Set<string>();
   setState(projection.sessionId, (s) => {
-    const persistedMessageIds = new Set(
-      s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
-    );
+    for (const message of s.messages) {
+      if (message.isPendingPersist) continue;
+      const record = optimisticRecords?.get(message.clientId);
+      if (record?.needsDeliveryProof && !record.accepted) {
+        if (!remoteProjection || message.role !== 'user' || !message.id || message.cacheHydrated
+          || record.deviceId !== getStickySessionDeviceId(projection.sessionId)
+          || !isRemoteOptimisticSendRegistered(projection.sessionId, record)) continue;
+      }
+      persistedMessageIds.add(message.clientId);
+    }
     const authoritativeQueue = projectedQueue.filter(
       (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
@@ -5203,7 +5212,8 @@ function applyInputProjection(
       record.currentlyQueued = current.pendingQueue.some(
         (item) => item.clientId === clientId && item.isPendingEnqueue !== true,
       );
-      if (!record.accepted || record.currentlyQueued) continue;
+      const confirmed = record.needsDeliveryProof && persistedMessageIds.has(clientId);
+      if (record.currentlyQueued || (!record.accepted && !confirmed)) continue;
       const hasPendingMessage = current.messages.some(
         (message) => message.clientId === clientId && message.isPendingPersist,
       );
@@ -11740,6 +11750,17 @@ async function dispatchRemoteOptimisticSend(
       void requestInputProjection(sessionId);
       return { kind: 'accepted' };
     }
+    const persisted = await persistRemoteDispatchState(
+      sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'confirming',
+    );
+    if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+    if (record.accepted) return { kind: 'accepted' };
+    if (!persisted || !isRemoteOptimisticSendScopeActive(sessionId, record)
+      || hasPendingRemoteClearFence(sessionId)) {
+      showRemoteQueueDelivery(sessionId, record, { state: record.needsDeliveryProof ? 'unconfirmed' : 'failed' });
+      if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+      return { kind: 'deferred' };
+    }
     const retryProof = record.retryProofCurrent;
     record.retryProofCurrent = undefined;
     if (retryProof && !retryProof()) {
@@ -11799,6 +11820,16 @@ async function dispatchRemoteOptimisticSend(
         return { kind: 'deferred' };
       }
       if (isDefinitelyUndeliveredRemoteMutationError(error)) {
+        if (record.needsDeliveryProof) {
+          showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+          if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+          return { kind: 'deferred' };
+        }
+        await persistRemoteDispatchState(
+          sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+        );
+        if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+        if (record.accepted) return { kind: 'accepted' };
         markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
         return { kind: 'deferred' };
       }
@@ -12092,10 +12123,14 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     true,
   );
   remoteRecord.composerResolvedOptimistically = true;
+  if (record.deliveryMode === 'queue' && record.needsDeliveryProof) {
+    remoteRecord.needsDeliveryProof = true;
+    remoteRecord.localDelivery = { state: 'unconfirmed' };
+  }
   const current = getOrCreateState(sessionId);
   const waitingForPrevious =
     firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
-  if (record.deliveryMode === 'queue' && (isSendBusyForQueue(current) || waitingForPrevious)) {
+  if (record.deliveryMode === 'queue' && (remoteRecord.localDelivery || isSendBusyForQueue(current) || waitingForPrevious)) {
     const entry = remoteQueueEntry(remoteRecord, waitingForPrevious);
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
