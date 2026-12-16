@@ -1,6 +1,7 @@
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { JumpToBottomButton, IconAction, PillAction } from './Controls';
+import { ChatSnowcap, ChatSnowfall } from './ChatSnow';
 import { AfterEditorLayout } from './AfterEditorLayout';
 import { RoomMentionIdentity, roomMentionIdentity, roomMessageBlocks } from '../services/roomMessageText';
 import { RoomMentionPicker, RoomMentionOption } from '../services/roomMentions';
@@ -399,27 +400,34 @@ export struct RoomConversation {
       ForEach(this.files, (f: Attachment) => {
         Button(f.name + '  ×').fontSize(16 * this.uiScale).enabled(!this.pending?.signature).height(36).onClick(() => { this.files = this.files.filter((v: Attachment) => v.id !== f.id); this.remember(); })
       }, (f: Attachment) => f.id)
-      Row({ space: 3 }) {
-        if (this.profile?.attachments && this.files.length < 20) {
-          Button('+').enabled(!this.pending?.signature).id('room-picker').width(44).height(44).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
-            .accessibilityText($r('app.string.add_file')).bindMenu(this.attachments)
-        }
-        TextArea({ text: this.text, placeholder: $r('app.string.message'), controller: this.input })
-          .fontSize(16 * this.messageScale).enabled(!this.pending?.signature).id('room-input').layoutWeight(1).maxLines(5)
-          .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
-          .onFocus(() => { this.inputFocused = true; this.refreshMentions(); })
-          .onBlur(() => { this.inputFocused = false; this.refreshMentions(); })
-          .onTextSelectionChange((start: number, end: number) => {
-            this.selectionStart = start; this.selectionEnd = end; this.refreshMentions();
-          })
-          .onChange((value: string) => this.inputChanged(value))
-        IconAction({ icon: $r('sys.symbol.arrow_up'), label: $r('app.string.send'), controlId: 'room-send',
-          available: this.connected && (!!this.text.trim() || this.files.length > 0), onTap: () => this.run(() => this.send()) })
-      }.width('100%').backgroundColor($r('app.color.panel')).borderRadius(22)
+      Stack({ alignContent: Alignment.Top }) {
+        Row({ space: 3 }) {
+          if (this.profile?.attachments && this.files.length < 20) {
+            Button('+').enabled(!this.pending?.signature).id('room-picker').width(44).height(44).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
+              .accessibilityText($r('app.string.add_file')).bindMenu(this.attachments)
+          }
+          TextArea({ text: this.text, placeholder: $r('app.string.message'), controller: this.input })
+            .fontSize(16 * this.messageScale).enabled(!this.pending?.signature).id('room-input').layoutWeight(1).maxLines(5)
+            .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
+            .onFocus(() => { this.inputFocused = true; this.refreshMentions(); })
+            .onBlur(() => { this.inputFocused = false; this.refreshMentions(); })
+            .onTextSelectionChange((start: number, end: number) => {
+              this.selectionStart = start; this.selectionEnd = end; this.refreshMentions();
+            })
+            .onChange((value: string) => this.inputChanged(value))
+          IconAction({ icon: $r('sys.symbol.arrow_up'), label: $r('app.string.send'), controlId: 'room-send',
+            available: this.connected && (!!this.text.trim() || this.files.length > 0), onTap: () => this.run(() => this.send()) })
+        }.width('100%').backgroundColor($r('app.color.panel')).borderRadius(22)
+        ChatSnowcap({ active: this.active })
+          .hitTestBehavior(HitTestMode.None)
+      }.width('100%')
     }.enabled(!this.busy).padding({ left: 12, right: 12, bottom: 8 }).width('100%')
   }
   build() {
-    Column({ space: 4 }) {
+    Stack() {
+      ChatSnowfall({ active: this.active })
+        .hitTestBehavior(HitTestMode.None)
+      Column({ space: 4 }) {
       if (!this.buddy.group) {
         Row({ space: 6 }) {
           Text(this.move === 'waiting' ? $r('app.string.room_wait') : this.move === 'timeout' ? $r('app.string.room_timeout') : this.homeName ? $r('app.string.room_offline', this.homeName) : $r('app.string.room_home_offline'))
@@ -470,6 +478,7 @@ export struct RoomConversation {
       if (this.error) { Text(this.error).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(8) }
       if (this.buddy.group && this.profile?.writable) { this.composer() }
       else { Text(this.buddy.group ? $r('app.string.group_readonly') : $r('app.string.companion_readonly')).id('companion-readonly').fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).padding(12) }
+    }.width('100%').height('100%')
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
       .bindSheet(this.pickingHost, this.hostSheet(), { height: SheetSize.MEDIUM, showClose: true, onDisappear: () => { this.pickingHost = false; } })
   }

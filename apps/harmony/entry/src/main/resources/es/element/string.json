@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "Desactivado"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "Nieve en los chats"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "No se pudo guardar el ajuste de nieve. Inténtalo de nuevo."
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "Gato negro"
     }
   ]
 }

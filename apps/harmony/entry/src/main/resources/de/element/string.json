@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "Aus"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "Schneeeffekt im Chat"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "Die Einstellung für den Schneeeffekt konnte nicht gespeichert werden."
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "Schwarze Katze"
     }
   ]
 }

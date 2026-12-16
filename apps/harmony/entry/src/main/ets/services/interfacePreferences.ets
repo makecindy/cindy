@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
 
 import { bubblePalette, parseUserBubblePreference } from './userBubble';
+import { isSnowSeason, msUntilNextLocalMidnight, parseChatSnowPreference } from './chatSnow';
 
 export type DisplayMode = 'system' | 'light' | 'dark';
 export type TextSizeKey = 'interfaceTextSize' | 'messageTextSize';
@@ -74,6 +75,36 @@ export type ClassicalStyle = 'traditional' | 'simplified';
 export type VoiceLanguage = 'auto' | 'zh' | 'en' | 'ja' | 'ko';
 export const voiceLanguages: VoiceLanguage[] = ['auto', 'zh', 'en', 'ja', 'ko'];
 
+let snowMidnightTimer: number = -1;
+let snowForegroundActive: boolean = true;
+
+function clearSnowMidnightTimer(): void {
+  if (snowMidnightTimer >= 0) {
+    clearTimeout(snowMidnightTimer);
+    snowMidnightTimer = -1;
+  }
+}
+
+export function refreshChatSnowSeason(): void {
+  AppStorage.setOrCreate('chatSnowSeason', isSnowSeason());
+  clearSnowMidnightTimer();
+  if (!snowForegroundActive) return;
+  snowMidnightTimer = setTimeout(() => {
+    snowMidnightTimer = -1;
+    refreshChatSnowSeason();
+  }, msUntilNextLocalMidnight());
+}
+
+export function setChatSnowForeground(active: boolean): void {
+  snowForegroundActive = active;
+  AppStorage.setOrCreate('appInForeground', active);
+  if (active) {
+    refreshChatSnowSeason();
+  } else {
+    clearSnowMidnightTimer();
+  }
+}
+
 export function restoreInterface(context: common.UIAbilityContext): void {
   let uiSize: TextSizeChoice = 'system';
   let messageSize: TextSizeChoice = 'interface';
@@ -88,6 +119,7 @@ export function restoreInterface(context: common.UIAbilityContext): void {
   let voiceLang: preferences.ValueType = 'auto';
   let speakerFilter: preferences.ValueType = 'false';
   let diagnostics: preferences.ValueType = 'false';
+  let chatSnow: preferences.ValueType = 'true';
   try {
     const prefs = store(context);
     uiSize = readTextSize('interfaceTextSize', prefs.getSync('interfaceTextSize', 'system'));
@@ -103,6 +135,7 @@ export function restoreInterface(context: common.UIAbilityContext): void {
     voiceLang = prefs.getSync('voiceLanguage', 'auto');
     speakerFilter = prefs.getSync('speakerFilterEnabled', 'false');
     diagnostics = prefs.getSync('diagnosticsEnabled', 'false');
+    chatSnow = prefs.getSync('chatSnowEnabled', 'true');
   } catch {}
   applyTextSizes(uiSize, messageSize);
   const selectedMode: DisplayMode = mode === 'light' || mode === 'dark' ? mode : 'system';
@@ -121,6 +154,9 @@ export function restoreInterface(context: common.UIAbilityContext): void {
   AppStorage.setOrCreate('voiceLanguage', selectedVoiceLang);
   AppStorage.setOrCreate('speakerFilterEnabled', speakerFilter === 'true');
   AppStorage.setOrCreate('diagnosticsEnabled', diagnostics === 'true');
+  AppStorage.setOrCreate('chatSnowEnabled', parseChatSnowPreference(chatSnow));
+  AppStorage.setOrCreate('appInForeground', snowForegroundActive);
+  refreshChatSnowSeason();
   context.getApplicationContext().setColorMode(colorMode(selectedMode));
   updateLocale(context, selectedLanguage);
   AppStorage.setOrCreate('userBubble', parseUserBubblePreference(bubble));
@@ -187,6 +223,13 @@ export async function changeBooleanPreference(context: common.UIAbilityContext, 
   const prev = AppStorage.get<boolean>(key) === true ? 'true' : 'false';
   await save(context, key, prev, next ? 'true' : 'false', () => {
     AppStorage.setOrCreate(key, next);
+  });
+}
+
+export async function changeChatSnowEnabled(context: common.UIAbilityContext, next: boolean): Promise<void> {
+  const prev = AppStorage.get<boolean>('chatSnowEnabled') !== false ? 'true' : 'false';
+  await save(context, 'chatSnowEnabled', prev, next ? 'true' : 'false', () => {
+    AppStorage.setOrCreate('chatSnowEnabled', next);
   });
 }
 

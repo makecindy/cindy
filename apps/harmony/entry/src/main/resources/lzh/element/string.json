@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "已閉"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "言談飛雪"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "言談飛雪之設未能存，請稍後再試。"
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "玄貓"
     }
   ]
 }

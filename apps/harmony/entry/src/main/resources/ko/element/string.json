@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "꺼짐"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "채팅에 눈 내리기"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "눈 내리기 설정을 저장하지 못했습니다. 다시 시도해 주세요."
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "검은 고양이"
     }
   ]
 }

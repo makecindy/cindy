@@ -53,6 +53,8 @@ import { HistoryMessage, InteractionPanel, TaskErrorCard, WorkElapsed } from './
 import { TaskQuestionForm } from './TaskQuestionForm';
 import { COMPOSER_BORDER_WIDTH, COMPOSER_BUTTON_SIZE, COMPOSER_TRAILING_INSET, ComposerButton, ComposerModelButton, permissionIcon, permissionLabel } from './ComposerControls';
 import { JUMP_SIZE, JumpToBottomButton, ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
+import { ChatSnowcap, ChatSnowfall } from './ChatSnow';
+import { ChatWinterCat } from './ChatWinterCat';
 import { AutomationGroup, Row as Item, RowTag, FollowUpAnswer, PreferenceOption, Workspace, Companion, CreationHost, ViewState, PendingUpload, Attachment, MediaInfo, Card, FolderList } from '../services/workspace';
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
@@ -120,6 +122,13 @@ struct Index {
   private linkedFile?: TaskFileEntry;
   @State renaming: string = '';
   @State actionRow?: Item = undefined;
+  @StorageProp('chatSnowEnabled') private chatSnowEnabled: boolean = true;
+  @StorageProp('chatSnowSeason') private chatSnowSeason: boolean = false;
+  @State private winterCatTypingPulse: number = 0;
+  @State private winterCatTypingRatio: number = 0.5;
+  @State private winterCatBrushPulse: number = 0;
+  @State private snowRimOpacity: number = 1;
+  private snowRimResetTimer: number = -1;
   @State @Watch('scheduleRoutes') groupProfileKey: string = '';
   private paths: NavPathStack = new NavPathStack();
   private routesScheduled: boolean = false;
@@ -887,9 +896,28 @@ struct Index {
     }
   }
 
+  private isSnowActive(): boolean {
+    return this.chatSnowEnabled && this.chatSnowSeason;
+  }
+
+  private brushComposerSnow(): void {
+    clearTimeout(this.snowRimResetTimer);
+    this.winterCatBrushPulse++;
+    this.getUIContext().animateTo({ duration: 140 }, () => {
+      this.snowRimOpacity = 0;
+    });
+    this.snowRimResetTimer = setTimeout(() => {
+      this.snowRimResetTimer = -1;
+      this.getUIContext().animateTo({ duration: 950 }, () => {
+        this.snowRimOpacity = 1;
+      });
+    }, 2000);
+  }
+
   @Builder
   composer() {
-    Column({ space: 3 }) {
+    Stack({ alignContent: Alignment.Top }) {
+      Column({ space: 3 }) {
       if (this.view.companionQuote && !this.view.editingMessage) {
         Button('↩ ' + this.view.companionQuote.excerpt + '   ×').fontSize(16 * this.messageScale).id('companion-reply-draft').width('100%').height(40)
           .fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip')).onClick(() => this.workspace.quoteCompanion(''))
@@ -1006,7 +1034,14 @@ struct Index {
             .onChange((value: string, preview?: PreviewText) => {
               if (this.view.voice) return;
               this.composing = !!preview?.value;
-              if (!this.composing) { this.workspace.editDraft(value); this.lookupPalette(value); }
+              if (!this.composing) {
+                if (value !== this.view.draft && value.length > 0 && this.isSnowActive() && !this.creating) {
+                  this.winterCatTypingRatio = Math.max(0.1, Math.min(0.9, (value.length % 28) / 28));
+                  this.winterCatTypingPulse++;
+                }
+                this.workspace.editDraft(value);
+                this.lookupPalette(value);
+              }
             })
           if (this.view.voice) {
             Button({ type: ButtonType.Normal }) {}.id('voice-edit-draft').width('100%').height(this.measuredInputHeight).position({ x: 0, y: 0 })
@@ -1043,6 +1078,45 @@ struct Index {
     }.width('100%').alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
       .padding({ left: this.expanded() ? 12 : 8, right: COMPOSER_TRAILING_INSET - COMPOSER_BORDER_WIDTH, top: this.expanded() ? 4 : 2, bottom: this.expanded() ? 8 : 2 }).constraintSize({ minHeight: 50 }).borderWidth(COMPOSER_BORDER_WIDTH)
       .borderColor($r('app.color.line')).borderRadius(this.expanded() ? 12 : 30).backgroundColor($r('app.color.panel'))
+      ChatSnowcap({ active: this.pageVisible && !this.panel, rimOpacity: this.snowRimOpacity })
+        .hitTestBehavior(HitTestMode.None)
+      if (this.isSnowActive() && !this.creating && this.pageVisible && !this.panel) {
+        Row() {
+          Blank()
+            .layoutWeight(1)
+            .height(14)
+            .gesture(
+              PanGesture({ direction: PanDirection.Horizontal, distance: 14 })
+                .onActionUpdate((e: GestureEvent) => {
+                  this.snowRimOpacity = Math.max(0, 1 - Math.max(0, Math.abs(e.offsetX) - 17) / 48);
+                })
+                .onActionEnd(() => { this.brushComposerSnow(); })
+                .onActionCancel(() => {
+                  this.getUIContext().animateTo({ duration: 220 }, () => { this.snowRimOpacity = 1; });
+                })
+            )
+          Blank().width(56).height(14).hitTestBehavior(HitTestMode.None)
+          Blank()
+            .layoutWeight(1)
+            .height(14)
+            .gesture(
+              PanGesture({ direction: PanDirection.Horizontal, distance: 14 })
+                .onActionUpdate((e: GestureEvent) => {
+                  this.snowRimOpacity = Math.max(0, 1 - Math.max(0, Math.abs(e.offsetX) - 17) / 48);
+                })
+                .onActionEnd(() => { this.brushComposerSnow(); })
+                .onActionCancel(() => {
+                  this.getUIContext().animateTo({ duration: 220 }, () => { this.snowRimOpacity = 1; });
+                })
+            )
+        }
+          .width('100%')
+          .height(14)
+          .padding({ left: 16, right: 16 })
+          .position({ x: 0, y: -12 })
+          .hitTestBehavior(HitTestMode.Transparent)
+      }
+    }.width('100%')
   }
 
   private openDetails(): void {
@@ -1335,15 +1409,19 @@ struct Index {
 
   @Builder
   taskContent() {
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      this.taskHistory()
-      if (this.historyPosition.away || this.historyPosition.unread) {
-        JumpToBottomButton({ unread: this.historyPosition.unread, bottomInset: 6,
-          rightInset: this.composerInset + COMPOSER_TRAILING_INSET + (COMPOSER_BUTTON_SIZE - JUMP_SIZE) / 2,
-          onTap: () => { this.historyPosition.jump(this.scroll, this.lastTaskItem()); } })
-      }
-    }.width('100%').layoutWeight(1)
-    Column({ space: 6 }) {
+    Stack() {
+      ChatSnowfall({ active: this.pageVisible && !this.panel && !!this.view.task && !this.view.shareLabel })
+        .hitTestBehavior(HitTestMode.None)
+      Column({ space: 6 }) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          this.taskHistory()
+          if (this.historyPosition.away || this.historyPosition.unread) {
+            JumpToBottomButton({ unread: this.historyPosition.unread, bottomInset: 6,
+              rightInset: this.composerInset + COMPOSER_TRAILING_INSET + (COMPOSER_BUTTON_SIZE - JUMP_SIZE) / 2,
+              onTap: () => { this.historyPosition.jump(this.scroll, this.lastTaskItem()); } })
+          }
+        }.width('100%').layoutWeight(1)
+        Column({ space: 6 }) {
       if (this.view.delivery) {
         Column({ space: 4 }) {
           if (this.view.pendingLabel) { Text(this.view.pendingLabel).fontSize(16 * this.messageScale).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }) }
@@ -1408,9 +1486,24 @@ struct Index {
             }}).id('share-all')
             PillAction({label:$r('app.string.share_export',this.selectedRows.length),available:this.selectedRows.length>0 && !this.busy,prominent:true,onTap:() => this.run(() => this.exportRows())}).id('share-export')
           }.width('100%').justifyContent(FlexAlign.SpaceBetween)
-        } else { this.composer() }
+        } else {
+          Column({ space: 0 }) {
+            if (!this.creating && !this.view.cards.length && !this.view.shareLabel) {
+              ChatWinterCat({
+                active: this.pageVisible && !this.panel && !!this.view.task,
+                typingPulse: this.winterCatTypingPulse,
+                typingRatio: this.winterCatTypingRatio,
+                listening: !!this.view.voice,
+                brushPulse: this.winterCatBrushPulse,
+              })
+            }
+            this.composer()
+          }.width('100%')
+        }
       }
     }.width('100%').padding({ left: this.composerInset, right: this.composerInset })
+      }.width('100%').height('100%')
+    }.width('100%').layoutWeight(1)
   }
 
   @Builder
@@ -1454,6 +1547,8 @@ struct Index {
   aboutToDisappear(): void {
     this.homeNetwork.stop();
     clearTimeout(this.questionHitTimer);
+    clearTimeout(this.snowRimResetTimer);
+    this.snowRimResetTimer = -1;
     this.dismissPalette();
     if (this.environmentListener !== undefined) {
       this.getUIContext().getHostContext()?.getApplicationContext().off('environment', this.environmentListener);
@@ -2949,29 +3044,35 @@ struct Index {
 
   @Builder
   newForm() {
-    Column({ space: 6 }) {
-      Blank().layoutWeight(1)
-      OptionRow({ label: $r('app.string.computer'), value: this.hostName(this.view.device) || $r('app.string.select_host'), action: () => { this.panel = 'new-host'; }, control: 'new-task-host' })
-      if (this.view.legacyPicker) {
-        OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(() => this.showChoices('engines')), control: 'new-task-engine' })
-      }
-      OptionRow({ label: $r('app.string.workspace_label'), value: this.project ? this.basename(this.project) : $r('app.string.dialogue'), action: () => { this.panel = 'projects'; }, control: 'new-task-project' })
-      if (this.treeChoice) {
-        Row(){
-          Text($r('app.string.worktree_use')).fontColor($r('app.color.ink')).layoutWeight(1)
-          Toggle({type:ToggleType.Switch,isOn:this.useTree}).id('new-worktree').accessibilityText($r('app.string.worktree_use'))
-            .onChange((on:boolean)=>{ if(on!==this.useTree) this.run(()=>this.selectWorktree(on)); })
-        }.height(44).width('100%')
-      }
-      if (this.useTree && this.treeChoice) {
-        Row(){
-          Text($r('app.string.worktree_branch')).fontColor($r('app.color.ink')).layoutWeight(1)
-          Select(this.treeChoice.branches.map((v:string):SelectOption=>({value:v}))).value(this.sourceBranch)
-            .onSelect((i:number)=>{this.sourceBranch=this.treeChoice?.branches[i] || this.sourceBranch;})
-        }.height(44).width('100%')
-      }
-      this.composer()
-    }.width('100%').layoutWeight(1).padding({ left: 16, right: 16 })
+    Stack() {
+      ChatSnowfall({ active: this.pageVisible && !this.panel && this.creating })
+        .hitTestBehavior(HitTestMode.None)
+      Column({ space: 6 }) {
+        Blank().layoutWeight(1)
+        OptionRow({ label: $r('app.string.computer'), value: this.hostName(this.view.device) || $r('app.string.select_host'), action: () => { this.panel = 'new-host'; }, control: 'new-task-host' })
+        if (this.view.legacyPicker) {
+          OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(() => this.showChoices('engines')), control: 'new-task-engine' })
+        }
+        OptionRow({ label: $r('app.string.workspace_label'), value: this.project ? this.basename(this.project) : $r('app.string.dialogue'), action: () => { this.panel = 'projects'; }, control: 'new-task-project' })
+        if (this.treeChoice) {
+          Row(){
+            Text($r('app.string.worktree_use')).fontColor($r('app.color.ink')).layoutWeight(1)
+            Toggle({type:ToggleType.Switch,isOn:this.useTree}).id('new-worktree').accessibilityText($r('app.string.worktree_use'))
+              .onChange((on:boolean)=>{ if(on!==this.useTree) this.run(()=>this.selectWorktree(on)); })
+          }.height(44).width('100%')
+        }
+        if (this.useTree && this.treeChoice) {
+          Row(){
+            Text($r('app.string.worktree_branch')).fontColor($r('app.color.ink')).layoutWeight(1)
+            Select(this.treeChoice.branches.map((v:string):SelectOption=>({value:v}))).value(this.sourceBranch)
+              .onSelect((i:number)=>{this.sourceBranch=this.treeChoice?.branches[i] || this.sourceBranch;})
+          }.height(44).width('100%')
+        }
+        Column() {
+          this.composer()
+        }.width('100%').margin({ top: this.isSnowActive() ? 10 : 0 })
+      }.width('100%').height('100%').padding({ left: 16, right: 16 })
+    }.width('100%').layoutWeight(1)
   }
 
   private showsBuddies(): boolean {

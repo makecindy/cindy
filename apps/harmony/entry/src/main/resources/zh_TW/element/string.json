@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "已關閉"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "對話飄雪"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "未能儲存對話飄雪設定，請稍後重試。"
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "黑貓"
     }
   ]
 }

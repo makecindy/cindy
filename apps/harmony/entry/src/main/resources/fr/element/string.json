@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "Désactivé"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "Neige dans les conversations"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "Impossible d’enregistrer le réglage de neige. Réessayez."
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "Chat noir"
     }
   ]
 }

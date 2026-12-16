@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "Desativado"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "Neve nas conversas"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "Não foi possível salvar a configuração de neve. Tente novamente."
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "Gato preto"
     }
   ]
 }
