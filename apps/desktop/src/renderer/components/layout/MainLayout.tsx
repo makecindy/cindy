@@ -2224,7 +2224,7 @@ function MainLayoutContent() {
                 ref={mainRef}
                 data-panel-drag-root="chat-main"
                 className={cn(
-                  'relative flex flex-1 flex-col overflow-hidden bg-content-area',
+                  'group/chat-main relative flex flex-1 flex-col overflow-hidden bg-content-area',
                   isSettingsRoute ? 'min-w-0' : 'min-w-[var(--layout-chat-min,min(400px,100%))]',
                 )}
                 style={{
@@ -2282,8 +2282,14 @@ function MainLayoutContent() {
                   <CredentialStoreBanner />
                   <AgentNetCredentialsBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
+                  <RightSidebarHostProvider value={rightSidebarHostBridge}>
+                    <FadeSwitcher key={contentFeatureKey}>
+                      <Outlet context={outletContext} />
+                    </FadeSwitcher>
+                  </RightSidebarHostProvider>
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div
+                      data-task-corner-actions=""
                       data-testid="right-sidebar-fixed-trigger"
                       className={cn(
                         'pointer-events-none absolute z-float flex items-center gap-1',
@@ -2321,11 +2327,6 @@ function MainLayoutContent() {
                       )}
                     </div>
                   )}
-                  <RightSidebarHostProvider value={rightSidebarHostBridge}>
-                    <FadeSwitcher key={contentFeatureKey}>
-                      <Outlet context={outletContext} />
-                    </FadeSwitcher>
-                  </RightSidebarHostProvider>
                 </ContentHeaderSlot>
                 {isMac && rightSidebarPaneAvailable && rsbWindow.loaded && (
                   <div

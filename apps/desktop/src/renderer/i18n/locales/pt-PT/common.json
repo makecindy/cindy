@@ -14378,6 +14378,8 @@
         "stop": "Parar",
         "stopping": "A parar…",
         "queued": "A aguardar início…",
+        "replyTo": "Resposta a {{person}}",
+        "replyingTo": "A responder a {{person}}",
         "stopMine": "Parar os meus",
         "stopAll": "Parar todos",
         "stopAllHint": "Inclui pedidos de outras pessoas"
@@ -14761,7 +14763,6 @@
         "modelFallback": "O modelo selecionado não está neste computador, por isso esta resposta usa {{model}}.",
         "modelFallbackUnnamed": "O modelo selecionado não está neste computador, por isso esta resposta usa um modelo disponível aqui.",
         "earlierOmitted": "(Mensagens anteriores omitidas)",
-        "actingFor": "{{name}} · por {{person}}",
         "checkout": {
           "preparing": "(Cindy) O projeto {{repo}} deste grupo está a ser transferido para esta pasta neste computador e deve ficar pronto dentro de alguns minutos. Até lá a pasta pode estar vazia: responde logo se for só conversa; para trabalho que precise do código, espera que os ficheiros do projeto apareçam.",
           "gitMissing": "(Cindy) O projeto {{repo}} do grupo ainda não está neste computador: o git não está instalado. {{guide}} Depois de instalar, mencione @Cindy outra vez e o Cindy transfere o projeto e trabalha nele.",
@@ -18006,7 +18007,6 @@
     "branchChip": {
       "label": "Branch",
       "loading": "A carregar branches…",
-      "empty": "Não há branches disponíveis. Clique para atualizar",
       "loadFailed": "Não foi possível carregar as branches — clique para tentar novamente",
       "empty": "Não há branches disponíveis. Clique para atualizar",
       "currentTooltip": "Branch atual",
@@ -19118,7 +19118,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Intervalo de geração mais recente. Exclui ferramentas e tempos de espera.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Entradas não armazenadas em cache mais todas as saídas deste turno. Não inclui leituras nem escritas em cache."
     },
     "shareImage": {
       "entry": "Partilhar como imagem",
