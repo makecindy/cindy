@@ -54,6 +54,27 @@ describe('classifyChildTaskTerminalFailure', () => {
     expect(classifyChildTaskTerminalFailure(error)).toBe('quota-exceeded');
   });
 
+  it.each(['Usage limit reached. Link this workspace.', 'model_not_found'])(
+    'does not reclassify an action-required terminal event from its diagnostic: %s',
+    (message) => {
+      const event = {
+        type: 'error',
+        source: 'acp',
+        data: { isTerminal: true, reason: 'acp-action-required', message },
+      } as unknown as AgentEvent;
+      expect(classifyChildTaskTerminalEventFailure(event)).toBeNull();
+    },
+  );
+
+  it('still classifies a failed event that only identifies the model error in its terminal status', () => {
+    const event = {
+      type: 'error',
+      source: 'acp',
+      data: { isTerminal: true, status: 'model_not_found' },
+    } as unknown as AgentEvent;
+    expect(classifyChildTaskTerminalEventFailure(event)).toBe('model-unavailable');
+  });
+
   it('does not infer quota exhaustion from an ACP action-required message', () => {
     expect(classifyChildTaskTerminalFailure({
       reason: 'acp-action-required',

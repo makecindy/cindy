@@ -85,7 +85,10 @@ function collectErrorText(error: unknown, data: RawErrorShape | null): string {
   return parts.join('\n');
 }
 
-export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTerminalFailureKind | null {
+export function classifyChildTaskTerminalFailure(
+  error: unknown,
+  fallbackDiagnostic?: string,
+): ChildTaskTerminalFailureKind | null {
   if (error == null) return null;
   const data = asRecord(error);
   const text = collectErrorText(error, data);
@@ -151,7 +154,7 @@ export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTermi
   ) {
     return 'model-unavailable';
   }
-  return null;
+  return fallbackDiagnostic ? classifyChildTaskTerminalFailure(fallbackDiagnostic) : null;
 }
 
 export function classifyChildTaskTerminalEventFailure(
@@ -159,10 +162,7 @@ export function classifyChildTaskTerminalEventFailure(
 ): ChildTaskTerminalFailureKind | null {
   const outcome = resolveWorkerTerminalOutcome(event);
   if (outcome.status !== 'error') return null;
-  return (
-    classifyChildTaskTerminalFailure(event.data) ??
-    (outcome.diagnostic ? classifyChildTaskTerminalFailure(outcome.diagnostic) : null)
-  );
+  return classifyChildTaskTerminalFailure(event.data, outcome.diagnostic);
 }
 
 export type ChildTaskFailureExecutionKey =
