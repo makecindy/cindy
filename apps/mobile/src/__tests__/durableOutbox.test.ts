@@ -2715,7 +2715,7 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
         }) => {
           calls.push([request.id, request.firstMessage.clientId, request.worktree?.recoveryKey]);
           if (calls.length === 1) {
-            throw new DeviceLinkError('IPC_ERROR', '[WORKTREE_UNAVAILABLE] Worktree provisioning failed');
+            throw new Error('[WORKTREE_UNAVAILABLE] Worktree provisioning failed');
           }
           return {
             status: 'accepted',
