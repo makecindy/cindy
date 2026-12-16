@@ -806,6 +806,56 @@ describe('onTurnError (automatic switch)', () => {
     }
   });
 
+  it('attributes a nested start model rejection to the rejecting member, not the first switch target', async () => {
+    const h = harness({ members: [LOCAL, MINI, STUDIO], offline: [LOCAL.key] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    const attempts: string[] = [];
+    const contextFor = (target: ProviderGroupMember) => ({
+      sessionId: 's1',
+      groupProviderId: 'anthropic',
+      groupDeviceId: null,
+      agentKind: 'claude-code' as const,
+      model: MODEL,
+      member: target,
+      route: { agentDeviceId: target.agentDeviceId, providerId: target.providerId },
+      overrideRoute: false,
+      localProviderId: 'anthropic',
+      config: h.config,
+    });
+    const nestedFailure = Object.assign(
+      new Error('403 Forbidden: This model is not available for this remote task.'),
+      { errorStatus: 403, sdkError: 'invalid_request' },
+    );
+    h.deps.switchAgentLocation.mockImplementationOnce(async (_sessionId, route) => {
+      const target = [MINI, STUDIO].find(candidate => candidate.agentDeviceId === route.agentDeviceId
+        && candidate.providerId === route.providerId);
+      if (target?.key !== MINI.key) throw new Error('synthetic route did not match the first switch target');
+      attempts.push(target.key);
+      const next = await h.service.nextAfterStartFailure(
+        contextFor(MINI),
+        new Error('API Error: 502 Bad Gateway'),
+      );
+      if (next?.member.key !== STUDIO.key) throw new Error('synthetic bootstrap did not retry on the second target');
+      await expect(h.service.nextAfterStartFailure(next, nestedFailure)).resolves.toBeNull();
+      throw nestedFailure;
+    });
+
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 1);
+    expect(h.deps.fallback).toHaveBeenCalledOnce();
+
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      if (route.agentDeviceId !== MINI.agentDeviceId || route.providerId !== MINI.providerId) {
+        throw new Error('synthetic recovery did not return to the transiently failed member');
+      }
+      attempts.push(MINI.key);
+      h.row.agentDeviceId = MINI.agentDeviceId;
+      h.row.providerId = MINI.providerId;
+    });
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 2);
+    expect(attempts).toEqual([MINI.key, MINI.key]);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
   it('bounds exit when every member rejects the model and retries after the turn window', async () => {
     const third = member('device', 'studio', 'anthropic-5e6f7a8b');
     const members = [LOCAL, MINI, third];
