@@ -134,7 +134,8 @@ export function categorize(rawId: string): ModelCategory {
     /embedding/.test(id) ||
     id.startsWith('voyage/') ||
     id.startsWith('embed-') ||
-    stripNamespace(id).startsWith('embed-')
+    stripNamespace(id).startsWith('embed-') ||
+    stripNamespace(id) === 'bge-m3'
   )
     return 'embedding';
   if (/image/.test(id) || id.startsWith('dall-e') || stripNamespace(id).startsWith('dall-e'))
@@ -209,7 +210,7 @@ export function isAgentSelectableModel(
 ): boolean {
   if (model.mode !== undefined) return isChatEligible(model);
   if (opts?.userProvider === true && model.group && !KNOWN_CATEGORIES.has(model.group)) {
-    return true;
+    return categorize(model.id) !== 'embedding';
   }
   return isChatEligible(model);
 }

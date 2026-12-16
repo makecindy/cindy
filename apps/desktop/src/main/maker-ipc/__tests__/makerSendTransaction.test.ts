@@ -51,6 +51,7 @@ import {
   AcpAgent,
   createConsoleLogger,
   type AcpLineTransport,
+  AcpActionRequiredError,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -1613,6 +1614,32 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('returns the plugin action and original guidance from a failed ACP bootstrap without dispatching', async () => {
+    const stopped = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: 'Link your organization.',
+      userMessages: { ja: '組織を連携してください。' },
+      action: 'open-plugin-settings',
+    }));
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: 'LAZY_CREATE_FAILED',
+        message: 'Link your organization.',
+        startupAdmission: 'no-automatic-replay',
+        actionRequired: { action: 'open-plugin-settings', userMessages: { ja: '組織を連携してください。' } },
+      },
+    });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
 
   it.each(['bootstrap', 'rehydrate'] as const)('preserves a plugin account model mismatch during %s', async (stage) => {
     const oldSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
@@ -4017,6 +4044,104 @@ describe('maker SEND transaction', () => {
       | { agentMeta?: Record<string, unknown> }
       | undefined;
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
+  });
+
+  it('reports a blocked session input and applies the pending Codex model once on retry', async ({ onTestFinished }) => {
+    const sessionId = 'session-1', clientId = 'first-session-input', content = 'Synthetic work';
+    const profile = { agentKind: 'codex', model: 'old', providerId: 'openai', agentDeviceId: null,
+      effort: null, fastMode: false } as const;
+    const store = testModelChoiceStore(() => 'isolated-owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    await store.write(sessionId, { kind: 'route', selection: { type: 'route', id: 'coding' }, options: {} });
+    const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
+    onTestFinished(() => binding.mockRestore());
+    const local = createSession({ model: 'replacement' });
+    const accepted = vi.fn();
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, getSessionRow: vi.fn(),
+      selectSameAgentModel: async (id, intent) => {
+        coordinator.refreshQueuedRoute(id, { model: intent.model, providerId: intent.providerId });
+        return { deferred: false };
+      },
+      closeSession: vi.fn(), listMessagesForHandoff: async () => [], applyAgentSwitchToDb: vi.fn(),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => ({ session: local, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+      applyPendingAgentSwitch: async (id, options) => {
+        await applyPendingAgentSwitchIfIdle(switchDeps, id, options);
+        await runModelGroupBeforeSend({
+          commitRoutePick: vi.fn(), readSession: async () => ({ ...profile, source: 'desktop', scheduledModelBaseline: null }),
+          readDeferredChoice: store.read, evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+          resolveDeferredSelection: async () => ({ outcome: 'unavailable', groupName: 'coding', trace: [] }),
+          applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(),
+        }, id);
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (id, message, opts, sendOpts) =>
+        (await transaction.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+    });
+    const control = (action: 'retry' | 'resume') => runSessionExecutionAction({
+      targetSessionId: sessionId, action, beforeMutation: async () => {},
+    }, { coordinator, persist: async () => {}, compact: async () => {} });
+    coordinator.enqueue(sessionId, {
+      clientId, text: content, persistedContent: content, model: profile.model,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: content },
+      effort: 'medium', permissionMode: 'default', workingDir: local.workDir,
+      chatMessage: { clientId, content, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: profile.model, workingDir: local.workDir },
+    });
+    const blocked = () => expect(coordinator.getProjection(sessionId)).toMatchObject({
+      error: expect.stringMatching(/^\[MODEL_SELECTION_UNAVAILABLE\]/), recovery: { kind: 'queue-head', clientId },
+      pendingQueue: [{ clientId }],
+    });
+    await vi.waitFor(blocked);
+    expect(await control('retry')).toMatchObject({ ok: true, result: { status: 'requested' } });
+    await vi.waitFor(blocked);
+    const resume = await control('resume');
+    const visible = coordinator.getVisibleQueueBlock(sessionId);
+    blocked();
+    expect(coordinator.getQueueInspection(sessionId)).toMatchObject([{ queuedMessageId: clientId, consuming: false }]);
+    const choice = await setSessionRuntimeHarness({
+      ownerEpoch: () => 'isolated-owner', generation: () => 5, pendingRevision: id => pending.revision!(id),
+      withSessionLock: async (_id, run) => run(), read: async () => profile, resolve: async next => next,
+      pending: pending.get, stage: async (id, next, assertCurrent) => {
+        assertCurrent();
+        await pending.set(id, { targetAgentKind: next.agentKind, model: next.model, providerId: next.providerId,
+          sameAgentSelection: true, runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason: 'explicit' } });
+        return { deferred: true };
+      },
+    }, { targetSessionId: sessionId, expectedGeneration: 5,
+      patch: { harness: 'codex', agentDeviceId: null, model: 'replacement', providerId: 'openai' } });
+    expect(choice).toMatchObject({ ok: true, pendingMutation: { profile: { model: 'replacement' } } });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(local.send).not.toHaveBeenCalled();
+    await Promise.all([control('retry'), control('retry')]);
+    await vi.waitFor(() => expect(local.send).toHaveBeenCalledOnce());
+    expect(await control('retry')).toMatchObject({ ok: false, errorCode: 'RETRY_NOT_STARTED' });
+    expect(pending.get(sessionId)).toBeUndefined();
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(vi.mocked(deps.bootstrapSession).mock.calls[0][0].model).toBe('replacement');
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(sessionId,
+      expect.objectContaining({ clientId, content }), expect.anything());
+    expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+    expect(coordinator.getVisibleQueueBlock(sessionId)).toBeUndefined();
+    const queueBlock = { code: 'STARTUP_FAILED', queuedMessageId: clientId, nextAction: 'list_session_queue' };
+    expect(visible).toEqual(queueBlock);
+    expect(resume).toMatchObject({ ok: true, result: { queuePaused: false, executionPaused: false,
+      queueBlock: { ...queueBlock, message: expect.stringContaining('Resume alone will not retry it') } } });
   });
 
   it('dispatches the original failed queue head once on the explicit local next-send selection', async ({ onTestFinished }) => {

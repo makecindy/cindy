@@ -1,5 +1,5 @@
 import { requireNativeView, requireOptionalNativeModule } from "expo";
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useTheme } from '@/theme';
@@ -152,8 +152,8 @@ export const ComposerNativeInput = forwardRef<
       rememberedSelection.current = null;
       void native.current?.setDocument(
         payload(document),
-        nativeComposerNodes(document).reduce(
-          (n, x) => n + (x.node.type === "text" ? x.node.text.length : 1),
+        document.nodes.reduce(
+          (n, node) => n + (node.type === "text" ? node.text.length : 1),
           0,
         ),
         true,
@@ -184,11 +184,16 @@ export const ComposerNativeInput = forwardRef<
       );
     },
   }), []);
-  if (!NativeInput) return null;
   const remembered = rememberedSelection.current;
-  const documentPayload = payload(props.document);
-  if (remembered && remembered.draft === composerDocumentProjectedText(props.document))
-    documentPayload.caret = composerOffsetToNative(props.document, remembered.end);
+  const caret = remembered && remembered.draft === composerDocumentProjectedText(props.document)
+    ? composerOffsetToNative(props.document, remembered.end) : undefined;
+  const ack = revision.current;
+  const documentPayload = useMemo<Payload>(() => ({
+    ack,
+    nodes: nativeComposerNodes(props.document),
+    ...(caret === undefined ? {} : { caret }),
+  }), [ack, caret, props.document]);
+  if (!NativeInput) return null;
   return (
     <Animated.View
       onTouchCancel={keyboardRecovery.onTouchCancel}

@@ -85,6 +85,7 @@ import {
   formatProviderAccountLabel,
   isGeneratedSubscriptionProviderName,
   pluginEngineContainerName,
+  remoteProviderSourceDisplay,
   sameSubscriptionBrand,
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
@@ -526,34 +527,13 @@ export function useSourceOptions(
             provider,
           };
         }
-        const remoteMultiOrUnknownPool = (provider.subscriptionAccountKeys?.length ?? 0) >= 2
-          || (Boolean(provider.subscriptionAccountPool) && provider.subscriptionAccountKeys?.length !== 1);
-        const remoteIdentity = !remoteMultiOrUnknownPool
-          ? (provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim())
-          : undefined;
-        const containerName = subscriptionProviderContainerName(provider, [remoteIdentity]);
-        const usesGeneratedName = provider.customName !== true
-          && (provider.source === 'builtin' || isGeneratedSubscriptionProviderName(provider.name, [remoteIdentity]));
-        const remoteBaseName = remoteMultiOrUnknownPool ? containerName : provider.name;
-        const remoteDisplay = remoteIdentity && usesGeneratedName
-          ? {
-              label: `${formatProviderAccountLabel(provider, remoteIdentity)} · ${device.name}`,
-              displayTitle: remoteIdentity,
-              displayContainer: containerName !== remoteIdentity ? containerName : undefined,
-              displayDetail: device.name,
-            }
-          : {
-              label: `${remoteBaseName} · ${device.name}`,
-              displayTitle: remoteBaseName,
-              displayDetail: device.name,
-            };
         return {
           usable: usableProvider(provider),
           key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
           providerId: provider.id, agentDeviceId: device.deviceId,
           retained: catalogs.get(device.deviceId)?.retained,
           visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
-          ...remoteDisplay,
+          ...remoteProviderSourceDisplay(provider, device.name),
           provider,
           remotePool: remotePools.get(remoteAccountPoolKey({ deviceId: device.deviceId, providerId: provider.id })),
         };
@@ -797,11 +777,25 @@ export function SourceRouteDetail(props: SourceRouteDetailProps) {
 
 function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
   const { options, taskRouteIndex } = props;
-  const index = useMemo(() => ({
-    ...taskRouteIndex, sourceLabels: new Map(options.map(option => [option.key, option.label])),
-  }), [options, taskRouteIndex]);
+  const index = useMemo(() => {
+    const remote = new Map(taskRouteIndex.remote);
+    const remoteOptions = new Map<string, Map<string, Provider>>();
+    const sourceLabels = new Map(taskRouteIndex.sourceLabels);
+    for (const { key, label, agentDeviceId, provider } of options) {
+      sourceLabels.set(key, label);
+      if (!agentDeviceId || !provider) continue;
+      let providers = remoteOptions.get(agentDeviceId);
+      if (!providers) {
+        providers = new Map(remote.get(agentDeviceId)?.providers.map(item => [item.id, item]));
+        remoteOptions.set(agentDeviceId, providers);
+      }
+      providers.set(provider.id, provider);
+    }
+    for (const [deviceId, providers] of remoteOptions) remote.set(deviceId, { providers: [...providers.values()] });
+    return { ...taskRouteIndex, sourceLabels, remote };
+  }, [options, taskRouteIndex]);
   const { usages, total } = useRouteProviderTasks(props.route, index);
-  return <SourceRouteDetailBody {...props} tasksBySource={usages} routeTasks={total} />;
+  return <SourceRouteDetailBody {...props} taskRouteIndex={index} tasksBySource={usages} routeTasks={total} />;
 }
 
 const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
@@ -1033,7 +1027,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);
-                const offHint = !source.agentDeviceId && modelGroupUsesAlignment(route.strategy)
+                const offHint = modelGroupUsesAlignment(route.strategy)
                   ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
                   : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceQuotaStatus(options, other)?.blocked
                     && !wholeSourceStatus(options, other, t, localProvidersLoaded))
