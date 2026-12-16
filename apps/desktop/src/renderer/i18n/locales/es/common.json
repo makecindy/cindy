@@ -21029,6 +21029,8 @@
       "filterSummaryActive": "Activos: {{count}}",
       "filterReset": "Restablecer filtros",
       "displayHeading": "Visualización",
+      "projectSessionLimitHeading": "Tareas por proyecto",
+      "projectSessionLimitDescription": "La tarea actual y las tareas activas en las últimas 24 horas, en curso o que requieren atención siguen visibles.",
       "taskInfoHeading": "Información de la tarea",
       "taskInfoSummaryNone": "Ninguno",
       "taskInfoSummarySeparator": ", ",

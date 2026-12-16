@@ -301,7 +301,7 @@ import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   getDialogueCollapseLimit,
   getProjectCollapseLimit,
-  getProjectSessionCollapseLimit,
+  useProjectSessionCollapseLimit,
 } from './lib/sidebarCollapseConfig';
 import { getSessionListCollapseView } from './lib/sessionListCollapse';
 import { type SessionClickModifiers } from './sidebar/SessionItem';
@@ -4451,7 +4451,7 @@ interface RailPanelsProps {
   onSettings: (project: ProjectNode) => void;
 }
 
-function RailPanels({
+export function RailPanels({
   projects: inputProjects,
   hideEmptyProjects = false,
   unclassified: inputUnclassified,
@@ -4477,6 +4477,7 @@ function RailPanels({
   onSettings,
 }: RailPanelsProps) {
   const { t } = useTranslation();
+  const projectSessionCollapseLimit = useProjectSessionCollapseLimit();
   const { projects, dialogues, unclassified, cindyMake } = useMemo(() => {
     const partitioned = partitionCindyMakeSessions({
       projects: inputProjects,
@@ -4834,7 +4835,6 @@ function RailPanels({
                   sessions={unclassified}
                   {...entryListShared}
                   collapsible
-                  collapseLimit={getProjectSessionCollapseLimit()}
                 />
               )}
               {projectsView.visibleEntries.map((p) => {
@@ -4960,7 +4960,7 @@ function RailPanels({
               sessions={openProject.sessions}
               {...entryListShared}
               collapsible
-              collapseLimit={getProjectSessionCollapseLimit()}
+              collapseLimit={projectSessionCollapseLimit}
             />
           </div>
         </RailPanelShell>

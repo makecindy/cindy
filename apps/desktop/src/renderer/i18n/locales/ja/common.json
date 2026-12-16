@@ -20699,6 +20699,8 @@
       "filterSummaryActive": "{{count}} 件適用中",
       "filterReset": "フィルターをリセット",
       "displayHeading": "表示",
+      "projectSessionLimitHeading": "プロジェクトごとのタスク数",
+      "projectSessionLimitDescription": "閲覧中のタスク、過去24時間にアクティブだったタスク、実行中または対応が必要なタスクは引き続き表示されます。",
       "taskInfoHeading": "タスク情報",
       "taskInfoSummaryNone": "なし",
       "taskInfoSummarySeparator": "、",
