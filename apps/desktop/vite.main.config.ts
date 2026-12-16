@@ -87,6 +87,22 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
   };
 }
 
+function preserveMainChunkCachePlugin(): Plugin {
+  const entry = /[/\\]node_modules[/\\]conf[/\\]dist[/\\]source[/\\]index\.js$/;
+  return {
+    name: 'cindy-preserve-main-chunk-cache',
+    enforce: 'pre',
+    transform: {
+      filter: { id: entry },
+      handler(code, id) {
+        if (!entry.test(id)) return null;
+        const bundled = code.replace(/^delete require\.cache\[__filename\];$/m, '');
+        return bundled === code ? null : { code: bundled, map: null };
+      },
+    },
+  };
+}
+
 function unzipperOptionalS3Plugin(): Plugin {
   return {
     name: 'cindy-unzipper-optional-s3',
@@ -125,6 +141,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
       zodLocaleSideEffectsPlugin(),
+      preserveMainChunkCachePlugin(),
       unzipperOptionalS3Plugin(),
       emitMainI18nLocalesPlugin(configDir),
       emitMainProviderModelsPlugin(configDir),
@@ -200,6 +217,7 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id: string) {
             const norm = id.replace(/\\/g, '/');
+            if (norm.endsWith('/src/main/windowsTempStartup.ts')) return 'windows-temp-startup';
             if (norm.includes('/packages/browser-control-runtime/')) {
               return 'browser-control-runtime';
             }

@@ -536,6 +536,7 @@ function openWithPragmas(filePath: string): Database.Database {
     db.pragma('mmap_size = 268435456');
     db.pragma('cache_size = -65536');
     db.pragma('busy_timeout = 5000');
+    db.pragma('analysis_limit = 1000');
     ensureCjkFtsTempTriggersInstalled(db);
     return db;
   } catch (err) {

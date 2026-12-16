@@ -155,11 +155,12 @@ export interface RefreshOptions {
   maxAttempts?: number;
   snapshotMode?: 'replace' | 'merge';
   status?: RemoteSessionStatus;
+  archivedRead?: { automatic: boolean; canAttempt: (attempt: number) => boolean };
   coalescingMode?: 'strong' | 'weak';
   background?: boolean;
 }
 
-export type RefreshResult = 'ok' | 'revoked' | 'superseded' | 'gave-up';
+export type RefreshResult = 'ok' | 'revoked' | 'superseded' | 'gave-up' | 'deferred';
 
 type RemoteScheduleIndex = ReturnType<typeof projectScheduleSidebarIndex>;
 
@@ -339,12 +340,14 @@ async function refreshRemoteDeviceSessionsOnly(
     }
     const requestedSnapshotMode = opts.snapshotMode ?? 'merge';
     if (opts.coalescingMode === 'weak') return existing.promise;
+    if (opts.archivedRead?.automatic && !existing.opts.archivedRead?.automatic) return existing.promise;
 
     existing.rerun = true;
     existing.name = name ?? existing.name;
     existing.opts = {
       ...existing.opts,
       ...opts,
+      archivedRead: opts.archivedRead,
       scope: 'sessions',
       snapshotMode:
         (existing.opts.snapshotMode ?? 'merge') === 'replace' || requestedSnapshotMode === 'replace'
@@ -587,6 +590,9 @@ async function runRefreshRemoteDeviceSessions(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
     if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+    if (opts.archivedRead && !opts.archivedRead.canAttempt(attempt)) {
+      return 'deferred';
+    }
     let listRejection: unknown;
     try {
       if (opts.scope !== 'schedule') {

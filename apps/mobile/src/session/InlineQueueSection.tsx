@@ -1,3 +1,6 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { AgentErrorDetails } from './AgentErrorDetails';
@@ -14,7 +17,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { isProviderSafetyRefusalError, parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import {
   hasBlockingQueueInteractionLock,
@@ -129,15 +132,18 @@ export function InlineQueueSection({
     projection.error ?? '',
     projection.outputLimit,
     projection.reconnectHandoff,
-    { providerId, providerName },
+    {
+      providerId, providerName, actionRequired: projection.actionRequired,
+      ...(boundByokLoginEngine ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
+    },
   );
-  const projectionErrorKey = projection.error
+  const projectionErrorKey = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
     ? inputProjectionErrorI18nKey(projection.error, projection)
     : null;
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
     : null;
-  const errorExplain = projection.error
+  const errorExplain = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
     ? resolveMobileErrorExplain(
         {
           message: projection.error,
@@ -458,10 +464,6 @@ const makeStyles = (colors: ThemeColors) =>
 
 function GeminiRetryCountdown({ resumeAt }: { resumeAt: number }) {
   const { t } = useTranslation();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [resumeAt]);
+  const now = useDeadlineNow(resumeAt);
   return <>{t('chat.geminiRateLimit.retryIn', { seconds: Math.max(0, Math.ceil((resumeAt - now) / 1000)) })}</>;
 }

@@ -84,7 +84,7 @@ vi.mock('@/session/SentInlineAtomBody', async () => {
   };
 });
 vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null,
-  useSentAttachmentThumbsVersion: () => 0 }));
+  useSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key === 'message.queue.deliveryUnconfirmed'
     || key === 'message.queue.recheckDelivery'

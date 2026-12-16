@@ -20,7 +20,7 @@ import { createHostIdleRelease } from './idle-release.ts';
 
 const MINUTE = 60_000;
 
-async function fixture(t) {
+async function fixture(t, automaticMemoryPressure = () => false) {
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
   t.after(() => { if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile; });
@@ -69,6 +69,7 @@ async function fixture(t) {
     isTurnPendingCompletion: id => running.has(id),
     hasPendingInteraction: id => interactions.has(id),
     readClaudeMinutes: () => claudeMinutes,
+    automaticMemoryPressure,
     readOrcaWorkerIdleMinutes: async () => (await readHostCollaborationSettings(profile)).workerIdleReleaseMinutes,
     hasPendingOrcaWorkerReport: id => pendingReports.has(id),
     assertOrcaWriteAllowed() {
@@ -150,6 +151,26 @@ test('idle release: ordinary Claude, Codex and Pi tasks release their runtimes a
     assert.equal(close.reason, 'runtime-refresh', 'a transient close: task resources and native identity stay');
     assert.deepEqual(close.options, { onlyIfIdle: true });
   }
+});
+
+test('idle release: system memory pressure reclaims idle Codex and ACP runtimes only after five minutes', async t => {
+  let pressured = true;
+  const f = await fixture(t, () => pressured);
+  await f.task('codex', 'codex');
+  await f.task('acp', 'acp');
+  await f.task('claude', 'claude-code');
+  await f.task('pi', 'pi');
+  await f.release.scanNow();
+  f.pass(5 * MINUTE - 1);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), []);
+  pressured = false;
+  f.pass(1);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), []);
+  pressured = true;
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['acp', 'codex']);
 });
 
 test('idle release: the Claude override in the profile root shortens Claude only', async t => {
