@@ -1168,9 +1168,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       Object.entries(sess.hostStartupPreferences ?? {})
         .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
     );
-    const co: CreateOpts = deps.buildCreateOptsWithStderr({ ...createOpts, ...startupPreferences, id: sessionId,
+    const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId,
       ...(sess.hostStartupPreferences ? { hostStartupPreferences: sess.hostStartupPreferences,
-        userPrompt: sess.hostStartupPreferences.userPrompt } : {}) });
+        userPrompt: sess.hostStartupPreferences.userPrompt } : {}) };
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
