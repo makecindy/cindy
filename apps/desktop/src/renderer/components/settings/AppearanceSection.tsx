@@ -46,6 +46,7 @@ import { DockIconPicker } from './DockIconPicker';
 import { SettingsTextInput } from './SettingsTextInput';
 import { FontFamilyPicker } from './FontFamilyPicker';
 import { LayoutResetControl } from './LayoutResetControl';
+import { UserBubbleSettings } from './UserBubbleSettings';
 import { SETTINGS_PAGE_TITLE_CLASS, SettingsBlock, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { WallpaperSection } from './WallpaperSection';
 import {
@@ -741,6 +742,7 @@ export function AppearanceSection() {
         </SettingsSection>
 
         <WallpaperSection />
+        <UserBubbleSettings />
 
         <SettingsSection
           id={appearanceSettings.fonts.targetId}

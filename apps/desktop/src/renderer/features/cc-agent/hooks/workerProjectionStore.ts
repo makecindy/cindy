@@ -23,6 +23,7 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  createdAt?: string;
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
@@ -227,6 +228,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
+    ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,

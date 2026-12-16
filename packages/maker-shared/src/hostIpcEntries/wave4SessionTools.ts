@@ -48,7 +48,14 @@ const pendingImport = object({ workingDir: text, configHash: text, schedules: ar
 const reconciled = object({ workingDir: text, inserted: integer, updated: integer, deleted: integer,
   skipped: { ...choice('no-file', 'parse-error', 'migration-incomplete'), nullable: true }, pendingImport: opt(pendingImport) });
 
+const branchPrefInput = object({
+  baseRepo: { ...text, nonBlank: true, maxLength: 4096 },
+  sourceBranch: { ...text, nonBlank: true, maxLength: 1024 },
+});
+const branchPrefResult = object({ baseRepo: text, sourceBranch: text, revision: integer });
+
 export const WAVE4_SESSION_TOOLS_IPC: readonly HostIpcEntry[] = [
+  { ...native, channel: 'maker:apply-new-maker-worktree-branch-pref', params: [branchPrefInput], result: branchPrefResult },
   { ...native, channel: 'maker:help:ask', params: [object({ messages: array(message), locale: text })],
     result: either(object({ kind: choice('ai'), answer: text, action: opt(action) }), object({ kind: choice('no-answer') })) },
   { ...native, channel: 'maker:help:feedback:create', params: [object(feedback)], result: object({ ...feedback, id: text, createdAt: text }) },
