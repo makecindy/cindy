@@ -467,7 +467,11 @@ import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/su
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { registerPiUserDataMarkers, registerUserDataMarkers } from '../../desktop/src/main/process-monitor/agent-scan.js';
 import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
-import { botProfiles, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { isBotVisibleRemotely } from '../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
+import { createGroupBotSettingsService } from '../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
+import { listVisibleRegisteredProjectPaths, validateGroupProjectDir } from '../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { extractGroupBotProfileFallback, type GroupBotSettingsEntry } from '../../desktop/src/shared/groupBotSettings.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -6075,6 +6079,51 @@ function startDeviceLink(): void {
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
   const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
+  const isHostBotProfileVisible = async (botId: string) => {
+    if (!(await companionEntry.verifyLocalHome(botId))) return false;
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot) return false;
+    const [profile] = await snapshot.client.drizzle
+      .select({ hiddenAt: botProfiles.hiddenAt, status: botProfiles.status })
+      .from(botProfiles)
+      .where(eq(botProfiles.id, botId))
+      .limit(1);
+    return Boolean(profile && isBotVisibleRemotely(profile));
+  };
+  const hostGroupBotSettings = createGroupBotSettingsService({
+    ownerRoot: () => ownerScopedUserDataPath(),
+    getGroupProjectDir: async (groupId) => groupEntry?.readProjectDir(groupId) ?? null,
+    listVisibleProjectPaths: async () => {
+      const listed = await listVisibleRegisteredProjectPaths().catch(() => ({ ok: false as const, paths: [] as string[] }));
+      return listed.ok ? listed.paths : [];
+    },
+    validateProjectDir: validateGroupProjectDir,
+    readBotProfileFallback: async (botId) => {
+      const snapshot = getCurrentDbClientSnapshot();
+      if (!snapshot) return undefined;
+      const [profile] = await snapshot.client.drizzle
+        .select({ currentVersion: botProfiles.currentVersion, hiddenAt: botProfiles.hiddenAt, status: botProfiles.status })
+        .from(botProfiles)
+        .where(eq(botProfiles.id, botId))
+        .limit(1);
+      if (!profile || !isBotVisibleRemotely(profile)) return undefined;
+      const [version] = await snapshot.client.drizzle.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+        .from(botProfileVersions)
+        .where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion)))
+        .limit(1);
+      let parsed: Record<string, unknown> = {};
+      if (version?.capabilitiesJson) {
+        try {
+          const raw = JSON.parse(version.capabilitiesJson);
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>;
+        } catch {
+          return undefined;
+        }
+      }
+      const primary = await botModelChainStore.readEffectiveBotPrimaryRoute(parsed).catch(() => null);
+      return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+    },
+  });
   deviceLink = createHostDeviceLink({
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
@@ -6148,6 +6197,23 @@ function startDeviceLink(): void {
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
       holdGeneration: inputQueue.profileHoldGeneration,
       directory: () => readHostCompanionDirectory(serverApi, endpoint),
+    },
+    groupBotSettings: {
+      isBotVisible: isHostBotProfileVisible,
+      async list(groupId, assertCurrent) {
+        const all = hostGroupBotSettings.list(groupId);
+        const visible: Record<string, GroupBotSettingsEntry> = {};
+        for (const [botId, entry] of Object.entries(all)) {
+          if (await isHostBotProfileVisible(botId)) {
+            visible[botId] = entry;
+          }
+          assertCurrent();
+        }
+        return visible;
+      },
+      get: (groupId, botId, assertCurrent) => hostGroupBotSettings.get(groupId, botId, assertCurrent),
+      set: (groupId, botId, patch, assertCurrent) => hostGroupBotSettings.set(groupId, botId, patch, assertCurrent),
+      resumeGuests: (groupId, botId, assertCurrent) => hostGroupBotSettings.resumeGuests(groupId, botId, assertCurrent),
     },
     sessionHandoff,
     telegram: {
