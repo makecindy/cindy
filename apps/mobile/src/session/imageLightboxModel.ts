@@ -22,24 +22,24 @@ export function lightboxRubberBandInverse(distance: number, dimension: number): 
   return (dimension / LIGHTBOX_RUBBER_BAND_COEFFICIENT) * (1 / (1 - ratio) - 1);
 }
 
-export function rubberBandLightboxScale(rawScale: number): number {
+export function rubberBandLightboxScale(rawScale: number, maxScale = LIGHTBOX_MAX_SCALE): number {
   'worklet';
   if (rawScale < LIGHTBOX_MIN_SCALE) {
     return LIGHTBOX_MIN_SCALE - lightboxRubberBand(LIGHTBOX_MIN_SCALE - rawScale, LIGHTBOX_UNDER_ZOOM_RANGE);
   }
-  if (rawScale > LIGHTBOX_MAX_SCALE) {
-    return LIGHTBOX_MAX_SCALE + lightboxRubberBand(rawScale - LIGHTBOX_MAX_SCALE, LIGHTBOX_OVER_ZOOM_RANGE);
+  if (rawScale > maxScale) {
+    return maxScale + lightboxRubberBand(rawScale - maxScale, LIGHTBOX_OVER_ZOOM_RANGE);
   }
   return rawScale;
 }
 
-export function unrubberLightboxScale(scale: number): number {
+export function unrubberLightboxScale(scale: number, maxScale = LIGHTBOX_MAX_SCALE): number {
   'worklet';
   if (scale < LIGHTBOX_MIN_SCALE) {
     return LIGHTBOX_MIN_SCALE - lightboxRubberBandInverse(LIGHTBOX_MIN_SCALE - scale, LIGHTBOX_UNDER_ZOOM_RANGE);
   }
-  if (scale > LIGHTBOX_MAX_SCALE) {
-    return LIGHTBOX_MAX_SCALE + lightboxRubberBandInverse(scale - LIGHTBOX_MAX_SCALE, LIGHTBOX_OVER_ZOOM_RANGE);
+  if (scale > maxScale) {
+    return maxScale + lightboxRubberBandInverse(scale - maxScale, LIGHTBOX_OVER_ZOOM_RANGE);
   }
   return scale;
 }
@@ -307,6 +307,7 @@ export function lightboxPanRelease(
 }
 
 export function lightboxPinchSettle(input: {
+  maxScale?: number;
   scale: number;
   translateX: number;
   translateY: number;
@@ -319,7 +320,7 @@ export function lightboxPinchSettle(input: {
 }): { scale: number; x: number; y: number } {
   'worklet';
   if (!isLightboxZoomed(input.scale)) return { scale: LIGHTBOX_MIN_SCALE, x: 0, y: 0 };
-  const scale = Math.min(input.scale, LIGHTBOX_MAX_SCALE);
+  const scale = Math.min(input.scale, input.maxScale ?? LIGHTBOX_MAX_SCALE);
   let x = input.translateX;
   let y = input.translateY;
   if (scale !== input.scale) {
@@ -362,9 +363,20 @@ export function lightboxBackgroundOpacity(translationY: number, containerHeight:
   return 1 - progress * 0.7;
 }
 
-export function nextDoubleTapScale(currentScale: number): number {
+export function isTallLightboxImage(width: number, height: number): boolean {
   'worklet';
-  return isLightboxZoomed(currentScale) ? LIGHTBOX_MIN_SCALE : LIGHTBOX_DOUBLE_TAP_SCALE;
+  return width > 0 && height > 3 * width;
+}
+
+export function lightboxReadingScale(width: number, displayedWidth: number, displayedHeight: number): number {
+  'worklet';
+  if (!isTallLightboxImage(displayedWidth, displayedHeight)) return LIGHTBOX_DOUBLE_TAP_SCALE;
+  return Math.max(LIGHTBOX_DOUBLE_TAP_SCALE, width / displayedWidth);
+}
+
+export function nextDoubleTapScale(currentScale: number, target = LIGHTBOX_DOUBLE_TAP_SCALE): number {
+  'worklet';
+  return isLightboxZoomed(currentScale) ? LIGHTBOX_MIN_SCALE : target;
 }
 
 export function lightboxPageIndex(offsetX: number, pageWidth: number, pageCount: number): number {

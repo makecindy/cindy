@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAttachmentPayload } from '@/session/messagePayload';
@@ -45,6 +45,7 @@ const runtime = vi.hoisted(() => ({
   gesture: null as GestureNode | null,
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
   savePreviewImage: vi.fn(),
+  cachePath: vi.fn<(uri: string) => Promise<string | null>>(),
   scrollToOffset: vi.fn(),
   renderPageIndex: 0,
 }));
@@ -150,7 +151,14 @@ vi.mock("@/components/AppText", async () => ({
   Text: (await import("react-native")).Text,
 }));
 vi.mock("expo-image", async () => ({
-  Image: (await import("react-native")).Image,
+  Image: Object.assign((await import("react-native")).Image, { getCachePathAsync: runtime.cachePath }),
+}));
+vi.mock("expo-modules-core", () => ({
+  requireOptionalNativeModule: (name: string) => name === "CindyLightbox" ? { regionAvailable: true } : null,
+  requireNativeViewManager: () => (props: any) => {
+    runtime.nodes.set("region", props);
+    return createElement("div", { "data-testid": "region" });
+  },
 }));
 vi.mock("@/platform/gestureHandler", async () => {
   const { View } = await import("react-native");
@@ -262,6 +270,7 @@ const activePosition = () => {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   runtime.nodes.clear();
+  runtime.cachePath.mockReset().mockResolvedValue(null);
   runtime.values = [];
   runtime.immediate = false;
   runtime.dimensions = { width: 400, height: 800 };
@@ -1286,6 +1295,69 @@ const press = (id: string) =>
 const doubleTapAtCorner = () => fire(doubleTap(), "onEnd", { x: 330, y: 650 });
 
 describe("image viewer gesture lifecycle", () => {
+  it("fits a tall screenshot to width and keeps its focus as the cached original arrives", async () => {
+    let resolve!: (file: string) => void;
+    runtime.cachePath.mockImplementation(() => new Promise((done) => { resolve = done; }));
+    const { props } = mount();
+    act(() => runtime.nodes.get("Image").onLoad({ source: { width: 108, height: 2000 } }));
+    fire(doubleTap(), "onEnd", { x: 201, y: 200 });
+    finishAnimations();
+    const target = 400 / (800 * 108 / 2000);
+    expect(transform().scale).toBeCloseTo(target);
+    expect(transform().y).toBeCloseTo(200 * (target - 1));
+    expect(runtime.cachePath).toHaveBeenCalledWith(props.initialUrl);
+    const focus = visual();
+    await act(async () => resolve("/cache/original"));
+    expect(runtime.nodes.get("region").fileUri).toBe("file:///cache/original");
+    expect(runtime.nodes.get("region").style[1]).toBe(runtime.nodes.get("Image").style[1]);
+    expect(visual()).toEqual(focus);
+    fire(pan(), "onStart");
+    fire(pan(), "onFinalize", { velocityX: 0, velocityY: 0 });
+    finishAnimations();
+    expect(visual()).toEqual(focus);
+    doubleTapAtCorner();
+    finishAnimations();
+    expect(transform()).toEqual({ x: 0, y: 0, scale: 1 });
+  });
+
+  it("keeps a width-fit pinch above four times and ignores a late detail after paging", async () => {
+    let resolve!: (file: string) => void;
+    runtime.cachePath.mockImplementation(() => new Promise((done) => { resolve = done; }));
+    mount();
+    act(() => runtime.nodes.get("Image").onLoad({ source: { width: 100, height: 2000 } }));
+    const focal = { focalX: 200, focalY: 400, numberOfPointers: 2 };
+    fire(pinch(), "onStart", focal);
+    fire(pinch(), "onChange", { ...focal, scale: 10 });
+    fire(pinch(), "onFinalize");
+    finishAnimations();
+    expect(visual()).toEqual({ x: 0, y: 0, scale: 10 });
+    doubleTapAtCorner();
+    finishAnimations();
+    act(() => runtime.nodes.get("FlatList").onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }));
+    expect(activePosition()).toBe("2 / 2");
+    await act(async () => resolve("/cache/previous"));
+    expect(isMounted("region")).toBe(false);
+  });
+
+  it("leaves the base image and save action intact on cache miss", async () => {
+    const { props } = mount();
+    runtime.cachePath.mockRejectedValueOnce(new Error("evicted"));
+    await act(async () => runtime.nodes.get("Image").onLoad({ source: { width: 100, height: 2000 } }));
+    expect(isMounted("region")).toBe(false);
+    expect(runtime.nodes.get("Image").source.uri).toBe(props.initialUrl);
+    expect(runtime.nodes.get("message.imageLightboxSave").disabled).toBe(false);
+  });
+
+  it.each([
+    { width: 1080, height: 2000, isAnimated: false },
+    { width: 108, height: 2000, isAnimated: true },
+  ])("does not overlay ordinary or animated images ($height x $width)", (source) => {
+    mount();
+    act(() => runtime.nodes.get("Image").onLoad({ source }));
+    expect(runtime.cachePath).not.toHaveBeenCalled();
+    expect(isMounted("region")).toBe(false);
+  });
+
   it.each(["before", "after"])(
     "recenters when an unactivated pan finalizes %s the second double tap",
     (order) => {

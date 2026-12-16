@@ -1,6 +1,7 @@
 import { useNavigation } from 'expo-router';
 import { NativePreviewModal } from './NativePreviewModal';
 import { Image } from 'expo-image';
+import { LightboxRegion } from './LightboxRegion';
 import { memo, useCallback,
   useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -66,6 +67,7 @@ import {
   clampLightboxTranslation,
   dragLightboxVisualPan,
   isLightboxZoomed,
+  isTallLightboxImage,
   lightboxBackgroundOpacity,
   lightboxContainedSize,
   lightboxDoubleTapTranslate,
@@ -77,6 +79,8 @@ import {
   lightboxPinchOrigin,
   lightboxPinchSettle,
   lightboxPinchTranslation,
+  lightboxReadingScale,
+  LIGHTBOX_DOUBLE_TAP_SCALE,
   LIGHTBOX_MAX_SCALE,
   LIGHTBOX_MIN_SCALE,
   LIGHTBOX_TAP_MAX_DISTANCE,
@@ -1091,6 +1095,7 @@ const LightboxPage = memo(function LightboxPage({
   const panCaught = useSharedValue(0);
   const zoomSettling = useSharedValue(0);
   const dragY = useSharedValue(0);
+  const [detailUri, setDetailUri] = useState<string | null>(null);
   const [loadedUri, setLoadedUri] = useState<string | null>(null);
   const [failedPreviewUri, setFailedPreviewUri] = useState<string | null>(null);
   const [failedFullUri, setFailedFullUri] = useState<string | null>(null);
@@ -1275,7 +1280,16 @@ const LightboxPage = memo(function LightboxPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transformReset]);
 
+  const android = Platform.OS === 'android';
   const gesture = useMemo(() => {
+    const readingScale = () => {
+      'worklet';
+      return android ? lightboxReadingScale(width, displayedW.value, displayedH.value) : LIGHTBOX_DOUBLE_TAP_SCALE;
+    };
+    const maxScale = () => {
+      'worklet';
+      return LIGHTBOX_MAX_SCALE * (readingScale() / LIGHTBOX_DOUBLE_TAP_SCALE);
+    };
     const stopTransformAnimation = () => {
       'worklet';
       doubleTapBusy.value = 0;
@@ -1306,6 +1320,7 @@ const LightboxPage = memo(function LightboxPage({
       translateX.value = bakedX;
       translateY.value = bakedY;
       springToTransform(lightboxPinchSettle({
+        maxScale: maxScale(),
         scale: scale.value,
         translateX: bakedX,
         translateY: bakedY,
@@ -1333,8 +1348,9 @@ const LightboxPage = memo(function LightboxPage({
     };
     const settlePan = (velocityX: number, velocityY: number) => {
       'worklet';
-      if (scale.value > LIGHTBOX_MAX_SCALE || scale.value < LIGHTBOX_MIN_SCALE) {
+      if (scale.value > maxScale() || scale.value < LIGHTBOX_MIN_SCALE) {
         springToTransform(lightboxPinchSettle({
+          maxScale: maxScale(),
           scale: scale.value,
           translateX: translateX.value,
           translateY: translateY.value,
@@ -1354,7 +1370,7 @@ const LightboxPage = memo(function LightboxPage({
 
     const anchorPinch = (focalX: number, focalY: number, eventScale: number) => {
       'worklet';
-      savedScale.value = unrubberLightboxScale(scale.value) / (eventScale > 0 ? eventScale : 1);
+      savedScale.value = unrubberLightboxScale(scale.value, maxScale()) / (eventScale > 0 ? eventScale : 1);
       const bakedX = bakeLightboxOrigin(translateX.value, originX.value, scale.value);
       const bakedY = bakeLightboxOrigin(translateY.value, originY.value, scale.value);
       originX.value = lightboxPinchAnchor(focalX, width, bakedX, scale.value);
@@ -1388,7 +1404,7 @@ const LightboxPage = memo(function LightboxPage({
           pinchPointers.value = pointers;
           anchorPinch(event.focalX, event.focalY, event.scale);
         }
-        scale.value = rubberBandLightboxScale(savedScale.value * event.scale);
+        scale.value = rubberBandLightboxScale(savedScale.value * event.scale, maxScale());
         if (pointers >= 2) {
           lastFocalX.value = event.focalX;
           lastFocalY.value = event.focalY;
@@ -1531,6 +1547,7 @@ const LightboxPage = memo(function LightboxPage({
         if (!success || pinchBusy.value || panBusy.value) return;
         const next = nextDoubleTapScale(
           doubleTapBusy.value ? savedScale.value : scale.value,
+          readingScale(),
         );
         stopTransformAnimation();
         originX.value = 0;
@@ -1607,6 +1624,7 @@ const LightboxPage = memo(function LightboxPage({
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    android,
     annotating,
     interactionDisabled,
     width,
@@ -1705,9 +1723,11 @@ const LightboxPage = memo(function LightboxPage({
                 if (onImageError && retryable) onImageError(image);
               }}
               onLoad={(event) => {
+                const source = event.source;
+                setDetailUri(android && source && !source.isAnimated && isTallLightboxImage(source.width, source.height)
+                  ? uri : null);
                 setLoadedUri(uri);
                 onImageLoaded(image, resolveState?.status === 'ready' ? resolveState.media : undefined);
-                const source = event.source;
                 if (source && source.width > 0 && source.height > 0) {
                   onNaturalSize(image.key, { width: source.width, height: source.height });
                 }
@@ -1717,6 +1737,9 @@ const LightboxPage = memo(function LightboxPage({
               source={{ uri }}
               style={[styles.pageFill, imageStyle]}
             />
+            ) : null}
+            {active && uri && loadedUri === uri && detailUri === uri && !fullFailed ? (
+              <LightboxRegion key={uri} uri={uri} style={[styles.pagePreviewLayer, imageStyle]} />
             ) : null}
             {layers.showSpinner ? (
               <View pointerEvents="none" style={styles.pageSpinnerLayer}>
