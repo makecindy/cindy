@@ -329,16 +329,15 @@ export function useChatServerRoster(enabled: boolean) {
   const snapshots = useRef(new Map<string, RosterEntry>());
   const selfIdRef = useRef({ owner: api.owner, id: '' });
   if (selfIdRef.current.owner !== api.owner) selfIdRef.current = { owner: api.owner, id: '' };
-  const lastFullSync = useRef({ owner: api.owner, at: 0 });
   const [state, setState] = useState(() => ({ owner: api.owner,
     rooms: saved?.items.filter(row => !api.client.personalList.hidden(row.item.ref.id)) ?? [] as ChatRosterRow[],
     loading: !saved, refreshing: false, error: null as string | null }));
-  const activeVisit = useRef<object | null>(null);
+  const activeVisit = useRef<{ lastFullSync?: number } | null>(null);
   const invalidatedRooms = useRef(new Set<string>());
   const read = useRemoteSyncCoordinator(async run => {
     const visit = activeVisit.current;
-    const current = () => !!visit && activeVisit.current === visit && !run.isStale() && api.current();
-    if (!api.enabled || !enabled || !current()) return;
+    const current = () => activeVisit.current === visit && !run.isStale() && api.current();
+    if (!visit || !api.enabled || !enabled || !current()) return;
     const invalidated = invalidatedRooms.current;
     invalidatedRooms.current = new Set();
     setState(old => ({ ...old, refreshing: run.reasons.includes('visible') }));
@@ -350,12 +349,14 @@ export function useChatServerRoster(enabled: boolean) {
       rooms: cached.items.filter(row => !api.client.personalList.hidden(row.item.ref.id)), loading: false, refreshing: false, error: null });
     try {
       const explicitRefresh = run.reasons.includes('visible');
-      const readMarkersOnly = run.reasons.every(reason => reason === 'read-markers');
-      const fullMetadata = run.reasons.some(reason => ['focus', 'connected', 'visible'].includes(reason));
+      const fullMetadata = visit.lastFullSync === undefined || run.reasons.some(reason => ['focus', 'connected', 'visible'].includes(reason));
+      const readMarkersOnly = !fullMetadata && run.reasons.every(reason => reason === 'read-markers');
       const connectedOnly = run.reasons.every(reason => reason === 'connected')
-        && lastFullSync.current.owner === api.owner
-        && Date.now() - lastFullSync.current.at < FULL_READ_REUSE_MS;
-      await api.client.syncListState(!connectedOnly && fullMetadata);
+        && visit.lastFullSync !== undefined
+        && Date.now() - visit.lastFullSync < FULL_READ_REUSE_MS;
+      const refreshMetadata = fullMetadata && !connectedOnly;
+      if (refreshMetadata) visit.lastFullSync = undefined;
+      await api.client.syncListState(refreshMetadata);
       if (!current()) return;
       const [rooms, self] = await Promise.all([api.client.list(), api.client.me()]);
       if (!current()) return;
@@ -438,7 +439,7 @@ export function useChatServerRoster(enabled: boolean) {
         await Promise.all(marks);
         if (!current()) return;
         snapshots.current = fresh;
-        if (!partial) lastFullSync.current = { owner: api.owner, at: Date.now() };
+        if (!partial) visit.lastFullSync = Date.now();
         for (const room of rooms) known.current.ids.add(room.id);
         for (const id of api.client.personalList.ids()) known.current.ids.add(id);
         const visible = rows.filter(row => !api.client.personalList.hidden(row.item.ref.id));
@@ -459,23 +460,29 @@ export function useChatServerRoster(enabled: boolean) {
   const refresh = useCallback(() => read({ reason: 'visible' }), [read]);
   useFocusEffect(useCallback(() => {
     if (!enabled || !api.enabled) return;
-    let stop: (() => void) | undefined;
-    let subscribed = false;
+    let stopSocket: (() => void) | undefined;
+    let socketState: 'connecting' | 'syncing' | 'subscribed' = 'connecting';
     let lastActorHead: string | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     const start = () => {
-      stop?.(); subscribed = false; clearInterval(poll);
       if (AppState.currentState !== 'active') return;
-      activeVisit.current = {};
+      activeVisit.current ??= {};
+      stopSocket?.();
+      socketState = 'connecting';
       void read({ reason: 'focus' });
-      poll = setInterval(() => { if (!subscribed) start(); else void read({ reason: 'poll' }); }, 30000);
+      clearInterval(poll);
+      poll = setInterval(() => {
+        if (socketState === 'connecting') start();
+        else if (socketState === 'subscribed') void read({ reason: 'poll' });
+      }, 30_000);
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
-      stop = () => { activeVisit.current = null; cancelled = true; disposeSocket?.(); };
+      stopSocket = () => { cancelled = true; disposeSocket?.(); };
       void api.endpoint().then(baseUrl => {
         if (cancelled || !api.current()) return;
         disposeSocket = subscribeChatServer({ baseUrl, token: api.token, current: api.current, socket: url => new WebSocket(url),
         ready: async actorId => {
+          socketState = 'syncing';
           let cursor: string;
           try { cursor = chatCursor((await api.request<{ head: string }>(`/changes?scope=actor:${actorId}&after=0&limit=1`)).head); }
           catch (error) {
@@ -503,12 +510,18 @@ export function useChatServerRoster(enabled: boolean) {
             }
           }
           return read({ reason: markersOnly ? 'read-markers' : 'changed' });
-        }, available: () => { subscribed = true; api.notifyActorsChanged(); }, unavailable: () => { subscribed = false; } });
+        }, available: () => { socketState = 'subscribed'; api.notifyActorsChanged(); }, unavailable: () => { socketState = 'connecting'; } });
       }).catch(() => {});
     };
+    const stop = () => {
+      activeVisit.current = null;
+      clearInterval(poll);
+      stopSocket?.();
+      stopSocket = undefined;
+    };
     start();
-    const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else { stop?.(); clearInterval(poll); } });
-    return () => { stop?.(); clearInterval(poll); foreground.remove(); };
+    const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else stop(); });
+    return () => { stop(); foreground.remove(); };
   }, [api, enabled, read]));
   useEffect(() => api.client.personalList.subscribe(({ conversationId, hidden }) => {
     if (!api.current()) return;
