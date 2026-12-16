@@ -14,13 +14,15 @@ sources:
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-16
-verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
+verifiedRevision: 39e46ddbe330b10f4d98a08785b8f67a698928d5
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -39,6 +41,12 @@ If you see ↘ above the message field after a reply, tap the text beside it to 
 The suggestion stays hidden while you have a draft. Clear the draft and dismiss the keyboard to see it again. Swipe left or right on the suggestion to dismiss it for this reply, even if you reopen the keyboard.
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
+
+## Save a group chat attachment on your phone
+
+Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app. A filename in the message text may be plain text.
+
+If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment.
 
 ## Start a task on Apple Watch
 
