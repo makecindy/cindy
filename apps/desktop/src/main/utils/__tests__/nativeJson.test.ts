@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
 import { countCodePoints, sliceByCodePoints } from '../../../shared/codePointSlice.js';
@@ -54,6 +55,93 @@ describe('nativeJson', () => {
     const cyclic: Record<string, unknown> = { ['bad\ud83d']: 1 };
     cyclic.self = cyclic;
     expect(() => stringifyWellFormedJson(cyclic)).toThrow(TypeError);
+  });
+
+  it('evaluates getters and stateful toJSON exactly once for literal escapes and lone surrogates', () => {
+    let literalGetterCalls = 0;
+    const literalGetterPayload = {
+      get text() {
+        literalGetterCalls += 1;
+        return literalGetterCalls === 1 ? '\\ud83d' : 'changed';
+      },
+    };
+    const literalGetterOut = stringifyWellFormedJson(literalGetterPayload);
+    expect(literalGetterCalls).toBe(1);
+    expect(literalGetterOut).toBe('{"text":"\\\\ud83d"}');
+    expect(JSON.parse(literalGetterOut)).toEqual({ text: '\\ud83d' });
+
+    let loneGetterCalls = 0;
+    const loneGetterPayload = {
+      get text() {
+        loneGetterCalls += 1;
+        return loneGetterCalls === 1 ? 'a\ud83db' : 'changed';
+      },
+    };
+    const loneGetterOut = stringifyWellFormedJson(loneGetterPayload);
+    expect(loneGetterCalls).toBe(1);
+    expect(loneGetterOut).toBe('{"text":"a\ufffdb"}');
+
+    let literalToJsonCalls = 0;
+    const literalToJsonOut = stringifyWellFormedJson({
+      toJSON() {
+        literalToJsonCalls += 1;
+        return literalToJsonCalls === 1 ? '\\ud83d' : 'changed';
+      },
+    });
+    expect(literalToJsonCalls).toBe(1);
+    expect(literalToJsonOut).toBe('"\\\\ud83d"');
+
+    let loneToJsonCalls = 0;
+    const loneToJsonOut = stringifyWellFormedJson({
+      toJSON() {
+        loneToJsonCalls += 1;
+        return loneToJsonCalls === 1 ? '\ud83d' : 'changed';
+      },
+    });
+    expect(loneToJsonCalls).toBe(1);
+    expect(loneToJsonOut).toBe('"\ufffd"');
+  });
+
+  it('sanitizes cross-realm boxed String instances containing lone surrogates', () => {
+    const crossRealmBoxed = vm.runInNewContext('new String(String.fromCharCode(0xd800))');
+    const encoded = stringifyWellFormedJson(crossRealmBoxed);
+    expect(encoded).not.toMatch(/\\ud800/i);
+    const parsed = JSON.parse(encoded) as string;
+    expect(parsed.isWellFormed()).toBe(true);
+    expect(parsed).toBe('\ufffd');
+  });
+
+  it('matches toWellFormed across odd/even backslash runs and reversed surrogates', () => {
+    const samples = [
+      '\\ud83d',
+      '\\\ud83d',
+      '\\\\ud83d',
+      '\\\\\ud83d',
+      '\ude00\ud83d',
+      '\ud83d\ud83d\ude00',
+      'prefix\\\ud83d\\\\ud83d\\\\\ude00suffix',
+    ];
+    for (const sample of samples) {
+      const encoded = stringifyWellFormedJson(sample);
+      const parsed = JSON.parse(encoded) as string;
+      expect(parsed.isWellFormed()).toBe(true);
+      expect(parsed).toBe(sample.toWellFormed());
+    }
+  });
+
+  it('preserves colliding key entries in valid RFC 8259 JSON without silent key overwrite', () => {
+    const encoded = stringifyWellFormedJson({ ['\ufffd']: 'keep', ['\ud800']: 'other' });
+    expect(encoded).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    expect(encoded).toBe('{"\ufffd":"keep","\ufffd":"other"}');
+  });
+
+  it('handles long backslash runs in linear time without regex backtracking', () => {
+    for (const text of [`\\ud83d${'\\'.repeat(80_000)}`, `\\ud83d${'\\'.repeat(80_000)}\ud83d`]) {
+      const encoded = stringifyWellFormedJson({ text });
+      const parsed = JSON.parse(encoded) as { text: string };
+      expect(parsed.text.isWellFormed()).toBe(true);
+      expect(parsed.text).toBe(text.toWellFormed());
+    }
   });
 
   it('sanitizes lone surrogates sent through HelperRpcClient stdin', async () => {
