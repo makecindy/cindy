@@ -706,6 +706,10 @@ export const lineHeight = {
   hero: 44,
 } as const;
 
+export const quotePreview = {
+  minReadableHeight: spacing.md * 2 + lineHeight.caption * 2,
+} as const;
+
 export const fontWeight = {
   regular: '400',
   medium: '500',

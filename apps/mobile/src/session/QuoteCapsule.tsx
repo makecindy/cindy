@@ -6,7 +6,7 @@ import { MessageSquareQuote, X } from 'lucide-react-native';
 import { Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { Text } from '@/components/AppText';
 import { quoteSourceDisplayLabel, type ChatQuote } from '@cindy/maker-shared/chat-quotes';
-import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, quotePreview, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 const PREVIEW_MAX_WIDTH = 320;
 const PREVIEW_MAX_HEIGHT = 256;
@@ -25,8 +25,7 @@ function quotePreviewVerticalPlacement(anchor: PreviewAnchor, windowHeight: numb
   const belowStart = Math.max(edge, Math.min(bottomEdge, anchor.y + anchor.height + spacing.sm));
   const aboveRoom = aboveEnd - edge;
   const belowRoom = bottomEdge - belowStart;
-  const minimumReadableHeight = spacing.md * 2 + lineHeight.caption * 2;
-  if (Math.max(aboveRoom, belowRoom) < minimumReadableHeight) {
+  if (Math.max(aboveRoom, belowRoom) < quotePreview.minReadableHeight) {
     return { top: edge, maxHeight: Math.min(PREVIEW_MAX_HEIGHT, bottomEdge - edge) };
   }
   const placeBelow = aboveRoom < PREVIEW_MAX_HEIGHT && belowRoom > aboveRoom;
