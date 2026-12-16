@@ -52,6 +52,7 @@ import {
 import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
+  isProductTurnCompletionTailEvent,
   isProductTurnDoneEvent,
   isTurnContinuationBoundaryEvent,
 } from '@cindy/maker-shared/turn-continuation';
@@ -6368,6 +6369,10 @@ export const remoteSessionStore = {
       : sessionHostTurns.observe(sessionId, event, endsHostTurn);
     const staleHostTurn = hostTurn === 'stale';
     if (staleHostTurn && !turnBoundaryEvent) return;
+    const endedRunningActivity = endsHostTurn && !staleHostTurn && event.turnScope !== 'background'
+      && (turnBoundaryEvent || isProductTurnCompletionTailEvent(event))
+      && sessionLiveActivity.get(sessionId)?.phase === 'running'
+      && deleteSessionLiveActivity(sessionId);
     const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
     const previousTurnEndSeen = sessionMakerTurnRunning.get(sessionId) !== true;
     const hostTurnReset = newHostTurn
@@ -6465,17 +6470,17 @@ export const remoteSessionStore = {
             ? { clientId: persistId, message: readString(event.data, 'message')! }
             : null,
         });
-      if (!staleHostTurn) {
-        this.setSessionRunning(
-          sessionId,
-          false,
-          isRecord(event.agentMeta) ? event.agentMeta : null,
-        );
-      }
-      if (terminalPlanChanged) {
-        bumpMessageVersion(sessionId);
-      }
-      if (terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
+      this.batch(() => {
+        if (!staleHostTurn) {
+          this.setSessionRunning(
+            sessionId,
+            false,
+            isRecord(event.agentMeta) ? event.agentMeta : null,
+          );
+        }
+        if (terminalPlanChanged) bumpMessageVersion(sessionId);
+        if (endedRunningActivity || terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
+      });
       return;
     }
 
@@ -6669,6 +6674,7 @@ export const remoteSessionStore = {
       };
       if (
         writeSessionRunStatus(sessionId, next)
+        || endedRunningActivity
         || taskUpdatesCleared
         || turnBoundaryChanged
         || textFlushed
