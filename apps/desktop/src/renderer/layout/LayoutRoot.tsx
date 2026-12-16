@@ -455,6 +455,7 @@ interface RootDividerProps extends RootDividerPropsExtra {
   rightTabsCollapsed?: boolean;
   rightTabsWidthScope?: RightTabsWidthScope;
   scopedRightTabsWidth?: number;
+  onScopedWidthCommitted?: () => void;
 }
 
 interface RelayPlan {
@@ -598,6 +599,7 @@ function RootDivider({
   rightTabsCollapsed = false,
   rightTabsWidthScope = 'default',
   scopedRightTabsWidth,
+  onScopedWidthCommitted,
 }: RootDividerProps): ReactNode {
   const [hover, setHover] = useState(false);
   const draggingRef = useRef(false);
@@ -656,6 +658,7 @@ function RootDivider({
                     return child ? containsChat(child.node) : false;
                   }));
               if (isChatRightTabsOnly) {
+                onScopedWidthCommitted?.();
                 return;
               }
               preserveDefaultRightTabsFraction(op.layout, persistedLayout, false);
@@ -1250,6 +1253,10 @@ export function LayoutRoot({
   );
 
   const [liveFractions, setLiveFractions] = useState<Record<string, number> | null>(null);
+  const [scopedAnchorRevision, setScopedAnchorRevision] = useState(0);
+  const bumpScopedAnchor = useCallback(() => {
+    setScopedAnchorRevision((value) => value + 1);
+  }, []);
   const lastHorizontalCommitRef = useRef<Layout | null>(null);
   const handleRootDividerCommitted = useCallback((next: Layout) => {
     lastHorizontalCommitRef.current = next;
@@ -1261,6 +1268,7 @@ export function LayoutRoot({
     expansion: number;
     scope: RightTabsWidthScope;
     preferredWidth: number | undefined;
+    anchorRevision: number;
     width: number;
     otherPanePixels?: Record<string, number>;
   } | null>(null);
@@ -1300,6 +1308,7 @@ export function LayoutRoot({
       expansion: expandedWidth,
       scope: rightTabsWidthScope,
       preferredWidth: scopedRightTabsWidth,
+      anchorRevision: scopedAnchorRevision,
       width: expandedWidth,
     };
   } else if (widthAnchor.current.layout !== layout) {
@@ -1319,7 +1328,8 @@ export function LayoutRoot({
       );
     const scopeUnchanged =
       prevAnchor.scope === rightTabsWidthScope &&
-      prevAnchor.preferredWidth === scopedRightTabsWidth;
+      prevAnchor.preferredWidth === scopedRightTabsWidth &&
+      prevAnchor.anchorRevision === scopedAnchorRevision;
     if (rootHorizontalUnchanged && scopeUnchanged) {
       widthAnchor.current = {
         ...prevAnchor,
@@ -1331,6 +1341,7 @@ export function LayoutRoot({
         expansion: expandedWidth,
         scope: rightTabsWidthScope,
         preferredWidth: scopedRightTabsWidth,
+        anchorRevision: scopedAnchorRevision,
         width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
         otherPanePixels: captureOtherPanePixels(prevAnchor),
       };
@@ -1341,6 +1352,7 @@ export function LayoutRoot({
         expansion: expandedWidth,
         scope: rightTabsWidthScope,
         preferredWidth: scopedRightTabsWidth,
+        anchorRevision: scopedAnchorRevision,
         width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
         otherPanePixels: isRootHorizontalCommit
           ? undefined
@@ -1349,7 +1361,8 @@ export function LayoutRoot({
     }
   } else if (
     widthAnchor.current.scope !== rightTabsWidthScope ||
-    widthAnchor.current.preferredWidth !== scopedRightTabsWidth
+    widthAnchor.current.preferredWidth !== scopedRightTabsWidth ||
+    widthAnchor.current.anchorRevision !== scopedAnchorRevision
   ) {
     const prevAnchor = widthAnchor.current;
     widthAnchor.current = {
@@ -1357,6 +1370,7 @@ export function LayoutRoot({
       expansion: expandedWidth,
       scope: rightTabsWidthScope,
       preferredWidth: scopedRightTabsWidth,
+      anchorRevision: scopedAnchorRevision,
       width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
       otherPanePixels: captureOtherPanePixels(prevAnchor),
     };
@@ -1501,6 +1515,7 @@ export function LayoutRoot({
               rightTabsCollapsed={rightTabsCollapsed || suppressNonChatPanels}
               rightTabsWidthScope={rightTabsWidthScope}
               scopedRightTabsWidth={scopedRightTabsWidth}
+              onScopedWidthCommitted={bumpScopedAnchor}
               onLive={setLiveFractions}
               onCommitted={handleRootDividerCommitted}
             />,

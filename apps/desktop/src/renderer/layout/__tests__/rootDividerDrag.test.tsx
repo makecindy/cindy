@@ -1035,4 +1035,32 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     dragDividerLeftAt(rendered.container, 60, 0);
     expect(readRightTabsPreferredWidth('group')).toBeUndefined();
   });
+
+  it('已展开伙伴窗口最大化后把右侧栏拖回原已保存宽度时，仍刷新宽度锚点不回弹', async () => {
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+    writeRightTabsPreferredWidth('partner', 120);
+
+    const rendered = render(renderScoped('partner', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false, 1200));
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(120px, calc(100cqw - 1080px)), calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    rendered.rerender(renderScoped('partner', false, 1400));
+    mockPaneWidth('chat-main', 1080);
+    mockPaneWidth('right-tabs', 320);
+
+    dragDividerLeft(rendered.container, -200);
+    expect(readRightTabsPreferredWidth('partner')).toBe(120);
+    expect(setCalls).toHaveLength(0);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(120px, calc(100cqw - 1280px)), calc(100cqw - 400px))',
+    );
+  });
 });
