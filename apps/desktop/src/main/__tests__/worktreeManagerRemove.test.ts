@@ -775,8 +775,9 @@ describe('removeWorktreeForSession', () => {
       BASE_REPO,
     );
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
+    expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'list', '--porcelain', '-z'], BASE_REPO);
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123'],
+      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123', '--no-deref'],
       BASE_REPO,
     );
     expect(gitOperations.filter((op) => op !== 'config')).toEqual([
@@ -784,6 +785,7 @@ describe('removeWorktreeForSession', () => {
       'worktree',
       'rev-parse',
       'rev-list',
+      'worktree',
       'update-ref',
     ]);
     expect(storeMap.has('s1')).toBe(false);
@@ -836,7 +838,7 @@ describe('removeWorktreeForSession', () => {
     });
 
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123'],
+      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123', '--no-deref'],
       BASE_REPO,
     );
   });

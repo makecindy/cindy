@@ -29,7 +29,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
-import { createWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
+import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead, set as registerWorktree } from '../worktreeStore';
 import { readRecycleRecord } from '../recycleJournal';
@@ -586,6 +586,63 @@ async function withOwnedWorkerReceiver<T>(
     sqlite.close();
   }
 }
+
+it('keeps a failed creation recoverable when its branch is checked out in another worktree', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const other = path.join(root, 'other-' + sessionId);
+  const branch = 'cindy/held-elsewhere';
+  const onRollbackConfirmed = vi.fn();
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  failure.onRemove = () => { git(repo, 'worktree', 'add', '--force', '--no-checkout', other, branch); };
+  try {
+    const result = await createWorktree({
+      sessionId, baseRepo: repo, sourceBranch: 'main', name: 'held-elsewhere', recoveryKey: randomUUID(),
+    }, { ...options, onRollbackConfirmed });
+    expect(git(other, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${branch}`);
+    expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
+    expect(result).toMatchObject({ ok: false, recoverable: true });
+    expect(onRollbackConfirmed).not.toHaveBeenCalled();
+  } finally {
+    failure.onRemove = null;
+  }
+}, 30_000);
+
+it('does not delete the destination of a branch redirected during rollback', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const branchRef = 'refs/heads/cindy/redirected';
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  const redirect = vi.fn(() => { git(repo, 'symbolic-ref', branchRef, 'refs/heads/main'); });
+  failure.onWithdrawBranch = redirect;
+  try {
+    const result = await createWorktree({
+      sessionId, baseRepo: repo, sourceBranch: 'main', name: 'redirected', recoveryKey: randomUUID(),
+    }, options);
+    expect(result.ok).toBe(false);
+    expect(redirect).toHaveBeenCalled();
+    expect(git(repo, 'rev-parse', 'refs/heads/main')).toBe(head);
+  } finally {
+    failure.onWithdrawBranch = null;
+  }
+}, 30_000);
+
+it('preserves a precreated branch checked out in another worktree when discarding its directory', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const other = path.join(root, 'other-' + sessionId);
+  const result = await createWorktree({
+    sessionId, baseRepo: repo, sourceBranch: 'main', name: 'precreated-held', recoveryKey: randomUUID(),
+  }, options);
+  if (!result.ok) throw new Error(result.error.message);
+  const { branch, path: worktreePath } = result.meta;
+  git(repo, 'worktree', 'add', '--force', '--no-checkout', other, branch);
+
+  const discarded = await discardPrecreatedWorktree(sessionId, worktreePath, { canRemove: async () => true });
+  expect(discarded).toEqual({ status: 'discarded', branchDeleted: false });
+  expect(fsSync.existsSync(worktreePath)).toBe(false);
+  expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
+}, 30_000);
 
 it('Desktop worktree:create runs post-checkout through Git checkout', async () => {
   const source = await reserve();
