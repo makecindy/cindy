@@ -147,3 +147,44 @@ describe('density tiers vs codex review findings', () => {
     expect(projectAnswersOnly([internal, receipt, files], false)).toEqual([]);
   });
 });
+
+describe('queue and streaming edge cases across densities', () => {
+  it('minimal: machine receipts never flash while the final answer is still streaming', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const streaming = row('live', 'assistant', { replyToClientId: 'question', assistantPhase: 'final_answer', isStreaming: true });
+    const items: RenderItem[] = [question, internal, receipt, streaming];
+    expect(projectAnswersOnly(items, true)).toEqual([question, streaming]);
+  });
+
+  it('minimal: reload of a finished history keeps the same rows as the live tail', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const items: RenderItem[] = [question, reply, internal, receipt];
+    // History reload is the non-streaming pass over the same rows.
+    expect(projectAnswersOnly(items, false)).toEqual([question, reply]);
+    expect(projectAnswersOnly(items, true)).toEqual([question, reply]);
+  });
+
+  it('standard: consecutive human follow-ups and steers keep their full thread', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const followUp = row('follow', 'user');
+    const followReply = row('follow-reply', 'assistant', { replyToClientId: 'follow', turnCompleted: true });
+    const items: RenderItem[] = [question, reply, followUp, followReply];
+    expect(projectDensityStandard(items, false)).toEqual(items);
+  });
+
+  it('minimal: consecutive human questions and machine letters interleaved keep only the human thread', async () => {
+    const { projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const q2 = row('q2', 'user');
+    const a2 = row('a2', 'assistant', { replyToClientId: 'q2', assistantPhase: 'final_answer' });
+    const items: RenderItem[] = [question, reply, internal, receipt, q2, a2, internal, receipt];
+    expect(projectAnswersOnly(items, false)).toEqual([question, reply, q2, a2]);
+  });
+
+  it('detailed tier is the untouched timeline by construction', async () => {
+    const { projectDensityStandard, projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const items: RenderItem[] = [question, reply, internal, receipt];
+    // detailed never enters either projection — this pins the minimal/standard difference.
+    expect(projectDensityStandard(items, false)).not.toEqual(items);
+    expect(projectAnswersOnly(items, false)).not.toEqual(items);
+  });
+});
