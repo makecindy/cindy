@@ -13,13 +13,51 @@ interface ExpansionState {
   after: Rectangle;
   contained: boolean;
   expanding: boolean;
-  scope: SidebarExpansionScope;
+  initialScope: SidebarExpansionScope;
+  activeScope: SidebarExpansionScope;
+  observedWidth: number;
 }
 
 export class SidebarWindowExpansion {
   private readonly expanded = new WeakMap<BrowserWindow, ExpansionState>();
 
   private readonly lastExpandedWidths = new WeakMap<BrowserWindow, Map<SidebarExpansionScope, number>>();
+
+  private rememberWidth(win: BrowserWindow, scope: SidebarExpansionScope, width: number): void {
+    let scopeWidths = this.lastExpandedWidths.get(win);
+    if (!scopeWidths) {
+      scopeWidths = new Map();
+      this.lastExpandedWidths.set(win, scopeWidths);
+    }
+    scopeWidths.set(scope, width);
+  }
+
+  private syncObservedWidth(win: BrowserWindow, state: ExpansionState): void {
+    if (win.isDestroyed() || win.isMaximized() || win.isFullScreen() || win.isSimpleFullScreen()) return;
+    const width = win.getBounds().width;
+    if (width === state.observedWidth) return;
+    state.observedWidth = width;
+    this.rememberWidth(win, state.activeScope, width);
+  }
+
+  private rememberInitialWidthIfUnset(win: BrowserWindow, state: ExpansionState): void {
+    if (state.after.width <= state.before.width) return;
+    if (this.lastExpandedWidths.get(win)?.has(state.initialScope)) return;
+    this.rememberWidth(win, state.initialScope, state.after.width);
+  }
+
+  setScope(win: BrowserWindow, scope: SidebarExpansionScope): void {
+    const state = this.expanded.get(win);
+    if (!state) return;
+    this.syncObservedWidth(win, state);
+    state.activeScope = scope;
+  }
+
+  recordUserResize(win: BrowserWindow): void {
+    const state = this.expanded.get(win);
+    if (!state) return;
+    this.syncObservedWidth(win, state);
+  }
 
   getStandaloneBounds(win: BrowserWindow, screenApi?: WorkAreaScreen): Rectangle {
     const state = this.expanded.get(win);
@@ -66,23 +104,17 @@ export class SidebarWindowExpansion {
     const bounds = win.getBounds();
     if (requested === 0) {
       if (previous) {
-        let scopeWidths = this.lastExpandedWidths.get(win);
-        if (!scopeWidths) {
-          scopeWidths = new Map();
-          this.lastExpandedWidths.set(win, scopeWidths);
-        }
-        const recordScope = bounds.width !== previous.after.width ? scope : previous.scope;
-        if (
-          bounds.width !== previous.after.width ||
-          (!scopeWidths.has(recordScope) && previous.after.width > previous.before.width)
-        ) {
-          scopeWidths.set(recordScope, bounds.width);
-        }
+        this.syncObservedWidth(win, previous);
+        this.rememberInitialWidthIfUnset(win, previous);
         win.setBounds(standaloneTarget(previous, bounds, screenApi));
       }
       return win.getBounds().width - bounds.width;
     }
-    if (previous) return 0;
+    if (previous) {
+      this.syncObservedWidth(win, previous);
+      previous.activeScope = scope;
+      return 0;
+    }
     const room = Math.max(0, workArea.x + workArea.width - bounds.x - bounds.width);
     const rememberedWidth = this.lastExpandedWidths.get(win)?.get(scope);
     const targetWidth = Math.max(
@@ -96,7 +128,9 @@ export class SidebarWindowExpansion {
       after: target,
       contained: rectInsideWorkArea(bounds, workArea),
       expanding: growth > 0,
-      scope,
+      initialScope: scope,
+      activeScope: scope,
+      observedWidth: target.width,
     };
     this.expanded.set(win, state);
     try {
@@ -104,6 +138,7 @@ export class SidebarWindowExpansion {
     } finally {
       state.expanding = false;
       state.after = win.getBounds();
+      state.observedWidth = state.after.width;
     }
     return state.after.width - bounds.width;
   }

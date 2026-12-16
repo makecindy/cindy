@@ -301,4 +301,51 @@ describe('sidebar window expansion', () => {
     expect(controller.update(native, 541, area, undefined, 'group')).toBe(541);
     expect(win.getBounds().width).toBe(1341);
   });
+  it('attributes native width changes to the scope active when resized instead of the scope at close', () => {
+    const { win, native, area } = fixture();
+    win.setBounds({ x: -1600, y: 40, width: 800, height: 800 });
+    const controller = new SidebarWindowExpansion();
+    controller.setScope(native, 'group');
+    expect(win.setBounds).toHaveBeenCalledTimes(1);
+
+    expect(controller.update(native, 361, area, undefined, 'partner')).toBe(361);
+    expect(win.getBounds().width).toBe(1161);
+    controller.update(native, 0, area, undefined, 'partner');
+    expect(win.getBounds().width).toBe(800);
+
+    expect(controller.update(native, 541, area, undefined, 'group')).toBe(541);
+    expect(win.getBounds().width).toBe(1341);
+    controller.update(native, 0, area, undefined, 'group');
+    expect(win.getBounds().width).toBe(800);
+
+    expect(controller.update(native, 361, area, undefined, 'partner')).toBe(361);
+    expect(win.getBounds().width).toBe(1161);
+    controller.setScope(native, 'group');
+    win.setBounds({ x: -1600, y: 40, width: 1561, height: 800 });
+    controller.recordUserResize(native);
+    controller.setScope(native, 'partner');
+    controller.update(native, 0, area, undefined, 'partner');
+    expect(win.getBounds().width).toBe(800);
+
+    expect(controller.update(native, 361, area, undefined, 'partner')).toBe(361);
+    expect(win.getBounds().width).toBe(1161);
+    controller.update(native, 0, area, undefined, 'partner');
+    expect(win.getBounds().width).toBe(800);
+
+    expect(controller.update(native, 541, area, undefined, 'group')).toBe(761);
+    expect(win.getBounds().width).toBe(1561);
+    controller.update(native, 0, area, undefined, 'group');
+    expect(win.getBounds().width).toBe(800);
+
+    expect(controller.update(native, 361, area, undefined, 'partner')).toBe(361);
+    controller.setScope(native, 'group');
+    win.setBounds({ x: -1600, y: 40, width: 1420, height: 800 });
+    controller.setScope(native, 'partner');
+    controller.update(native, 0, area, undefined, 'partner');
+    expect(controller.update(native, 361, area, undefined, 'partner')).toBe(361);
+    expect(win.getBounds().width).toBe(1161);
+    controller.update(native, 0, area, undefined, 'partner');
+    expect(controller.update(native, 541, area, undefined, 'group')).toBe(620);
+    expect(win.getBounds().width).toBe(1420);
+  });
 });

@@ -22,6 +22,7 @@ export function useSidebarPresentation(
   expansion.current = expansionWidth;
   const scopeRef = useRef(expansionScope);
   scopeRef.current = expansionScope;
+  const lastSyncedScope = useRef(expansionScope);
   const previous = useRef<boolean | null>(null);
   const latest = useRef(presentation);
   latest.current = presentation;
@@ -31,6 +32,7 @@ export function useSidebarPresentation(
     const wasCollapsed = previous.current;
     previous.current = ready ? collapsed : null;
     if (ready && wasCollapsed === collapsed) return;
+    lastSyncedScope.current = scopeRef.current;
     const resize = window.electronAPI.windowSidebarExpansion;
     const width = root.current?.getBoundingClientRect().width ?? 0;
     if (collapsed && skipNextNativeCollapseRef?.current) {
@@ -113,6 +115,18 @@ export function useSidebarPresentation(
     });
     return stopWaiting;
   }, [collapsed, ready, root]);
+
+  useLayoutEffect(() => {
+    if (!ready || collapsed) {
+      lastSyncedScope.current = expansionScope;
+      return;
+    }
+    if (lastSyncedScope.current === expansionScope) return;
+    lastSyncedScope.current = expansionScope;
+    const resize = window.electronAPI.windowSidebarExpansion;
+    if (!resize) return;
+    void Promise.resolve(resize(0, undefined, undefined, expansionScope, true)).catch(() => undefined);
+  }, [collapsed, expansionScope, ready]);
 
   useLayoutEffect(() => () => {
     previous.current = null;

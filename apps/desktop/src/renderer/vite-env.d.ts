@@ -1344,7 +1344,7 @@ interface ElectronAPI {
   windowMaximize: () => void;
   onWindowMaximizedChange?: (callback: (isMaximized: boolean) => void) => () => void;
   getWindowMaximizedState?: () => Promise<boolean>;
-  windowSidebarExpansion?: (width: number, shrink?: number, adopt?: boolean, scope?: 'default' | 'partner' | 'group') => Promise<number | void>;
+  windowSidebarExpansion?: (width: number, shrink?: number, adopt?: boolean, scope?: 'default' | 'partner' | 'group', scopeOnly?: boolean) => Promise<number | void>;
   onSidebarWindowUserResize?: (callback: () => void) => () => void;
   windowExitFullscreen: () => void;
   windowClose: (once?: 'quit' | 'tray' | 'minimize') => void;
