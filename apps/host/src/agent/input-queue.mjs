@@ -43,6 +43,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
+import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerSteerCore.ts';
 import { attemptHandoffSteer } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
@@ -1587,7 +1588,8 @@ export function createInputQueue(deps) {
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
         );
-        if (!handoff && !schedulerContinuation && item?.text === CONTINUE_AFTER_APP_EXIT_PROMPT
+        const steerLead = remoteWorkerSteerLead(userInputOptions);
+        if (!steerLead && !handoff && !schedulerContinuation && item?.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && userInputOptions !== undefined && deps.resumeInterruptedScheduleRun) {
           const enqueued = Promise.withResolvers();
           let didEnqueue = false;
@@ -1622,6 +1624,7 @@ export function createInputQueue(deps) {
         };
         const ordinaryInput = !handoff && userInputOptions !== undefined && !caller?.sharedTask;
         const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
+        if (steerLead && !claimsRemoteAssignment) throwIpcError('PERMISSION_DENIED', 'Worker assignment required');
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
         const expectedClearBoundary = readExpectedClearBoundary(userInputOptions);
         let wakeAfterRouteLock = false;
@@ -1809,18 +1812,38 @@ export function createInputQueue(deps) {
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
             }
-            pausedBeforeWrite = pauseForWrite(id);
-            handoff?.onQueueAcceptanceStarted?.();
-            writeStarted = true;
-            if (handoff?.onFirstGroupInputAccepted) {
-              releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
-            }
-            assertSshAcceptance();
-            if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
-            coordinator.enqueue(id, prepared.item, {
-              resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
-              ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
-            });
+            const inputForQueue = steerLead ? restorableRemoteWorkerInput(prepared.item) : prepared.item;
+            const enqueuePrepared = () => {
+              pausedBeforeWrite = pauseForWrite(id);
+              handoff?.onQueueAcceptanceStarted?.();
+              writeStarted = true;
+              if (handoff?.onFirstGroupInputAccepted) {
+                releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
+              }
+              assertSshAcceptance();
+              if (ssh) sshInputs.set(inputForQueue.createOpts, ssh.authority);
+              coordinator.enqueue(id, inputForQueue, {
+                resumeRestorePausedQueue: !steerLead && !!assertCompanionInput && !schedulerContinuation,
+                ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
+              });
+            };
+            let orcaWorkerDelivery;
+            if (steerLead) {
+              orcaWorkerDelivery = await deliverRemoteWorkerSteer({
+                sessionId: id, leadSessionId: steerLead, item: inputForQueue, caller, coordinator,
+                signal: routeSignal ?? inputRouteSignal(id, generation),
+                readSession: async () => {
+                  const latest = await deps.readSession(id, readOptions);
+                  if (assertCompanionInput) checkCompanion(latest);
+                  return latest;
+                },
+                getLiveSession: () => liveSessionOf(id),
+                deferredUntilIdle: Boolean(deps.isWorktreeProvisioningBlocked?.(id)),
+                assertCurrent: () => { check(); checkNew?.(); remoteAssignment.assertAccess(); },
+                enqueue: enqueuePrepared,
+              });
+              writeStarted = !!orcaWorkerDelivery;
+            } else enqueuePrepared();
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
@@ -1832,6 +1855,7 @@ export function createInputQueue(deps) {
             else releaseWriteGuard();
             const projection = await finishEnqueue();
             remoteAssignment?.assertAccess();
+            if (orcaWorkerDelivery) return { ...projection, orcaWorkerDelivery };
             if (handoff && handoffSteerFallbackReason) {
               return {
                 ok: true,

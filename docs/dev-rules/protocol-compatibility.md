@@ -71,6 +71,12 @@ try {
 - 执行端在启动原生会话之前确认所有可用订阅账号均不支持请求模型时，启动失败回包可带错误码 `PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE`。新发起端只对未启动且收到该明确拒绝的组任务尝试其他成员；旧端仍使用原错误消息，不根据未知错误码重发。
 - 只有 Desktop 发起本机插件引擎组任务。已有原生会话不自动跨电脑迁移。组的任务切换建议可返回 `kind: 'plugin-switch'`、`memberKey` 和 `label`；不认识此建议的旧界面忽略它。用户确认后执行既有任务交接，使用同账号的目标引擎；不转移插件原生会话 ID。
 
+## 跨电脑 Worker 显式插话
+
+- Lead 只在 `send_to_worker(delivery="steer")` 时给原 `maker:input:enqueue` 请求附加 `options.orcaWorkerSteer: { leadSessionId }`。执行端在发送锁内核对当前 Lead 设备和任务，用输入协调器校验活动会话与回合代次。停点、暂停和交互边界仍生效。筛查拒绝直接失败，不再入队。
+- 新执行端在原接收回执附加 `orcaWorkerDelivery: { clientId, mode }`。仅引擎确认同轮插入时返回 `steered`。降级入队返回 `queued` 和 `steerFallbackReason`。引擎确认超时且原项已暂停时返回 `STEER_UNCERTAIN`，不再追加一项。旧执行端忽略选项，能确认原项排队时按 `STEER_UNSUPPORTED` 处理。旧 Lead 与默认派发不带新选项。
+- 回执缺失时只按原 `clientId` 查询 `maker:input:get-projection`。已接受的 Orca 输入可从原消息元数据返回 `deliveryReceipts[].delivery`（`steer` 或 `turn`）。原发送回执丢失或无效时，工具返回 `DELIVERY_UNKNOWN`，保留原派发，不重发正文。运行时单独记录原 ID 唯一有效回执证明的投递方式，不能用普通接收或落库状态推断插话成功。无新通道、数据库迁移或服务端改动。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。

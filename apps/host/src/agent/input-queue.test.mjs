@@ -4301,6 +4301,42 @@ for (const { name, run, archived, handoff, pi } of [
   });
 }
 
+for (const lifecycle of ['delete', 'archive']) {
+  test(`${lifecycle} cancels a waiting remote Worker steer while holding the send lock`, async t => {
+    const id = `${lifecycle}-waiting-steer`;
+    const h = createHarness({
+      readSession: async () => ({ id, status: 'active', agentKind: 'codex', model: 'm', workingDir: os.tmpdir(), providerId: 'xd',
+        orcaRemoteLead: '{"leadDeviceId":"lead-device","leadSessionId":"lead-task","workerLabel":"w1"}' }),
+    });
+    t.after(() => h.queue.dispose());
+    const lock = await holdSendLock(id);
+    const holder = sendToSessionLocks.get(id);
+    const pending = runDeviceLinkInvokeContext({
+      controllerDeviceId: 'lead-device', channel: 'maker:input:enqueue',
+      assertInputDeliveryAccess() {}, assertWorkerAssignmentAccess() {},
+    }, () => h.queue.enqueue(id, { clientId: 'correction', text: 'adjust', durableDelivery: true, origin: { kind: 'orca' } },
+      undefined, { orcaWorkerSteer: { leadSessionId: 'lead-task' } }));
+    const result = Promise.allSettled([pending]);
+    let stopping;
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(holder && sendToSessionLocks.get(id) !== holder, 'the steer is waiting for the send lock');
+      stopping = lifecycle === 'archive' ? h.queue.archiveWorkerRuntime(id, 'orca-archive', () => {}) : h.queue.disposeSession(id);
+      const finished = await Promise.race([Promise.all([result, stopping]), new Promise(resolve => setImmediate(resolve))]);
+      assert.ok(finished, 'stopping must finish before releasing the send lock');
+      const [[outcome]] = finished;
+      assert.equal(outcome.status, 'rejected');
+      assert.equal(outcome.reason.name, 'AbortError');
+    } finally {
+      await lock.release();
+      await Promise.allSettled([result, stopping]);
+    }
+    assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+    assert.deepEqual(h.persisted, []);
+    assert.equal(h.maker.getSession(id), null);
+  });
+}
+
 test('a stopped archived send keeps the completed restore without accepting input', async t => {
   let status = 'archived';
   let stopping;

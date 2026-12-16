@@ -91,7 +91,9 @@ import { createProviderGroupRouter } from '../../provider-group/router.js';
 import type { ProviderGroupConfig } from '../../../shared/providerGroup.js';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
-import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
+import {
+  acquireSendToSessionLock, isSendToSessionLockHeldByCurrentCall, sendToSessionLocks, withSendToSessionLock,
+} from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -1051,6 +1053,151 @@ describe('MCP App queued message grants', () => {
   });
 });
 
+describe('remote Worker control input', () => {
+  it.each(['ready', 'archiving-during-screen', 'changed-controller', 'missing-on-fallback', 'archived-on-enqueue'] as const)(
+    'checks the owned Worker worktree before delivery (%s)', async boundary => {
+      const h = createHarness();
+      const sid = 'owned-worker';
+      let worktreeRemoved = false;
+      const liveSession = {
+        capabilities: { sameTurnSteer: { supported: true } },
+        isTurnRunning: () => {
+          if (boundary === 'missing-on-fallback') worktreeRemoved = true;
+          return !worktreeRemoved;
+        },
+        getTurnGeneration: () => 0,
+      };
+      h.setRunning(true);
+      h.setTurnSessionIdentity(liveSession);
+      await h.coordinator.ensureQueueRestored(sid);
+      let screeningStarted = false;
+      h.setScreenUserMessage(async () => {
+        screeningStarted = true;
+        return { action: 'allow' };
+      });
+      const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+        liveSession, controllerDeviceId: 'lead-computer',
+        getInputSessionRow: async () => ({
+          clearedAt: null, status: 'active', orcaRemoteLead: JSON.stringify({
+            leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+            ...(boundary !== 'changed-controller' || isSendToSessionLockHeldByCurrentCall(sid) ? { ownedWorktree: 1 } : {}),
+          }),
+        }),
+        readOwnedWorkerTargets: () => worktreeRemoved ? undefined : ({
+          [sid]: {
+            controllerId: boundary === 'changed-controller' ? 'other-computer' : 'lead-computer',
+            phase: boundary === 'archived-on-enqueue' ? 'archived'
+              : boundary === 'archiving-during-screen' && screeningStarted ? 'archiving' : 'ready',
+          },
+        }),
+      });
+      const result = enqueue({}, sid, makeOrcaBatchItem('correction', 'adjust', { durableDelivery: true }),
+        boundary === 'archived-on-enqueue' ? undefined : { orcaWorkerSteer: { leadSessionId: 'lead-task' } });
+      if (boundary === 'ready') {
+        await expect(result).resolves.toMatchObject({ orcaWorkerDelivery: { clientId: 'correction', mode: 'steered' } });
+        expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        if (boundary === 'missing-on-fallback') expect(worktreeRemoved).toBe(true);
+        if (boundary === 'archiving-during-screen') expect(screeningStarted).toBe(true);
+        expect(h.steerToAgent).not.toHaveBeenCalled();
+        expect(h.coordinator.hasKnownClientId(sid, 'correction')).toBe(false);
+      }
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops a remote Worker steer while it is waiting for the send lock', async () => {
+    const h = createHarness();
+    const sid = 'worker-waiting-steer';
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: 'lead-computer',
+      getInputSessionRow: async () => ({
+        clearedAt: null, status: 'active', orcaRemoteLead: JSON.stringify({
+          leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+        }),
+      }),
+    });
+    const release = await acquireSendToSessionLock(sid);
+    const holder = sendToSessionLocks.get(sid);
+    const pending = Promise.allSettled([enqueue({}, sid, makeOrcaBatchItem('correction', 'adjust', { durableDelivery: true }),
+      { orcaWorkerSteer: { leadSessionId: 'lead-task' } })]);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(sendToSessionLocks.get(sid)).not.toBe(holder);
+      h.coordinator.stop(sid);
+      const result = await Promise.race([pending, new Promise<void>(resolve => setImmediate(resolve))]);
+      expect(result).toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+    } finally {
+      release();
+      await pending;
+    }
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it.each(['live', 'held', 'generation', 'unsupported', 'uncertain', 'blocked', 'released', 'wrong-peer'] as const)(
+    'handles %s once at the execution boundary', async boundary => {
+      const h = createHarness();
+      const sid = 'remote-worker';
+      const liveSession = {
+        capabilities: { sameTurnSteer: { supported: boundary !== 'unsupported' } },
+        isTurnRunning: () => true, getTurnGeneration: () => 0,
+      };
+      h.setRunning(true);
+      h.setTurnSessionIdentity(liveSession);
+      await h.coordinator.ensureQueueRestored(sid);
+      let reads = 0;
+      const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+        liveSession, controllerDeviceId: boundary === 'wrong-peer' ? 'other-peer' : 'lead-computer',
+        getInputSessionRow: async () => ({
+          clearedAt: null, status: 'active', orcaRemoteLead: JSON.stringify({
+            leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+            ...(boundary === 'released' && ++reads >= 3 ? { releasedAt: 1 } : {}),
+          }),
+        }),
+      });
+      if (boundary === 'held') h.coordinator.enqueue(sid, makeItem('human', 'wait'));
+      h.setScreenUserMessage(async () => {
+        if (boundary === 'held') h.coordinator.hold(sid, 'human');
+        if (boundary === 'generation') h.setTurnGeneration(1);
+        if (boundary === 'blocked') return { action: 'block', ghostId: 'guard', ghostName: 'guard', reason: 'blocked' };
+        return { action: 'allow' };
+      });
+      if (boundary === 'uncertain') {
+        h.setAgentKind('codex');
+        h.steerToAgent.mockRejectedValueOnce(new Error('Codex turn/steer did not acknowledge within 10000ms'));
+      }
+      const send = () => enqueue({}, sid, makeOrcaBatchItem('correction', 'adjust', { durableDelivery: true }),
+        { orcaWorkerSteer: { leadSessionId: 'lead-task' } });
+      if (boundary === 'blocked' || boundary === 'wrong-peer' || boundary === 'released') {
+        await expect(send()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+        expect(h.coordinator.hasKnownClientId(sid, 'correction')).toBe(false);
+      } else if (boundary === 'live') {
+        await expect(send()).resolves.toMatchObject({ orcaWorkerDelivery: { clientId: 'correction', mode: 'steered' } });
+        expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({
+          clientId: 'correction', origin: expect.objectContaining({ senderSessionId: 'lead-computer::lead-task' }),
+        }));
+        await send();
+        expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      } else {
+        await expect(send()).resolves.toMatchObject({ orcaWorkerDelivery: {
+          clientId: 'correction', mode: 'queued', steerFallbackReason: boundary === 'unsupported' ? 'STEER_UNSUPPORTED'
+            : boundary === 'uncertain' ? 'STEER_UNCERTAIN' : 'INPUT_BOUNDARY_BUSY',
+        } });
+        const queue = h.coordinator.getProjection(sid).pendingQueue;
+        expect(queue.map(item => item.clientId)).toEqual(boundary === 'held' ? ['human', 'correction'] : ['correction']);
+        if (boundary === 'held') expect(queue[0].held).toBe(true);
+        if (boundary === 'uncertain') expect(h.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
+      }
+      expect(h.steerToAgent).toHaveBeenCalledTimes(boundary === 'live' || boundary === 'uncertain' ? 1 : 0);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
   it.each(['lead-computer', 'other-computer', 'database-unavailable', 'released-before-enqueue'])('authorizes ACP input from the linked Lead (%s)', async controllerDeviceId => {
     const h = createHarness();
@@ -1181,12 +1328,12 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     ]);
   });
 
-  it('keeps acknowledged ACP input pending and restores it for dispatch after restart', async () => {
+  it.each(['queue', 'unsupported', 'uncertain'] as const)('keeps acknowledged ACP input pending and restores it for dispatch after restart (%s)', async delivery => {
     const sid = 'durable-acp-worker';
     const sqlite = new Database(':memory:');
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
-      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
+      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER, agent_meta TEXT);',
       'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
@@ -1198,10 +1345,18 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const live = createHarness();
       live.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
       live.setRunning(true);
+      live.setAgentKind('acp');
+      const liveSession = {
+        capabilities: { sameTurnSteer: { supported: delivery !== 'unsupported' } },
+        isTurnRunning: () => true, getTurnGeneration: () => 0,
+      };
+      live.setTurnSessionIdentity(liveSession);
+      if (delivery === 'uncertain') live.steerToAgent.mockRejectedValueOnce(new Error('STEER delivery uncertain'));
       const { enqueue } = createInputEnqueueHarness(live.coordinator, {
+        liveSession,
         awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
         getInputSessionRow: async () => ({
-          clearedAt: null, agentKind: 'acp', orcaRemoteLead: JSON.stringify({
+          clearedAt: null, status: 'active', agentKind: 'acp', orcaRemoteLead: JSON.stringify({
             leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
           }),
         }),
@@ -1216,7 +1371,14 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const item = buildRemoteWorkerQueuedMessage({
         clientId, rawContent: 'Do the task', createOpts, createdAt: '2026-11-01T00:00:00.000Z',
       });
-      await enqueue({}, sid, item);
+      const receipt = await enqueue({}, sid, item, delivery === 'queue' ? undefined : { orcaWorkerSteer: { leadSessionId: 'lead-task' } });
+      if (delivery !== 'queue') {
+        expect(receipt).toMatchObject({ orcaWorkerDelivery: {
+          clientId, mode: 'queued', steerFallbackReason: delivery === 'uncertain' ? 'STEER_UNCERTAIN' : 'STEER_UNSUPPORTED',
+        } });
+      }
+      expect(live.steerToAgent).toHaveBeenCalledTimes(delivery === 'uncertain' ? 1 : 0);
+      if (delivery === 'uncertain') expect(live.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
       expect(live.sendToAgent).not.toHaveBeenCalled();
       await expect(readInputDeliveryReceipts(sid, [clientId])).resolves.toEqual([{ clientId, state: 'pending' }]);
       await expect(loadAgentInputQueueSnapshotCounts([sid])).resolves.toEqual({ [sid]: 1 });

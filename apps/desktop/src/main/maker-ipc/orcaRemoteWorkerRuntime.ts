@@ -1,5 +1,7 @@
 import {
   type InputDeliveryProjection,
+  type OrcaWorkerDelivery,
+  readOrcaWorkerDelivery,
   type OrcaRemoteWorkerModelIdentity,
   readOrcaWorkerModelIdentity,
   DL_HISTORY_MESSAGES_CHANNEL,
@@ -45,7 +47,9 @@ type SettleReport = (commit: (markWorkerDone: boolean) => Promise<boolean>) => P
 export type RemoteWorkerDispatchResult =
   | {
       ok: true;
-      mode: 'dispatched' | 'queued' | 'unknown';
+      mode: 'dispatched' | 'queued' | 'steered' | 'unknown';
+      reconciledDelivery?: 'steer' | 'turn';
+      steerFallbackReason?: Extract<OrcaWorkerDelivery, { mode: 'queued' }>['steerFallbackReason'];
       agentKind: AgentInputCreateOpts['agentKind'];
     }
   | {
@@ -350,6 +354,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
 
   async function readDelivery(ref: RemoteWorkerRef, clientIds: string[]): Promise<{
     states: string[];
+    receipts: NonNullable<InputDeliveryProjection['deliveryReceipts']>;
     dispatchedInput?: InputDeliveryProjection['dispatchedInput'];
     blockedHead?: string;
     waitingForTurn: boolean;
@@ -362,7 +367,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     >> & InputDeliveryProjection;
     const receipts = Array.isArray(projection?.deliveryReceipts) ? projection.deliveryReceipts : [];
     const states = clientIds.map((id) => {
-      const receipt = receipts.find((entry) => entry.clientId === id);
+      const receipt = receipts.find((entry) => entry?.clientId === id);
       return typeof receipt?.state === 'string' ? receipt.state : 'unknown';
     });
     const ownsInput = (item: AgentInputQueuedMessage): boolean => {
@@ -381,6 +386,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     const pendingResume = pendingQueue.some(item => item?.autoResume === true && ownsInput(item));
     return {
       states,
+      receipts: projection?.inputDeliveryVersion === 1 ? receipts : [],
       blockedHead: recovery?.kind === 'queue-head' && pendingQueue[0]?.clientId === recovery.clientId
         && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): \[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\]/.test(projection?.error ?? '')
         && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
@@ -883,6 +889,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       rawContent: string;
       clientId: string;
       initialTask?: boolean;
+      delivery?: 'steer';
       senderMessageClientId?: string;
       beforeEnqueue?: () => void | Promise<void>;
     }): Promise<RemoteWorkerDispatchResult> {
@@ -967,13 +974,45 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           }
           return { ok: true, mode: fallback, agentKind: createOpts.agentKind };
         };
+        const steer = params.delivery === 'steer' && !params.initialTask;
+        const resolveSteer = async (ack?: unknown): Promise<RemoteWorkerDispatchResult> => {
+          setReachable(ref.deviceId, true);
+          schedule();
+          const { clientId } = params;
+          const agentKind = createOpts.agentKind;
+          const receipt = readOrcaWorkerDelivery(ack, clientId);
+          if (receipt?.mode === 'steered') return { ok: true, mode: 'steered', agentKind };
+          if (receipt?.mode === 'queued') {
+            return { ok: true, mode: 'queued', steerFallbackReason: receipt.steerFallbackReason, agentKind };
+          }
+          const legacy = !!ack && typeof ack === 'object' && !('orcaWorkerDelivery' in ack);
+          if (legacy && 'pendingQueue' in ack && Array.isArray(ack.pendingQueue)
+            && ack.pendingQueue.some(entry => entry?.clientId === clientId)) {
+            return { ok: true, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED', agentKind };
+          }
+          const projection = await readDelivery(ref, [clientId]).catch(() => null);
+          const matches = projection?.receipts.filter(entry => entry?.clientId === clientId);
+          const proof = matches?.length === 1 ? matches[0] : undefined;
+          if (legacy && proof?.state === 'pending') {
+            return { ok: true, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED', agentKind };
+          }
+          const reconciledDelivery = proof?.state === 'accepted' ? proof.delivery : undefined;
+          return {
+            ok: true, mode: 'unknown', agentKind,
+            ...(reconciledDelivery === 'steer' || reconciledDelivery === 'turn' ? { reconciledDelivery } : {}),
+          };
+        };
         try {
-          await deps.invoke(ref.deviceId, 'maker:input:enqueue', [ref.remoteSessionId, item]);
+          const ack = await deps.invoke(ref.deviceId, 'maker:input:enqueue', [
+            ref.remoteSessionId, item, ...(steer ? [{ orcaWorkerSteer: { leadSessionId: ref.leadSessionId } }] : []),
+          ]);
+          if (steer) return resolveSteer(ack);
         } catch (err) {
           if (
             errorCode(err) === 'INVOKE_TIMEOUT' || errorCode(err) === 'DELIVERY_UNKNOWN' ||
             (err as { inFlight?: unknown })?.inFlight === true
           ) {
+            if (steer) return resolveSteer();
             const delivery = await readDelivery(ref, [params.clientId]).catch(() => null);
             const delivered = delivery?.states[0] ?? 'unknown';
             if (delivered === 'pending' || delivered === 'accepted') return resolveReceipt('queued', delivery);

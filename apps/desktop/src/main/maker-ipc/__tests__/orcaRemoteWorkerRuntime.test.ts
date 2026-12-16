@@ -1090,6 +1090,35 @@ describe('orca remote worker runtime', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
   });
 
+  it.each(['steer', 'turn', 'unrelated', 'missing', 'ambiguous', 'pending', 'removed', 'unversioned', 'generic'] as const)(
+    'checks the same ID after a lost steer acknowledgement (%s)', async proof => {
+      const { runtime, invoke } = setup({ enqueueError: Object.assign(new Error('lost'), { inFlight: true }) });
+      const original = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (device, channel, args) => {
+        if (channel !== 'maker:input:get-projection') return original(device, channel, args);
+        if (proof === 'missing') throw new Error('offline');
+        return {
+          inputDeliveryVersion: proof === 'unversioned' ? undefined : 1,
+          dispatchedInput: proof === 'generic' ? { clientId: 'c-1', agentKind: 'codex' } : undefined,
+          deliveryReceipts: [
+            { clientId: proof === 'unrelated' ? 'other' : 'c-1',
+              state: proof === 'pending' || proof === 'removed' ? proof : 'accepted',
+              delivery: proof === 'generic' ? undefined : proof === 'turn' ? 'turn' : 'steer' },
+            ...(proof === 'ambiguous' ? [{ clientId: 'c-1', state: 'pending' }] : []),
+          ],
+        };
+      });
+      const result = await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'change', clientId: 'c-1', delivery: 'steer' });
+      expect(result).toMatchObject({ ok: true, mode: 'unknown' });
+      if (proof === 'steer' || proof === 'turn') expect(result).toHaveProperty('reconciledDelivery', proof);
+      else expect(result).not.toHaveProperty('reconciledDelivery');
+      expect(invoke.mock.calls.filter(([, channel]) => channel.startsWith('maker:input:')).map(([, channel, args]) =>
+        [channel, args[0], channel === 'maker:input:enqueue' ? (args[1] as { clientId: string }).clientId : args[1]]))
+        .toEqual([['maker:input:enqueue', 'remote-1', 'c-1'], ['maker:input:get-projection', 'remote-1', { deliveryClientIds: ['c-1'] }]]);
+      expect(runtime.hasPendingReport('proxy-1')).toBe(true);
+    },
+  );
+
   it('recovers the accepting Agent after a lost enqueue acknowledgement without resending', async () => {
     const lost = Object.assign(new Error('[INVOKE_TIMEOUT] no reply'), { inFlight: true });
     const { runtime, invoke } = setup({ agentKind: 'cc', enqueueError: lost,

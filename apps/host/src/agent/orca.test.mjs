@@ -850,7 +850,13 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const leadRuntime = createOrcaRemoteWorkerRuntime({
       createReportId: () => 'automatic-report',
       readLeadReportReceipt: async () => 'unknown', captureReportedTurn: () => commit => commit(true),
-      invoke: (deviceId, channel, args) => invokeDeviceValue((_id, name, payload) => desktop.invoke(name, ...payload), deviceId, channel, args),
+      invoke: async (deviceId, channel, args) => {
+        const result = await invokeDeviceValue((_id, name, payload) => desktop.invoke(name, ...payload), deviceId, channel, args);
+        if (channel === MAKER_INVOKE.INPUT_ENQUEUE && args[1]?.clientId === 'lost-correction') {
+          throw Object.assign(new Error('Lost acknowledgement'), { inFlight: true });
+        }
+        return result;
+      },
       deviceName: () => 'host', saveReport: async () => {}, notifyBlockedInput: async () => true,
       onTurnStarted: async () => {}, captureTurnEnded: () => async turn => { reports.push(turn); return true; },
       onWorkerStateChanged() {}, now: Date.now, setTimeout: () => ({}), clearTimeout() {},
@@ -882,13 +888,46 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, sessionId, {
         clientId: 'remote-work', text: 'Check the file', origin: { kind: 'orca' },
       });
+      assert.equal(session.sent.length, 1);
+      const correction = { proxySessionId: 'desktop-proxy', rawContent: 'Check only the header',
+        clientId: 'remote-correction', delivery: 'steer', senderMessageClientId: 'desktop-lead-turn-2' };
+      const generation = session.getTurnGeneration();
+      const result = await leadRuntime.dispatch(correction);
+      assert.equal(result.mode, 'steered', JSON.stringify(result));
+      leadRuntime.confirmDispatchAccepted('desktop-proxy', correction.clientId);
+      assert.equal(session.getTurnGeneration(), generation);
+      assert.equal(session.steerMessages.length, 1);
+      assert.match(session.sent.at(-1), /Check only the header/);
+      const projection = await call(desktop, MAKER_INVOKE.INPUT_GET_PROJECTION, sessionId,
+        { deliveryClientIds: ['remote-work', correction.clientId] });
+      assert.deepEqual(projection.deliveryReceipts, [
+        { clientId: 'remote-work', state: 'accepted', delivery: 'turn' },
+        { clientId: correction.clientId, state: 'accepted', delivery: 'steer' },
+      ]);
+      assert.equal(projection.pendingQueue.length, 0);
+      const [steeredUser] = await db.drizzle.select().from(messages).where(eq(messages.clientId, correction.clientId));
+      assert.equal(JSON.parse(steeredUser.agentMeta).origin.senderMessageClientId, 'desktop-lead-turn-2');
+      const wrongLead = await desktop.invoke(MAKER_INVOKE.INPUT_ENQUEUE, sessionId,
+        { clientId: 'wrong-lead', text: 'invalid', origin: { kind: 'orca' }, durableDelivery: true },
+        { orcaWorkerSteer: { leadSessionId: 'other-lead' } });
+      assert.equal(wrongLead.ok, false);
+      assert.match(wrongLead.error.message, /PERMISSION_DENIED/);
+      const lost = await leadRuntime.dispatch({ ...correction, clientId: 'lost-correction', rawContent: 'Skip the appendix' });
+      assert.equal(lost.mode, 'unknown');
+      assert.equal(lost.reconciledDelivery, 'steer');
+      leadRuntime.confirmDispatchAccepted('desktop-proxy', 'lost-correction');
+      assert.equal(session.getTurnGeneration(), generation);
+      assert.equal(session.steerMessages.length, 2);
+      assert.match(session.sent.at(-1), /Skip the appendix/);
+      assert.equal(runtime.input.hasPendingQueuedWork(sessionId), false);
       runtime.terminal(session, 'remote report');
       await until(() => !runtime.input.isTurnRunning(sessionId));
       await leadRuntime.pollNow();
       await leadRuntime.pollNow();
       assert.equal(reports.length, 1);
       assert.match(JSON.stringify(reports[0]), /remote report/);
-      assert.equal(session.sent.length, 1);
+      assert.equal(session.sent.length, 3);
+      assert.equal(runtime.input.hasPendingQueuedWork(sessionId), false);
     } finally { leadRuntime.stop(); }
 
     const acpSessionId = 'acp-worker';
@@ -959,7 +998,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, sessionId, {
         clientId: 'manual-report-work', text: 'Check with Lead', origin: { kind: 'orca' },
       });
-      await until(() => session.sent.length === 2);
+      await until(() => session.sent.length === 4);
+      assert.match(session.sent.at(-1), /Check with Lead/);
       const explicit = await runtime.mcp.bridge.invokeTool(ctx, 'send_to_lead', { worker_id: workerId, message: 'checked' });
       assert.deepEqual(JSON.parse(explicit.content[0].text), { tool: 'send_to_lead' });
       assert.deepEqual(reportedInputs, ['manual-report-work']);
@@ -979,7 +1019,19 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }, 'send_to_lead', { worker_id: acpWorkerId, message: 'ACP checked' });
       assert.deepEqual(JSON.parse(acpReport.content[0].text), { tool: 'send_to_lead' });
       assert.deepEqual(reportedInputs, ['manual-report-work', 'acp-report-work']);
+      resumed.capabilities.sameTurnSteer.supported = false;
+      const correction = { clientId: 'acp-correction', text: 'Check the appendix', origin: { kind: 'orca' }, durableDelivery: true };
+      const fallback = await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, acpSessionId, correction,
+        { orcaWorkerSteer: { leadSessionId: 'desktop-lead' } });
+      assert.deepEqual(fallback.orcaWorkerDelivery, {
+        clientId: correction.clientId, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED',
+      });
+      assert.deepEqual((await loadAgentInputQueueSnapshot(acpSessionId)).map(item => item.clientId), [correction.clientId]);
       runtime.terminal(resumed, 'ACP done');
+      await until(() => resumed.sent.length === 2);
+      assert.equal(resumed.agentKind, 'acp');
+      assert.match(resumed.sent.at(-1), /Check the appendix/);
+      runtime.terminal(resumed, 'ACP correction done');
       await until(() => !runtime.input.isTurnRunning(acpSessionId));
       await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId: acpSessionId });
     } finally { stopReceiver(); }

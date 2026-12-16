@@ -816,6 +816,51 @@ describe('wrapTeamDeps', () => {
     }
   });
 
+  it.each(['steered', 'queued', 'legacy', 'lost', 'wrong-id', 'rejected'] as const)(
+    'sends one explicit remote correction and reports the %s outcome', async outcome => {
+      let id = '';
+      const h = await trackedTeam({ handle: (_device, channel, args) => {
+        if (channel === 'maker:input:enqueue') {
+          id = (args[1] as { clientId: string }).clientId;
+          if (outcome === 'rejected') return fail('PERMISSION_DENIED', 'screened');
+          if (outcome === 'lost') return fail('INVOKE_TIMEOUT', 'lost ACK');
+          if (outcome === 'legacy') return ok({ accepted: true, pendingQueue: [{ clientId: id }] });
+          return ok({ inputDeliveryVersion: 1, accepted: true, orcaWorkerDelivery: outcome === 'queued'
+            ? { clientId: id, mode: 'queued', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
+            : { clientId: outcome === 'wrong-id' ? 'other' : id, mode: 'steered' } });
+        }
+        if (channel === 'maker:input:get-projection') {
+          return ok({ deliveryReceipts: [{ clientId: id, state: 'accepted' }] });
+        }
+      } });
+      try {
+        const result = await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'w-1',
+          message: 'correction', delivery: 'steer' });
+        expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue'))
+          .toEqual([['mac-mini', 'maker:input:enqueue', ['remote-1',
+            expect.objectContaining({ clientId: id, durableDelivery: true, origin: expect.objectContaining({ kind: 'orca' }) }),
+            { orcaWorkerSteer: { leadSessionId: 'lead-1' } }]]]);
+        expect(h.remoteInvoke.mock.calls.some(([, channel]) =>
+          ['maker:input:steer', 'maker:abort-session', 'local-db:messages:around-client-id'].includes(channel))).toBe(false);
+        if (outcome === 'steered') {
+          expect(result).toMatchObject({ ok: true, wakeKind: 'steered' });
+          expect(result).not.toHaveProperty('queuedMessageId');
+        } else if (outcome === 'queued' || outcome === 'legacy') {
+          expect(result).toMatchObject({ ok: true, wakeKind: 'queued', queuedMessageId: id,
+            steerFallbackReason: outcome === 'legacy' ? 'STEER_UNSUPPORTED' : 'INPUT_BOUNDARY_BUSY' });
+        } else if (outcome === 'rejected') {
+          expect(result).toMatchObject({ ok: false, errorCode: 'AGENT_NOT_READY' });
+          expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(false);
+        } else {
+          expect(result).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+          expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(true);
+          expect(h.remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:input:get-projection',
+            ['remote-1', { deliveryClientIds: [id] }]);
+        }
+      } finally { h.workers.stop(); }
+    },
+  );
+
   it('returns an accepted first task without inferring its Agent from the session', async () => {
     const h = await trackedTeam({ handle: (_device, channel, args) => {
       if (channel === 'maker:input:enqueue') return fail('INVOKE_TIMEOUT', 'lost ACK');

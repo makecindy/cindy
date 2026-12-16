@@ -163,7 +163,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1, agent_meta TEXT);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
       INSERT INTO sessions VALUES ('stopped-lead', NULL);
     `);
@@ -234,7 +234,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1, agent_meta TEXT);
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'active',
@@ -331,7 +331,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1, agent_meta TEXT);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
     `);
     const sid = `receipt-malformed-${allMalformed}`;
@@ -358,13 +358,13 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER, agent_meta TEXT);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
       INSERT INTO sessions VALUES ('clear-receipts', NULL);
       INSERT INTO sessions VALUES ('other-task', 999);
-      INSERT INTO messages VALUES ('clear-receipts', 'before', 'user', NULL, 99);
-      INSERT INTO messages VALUES ('clear-receipts', 'at', 'user', NULL, 100);
-      INSERT INTO messages VALUES ('clear-receipts', 'after', 'user', NULL, 101);
+      INSERT INTO messages VALUES ('clear-receipts', 'before', 'user', NULL, 99, '{"origin":{"kind":"orca"},"delivery":"steer"}');
+      INSERT INTO messages VALUES ('clear-receipts', 'at', 'user', NULL, 100, '{"origin":{"kind":"orca"},"delivery":"turn"}');
+      INSERT INTO messages VALUES ('clear-receipts', 'after', 'user', NULL, 101, '{"origin":{"kind":"orca"},"delivery":"steer"}');
     `);
     sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)')
       .run('clear-receipts', JSON.stringify([queued('pending', 'pending')]), 1);
@@ -373,7 +373,15 @@ describe('agent input queue snapshot durability boundary', () => {
       const ids = ['before', 'at', 'after', 'pending', 'unknown'];
       const states = async () => (await readInputDeliveryReceipts('clear-receipts', ids)).map(row => row.state);
       expect(await states()).toEqual(['accepted', 'accepted', 'accepted', 'pending', 'unknown']);
+      expect(await readInputDeliveryReceipts('clear-receipts', ['before', 'at'])).toEqual([
+        { clientId: 'before', state: 'accepted', delivery: 'steer' },
+        { clientId: 'at', state: 'accepted', delivery: 'turn' },
+      ]);
       sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(100, 'clear-receipts');
+      expect(await readInputDeliveryReceipts('clear-receipts', ['before', 'after'])).toEqual([
+        { clientId: 'before', state: 'removed' },
+        { clientId: 'after', state: 'accepted', delivery: 'steer' },
+      ]);
       expect(await states()).toEqual(['removed', 'removed', 'accepted', 'pending', 'unknown']);
       expect(await states()).toEqual(['removed', 'removed', 'accepted', 'pending', 'unknown']);
     } finally { sqlite.close(); }

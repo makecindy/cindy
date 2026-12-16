@@ -1,3 +1,5 @@
+import { deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput, stampRemoteWorkerAssignment } from '../orcaRemoteWorkerSteerCore.js';
+import type { TargetOwnedWorker } from '../orcaRemoteWorkerWorktreeCore.js';
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -250,9 +252,11 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   remote?: boolean;
   mobile?: boolean;
   controllerDeviceId?: string;
+  liveSession?: object;
+  readOwnedWorkerTargets?: () => Record<string, Pick<TargetOwnedWorker, 'controllerId' | 'phase'>> | undefined;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
-  getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
+  getInputSessionRow?: () => Promise<{ clearedAt: number | null; status?: string; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
 } = {}) {
@@ -297,6 +301,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
       sharedTask: options.sharedTask?.capture,
     } : null,
     parseOrcaRemoteLead,
+    captureDesktopOwnedWorkerAccount: () => ({ file: 'fixture', check: noop }),
+    createOwnedWorkerLedger: () => ({ read: () => ({ target: options.readOwnedWorkerTargets?.() ?? {} }) }),
     isMobileControllerInvoke: () => mobile,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
@@ -307,7 +313,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     getMainClassicalStyle: () => 'prose',
     getInputSessionRow: options.getInputSessionRow ?? (async () => ({ clearedAt: null })),
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
-    getMakerIfReady: () => null,
+    getMakerIfReady: () => options.liveSession ? { getSession: () => options.liveSession } : null,
+    deliverRemoteWorkerSteer, remoteWorkerSteerLead, restorableRemoteWorkerInput, stampRemoteWorkerAssignment,
     beginRemoteSendTrace: noop,
     remoteInputClientIdWasPersisted: () => false,
     hasInputDeliveryCancellation: () => false,
