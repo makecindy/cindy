@@ -117,7 +117,7 @@ export async function nativeCaptureStream(
   let lastPicture = 0;
   let pendingPicture: {
     before?: Promise<number | undefined>;
-    checkAt: number;
+    checkAt?: number;
     remaining: number;
   } | null = null;
   const refresh = () => {
@@ -126,35 +126,37 @@ export async function nativeCaptureStream(
       pushFrame();
     }
   };
-  const checkStillPicture = async (now: number) => {
+  let checkTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelPicture = () => {
+    if (checkTimer !== undefined) clearTimeout(checkTimer);
+    checkTimer = undefined;
+    pendingPicture = null;
+  };
+  const scheduleIsolatedCheck = () => {
+    checkTimer = setTimeout(() => {
+      checkTimer = undefined;
+      void checkStillPicture();
+    }, ENCODER_CHECK_MS);
+  };
+  const checkStillPicture = async () => {
     const picture = pendingPicture;
-    if (!picture || now < picture.checkAt || !encodedFrames || !track) return;
-    picture.checkAt = Infinity;
+    if (!picture || !encodedFrames || !track || stopped || !alive()) return;
+    const isolated = picture.checkAt === undefined;
+    if (!isolated) picture.checkAt = Infinity;
     try {
-      if (!picture.before) {
-        const count = await encodedFrames(track);
-        if (pendingPicture !== picture || stopped || !alive()) return;
-        if (count === undefined || track.readyState === 'ended') {
-          pendingPicture = null;
-          return;
-        }
-        picture.before = Promise.resolve(count);
-        refresh();
-        picture.remaining--;
-        picture.checkAt = performance.now() + ENCODER_CHECK_MS;
-        return;
-      }
       const [before, after] = await Promise.all([picture.before, encodedFrames(track)]);
       if (pendingPicture !== picture || stopped || !alive()) return;
-      if (before === undefined || after !== before || track.readyState === 'ended') {
-        pendingPicture = null;
+      if (after === undefined || (picture.before && after !== before) || track.readyState === 'ended') {
+        cancelPicture();
         return;
       }
+      picture.before ??= Promise.resolve(after);
       refresh();
-      if (--picture.remaining === 0) pendingPicture = null;
+      if (--picture.remaining === 0) cancelPicture();
+      else if (isolated) scheduleIsolatedCheck();
       else picture.checkAt = performance.now() + ENCODER_CHECK_MS;
     } catch {
-      if (pendingPicture === picture) pendingPicture = null;
+      if (pendingPicture === picture) cancelPicture();
     }
   };
   const resize = (width: number, height: number) => {
@@ -177,12 +179,13 @@ export async function nativeCaptureStream(
       const now = performance.now();
       cursor(frame.cursor);
       report(now, false);
-      if (frame.coalescing) pendingPicture = null;
-      else if (pendingPicture) void checkStillPicture(now);
+      if (frame.coalescing) cancelPicture();
+      else if (pendingPicture?.checkAt !== undefined && now >= pendingPicture.checkAt)
+        void checkStillPicture();
       lastFrame = now;
       return true;
     }
-    pendingPicture = null;
+    cancelPicture();
     const before =
       mac && !needPicture && !held && encodedFrames && track &&
       performance.now() - lastPicture >= STILL_UPDATE_MS
@@ -218,7 +221,8 @@ export async function nativeCaptureStream(
       const now = performance.now();
       lastPicture = now;
       if (before && !held) {
-        pendingPicture = { before, checkAt: now + ENCODER_CHECK_MS, remaining: MAX_STILL_REPAINTS };
+        pendingPicture = { before, remaining: MAX_STILL_REPAINTS };
+        scheduleIsolatedCheck();
       } else if (typeof frame === 'object' && 'textureId' in frame &&
           !needPicture && !held && encodedFrames && track) {
         pendingPicture = {
@@ -251,7 +255,7 @@ export async function nativeCaptureStream(
   }
   const stop = () => {
     stopped = true;
-    pendingPicture = null;
+    cancelPicture();
     lastThumb = null;
     if (timer) clearTimeout(timer);
     timer = null;
@@ -295,24 +299,25 @@ export async function nativeCaptureStream(
       notifyCrop = notify;
       if (sourceWidth < sourceHeight && sourceWidth % 4 !== 0) {
         sourceWidth = 0;
+        cancelPicture();
         needPicture = true;
       }
     },
     clear: () => {
       epoch++;
-      pendingPicture = null;
+      cancelPicture();
       lastThumb = null;
       needPicture = true;
       context.clearRect(0, 0, canvas.width, canvas.height);
     },
     hold: () => {
       held = true;
-      pendingPicture = null;
+      cancelPicture();
     },
     resume: () => {
       if (stopped || stream.getVideoTracks()[0]?.readyState !== 'live') return false;
       held = false;
-      pendingPicture = null;
+      cancelPicture();
       epoch++;
       lastThumb = null;
       needPicture = true;
@@ -323,7 +328,7 @@ export async function nativeCaptureStream(
       if (stopped || next === paused) return;
       paused = next;
       if (paused) {
-        pendingPicture = null;
+        cancelPicture();
         if (timer) clearTimeout(timer);
         timer = null;
         epoch++;

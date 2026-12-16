@@ -361,6 +361,41 @@ it.each([30, 60])('recovers a lone Mac update at %i fps only while encoding stal
   stream.stop();
 });
 
+it.each([30, 60])('checks an isolated Mac texture at %i fps while the next native read is blocked', async (fps) => {
+  const { canvas, track } = setup();
+  Object.assign(canvas, { remove: vi.fn() });
+  vi.spyOn(document.body, 'appendChild').mockImplementation((node) => node);
+  vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '' });
+  const texture = { width: 1920, height: 1080, pacedFps: fps, cursor: null };
+  const quiet = { unchanged: true as const, cursor: null };
+  const read = vi.fn().mockResolvedValueOnce({ ...texture, textureId: 'first' }).mockResolvedValue(quiet);
+  const encoded = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(1).mockResolvedValue(2);
+  const stream = await nativeCaptureStream(
+    read, () => true, vi.fn(), undefined, fps, undefined, encoded, () => true,
+  );
+  await vi.advanceTimersByTimeAsync(500);
+  let finish!: () => void;
+  read.mockResolvedValueOnce({ ...texture, textureId: 'changed' })
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(quiet);
+    }));
+  await vi.advanceTimersByTimeAsync(Math.ceil(1000 / fps) + 1);
+  expect(finish).toBeDefined();
+  expect(track.requestFrame).toHaveBeenCalledTimes(2);
+  const reads = read.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(35);
+  expect(track.requestFrame).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(encoded).toHaveBeenCalledTimes(3);
+  expect(read).toHaveBeenCalledTimes(reads);
+  expect(track.requestFrame).toHaveBeenCalledTimes(3);
+  finish();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(encoded).toHaveBeenCalledTimes(3);
+  stream.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('does not resend a Mac update that was encoded on its first attempt', async () => {
   const { stream, change, encoded, track } = await isolatedPicture(60);
   encoded.mockResolvedValueOnce(7).mockResolvedValue(8);
