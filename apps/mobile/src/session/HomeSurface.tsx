@@ -162,7 +162,7 @@ import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
 import { HomeProjectMachineLabel, isHomeProjectMachineLabelVisible } from '@/session/HomeProjectMachineLabel';
 import { HomeRemoteDeviceIcon } from '@/session/HomeRemoteDeviceIcon';
-import { buildHomeProjectMachineIdentities, type HomeProjectMachineIdentity } from '@/session/homeProjectMachineIdentity';
+import { buildHomeProjectMachineIdentities, isHomeDeviceDisconnected, type HomeProjectMachineIdentity } from '@/session/homeProjectMachineIdentity';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
 import {
   recordMobileDeviceIconMetadata,
@@ -2985,21 +2985,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const groupByDevice = taskListMode === 'tasks' && groupDevice && hasDeviceGroups;
   const projectMachineIdentities = useMemo(
     () => buildHomeProjectMachineIdentities(home, {
-      getPresenceAvailability, unresponsiveDevices, revokedDevices,
+      network, status, getPresenceAvailability, revokedDevices,
     }, groupByDevice),
-    [home, groupByDevice, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
+    [home, groupByDevice, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices],
   );
   const disconnectedDeviceIds = useMemo(() => {
+    const connection = { network, status, getPresenceAvailability, revokedDevices };
     const ids = new Set<string>();
-    for (const device of visibleDevices) {
-      const id = device.deviceId;
-      if (revokedDevices.has(id)) {
-        ids.add(id);
-        continue;
-      }
-      if (network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false) {
-        ids.add(id);
-      }
+    for (const { deviceId } of visibleDevices) {
+      if (isHomeDeviceDisconnected(deviceId, connection)) ids.add(deviceId);
     }
     return ids;
   }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
