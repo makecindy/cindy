@@ -20,6 +20,9 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
+import { filterFolderPickerOptions, PROJECT_SEARCH_MIN_COUNT } from './folderPickerSearch';
+
+export { filterFolderPickerOptions } from './folderPickerSearch';
 
 const RECENT_FOLDERS_KEY = 'cc-agent-recent-folders';
 const MAX_RECENT = 5;
@@ -62,26 +65,11 @@ export type FolderPickerSelectSource = 'project' | 'recent' | 'browse' | 'dialog
 
 const WHEEL_LINE_HEIGHT = 16;
 
-const PROJECT_SEARCH_MIN_COUNT = 5;
-
 const PROJECT_LIST_MAX_HEIGHT_CLASS = 'max-h-[252px]';
 
 const LIST_SHRINK_MIN_HEIGHT_CLASS = 'min-h-[66px]';
 
 const DEFAULT_COLLISION_PADDING = 8;
-
-export function filterFolderPickerOptions(
-  options: readonly FolderPickerOption[],
-  query: string,
-): readonly FolderPickerOption[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return options;
-  return options.filter((option) =>
-    [option.name, option.description, option.path].some((field) =>
-      field?.toLowerCase().includes(needle),
-    ),
-  );
-}
 
 export function getRecentFolders(): RecentFolder[] {
   try {
@@ -102,6 +90,7 @@ export function addRecentFolder(folderPath: string): void {
   try {
     localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(updated));
   } catch {
+    return;
   }
 }
 

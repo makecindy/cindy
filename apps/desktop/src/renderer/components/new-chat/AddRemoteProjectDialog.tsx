@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +32,7 @@ import {
   type ExistingRemoteProject,
 } from './remoteExistingProjects';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { filterFolderPickerOptions, PROJECT_SEARCH_MIN_COUNT } from './folderPickerSearch';
 
 export type RemoteProjectTarget =
   | { kind: 'ssh'; hostId: string; path: string }
@@ -66,7 +68,6 @@ export function AddRemoteProjectDialog({
   title,
   confirmText,
   errorText,
-  agentVendor,
   onProjectAdded,
 }: Props) {
   const { t } = useTranslation();
@@ -117,6 +118,8 @@ export function AddRemoteProjectDialog({
   const [mode, setMode] = useState<'existing' | 'browse'>(initialMode);
   const [deviceExisting, setDeviceExisting] = useState<ExistingRemoteProject[]>([]);
   const [existingLoading, setExistingLoading] = useState(false);
+  const [projectQuery, setProjectQuery] = useState('');
+  const projectListRef = useRef<HTMLDivElement>(null);
   const [path, setPath] = useState<string>('');
   const [parent, setParent] = useState<string | null>(null);
   const [entries, setEntries] = useState<BrowseEntry[]>([]);
@@ -153,6 +156,22 @@ export function AddRemoteProjectDialog({
     () => (sshExisting ?? provided?.rows ?? deviceExisting).filter((project) => !isTeammateProjectPath(project.path)),
     [sshExisting, provided?.rows, deviceExisting],
   );
+  const loadingProjects = provided?.loading ?? existingLoading;
+  const showProjectSearch =
+    mode === 'existing' && !loadingProjects &&
+    (existingProjects.length >= PROJECT_SEARCH_MIN_COUNT || !!projectQuery);
+  const visibleProjects = useMemo(
+    () => filterFolderPickerOptions(existingProjects, projectQuery),
+    [existingProjects, projectQuery],
+  );
+  const hasSelection = !!path.trim() && (
+    mode === 'browse' || (!loadingProjects && visibleProjects.some((project) => project.path === path))
+  );
+  const changeProjectQuery = (query: string) => {
+    setProjectQuery(query);
+    setPath('');
+    if (projectListRef.current) projectListRef.current.scrollTop = 0;
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -222,6 +241,7 @@ export function AddRemoteProjectDialog({
   useEffect(() => {
     if (!open) return;
     setMode(initialMode);
+    setProjectQuery('');
     setPath('');
     setEntries([]);
     setDrives([]);
@@ -358,7 +378,14 @@ export function AddRemoteProjectDialog({
             height: noTargets ? undefined : 660,
             maxHeight: '88vh',
           }}
-          onEscapeKeyDown={busy ? (e) => e.preventDefault() : undefined}
+          onEscapeKeyDown={(event) => {
+            if (busy || event.isComposing) {
+              event.preventDefault();
+            } else if (showProjectSearch && projectQuery) {
+              event.preventDefault();
+              changeProjectQuery('');
+            }
+          }}
           onInteractOutside={busy ? (e) => e.preventDefault() : undefined}
           onOpenAutoFocus={(e) => {
             if (targetSelectRef.current) {
@@ -461,6 +488,7 @@ export function AddRemoteProjectDialog({
                   fullWidth
                   onValueChange={(next) => {
                     setMode(next);
+                    setProjectQuery('');
                     if (next === 'existing') setPath('');
                   }}
                   options={[
@@ -469,12 +497,24 @@ export function AddRemoteProjectDialog({
                   ]}
                 />
 
+                {showProjectSearch && (
+                  <SearchInput
+                    surface="panel"
+                    className="shrink-0"
+                    placeholder={t('newChat.folderPicker.searchProjects')}
+                    aria-label={t('newChat.folderPicker.searchProjects')}
+                    disabled={busy}
+                    value={projectQuery}
+                    onChange={changeProjectQuery}
+                  />
+                )}
                 {mode === 'existing' ? (
                   <div
+                    ref={projectListRef}
                     className="min-h-0 flex-1 overflow-y-auto rounded-lg border"
                     style={{ borderColor: 'var(--border-default)' }}
                   >
-                    {(provided?.loading ?? existingLoading) ? (
+                    {loadingProjects ? (
                       <div className="text-12 py-8 text-center" style={{ color: 'var(--text-tertiary)' }}>
                         {t('newChat.addRemoteProject.existingLoading')}
                       </div>
@@ -492,8 +532,12 @@ export function AddRemoteProjectDialog({
                           {t('newChat.addRemoteProject.tabBrowse')}
                         </button>
                       </div>
+                    ) : visibleProjects.length === 0 ? (
+                      <div role="status" className="py-8 text-center text-12 text-[var(--text-secondary)]">
+                        {t('newChat.folderPicker.noMatchingProjects')}
+                      </div>
                     ) : (
-                      existingProjects.map((project) => {
+                      visibleProjects.map((project) => {
                         const selected = path === project.path;
                         return (
                           <button
@@ -502,6 +546,7 @@ export function AddRemoteProjectDialog({
                             onClick={() => setPath(project.path)}
                             onDoubleClick={() => void handleAddProject(project.path)}
                             title={project.path}
+                            aria-pressed={selected}
                             disabled={busy}
                             className={cn(
                               'flex w-full items-center gap-2 px-3 py-2 text-left text-13 transition-colors',
@@ -667,7 +712,7 @@ export function AddRemoteProjectDialog({
               loading={busy}
               type="button"
               onClick={() => void handleAddProject()}
-              disabled={busy || noTargets || !selectedTarget || !path.trim()}
+              disabled={busy || noTargets || !selectedTarget || !hasSelection}
               className="min-w-[96px]"
             >
               {confirmText ?? t('newChat.addRemoteProject.add')}
