@@ -57,7 +57,11 @@ vi.mock('../desktopResolver.js', () => ({
   warmDesktopAutoUsageProfile: vi.fn(),
 }));
 vi.mock('../switchOfferCore.js', () => ({ applyModelGroupSwitchOffer: vi.fn() }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/client/current.js', () => ({
+  getCurrentDbClientUserId: vi.fn(() => null),
+  getDbClient: vi.fn(),
+  tryGetDbClient: vi.fn(() => null),
+}));
 vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: vi.fn() }));
 vi.mock('../../localDb/schema.js', () => ({ messages: {} }));
 vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
