@@ -249,22 +249,27 @@ function parseFlags(args: readonly string[], allowed: readonly string[]): { flag
 }
 
 const VERSION_MISMATCH_CODES = new Set(['channel_unknown', 'channel_unsupported', 'contract_mismatch']);
+const RETRY_CODES = new Set(['owner_scope_changed', 'host_instance_changed']);
 
 export function describeProvidersRequestFailure(error: unknown, task = 'list providers'): string {
   const message = error instanceof Error ? error.message : '';
   if (message.startsWith('Start Cindy Host first')) return 'Cindy Host is not running. Start it with cindy-host serve, using the same data directory.';
   const status = /\((\d{3})\)(?::\s*([A-Za-z0-9_]+))?/.exec(message);
   if (status?.[1] === '401') return 'Cindy Host rejected the request. Restart the Host and try again.';
-  if (status?.[2] && VERSION_MISMATCH_CODES.has(status[2]))
-    return 'The running Cindy Host is a different version from this command. Restart the Host and try again.';
   const desktopHeld = error instanceof Error && 'reason' in error && error.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP';
   if (status?.[1] === '409' && status[2] === 'owner_runtime_unavailable' && !desktopHeld)
     return "Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check.";
-  if (status?.[2] === 'owner_scope_changed' || status?.[2] === 'host_instance_changed')
-    return 'The Host account or process changed during the request. Run the command again.';
   if (status?.[1] === '409') return 'Cindy Host is busy (the desktop app may be using this profile). Try again shortly.';
   if (status) return `Cindy Host could not ${task} (HTTP ${status[1]}${status[2] ? `, ${status[2]}` : ''}).`;
   return "Cannot reach Cindy Host. Run 'cindy-host status' to check that it is running.";
+}
+
+export function describeRemoteCallsFailure(error: unknown): string {
+  const code = /\(\d{3}\):\s*([A-Za-z0-9_]+)/.exec(error instanceof Error ? error.message : '')?.[1];
+  if (code && VERSION_MISMATCH_CODES.has(code))
+    return 'The running Cindy Host is a different version from this command. Restart the Host and try again.';
+  if (code && RETRY_CODES.has(code)) return 'The Host account or process changed during the request. Run the command again.';
+  return describeProvidersRequestFailure(error, 'change remote calls');
 }
 
 function findProvider(providers: readonly CliProvider[], wanted: string): CliProvider | undefined {
@@ -293,7 +298,7 @@ async function changeRemoteCalls(session: HostIpcSession, provider: CliProvider,
   try {
     reply = await session.invoke(PROVIDER_REMOTE_ACCESS_SET_CHANNEL, [{ providerId: summary.id, enabled }]);
   } catch (error) {
-    io.stderr(describeProvidersRequestFailure(error, 'change remote calls'));
+    io.stderr(describeRemoteCallsFailure(error));
     return 1;
   }
   const saved = reply && typeof reply === 'object' && typeof (reply as { enabled?: unknown }).enabled === 'boolean'
@@ -324,7 +329,7 @@ export async function runProvidersCommand(profile: string, args: readonly string
     const raw = session ? await session.request('/api/providers', {}, 30_000) : await (io.request ?? requestHostProviders)(profile);
     response = raw && typeof raw === 'object' ? raw as ProviderListResponse : {};
   } catch (error) {
-    io.stderr(describeProvidersRequestFailure(error, action === 'remote' ? 'change remote calls' : 'list providers'));
+    io.stderr(action === 'remote' ? describeRemoteCallsFailure(error) : describeProvidersRequestFailure(error));
     return 1;
   }
   const json = parsed.flags.has('--json');

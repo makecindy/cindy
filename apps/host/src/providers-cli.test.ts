@@ -201,6 +201,7 @@ test('remote refuses unknown providers and account-pool members without changing
 test('remote maps Host refusals to actionable messages', async () => {
   const cases: [string, string][] = [
     ['Host control request failed (409): owner_scope_changed', 'The Host account or process changed during the request. Run the command again.'],
+    ['Host control request failed (409): host_instance_changed', 'The Host account or process changed during the request. Run the command again.'],
     ['Host control request failed (409): contract_mismatch', 'The running Cindy Host is a different version from this command. Restart the Host and try again.'],
     ['Host control request failed (501): channel_unsupported', 'The running Cindy Host is a different version from this command. Restart the Host and try again.'],
     ['Host control request failed (412): PRECONDITION_FAILED', 'Cindy Host could not change remote calls (HTTP 412, PRECONDITION_FAILED).'],
@@ -217,7 +218,7 @@ interface RealHostInput {
   readonly authGeneration: number;
   readonly routeGeneration: number;
   readonly unsupported?: boolean;
-  readonly signedOut?: boolean;
+  readonly signedOut?: boolean | 'desktop-held';
   readonly switchAccountWhileListing?: boolean;
   readonly otherContract?: boolean;
 }
@@ -246,7 +247,10 @@ async function startRealHost(t: test.TestContext, input: RealHostInput) {
       if (input.switchAccountWhileListing) Object.assign(owner, { id: 'owner-2', auth: owner.auth + 1, route: owner.route + 1 });
       return RESPONSE;
     },
-    getAuthState: async () => (input.signedOut ? { canEnterApp: false }
+    getAuthState: async () => (input.signedOut ? {
+      canEnterApp: false,
+      ...(input.signedOut === 'desktop-held' ? { hostUnavailable: { reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP' } } : {}),
+    }
       : { canEnterApp: true, dataOwnerId: owner.id, ownerGeneration: owner.auth }),
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -283,6 +287,10 @@ test('remote changes nothing when the Host account changed or the Host does not 
   assert.equal(await signedOut.exec(['remote', 'anthropic', 'on']), 1);
   assert.deepEqual(signedOut.saved, []);
   assert.deepEqual(signedOut.stderr, ["Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check."]);
+  const desktopHeld = await startRealHost(t, { authGeneration: 3, routeGeneration: 3, signedOut: 'desktop-held' });
+  assert.equal(await desktopHeld.exec(['remote', 'anthropic', 'on']), 1);
+  assert.deepEqual(desktopHeld.saved, []);
+  assert.deepEqual(desktopHeld.stderr, ['Cindy Host is busy (the desktop app may be using this profile). Try again shortly.']);
 });
 
 test('remote writes for the account it listed providers from, not one the Host switched to meanwhile', async (t) => {

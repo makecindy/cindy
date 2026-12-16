@@ -9,7 +9,12 @@ export interface HostIpcSession {
   readonly invoke: (channel: string, args: readonly unknown[], timeoutMs?: number) => Promise<unknown>;
 }
 
-interface AuthState { canEnterApp?: unknown; dataOwnerId?: unknown; ownerGeneration?: unknown }
+interface AuthState {
+  canEnterApp?: unknown;
+  dataOwnerId?: unknown;
+  ownerGeneration?: unknown;
+  hostUnavailable?: { reason?: unknown } | null;
+}
 interface Manifest { instanceId?: unknown; entries?: unknown }
 
 const refused = (status: number, code: string) => new Error(`Host control request failed (${status}): ${code}`);
@@ -18,8 +23,11 @@ export async function openHostIpcSession(profile: string): Promise<HostIpcSessio
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   const auth = await controlRequest(profile, endpoint, '/api/auth/state', {}) as AuthState | null;
-  if (auth?.canEnterApp !== true || typeof auth.dataOwnerId !== 'string' || !Number.isSafeInteger(auth.ownerGeneration))
-    throw refused(409, 'owner_runtime_unavailable');
+  if (auth?.canEnterApp !== true || typeof auth.dataOwnerId !== 'string' || !Number.isSafeInteger(auth.ownerGeneration)) {
+    const error = refused(409, 'owner_runtime_unavailable');
+    if (auth?.hostUnavailable?.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP') Object.assign(error, { reason: auth.hostUnavailable.reason });
+    throw error;
+  }
   const owner = { dataOwnerId: auth.dataOwnerId, ownerGeneration: auth.ownerGeneration as number };
   return {
     request: (pathname, body, timeoutMs) => controlRequest(profile, endpoint, pathname, body, timeoutMs),
