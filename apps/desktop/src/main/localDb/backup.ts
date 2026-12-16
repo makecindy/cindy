@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import type Database from 'better-sqlite3';
 
 import { createBetterSqliteDatabase, restrictDbFilePermissions } from './betterSqliteFactory';
 import { betaBackupPinEnabled, findPinnedBetaBackup, parseBackupTimestamp } from './betaBackupPin';
+import { listMigrations } from './migrationRunner';
 import { createLogger } from '../logger';
 
 const log = createLogger('backup');
@@ -217,10 +220,19 @@ export interface RestoreResult {
   mtime: Date;
 }
 
-export function tryRestoreWithFallback(dbFilePath: string): RestoreResult | null {
+export function tryRestoreWithFallback(dbFilePath: string, drizzleDir?: string): RestoreResult | null {
+  let maxSchema: number | undefined;
+  if (drizzleDir !== undefined) {
+    try {
+      maxSchema = listMigrations(drizzleDir).at(-1)?.seq;
+      if (maxSchema === undefined) return null;
+    } catch {
+      return null;
+    }
+  }
   const cleanPath = getCleanBackupPath(dbFilePath);
   if (fs.existsSync(cleanPath)) {
-    if (tryRestoreFrom(cleanPath, dbFilePath)) {
+    if (tryRestoreFrom(cleanPath, dbFilePath, maxSchema)) {
       return { source: 'clean', mtime: fs.statSync(cleanPath).mtime };
     }
   }
@@ -228,7 +240,7 @@ export function tryRestoreWithFallback(dbFilePath: string): RestoreResult | null
   const isoBackups = listIsoBackups(dbFilePath);
   for (let i = isoBackups.length - 1; i >= 0; i--) {
     const candidate = isoBackups[i];
-    if (tryRestoreFrom(candidate, dbFilePath)) {
+    if (tryRestoreFrom(candidate, dbFilePath, maxSchema)) {
       return { source: 'iso', mtime: fs.statSync(candidate).mtime };
     }
   }
@@ -236,8 +248,36 @@ export function tryRestoreWithFallback(dbFilePath: string): RestoreResult | null
   return null;
 }
 
-function tryRestoreFrom(srcBackup: string, dstDb: string): boolean {
+function compatibleSnapshot(file: string, maxSchema: number): boolean {
+  const before = fs.lstatSync(file, { bigint: true });
+  const cold = () => !['-wal', '-shm', '-journal'].some(suffix =>
+    fs.lstatSync(file + suffix, { bigint: true, throwIfNoEntry: false }));
+  if (!before.isFile() || before.nlink !== 1n || !before.ino || !before.size || !cold()) return false;
+  const probe = new DatabaseSync(pathToFileURL(file).href + '?mode=ro&immutable=1', {
+    readOnly: true, allowExtension: false,
+  });
   try {
+    probe.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF');
+    const core = probe.prepare(`SELECT count(*) AS n FROM sqlite_schema
+      WHERE type='table' AND rootpage>0 AND name IN ('migration_meta','sessions','messages')`).get();
+    if (core?.n !== 3) return false;
+    const raw = probe.prepare("SELECT value FROM migration_meta WHERE key='schema_version'").get()?.value;
+    if (typeof raw !== 'string' || !/^(0|[1-9]\d*)$/.test(raw) || Number(raw) > maxSchema) return false;
+    const history = probe.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration_history'").get();
+    if (!history && Number(raw) >= 26) return false;
+    if (history && probe.prepare('SELECT 1 FROM migration_history WHERE seq > ? LIMIT 1').get(Number(raw))) return false;
+    if (probe.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok') return false;
+  } finally {
+    probe.close();
+  }
+  const after = fs.lstatSync(file, { bigint: true });
+  return after.isFile() && after.nlink === 1n && before.dev === after.dev && before.ino === after.ino &&
+    before.size === after.size && before.mtimeNs === after.mtimeNs && cold();
+}
+
+function tryRestoreFrom(srcBackup: string, dstDb: string, maxSchema?: number): boolean {
+  try {
+    if (maxSchema !== undefined && !compatibleSnapshot(srcBackup, maxSchema)) return false;
     fs.copyFileSync(srcBackup, dstDb);
   } catch (err) {
     log.warn('[localDb] tryRestoreFrom copy failed', srcBackup, err);

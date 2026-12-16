@@ -324,7 +324,7 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
           error: { code: 'DB_SCHEMA_LOCKED', message: readOnlyStartupMessage },
         };
       }
-      const restored = tryRestoreWithFallback(filePath);
+      const restored = tryRestoreWithFallback(filePath, getDrizzleDir());
       if (!restored) {
         showFatalDialog(localDbText('localDbFatal.corrupt.title'), message, 'DB_CORRUPT_NO_BACKUP');
         releaseSchemaLeasesAfterFailure();

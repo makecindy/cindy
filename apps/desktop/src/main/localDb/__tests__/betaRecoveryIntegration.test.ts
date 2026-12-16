@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { transformSync } from 'esbuild';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { backupDb } from '../backup';
+import { backupDb, getCleanBackupPath, tryRestoreWithFallback } from '../backup';
 import { exportBetaHistory } from '../betaHistory';
 import { planBetaRecovery } from '../betaPlan';
 import { BetaRestore } from '../betaRestore';
@@ -114,6 +114,50 @@ async function setup(withBackup: boolean) {
   }
   return { root, file, stable, snapshot };
 }
+
+it('skips newer Beta clean and ISO backups after rollback without changing any recovery source', async () => {
+  const { root, file, stable, snapshot } = await setup(true);
+  const clean = getCleanBackupPath(file);
+  const latest = file + '.bak.2099-01-01T00-00-00-000Z';
+  fs.copyFileSync(file, clean);
+  fs.copyFileSync(file, latest);
+  const sources = [snapshot!, clean, latest];
+  const before = sources.map(fingerprint);
+  const plans = await planBetaRecovery(root, targetSchema);
+  const recovery = new BetaRestore(protection);
+  recovery.arm(root, version, targetSchema, plans);
+  configureMigrationRuntime({ drizzleDir: stable, isPackaged: false });
+  const lease = acquirePendingBetaProfile(root)!;
+  onTestFinished(lease.release);
+  await recovery.apply(file, version, true);
+  const saved = recovery.history(file)!.saved;
+  const archived = fingerprint(saved);
+  expect(readContents(file).version).toBe(targetSchema);
+  fs.writeFileSync(file, 'corrupt');
+  expect(tryRestoreWithFallback(file, stable)?.source).toBe('iso');
+  expect(readContents(file)).toEqual({ version: targetSchema - 1, messages: ['原有内容'] });
+  expect(sources.map(fingerprint)).toEqual(before);
+  expect(fingerprint(saved)).toEqual(archived);
+  for (const source of sources) {
+    for (const suffix of ['-shm', '-wal', '-journal']) expect(fs.existsSync(source + suffix)).toBe(false);
+  }
+});
+
+it('leaves the original intact when all backups are newer, and keeps compatible clean priority', async () => {
+  const { file, stable } = await setup(false);
+  const clean = getCleanBackupPath(file);
+  const latest = file + '.bak.2099-01-01T00-00-00-000Z';
+  fs.copyFileSync(file, clean);
+  fs.copyFileSync(file, latest);
+  const before = [clean, latest].map(fingerprint);
+  fs.writeFileSync(file, 'corrupt');
+  const damaged = fingerprint(file);
+  expect(tryRestoreWithFallback(file, stable)).toBeNull();
+  expect(fingerprint(file)).toEqual(damaged);
+  expect(tryRestoreWithFallback(file, drizzleDir)?.source).toBe('clean');
+  expect(readContents(file)).toEqual(readContents(clean));
+  expect([clean, latest].map(fingerprint)).toEqual(before);
+});
 
 it('preserves commits still in WAL when the beta process exits abruptly', async () => {
   const { root, file, stable, snapshot } = await setup(true);
