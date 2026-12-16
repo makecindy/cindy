@@ -14,7 +14,7 @@ import { setCustomProviderKeyReader } from '../provider-route.js';
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store.js';
 
 const upstream = vi.hoisted(() => vi.fn<typeof fetch>());
-vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: upstream }));
+vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: upstream, resolveOutboundDispatcher: vi.fn(async () => undefined) }));
 
 const model = 'private-chat-alias';
 const session = 'budget-test';
