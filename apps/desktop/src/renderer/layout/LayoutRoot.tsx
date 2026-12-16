@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -232,6 +233,17 @@ function effectiveRightTabsTarget(
   return { share: fallbackShare, preferredWidth: undefined };
 }
 
+function rootEntryHorizontalSignatureMatch(
+  prevEntry: SplitChildEntry | undefined,
+  nextEntry: SplitChildEntry,
+): boolean {
+  if (!prevEntry) return false;
+  if (Math.abs(prevEntry.share - nextEntry.share) > 1e-6) return false;
+  const prevPreferred = prevEntry.node.type === 'pane' ? prevEntry.node.preferredWidth : undefined;
+  const nextPreferred = nextEntry.node.type === 'pane' ? nextEntry.node.preferredWidth : undefined;
+  return prevPreferred === nextPreferred;
+}
+
 function computeRootWidths(
   layout: Layout,
   live: Record<string, number> | null,
@@ -249,17 +261,19 @@ function computeRootWidths(
   for (const entry of entries) {
     const node = entry.node;
     if (containsChat(node)) continue;
+    const liveShare = live?.[node.id];
+    const isLive = liveShare !== undefined;
     const isRightTabs = node.type === 'pane' && node.panelKind === 'right-tabs';
-    const rightTarget = !live && isRightTabs
+    const rightTarget = !isLive && isRightTabs
       ? effectiveRightTabsTarget(entries, entry, rightTabsWidthScope, scopedRightTabsWidth)
       : null;
-    const share = live?.[node.id] ?? rightTarget?.share ?? entry.share;
+    const share = liveShare ?? rightTarget?.share ?? entry.share;
     const min = paneMinPx(node);
-    const savedPixels = !live && node.type === 'pane'
+    const savedPixels = !isLive && node.type === 'pane'
       ? (rightTarget ? rightTarget.preferredWidth : node.preferredWidth)
       : undefined;
-    const preservedPixels = !live && !isRightTabs ? anchoredOtherPanePixels?.[node.id] : undefined;
-    const anchoredPixels = anchoredWidth === undefined ? null :
+    const preservedPixels = !isLive && !isRightTabs ? anchoredOtherPanePixels?.[node.id] : undefined;
+    const anchoredPixels = isLive || anchoredWidth === undefined ? null :
       Math.max(min, Math.min(savedPixels ?? preservedPixels ?? share * anchoredWidth, anchoredWidth - CHAT_MIN_PX));
     const preferred = anchoredPixels === null
       ? savedPixels === undefined ? `${share * 100}cqw` : `${savedPixels}px`
@@ -1214,6 +1228,11 @@ export function LayoutRoot({
   );
 
   const [liveFractions, setLiveFractions] = useState<Record<string, number> | null>(null);
+  const lastHorizontalCommitRef = useRef<Layout | null>(null);
+  const handleRootDividerCommitted = useCallback((next: Layout) => {
+    lastHorizontalCommitRef.current = next;
+    setLayout(next);
+  }, []);
   const availableWidthHint = useContentAvailableWidth();
   const widthAnchor = useRef<{
     layout: Layout;
@@ -1223,6 +1242,34 @@ export function LayoutRoot({
     width: number;
     otherPanePixels?: Record<string, number>;
   } | null>(null);
+  const captureOtherPanePixels = (
+    prevAnchor: NonNullable<typeof widthAnchor.current>,
+    onlyUnchangedFrom?: Map<string, SplitChildEntry>,
+  ): Record<string, number> | undefined => {
+    const otherPanePixels: Record<string, number> = {};
+    let count = 0;
+    for (const entry of expansionEntries) {
+      if (containsChat(entry.node)) continue;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
+      if (onlyUnchangedFrom) {
+        if (!rootEntryHorizontalSignatureMatch(onlyUnchangedFrom.get(entry.node.id), entry)) continue;
+        const retained = prevAnchor.otherPanePixels?.[entry.node.id];
+        if (retained === undefined) continue;
+        otherPanePixels[entry.node.id] = retained;
+        count += 1;
+        continue;
+      }
+      const measured = measuredPanePx(entry.node);
+      const fallback =
+        prevAnchor.otherPanePixels?.[entry.node.id] ??
+        (entry.node.type === 'pane' && entry.node.preferredWidth !== undefined
+          ? entry.node.preferredWidth
+          : entry.share * prevAnchor.width);
+      otherPanePixels[entry.node.id] = measured ?? fallback;
+      count += 1;
+    }
+    return count > 0 ? otherPanePixels : undefined;
+  };
   const expandedWidth = sidebarPresentation.expandedWidth;
   if (expandedWidth === undefined) widthAnchor.current = null;
   else if (widthAnchor.current?.expansion !== expandedWidth) {
@@ -1234,37 +1281,62 @@ export function LayoutRoot({
       width: expandedWidth,
     };
   } else if (widthAnchor.current.layout !== layout) {
-    widthAnchor.current = {
-      layout,
-      expansion: expandedWidth,
-      scope: rightTabsWidthScope,
-      preferredWidth: scopedRightTabsWidth,
-      width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
-    };
+    const prevAnchor = widthAnchor.current;
+    const isRootHorizontalCommit = lastHorizontalCommitRef.current === layout;
+    const prevRootEntries =
+      prevAnchor.layout.content.type === 'split' && prevAnchor.layout.content.direction === 'row'
+        ? visibleSplitChildren(prevAnchor.layout.content.children)
+        : [];
+    const rootHorizontalUnchanged =
+      !isRootHorizontalCommit &&
+      prevRootEntries.length === expansionEntries.length &&
+      expansionEntries.every(
+        (entry, index) =>
+          prevRootEntries[index]?.node.id === entry.node.id &&
+          rootEntryHorizontalSignatureMatch(prevRootEntries[index], entry),
+      );
+    const scopeUnchanged =
+      prevAnchor.scope === rightTabsWidthScope &&
+      prevAnchor.preferredWidth === scopedRightTabsWidth;
+    if (rootHorizontalUnchanged && scopeUnchanged) {
+      widthAnchor.current = {
+        ...prevAnchor,
+        layout,
+      };
+    } else if (rootHorizontalUnchanged) {
+      widthAnchor.current = {
+        layout,
+        expansion: expandedWidth,
+        scope: rightTabsWidthScope,
+        preferredWidth: scopedRightTabsWidth,
+        width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
+        otherPanePixels: captureOtherPanePixels(prevAnchor),
+      };
+    } else {
+      const prevEntryById = new Map(prevRootEntries.map((entry) => [entry.node.id, entry]));
+      widthAnchor.current = {
+        layout,
+        expansion: expandedWidth,
+        scope: rightTabsWidthScope,
+        preferredWidth: scopedRightTabsWidth,
+        width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
+        otherPanePixels: isRootHorizontalCommit
+          ? undefined
+          : captureOtherPanePixels(prevAnchor, prevEntryById),
+      };
+    }
   } else if (
     widthAnchor.current.scope !== rightTabsWidthScope ||
     widthAnchor.current.preferredWidth !== scopedRightTabsWidth
   ) {
     const prevAnchor = widthAnchor.current;
-    const otherPanePixels: Record<string, number> = {};
-    for (const entry of expansionEntries) {
-      if (containsChat(entry.node)) continue;
-      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
-      const measured = measuredPanePx(entry.node);
-      const fallback =
-        prevAnchor.otherPanePixels?.[entry.node.id] ??
-        (entry.node.type === 'pane' && entry.node.preferredWidth !== undefined
-          ? entry.node.preferredWidth
-          : entry.share * prevAnchor.width);
-      otherPanePixels[entry.node.id] = measured ?? fallback;
-    }
     widthAnchor.current = {
       layout,
       expansion: expandedWidth,
       scope: rightTabsWidthScope,
       preferredWidth: scopedRightTabsWidth,
       width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
-      otherPanePixels,
+      otherPanePixels: captureOtherPanePixels(prevAnchor),
     };
   }
   const anchoredWidth = widthAnchor.current?.width;
@@ -1274,10 +1346,10 @@ export function LayoutRoot({
       computeRootWidths(
         layout,
         liveFractions,
-        liveFractions ? undefined : anchoredWidth,
+        anchoredWidth,
         rightTabsWidthScope,
         scopedRightTabsWidth,
-        liveFractions ? undefined : anchoredOtherPanePixels,
+        anchoredOtherPanePixels,
       ),
     [
       layout,
@@ -1407,7 +1479,7 @@ export function LayoutRoot({
               rightTabsWidthScope={rightTabsWidthScope}
               scopedRightTabsWidth={scopedRightTabsWidth}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleRootDividerCommitted}
             />,
           );
         } else {

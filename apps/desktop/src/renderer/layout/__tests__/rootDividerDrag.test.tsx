@@ -850,4 +850,147 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
     );
     expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
   });
+
+  it('伙伴场景拖动上下分栏分割线时，保持右侧栏场景记忆宽度不跳回默认比例', () => {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      {
+        fraction: 0.5,
+        node: {
+          type: 'split',
+          id: 'chat-col',
+          direction: 'column',
+          children: [
+            { fraction: 0.6, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+            { fraction: 0.4, node: { type: 'pane', id: 'ghost-bottom', panelKind: 'ghost:bottom' } },
+          ],
+        },
+      },
+      { fraction: 0.5, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:bottom',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:bottom">
+          <WidthProbe kind="ghost:bottom" />
+        </div>
+      ),
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    const rendered = render(renderScoped('partner', false, 1200));
+    const colEl = rendered.container.querySelector('[data-layout-node-id="chat-col"]') as HTMLElement | null;
+    expect(colEl).not.toBeNull();
+    colEl!.getBoundingClientRect = () => ({ width: 840, height: 800 }) as DOMRect;
+
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    const grab = rendered.container.querySelector('.layout-divider-h > div');
+    expect(grab).not.toBeNull();
+    fireEvent.pointerDown(grab!, { button: 0, clientY: 480 });
+    fireEvent.pointerMove(document, { clientY: 560 });
+
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    fireEvent.pointerUp(document);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+  });
+
+  it('含第三方面板与上下分栏的展开伙伴布局在原生扩宽后提交仅改高度的布局更新，保持第三方面板像素锚点', async () => {
+    let nativeResized: () => void = () => undefined;
+    window.electronAPI.onSidebarWindowUserResize = (callback) => {
+      nativeResized = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.2, node: { type: 'pane', id: 'ghost-left', panelKind: 'ghost:left' } },
+      {
+        fraction: 0.4,
+        node: {
+          type: 'split',
+          id: 'chat-col',
+          direction: 'column',
+          children: [
+            { fraction: 0.6, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+            { fraction: 0.4, node: { type: 'pane', id: 'ghost-bottom', panelKind: 'ghost:bottom' } },
+          ],
+        },
+      },
+      { fraction: 0.4, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    currentLayout = layout;
+    registerPanelKind({
+      kind: 'ghost:left',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:left">
+          <WidthProbe kind="ghost:left" />
+        </div>
+      ),
+    });
+    registerPanelKind({
+      kind: 'ghost:bottom',
+      collapseMemory: 'global',
+      Component: () => (
+        <div data-panel-drag-root="ghost:bottom">
+          <WidthProbe kind="ghost:bottom" />
+        </div>
+      ),
+    });
+
+    writeRightTabsPreferredWidth('partner', 360);
+    const rendered = render(renderScoped('partner', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('partner', false, 1200));
+    });
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    mockPaneWidth('ghost:left', 240);
+    mockPaneWidth('chat-main', 598);
+    mockPaneWidth('right-tabs', 560);
+    act(() => nativeResized());
+
+    await waitFor(() => expect(readRightTabsPreferredWidth('partner')).toBe(560));
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+
+    const colEl = rendered.container.querySelector('[data-layout-node-id="chat-col"]') as HTMLElement | null;
+    expect(colEl).not.toBeNull();
+    colEl!.getBoundingClientRect = () => ({ width: 598, height: 800 }) as DOMRect;
+
+    const grab = rendered.container.querySelector('.layout-divider-h > div');
+    expect(grab).not.toBeNull();
+    fireEvent.pointerDown(grab!, { button: 0, clientY: 480 });
+    fireEvent.pointerMove(document, { clientY: 560 });
+
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
+
+    fireEvent.pointerUp(document);
+    expect(setCalls).toHaveLength(1);
+    expect(screen.getByTestId('w-ghost:left').textContent).toBe(
+      'clamp(120px, 240px, calc(100cqw - 400px))',
+    );
+    expect(screen.getByTestId('w-right-tabs').textContent).toContain('max(560px, calc(100cqw - 840px))');
+  });
 });
