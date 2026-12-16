@@ -4649,7 +4649,7 @@ function CCAgentSessionContent({
                   piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
                   workingDirOverride: newDir,
                   builtInSkillIntent: pending.builtInSkillIntent,
-                  pendingRoute: pending.deliveryMode !== 'steer' ? agentSwitchIntent ?? undefined : undefined,
+                  pendingRoute: pending.deliveryMode === 'queue' ? agentSwitchIntent ?? undefined : undefined,
                   preparePiRuntime: async () => {
                     if (sessionId && session?.status === 'archived') {
                       await sessionService.setStatus(sessionId, 'active', remoteDeviceId
@@ -4657,7 +4657,7 @@ function CCAgentSessionContent({
                       emitRefresh();
                     }
                     await preparePiRuntimeForDispatch(newDir, pending.model, pending.effort, pending.permissionMode,
-                      pending.deliveryMode !== 'steer' && agentSwitchIntent?.target === 'pi'
+                      pending.deliveryMode === 'queue' && agentSwitchIntent?.target === 'pi'
                         ? { agentDeviceId: agentSwitchIntent.agentDeviceId, nextInputChars: pending.message.length + 'skill:'.length }
                         : undefined);
                   },
@@ -5076,12 +5076,12 @@ function CCAgentSessionContent({
         return;
       }
 
-      if (!opts?.literalText && deliveryMode !== 'steer' && (await maybeShowContextUsage(message))) {
+      if (!opts?.literalText && deliveryMode === 'queue' && (await maybeShowContextUsage(message))) {
         return;
       }
 
       const acpCompactMatch =
-        pluginEngineTask && !opts?.literalText && deliveryMode !== 'steer' && compactChannelRef.current === 'compact-session'
+        pluginEngineTask && !opts?.literalText && deliveryMode === 'queue' && compactChannelRef.current === 'compact-session'
           ? message.trim().match(/^\/compact(?:\s+(.*))?$/s)
           : null;
       if (acpCompactMatch) {
@@ -5107,7 +5107,7 @@ function CCAgentSessionContent({
       }
 
       const botNewMatch =
-        !opts?.literalText && deliveryMode !== 'steer' && sessionRef.current?.source === 'bot'
+        !opts?.literalText && deliveryMode === 'queue' && sessionRef.current?.source === 'bot'
           ? message.match(/^\/new(?:\s+(.*))?$/s)
           : null;
       if (botNewMatch) {
@@ -5140,7 +5140,7 @@ function CCAgentSessionContent({
       }
 
       const needsActiveSession = Symbol('archived Pi skill preparation');
-      const pendingRoute = deliveryMode === 'steer' ? undefined : agentSwitchIntent ?? undefined;
+      const pendingRoute = deliveryMode === 'queue' ? agentSwitchIntent ?? undefined : undefined;
       const dispatchSlash = async (deferPreparation: boolean) => {
         const slashDispatch = selectedAgentCommand
           ? { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selectedAgentCommand) }
@@ -5222,27 +5222,27 @@ function CCAgentSessionContent({
         model === session.runtimeEffective.model && displayAgentKind === session.runtimeEffective.agentKind &&
         (opts.providerId ?? null) === (session.runtimeEffective.providerId ?? null) &&
         ((session.source === 'bot' && session.runtimeBaselineRecoveryPending === true) ||
-          (allowGatewaySilentSwitch && deliveryMode !== 'steer' && !isRunningRef.current));
+          (allowGatewaySilentSwitch && deliveryMode === 'queue' && !isRunningRef.current));
       const managedPendingSwitch = effectiveManagedBinding?.pendingSwitch === true && !usageSwitchPending;
       const managedHostRoute = managedPendingSwitch && session?.runtimePending
         ? session.runtimePending.profile
         : session?.runtimeEffective;
       const managedNextTurn = (opts?.managedSourceRecovery === true || managedPendingSwitch) &&
-        allowManagedSourceSwitch && deliveryMode !== 'steer' && !!session &&
+        allowManagedSourceSwitch && deliveryMode === 'queue' && !!session &&
         (!session.runtimePending || managedPendingSwitch) &&
         model === (managedHostRoute?.model ?? session.model) &&
         displayAgentKind === (managedHostRoute?.agentKind ?? dbToMakerAgentKind(session.agentKind)) &&
         (opts?.providerId ?? null) === (managedHostRoute
           ? managedHostRoute.providerId ?? null : session.providerId ?? null);
-      const authAgentKind = deliveryMode === 'steer' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
+      const authAgentKind = deliveryMode === 'queue' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
       const authVendor = authAgentKind === 'pi' ? 'pi' : authAgentKind === 'codex' ? 'codex' : 'cc';
-      const authCatalogDeviceId = deliveryMode !== 'steer' && agentSwitchIntent?.agentDeviceId !== undefined
+      const authCatalogDeviceId = deliveryMode === 'queue' && agentSwitchIntent?.agentDeviceId !== undefined
         ? modelCatalogKey(agentSwitchIntent.agentDeviceId ?? undefined, controlledModelRoute.catalogHostDeviceId)
         : catalogDeviceId;
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
-      const waitForAssignedCodex = deliveryMode !== 'steer' && authVendor === 'codex' &&
+      const waitForAssignedCodex = deliveryMode === 'queue' && authVendor === 'codex' &&
         !!session?.agentDeviceId && session.agentDeviceId === authCatalogDeviceId &&
         !agentSwitchIntent && !session.runtimePending && !session.remoteHostId &&
         dbToMakerAgentKind(session.agentKind) === authAgentKind &&
@@ -5254,7 +5254,7 @@ function CCAgentSessionContent({
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       })).proceed;
       const deferVendorAuthGate = Boolean(session?.workingDir) && !opts?.builtInSkillIntent &&
-        deliveryMode !== 'steer' && session?.status !== 'archived' && !deferredSkill;
+        deliveryMode === 'queue' && session?.status !== 'archived' && !deferredSkill;
       if (!remoteDeviceId && !recoveringBaseline && !deferVendorAuthGate) {
         if (!(await passesVendorAuthGate())) return false;
       }
@@ -5331,7 +5331,7 @@ function CCAgentSessionContent({
       }
 
       let recordRebalance: ((clientId: string) => Promise<void>) | undefined;
-      if (deliveryMode !== 'steer' && sessionId && !isRunningRef.current) {
+      if (deliveryMode === 'queue' && sessionId && !isRunningRef.current) {
         recordRebalance = await offerSessionRebalance({
           sessionId,
           ...(remoteDeviceId ? { hostDeviceId: remoteDeviceId } : {}),
@@ -5344,6 +5344,7 @@ function CCAgentSessionContent({
       const replyQuote = botChatIdentity && !opts?.independent ? getPendingBotReplyQuote(sessionId) : null;
       const callerBeforeEnqueue = opts?.beforeEnqueue;
       const sendOptions = {
+        deliveryMode,
         ...(replyQuote ? { replyQuote } : {}),
         beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance ? async () => {
           if (vendorAuthBeforeEnqueue && !(await vendorAuthBeforeEnqueue())) return false;

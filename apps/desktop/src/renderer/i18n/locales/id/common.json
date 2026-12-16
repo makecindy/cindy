@@ -6536,9 +6536,11 @@
         "hintSteer": "Saat tugas berjalan, tombol kirim dan {{send}} akan menyisipkan pesan ke tugas yang sedang berjalan.",
         "ariaLabel": "Cara kirim saat tugas berjalan",
         "options": {
+          "auto": "Otomatis",
           "queue": "Antre",
           "steer": "Sisipkan"
-        }
+        },
+        "hintAuto": "Saat tugas berjalan, tombol kirim dan {{send}} menyisipkan pesan ke giliran yang sedang berjalan bila memungkinkan, jika tidak pesan dimasukkan ke antrean."
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17299,7 +17301,8 @@
       "send": "Kirim pesan",
       "queue": "Antrekan pesan",
       "stop": "Hentikan pembuatan",
-      "steer": "Sisipkan ke tugas saat ini"
+      "steer": "Sisipkan ke tugas saat ini",
+      "auto": "Sisipkan atau antrekan pesan"
     },
     "pluginSetup": {
       "account": {
@@ -18322,7 +18325,9 @@
       "setDefault": "Jadikan bawaan",
       "nowDefault": "Sekarang menjadi bawaan",
       "switchToSteer": "Arahkan sebagai bawaan",
-      "switchToQueue": "Antrekan sebagai bawaan"
+      "switchToQueue": "Antrekan sebagai bawaan",
+      "autoHint": "Bila memungkinkan, segera",
+      "switchToAuto": "Otomatis sebagai bawaan"
     },
     "pluginEngines": {
       "byokManaged": "Dikelola penyedia BYOK {{name}}",

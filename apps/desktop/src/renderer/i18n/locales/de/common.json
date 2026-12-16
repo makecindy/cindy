@@ -6551,9 +6551,11 @@
         "hintSteer": "Während die Aufgabe läuft, steuern der Senden-Button und {{send}} die laufende Aufgabe.",
         "ariaLabel": "Senden, während die Aufgabe läuft",
         "options": {
+          "auto": "Automatisch",
           "queue": "Einreihen",
           "steer": "Steuern"
-        }
+        },
+        "hintAuto": "Während die Aufgabe läuft, fügen der Senden-Button und {{send}} die Nachricht nach Möglichkeit in den laufenden Durchgang ein, andernfalls wird sie eingereiht."
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17317,7 +17319,8 @@
       "send": "Nachricht senden",
       "queue": "Nachricht einreihen",
       "stop": "Generierung stoppen",
-      "steer": "Laufende Aufgabe steuern"
+      "steer": "Laufende Aufgabe steuern",
+      "auto": "Nachricht einfügen oder einreihen"
     },
     "pluginSetup": {
       "account": {
@@ -18340,7 +18343,9 @@
       "setDefault": "Als Standard setzen",
       "nowDefault": "Jetzt Standard",
       "switchToSteer": "Standardmäßig steuern",
-      "switchToQueue": "Standardmäßig einreihen"
+      "switchToQueue": "Standardmäßig einreihen",
+      "autoHint": "Wenn möglich, sofort",
+      "switchToAuto": "Automatisch als Standard"
     },
     "pluginEngines": {
       "byokManaged": "Verwaltet vom BYOK-Anbieter {{name}}",

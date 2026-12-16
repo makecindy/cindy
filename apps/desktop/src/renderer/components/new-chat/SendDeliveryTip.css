@@ -36,7 +36,15 @@ div.send-delivery-tip::after {
   transition: transform var(--motion-fast) var(--motion-ease-out);
 }
 
+.send-delivery-glide[data-on='alternate'] {
+  transform: translateY(100%);
+}
+
 .send-delivery-glide[data-on='default'] {
+  transform: translateY(200%);
+}
+
+.send-delivery-tip[data-touch] .send-delivery-glide[data-on='alternate'] {
   transform: translateY(100%);
 }
 
@@ -167,6 +175,10 @@ div.send-delivery-tip::after {
 
 .send-delivery-tip[data-preview] .send-delivery-row[data-row='default'] {
   transform: translateY(-2px);
+}
+
+.send-delivery-tip[data-preview] .send-delivery-row[data-row='third'] {
+  transform: translateY(1px);
 }
 
 .send-delivery-tip[data-touch] .send-delivery-row {

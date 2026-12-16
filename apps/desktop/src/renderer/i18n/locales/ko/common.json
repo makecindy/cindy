@@ -6489,9 +6489,11 @@
         "hintSteer": "작업 실행 중에는 전송 버튼과 {{send}}로 실행 중인 작업에 끼어듭니다.",
         "ariaLabel": "작업 실행 중 전송 방식",
         "options": {
+          "auto": "자동",
           "queue": "대기열에 추가",
           "steer": "끼어들기"
-        }
+        },
+        "hintAuto": "작업 실행 중에는 전송 버튼과 {{send}}로 가능하면 실행 중인 턴에 삽입하고, 그렇지 않으면 대기열에 넣습니다."
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17231,7 +17233,8 @@
       "send": "메시지 전송",
       "queue": "대기열에 추가",
       "stop": "생성 중지",
-      "steer": "실행 중인 작업에 끼어들기"
+      "steer": "실행 중인 작업에 끼어들기",
+      "auto": "메시지 삽입 또는 대기열 추가"
     },
     "pluginSetup": {
       "account": {
@@ -18245,7 +18248,9 @@
       "setDefault": "기본값으로 설정",
       "nowDefault": "기본값으로 설정됨",
       "switchToSteer": "기본값을 끼어들기로",
-      "switchToQueue": "기본값을 대기열 추가로"
+      "switchToQueue": "기본값을 대기열 추가로",
+      "autoHint": "가능하면 바로",
+      "switchToAuto": "자동을 기본값으로"
     },
     "pluginEngines": {
       "byokManaged": "BYOK 제공자 {{name}}에서 관리",

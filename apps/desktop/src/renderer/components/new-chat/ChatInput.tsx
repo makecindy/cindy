@@ -391,6 +391,7 @@ import {
   getComposerSendShortcutPreference,
   getComposerSendShortcutLabel,
   hasComposerModifier,
+  isDeliverableEnterIntent,
   resolveComposerEnterIntent,
   useComposerSendShortcutPreference,
 } from '@/hooks/useComposerSendShortcutPreference';
@@ -1262,7 +1263,7 @@ export function ChatInput({
   const deliveryChoiceContext = showStopButton || hasPausedQueue;
   const canSteerInCurrentContext = showStopButton ? Boolean(onQueueSteer) : hasPausedQueue;
   const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
-  const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'steer' ? 'queue' : 'steer';
+  const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'queue' ? 'steer' : 'queue';
   const canSteerRunningTurnRef = useRef(canSteerInCurrentContext);
   canSteerRunningTurnRef.current = canSteerInCurrentContext;
   const defaultDeliveryMode: MessageDeliveryMode = deliveryChoiceContext ? runningDeliveryMode : 'queue';
@@ -2505,7 +2506,7 @@ export function ChatInput({
         if (enterIntent === null) return false;
 
         event.preventDefault();
-        if (enterIntent === 'queue' || enterIntent === 'steer') {
+        if (isDeliverableEnterIntent(enterIntent)) {
           const isEditorEnterTarget =
             event.target instanceof Node && view.dom.contains(event.target);
           if (
@@ -3220,7 +3221,7 @@ export function ChatInput({
       if (
         isComposerEnterTarget(event.target) &&
         isModifiedEnter &&
-        (enterIntent === 'queue' || enterIntent === 'steer') &&
+        (isDeliverableEnterIntent(enterIntent)) &&
         currentState !== 'listening'
       ) {
         event.preventDefault();
@@ -3235,7 +3236,7 @@ export function ChatInput({
       if (
         currentState === 'listening' &&
         isComposerEnterTarget(event.target) &&
-        (enterIntent === 'queue' || enterIntent === 'steer') &&
+        (isDeliverableEnterIntent(enterIntent)) &&
         panelBridgeRef.current?.captureKey(event)
       ) {
         event.preventDefault();
@@ -3247,7 +3248,7 @@ export function ChatInput({
         currentState === 'listening' &&
         voiceInputCanStopAndSendRef.current &&
         isVoiceInputEnterTarget(event.target) &&
-        (enterIntent === 'queue' || enterIntent === 'steer') &&
+        (isDeliverableEnterIntent(enterIntent)) &&
         !isVoiceInputShortcutMatch(event, voiceShortcutRef.current)
       ) {
         event.preventDefault();

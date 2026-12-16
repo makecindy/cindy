@@ -6454,9 +6454,11 @@
         "hintSteer": "差事行中，遣鈕與 {{send}} 皆插話於今之差事。",
         "ariaLabel": "差事行中遣訊之法",
         "options": {
+          "auto": "智慧",
           "queue": "排隊",
           "steer": "插話"
-        }
+        },
+        "hintAuto": "差事行中，遣鈕與 {{send}} 先插入本輪，不入則自排隊。"
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17231,7 +17233,8 @@
       "send": "遣訊",
       "queue": "排隊遣",
       "stop": "止生成",
-      "steer": "插話於今之差事"
+      "steer": "插話於今之差事",
+      "auto": "插入或排隊傳送"
     },
     "pluginSetup": {
       "account": {
@@ -18245,7 +18248,9 @@
       "setDefault": "立為默",
       "nowDefault": "已立為默",
       "switchToSteer": "默改插話",
-      "switchToQueue": "默改排隊"
+      "switchToQueue": "默改排隊",
+      "autoHint": "優先插入當前這一輪",
+      "switchToAuto": "預設用智慧傳送"
     },
     "pluginEngines": {
       "byokManaged": "由 BYOK 供應商 {{name}} 管理",

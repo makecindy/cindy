@@ -6630,9 +6630,11 @@
         "hintSteer": "Enquanto a tarefa decorre, o botão de enviar e {{send}} orientam a tarefa em curso.",
         "ariaLabel": "Envio enquanto a tarefa decorre",
         "options": {
+          "auto": "Automático",
           "queue": "Colocar em fila",
           "steer": "Orientar"
-        }
+        },
+        "hintAuto": "Enquanto a tarefa decorre, o botão de enviar e {{send}} inserem a mensagem no turno em andamento quando possível; caso contrário, ela entra em fila."
       }
     },
     "defaultNewTaskWorkingDir": {
@@ -17478,7 +17480,8 @@
       "send": "Enviar mensagem",
       "queue": "Colocar mensagem em fila",
       "stop": "Parar geração",
-      "steer": "Orientar a tarefa em curso"
+      "steer": "Orientar a tarefa em curso",
+      "auto": "Inserir ou enfileirar mensagem"
     },
     "pluginSetup": {
       "account": {
@@ -18511,7 +18514,9 @@
       "setDefault": "Tornar predefinição",
       "nowDefault": "Já é a predefinição",
       "switchToSteer": "Orientar por predefinição",
-      "switchToQueue": "Colocar em fila por predefinição"
+      "switchToQueue": "Colocar em fila por predefinição",
+      "autoHint": "Quando possível, imediatamente",
+      "switchToAuto": "Automático por predefinição"
     },
     "pluginEngines": {
       "byokManaged": "Gerido pelo fornecedor BYOK {{name}}",

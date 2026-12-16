@@ -1039,9 +1039,15 @@ interface SteerOptions {
   removeFromQueue?: boolean;
   touchUserSend?: boolean;
   fallbackToTurn?: boolean;
+  fallback?: 'turn' | 'tail';
   expectedTurnSession?: object;
   expectedTurnGeneration?: number;
   controlInput?: { fromQueue: boolean };
+}
+
+function steerFallbackKind(opts: SteerOptions | undefined): 'turn' | 'tail' | 'none' {
+  if (opts?.fallbackToTurn === false) return 'none';
+  return opts?.fallback === 'tail' ? 'tail' : 'turn';
 }
 
 function isSafetyRefusalTurnFailure(
@@ -2314,6 +2320,45 @@ export class AgentInputCoordinator {
     }
   }
 
+  async enqueueAutoSteer(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    opts?: {
+      wasFirst?: boolean;
+      sendAtMs?: number;
+      resumeRestorePausedQueue?: boolean;
+      manualUiSend?: boolean;
+      deferDrain?: boolean;
+      onDuplicate?: () => void;
+      beforeNewInput?: () => void;
+    },
+  ): Promise<{ projection: AgentInputProjection; delivery: 'steered' | 'queued' }> {
+    let duplicate = false;
+    const onDuplicate = () => {
+      duplicate = true;
+      opts?.onDuplicate?.();
+    };
+    const steered = await this.steer(sessionId, item, {
+      touchUserSend: true,
+      fallbackToTurn: false,
+      fallback: 'tail',
+    });
+    if (steered) {
+      const projection = this.getProjection(sessionId);
+      const delivery = projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
+        ? 'queued'
+        : 'steered';
+      return { projection, delivery };
+    }
+    const projection = this.enqueue(sessionId, item, { ...opts, onDuplicate });
+    return {
+      projection,
+      delivery: duplicate || !projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
+        ? 'steered'
+        : 'queued',
+    };
+  }
+
   async enqueueDurably(
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -2891,17 +2936,27 @@ export class AgentInputCoordinator {
 
     if (opts?.touchUserSend) state.orcaReportsStopped = false;
 
+    const fallbackKind = steerFallbackKind(opts);
+
     if (!this.isTurnSteerable(sessionId, state)) {
-      if (opts?.fallbackToTurn === false) return false;
-      this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
+      if (fallbackKind === 'none') return false;
+      if (fallbackKind === 'tail') {
+        this.fallbackSteerToQueueTail(sessionId, state, item);
+      } else {
+        this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
+      }
       if (opts?.touchUserSend) this.touchUserSend(sessionId);
       return true;
     }
 
     if (this.deps.supportsSameTurnSteer?.(sessionId) === false) {
-      if (opts?.fallbackToTurn === false) return false;
+      if (fallbackKind === 'none') return false;
       log.info('steer unsupported by engine; queued for after this turn', { sessionId, clientId: item.clientId });
-      this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
+      if (fallbackKind === 'tail') {
+        this.fallbackSteerToQueueTail(sessionId, state, item);
+      } else {
+        this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
+      }
       if (opts?.touchUserSend) this.touchUserSend(sessionId);
       return true;
     }
@@ -3256,13 +3311,17 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
-        if (opts?.fallbackToTurn === false) {
+        if (fallbackKind === 'none') {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
         }
         this.emit(sessionId);
-        this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
+        if (fallbackKind === 'tail') {
+          this.fallbackSteerToQueueTail(sessionId, latest, item);
+        } else {
+          this.fallbackPreparedAsTurn(sessionId, item, opts?.removeFromQueue === true);
+        }
         if (opts?.touchUserSend) this.touchUserSend(sessionId);
         return finishSteerRequest(true);
       }
@@ -8902,6 +8961,27 @@ export class AgentInputCoordinator {
       queuedClientIds,
     });
     return true;
+  }
+
+  private fallbackSteerToQueueTail(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+  ): void {
+    if (isAutomaticOriginItem(item)) {
+      if (!isSchedulerOriginItem(item)) this.deps.onAutomaticEnqueue?.(sessionId, item);
+    } else if (!isUiContinuationItem(item) && item.silent !== true) {
+      this.deps.onUserEnqueue?.(sessionId);
+      this.deps.previewQueuedUserTurn?.(sessionId, item);
+    }
+    this.clearErrorUnlessQueueHeadBlocked(state, item.clientId);
+    this.clearSteeringMarker(state, item.clientId);
+    state.queueEditLocks.delete(item.clientId);
+    const existingIndex = state.pendingQueue.findIndex((q) => q.clientId === item.clientId);
+    if (existingIndex >= 0) state.pendingQueue.splice(existingIndex, 1);
+    state.pendingQueue.push(item);
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'steer-fallback-queue-tail');
   }
 
   private fallbackPreparedAsTurn(
