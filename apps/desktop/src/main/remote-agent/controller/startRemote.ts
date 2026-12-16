@@ -832,7 +832,7 @@ async function prepareAndStartRemoteAgentSession(
   async function openRun(
     payload: RemoteAgentOpenPayload,
     reconnect: boolean,
-    onOpened: (started: RemoteStartedInfo) => void,
+    onOpened: (started: RemoteStartedInfo, runId: string) => void,
     reporting: boolean,
     runId: string,
   ): Promise<RemoteAgentRunClient> {
@@ -918,7 +918,7 @@ async function prepareAndStartRemoteAgentSession(
           oneShotPending = false;
           hasHistory = true;
         }
-        if (controller && opened) controller.onEvent(event);
+        if (controller && opened) controller.onEvent(event, runId);
         else early.push({ type: 'event', value: event });
       },
       onState: (incoming) => {
@@ -1146,7 +1146,7 @@ async function prepareAndStartRemoteAgentSession(
       linkState = 'connected';
       idleReclaimedByHost = false;
       lastStarted = started;
-      onOpened(started);
+      onOpened(started, runId);
       replacementTrace?.record('startup', 'started');
       clearInterval(reportingTimer);
       if (reporting && companyExecutionReporting()?.available()) {
@@ -1154,7 +1154,7 @@ async function prepareAndStartRemoteAgentSession(
         reportingTimer.unref();
       }
       for (const item of early.splice(0)) {
-        if (item.type === 'event') controller?.onEvent(item.value);
+        if (item.type === 'event') controller?.onEvent(item.value, runId);
         else controller?.onState(item.value as Record<string, unknown>);
       }
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
@@ -1349,7 +1349,7 @@ async function prepareAndStartRemoteAgentSession(
 
   async function connect(
     reconnect: boolean,
-    onOpened: (started: RemoteStartedInfo) => void,
+    onOpened: (started: RemoteStartedInfo, runId: string) => void,
   ): Promise<RemoteAgentRunClient> {
     const timing = reconnect
       ? remoteAgentStartupTiming(deps.log, {
@@ -1488,9 +1488,9 @@ async function prepareAndStartRemoteAgentSession(
         if (!skipAuthorization) await deps.reconnectAuthorization?.(() => stateNow() !== 'closed');
         requireOpen();
         let reconnectedStarted: RemoteStartedInfo | null = null;
-        const client = await connect(true, (started) => {
+        const client = await connect(true, (started, runId) => {
           reconnectedStarted = started;
-          controller?.onReconnected(started);
+          controller?.onReconnected(started, runId);
         });
         if (stateNow() === 'connected' && activeNow() === client) {
           taskGrantReissued = false;
@@ -1607,10 +1607,11 @@ async function prepareAndStartRemoteAgentSession(
   signal.addEventListener('abort', cancelStart, { once: true });
   if (signal.aborted) cancelStart();
   try {
-    await connect(false, (started) => {
+    await connect(false, (started, runId) => {
       firstStarted = started;
       controller = createRemoteAgentHandle({
         link,
+        runId,
         sendDiagnosticHop: deps.sendDiagnosticHop,
         started,
         runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,

@@ -6418,6 +6418,113 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close(); }
   });
 
+  it('scopes Codex usage segment IDs per remote run across idle reclaim reconnects', async () => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    const seen: AgentEvent[] = [];
+    const draining = (async () => {
+      for await (const event of handle.events()) seen.push(event);
+    })();
+    try {
+      const run1 = [...f.runs.values()].at(-1)!;
+      await handle.send({ type: 'user', content: 'first run turn' });
+      f.emit(run1, {
+        t: 'event',
+        event: {
+          type: 'account_usage',
+          source: 'codex',
+          data: {
+            type: 'codex/usage_receipt',
+            usage: { promptTokens: 100, completionTokens: 10, segments: [{ id: 'codex:0:1', inputTokens: 100, outputTokens: 10 }] },
+          },
+        },
+      });
+      f.emit(run1, {
+        t: 'event',
+        event: {
+          type: 'account_usage',
+          source: 'codex',
+          data: {
+            type: 'codex/usage_receipt',
+            isSubagent: true,
+            usage: { promptTokens: 50, completionTokens: 5, segments: [{ id: 'codex-child:0:1', inputTokens: 50, outputTokens: 5 }] },
+          },
+        },
+      });
+      f.emit(run1, {
+        t: 'event',
+        event: {
+          type: 'done',
+          source: 'codex',
+          data: {
+            usage: {
+              promptTokens: 200,
+              completionTokens: 20,
+              segments: [
+                { id: 'codex:0:1', inputTokens: 100, outputTokens: 10 },
+                { id: 'codex:0:2', inputTokens: 100, outputTokens: 10 },
+              ],
+            },
+          },
+        },
+      });
+      await vi.waitFor(() => expect(seen).toHaveLength(3));
+
+      f.emit(run1, { t: 'closed', reason: 'ended', idleReclaimed: true });
+      await flush();
+
+      await handle.send({ type: 'user', content: 'reconnected run turn' });
+      const run2 = [...f.runs.values()].at(-1)!;
+      expect(run2.runId).not.toBe(run1.runId);
+      f.emit(run2, {
+        t: 'event',
+        event: {
+          type: 'account_usage',
+          source: 'codex',
+          data: {
+            type: 'codex/usage_receipt',
+            isSubagent: true,
+            usage: { promptTokens: 30, completionTokens: 3, segments: [{ id: 'codex-child:0:1', inputTokens: 30, outputTokens: 3 }] },
+          },
+        },
+      });
+      f.emit(run2, {
+        t: 'event',
+        event: {
+          type: 'done',
+          source: 'codex',
+          data: {
+            usage: {
+              promptTokens: 80,
+              completionTokens: 8,
+              segments: [{ id: 'codex:0:1', inputTokens: 80, outputTokens: 8 }],
+            },
+          },
+        },
+      });
+      await vi.waitFor(() => expect(
+        seen.filter((event) => event.type === 'account_usage' || event.type === 'done'),
+      ).toHaveLength(5));
+
+      const usageEvents = seen.filter((event) => event.type === 'account_usage' || event.type === 'done');
+      const segmentIds = (event: AgentEvent) =>
+        (event.data as { usage: { segments: Array<{ id: string }> } }).usage.segments.map((s) => s.id);
+      expect(segmentIds(usageEvents[0]!)).toEqual([`codex:remote-run:${run1.runId}:0:1`]);
+      expect(segmentIds(usageEvents[1]!)).toEqual([`codex-child:remote-run:${run1.runId}:0:1`]);
+      expect(segmentIds(usageEvents[2]!)).toEqual([
+        `codex:remote-run:${run1.runId}:0:1`,
+        `codex:remote-run:${run1.runId}:0:2`,
+      ]);
+      expect(segmentIds(usageEvents[3]!)).toEqual([`codex-child:remote-run:${run2.runId}:0:1`]);
+      expect(segmentIds(usageEvents[4]!)).toEqual([`codex:remote-run:${run2.runId}:0:1`]);
+      expect(segmentIds(usageEvents[4]!)[0]).not.toBe(segmentIds(usageEvents[0]!)[0]);
+      expect(segmentIds(usageEvents[3]!)[0]).not.toBe(segmentIds(usageEvents[1]!)[0]);
+    } finally {
+      await handle.close();
+      await draining;
+    }
+  });
+
   it('keeps an old host startup MCP failure unattributed after one retry', async () => {
     const f = fixture();
     Object.assign(f.state, {
