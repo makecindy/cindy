@@ -1,3 +1,4 @@
+import { hasWindowsMuteDiagnostic } from '../../../../remote-daemon/src/platform/windowsMute.js';
 import { ClipboardTransfer } from './clipboardTransfer';
 import { createHash, randomUUID } from 'node:crypto';
 import { createLogger } from '../logger';
@@ -325,7 +326,7 @@ export class RemoteDesktopController {
     const restoring = preserveSafety
       ? Promise.resolve()
       : this.clearSafety().catch((error) => {
-          log.warn('Safety restoration failed after control loss', error);
+          if (!hasWindowsMuteDiagnostic(error)) log.warn('Safety restoration failed after control loss', error);
           throw error;
         });
     if (!preserveSafety) {
@@ -593,9 +594,9 @@ export class RemoteDesktopController {
     this.controlRevocation++;
     this.controlGeneration++;
     this.settleInputRecovery('cancelled');
-    const restoring = this.clearSafety().catch(() =>
-      log.warn('Safety restoration failed after stop'),
-    );
+    const restoring = this.clearSafety().catch((error) => {
+      if (!hasWindowsMuteDiagnostic(error)) log.warn('Safety restoration failed after stop');
+    });
     this.trackSafetyRestoration(restoring);
     this.active = null;
     try {
@@ -897,9 +898,11 @@ export class RemoteDesktopController {
         active.controlling = true;
       } catch (error) {
         if (!recovering && this.active === active && generation === this.controlGeneration)
-          await this.clearSafety().catch((restoreError) =>
-            log.warn('Safety restoration failed after control reacquisition', restoreError),
-          );
+          await this.clearSafety().catch((restoreError) => {
+            if (!hasWindowsMuteDiagnostic(restoreError)) {
+              log.warn('Safety restoration failed after control reacquisition', restoreError);
+            }
+          });
         throw error;
       } finally {
         this.inputStarting = null;

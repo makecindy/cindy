@@ -866,6 +866,32 @@ describe('BotChannelsPage unified Settings handover and legacy preload compatibi
     });
   });
 
+  it('lists the handed-over official WeCom (organization) bot under WeCom with the linked member', async () => {
+    installApi({ connections: [] });
+    Object.assign(window.electronAPI, {
+      hookControl: {
+        get: vi.fn(async () => ({
+          hook: {
+            enabled: false,
+            wecom: {
+              enabled: true,
+              status: 'connected',
+              companionBotId: 'bot-1',
+              binding: { state: 'confirmed', principalName: null, principalId: 'member-1' },
+            },
+          },
+        })),
+        onStatusChanged: vi.fn(() => () => undefined),
+      },
+    });
+    render(<BotChannelsPage bot={mia} />);
+    const wecomRow = await screen.findByRole('button', { name: /settings\.imBot\.apps\.wecom/ });
+    expect(within(wecomRow).getByText('member-1')).toBeTruthy();
+    expect(within(wecomRow).getByText('bots.channels.status.connected')).toBeTruthy();
+    fireEvent.click(wecomRow);
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/settings?tab=im-bot&imApp=wecom');
+  });
+
   it('shows a single Settings redirect card when empty or when older preload APIs are absent', async () => {
     const api = installApi({ connections: [] });
     Object.assign(api, { add: undefined });

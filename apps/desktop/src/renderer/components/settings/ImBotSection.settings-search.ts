@@ -121,6 +121,22 @@ export const imBotSettings = defineSettings({
     ],
     aliases: ['Discord', 'Discord bot', 'official Discord bot'],
   },
+  cindyWecom: {
+    id: 'imBot.cindy.wecom',
+    isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
+    fallbackTargetId: 'im-bot-apps',
+    tab: 'im-bot',
+    targetId: 'cindy-im-wecom',
+    titleKey: 'settings.tina.prefs.providerWecom',
+    sectionKey: 'settings.imBot.groups.cindy',
+    descriptionKey: 'settings.remoteControl.hook.wecom.description',
+    keywordKeys: [
+      'settings.remoteControl.hook.wecom.bindCode.label',
+      'settings.remoteControl.hook.wecom.bindCode.hint',
+      'settings.remoteControl.hook.wecom.disabledHint',
+    ],
+    aliases: ['WeCom', '企业微信', '企业微信组织', 'WeCom organization', 'official WeCom bot'],
+  },
   cindyX: {
     id: 'imBot.cindy.x',
     isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
