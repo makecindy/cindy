@@ -15,6 +15,7 @@ import type {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import { HumanDesktopInput } from './inputOwnership';
 import {
   resolveLinuxInputBinary,
@@ -604,7 +605,7 @@ export class DesktopInputHost {
     wheel = false,
   ): Promise<boolean> {
     const child = this.child;
-    const line = `${JSON.stringify(events)}\n`;
+    const line = encodeNativeJsonLine(events);
     const connection = this.windows;
     const linuxX11 = this.linuxX11;
     const bytes = Buffer.byteLength(line);
