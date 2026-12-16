@@ -1072,7 +1072,15 @@ export function LayoutRoot({
   const [layout, setLayout] = useState<Layout>(
     () => window.electronAPI.layout.getStateSync().layout,
   );
-  useEffect(() => window.electronAPI.layout.onChanged(({ layout: next }) => setLayout(next)), []);
+  const lastResetLayoutRef = useRef<Layout | null>(null);
+  useEffect(
+    () =>
+      window.electronAPI.layout.onChanged(({ layout: next, tabGroupResetToken }) => {
+        if (tabGroupResetToken) lastResetLayoutRef.current = next;
+        setLayout(next);
+      }),
+    [],
+  );
   const layoutRootRef = useRef<HTMLDivElement>(null);
 
   const expansionEntries = layout.content.type === 'split' && layout.content.direction === 'row'
@@ -1258,8 +1266,13 @@ export function LayoutRoot({
     setScopedAnchorRevision((value) => value + 1);
   }, []);
   const lastHorizontalCommitRef = useRef<Layout | null>(null);
+  const lastColumnCommitRef = useRef<Layout | null>(null);
   const handleRootDividerCommitted = useCallback((next: Layout) => {
     lastHorizontalCommitRef.current = next;
+    setLayout(next);
+  }, []);
+  const handleColumnDividerCommitted = useCallback((next: Layout) => {
+    lastColumnCommitRef.current = next;
     setLayout(next);
   }, []);
   const availableWidthHint = useContentAvailableWidth();
@@ -1314,12 +1327,15 @@ export function LayoutRoot({
   } else if (widthAnchor.current.layout !== layout) {
     const prevAnchor = widthAnchor.current;
     const isRootHorizontalCommit = lastHorizontalCommitRef.current === layout;
+    const isColumnCommit = lastColumnCommitRef.current === layout;
+    const isExplicitReset = lastResetLayoutRef.current === layout;
     const prevRootEntries =
       prevAnchor.layout.content.type === 'split' && prevAnchor.layout.content.direction === 'row'
         ? visibleSplitChildren(prevAnchor.layout.content.children)
         : [];
     const rootHorizontalUnchanged =
       !isRootHorizontalCommit &&
+      !isExplicitReset &&
       prevRootEntries.length === expansionEntries.length &&
       expansionEntries.every(
         (entry, index) =>
@@ -1330,12 +1346,12 @@ export function LayoutRoot({
       prevAnchor.scope === rightTabsWidthScope &&
       prevAnchor.preferredWidth === scopedRightTabsWidth &&
       prevAnchor.anchorRevision === scopedAnchorRevision;
-    if (rootHorizontalUnchanged && scopeUnchanged) {
+    if (isColumnCommit && rootHorizontalUnchanged && scopeUnchanged) {
       widthAnchor.current = {
         ...prevAnchor,
         layout,
       };
-    } else if (rootHorizontalUnchanged) {
+    } else if (isColumnCommit && rootHorizontalUnchanged) {
       widthAnchor.current = {
         layout,
         expansion: expandedWidth,
@@ -1354,9 +1370,10 @@ export function LayoutRoot({
         preferredWidth: scopedRightTabsWidth,
         anchorRevision: scopedAnchorRevision,
         width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
-        otherPanePixels: isRootHorizontalCommit
-          ? undefined
-          : captureOtherPanePixels(prevAnchor, prevEntryById),
+        otherPanePixels:
+          isRootHorizontalCommit || isExplicitReset
+            ? undefined
+            : captureOtherPanePixels(prevAnchor, prevEntryById),
       };
     }
   } else if (
@@ -1429,7 +1446,7 @@ export function LayoutRoot({
                   liveFractions={liveFractions}
                   maximizedKind={maximizedKind}
                   onLive={setLiveFractions}
-                  onCommitted={setLayout}
+                  onCommitted={handleColumnDividerCommitted}
                 />
               </div>
             ) : (
@@ -1440,7 +1457,7 @@ export function LayoutRoot({
                   liveFractions={liveFractions}
                   maximizedKind={maximizedKind}
                   onLive={setLiveFractions}
-                  onCommitted={setLayout}
+                  onCommitted={handleColumnDividerCommitted}
                 />
               </div>
             ),
@@ -1485,7 +1502,7 @@ export function LayoutRoot({
               liveFractions={liveFractions}
               maximizedKind={null}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleColumnDividerCommitted}
             />
           </div>,
         );
@@ -1551,7 +1568,7 @@ export function LayoutRoot({
               maximizedKind={null}
               chatOnly={suppressNonChatPanels}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleColumnDividerCommitted}
             />
           </div>,
         );
@@ -1564,7 +1581,7 @@ export function LayoutRoot({
               liveFractions={liveFractions}
               maximizedKind={null}
               onLive={setLiveFractions}
-              onCommitted={setLayout}
+              onCommitted={handleColumnDividerCommitted}
             />
           </div>,
         );
@@ -1577,7 +1594,7 @@ export function LayoutRoot({
             liveFractions={liveFractions}
             maximizedKind={null}
             onLive={setLiveFractions}
-            onCommitted={setLayout}
+            onCommitted={handleColumnDividerCommitted}
           />,
         );
       }
@@ -1591,7 +1608,7 @@ export function LayoutRoot({
         liveFractions={liveFractions}
         maximizedKind={maximizedKind}
         onLive={setLiveFractions}
-        onCommitted={setLayout}
+        onCommitted={handleColumnDividerCommitted}
       />
     );
   }

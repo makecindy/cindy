@@ -1063,4 +1063,42 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       'clamp(120px, max(120px, calc(100cqw - 1280px)), calc(100cqw - 400px))',
     );
   });
+
+  it('展开态最大化后由另一窗口广播重置默认布局，仍刷新宽度锚点回到 50% 宽度', async () => {
+    let emitLayoutChanged: (payload: { layout: Layout; tabGroupResetToken?: string }) => void = () => undefined;
+    window.electronAPI.layout.onChanged = (callback) => {
+      emitLayoutChanged = callback;
+      return () => undefined;
+    };
+    window.electronAPI.windowSidebarExpansion = vi.fn(async () => 0);
+
+    const rendered = render(renderScoped('default', true, 1200));
+    const root = screen.getByTestId('layout-root-content');
+    mockElementWidth(root, 1200);
+
+    await act(async () => {
+      rendered.rerender(renderScoped('default', false, 1200));
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(600px, calc(100cqw - 600px)), calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1400);
+    rendered.rerender(renderScoped('default', false, 1400));
+
+    act(() => {
+      emitLayoutChanged({ layout: createDefaultLayout() });
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(700px, calc(100cqw - 700px)), calc(100cqw - 400px))',
+    );
+
+    mockElementWidth(root, 1600);
+    act(() => {
+      emitLayoutChanged({ layout: createDefaultLayout(), tabGroupResetToken: 'reset-token-1' });
+    });
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))',
+    );
+  });
 });
