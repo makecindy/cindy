@@ -28445,6 +28445,7 @@
       "ownTitleWithRest_many": "Amigos con su propio modelo · {{count}} más usan el predeterminado",
       "ownTitleWithRest_one": "Amigos con su propio modelo · {{count}} más usa el predeterminado",
       "ownTitleWithRest_other": "Amigos con su propio modelo · {{count}} más usan el predeterminado",
+      "chooseDefaultFirst": "Primero elige un modelo predeterminado.",
       "addOwn": "Dar a un amigo su propio modelo",
       "allFollow": "Todos los amigos usan el modelo predeterminado.",
       "otherComputers": "Amigos en otras computadoras",
