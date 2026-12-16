@@ -150,6 +150,32 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.first.hasAttachmentInput()).toBe(false);
   });
 
+  it.each(['timeout', 'discard', 'scope', 'settled'] as const)('discards pending editor reads on %s', (reason) => {
+    vi.useFakeTimers();
+    try {
+      const harness = mount('session-a');
+      const first = vi.fn();
+      const second = vi.fn();
+      act(() => harness.first.beginPastePlaceholders(2, first));
+      if (reason === 'settled') act(() => harness.first.failPastePlaceholders());
+      act(() => harness.first.beginPastePlaceholders(1, second));
+      if (reason === 'timeout') act(() => { vi.advanceTimersByTime(60_000); });
+      else if (reason === 'scope') act(() => harness.first.discardAllPendingUploadsForScopeChange());
+      else act(() => harness.first.discardAllPendingUploads());
+
+      expect(first).toHaveBeenCalledTimes(reason === 'settled' ? 0 : 1);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(harness.latest().pastePlaceholderCount).toBe(0);
+      harness.rerender('session-b');
+      act(() => harness.latest().beginPastePlaceholders(1));
+      expect(harness.latest().pastePlaceholderCount).toBe(1);
+      act(() => harness.latest().discardAllPendingUploads());
+      expect(second).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reopens for a new selection during completion but not for paste materialization or retry', async () => {
     const harness = mount('session-a');
     act(() => harness.latest().enqueueUploads([imageCandidate('first.png', vi.fn())], { token: 'token' }));

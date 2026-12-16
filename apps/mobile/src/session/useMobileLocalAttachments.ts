@@ -86,7 +86,7 @@ export interface UseMobileLocalAttachmentsResult {
   pendingUploads: readonly PendingLocalAttachmentUpload[];
   pastePlaceholderCount: number;
   imageSelectionRevision: number;
-  beginPastePlaceholders: (count: number) => void;
+  beginPastePlaceholders: (count: number, discardRead?: () => void) => void;
   failPastePlaceholders: () => void;
   addImages: (source: 'library' | 'camera') => Promise<void>;
   addDocument: () => Promise<void>;
@@ -124,6 +124,11 @@ export function useMobileLocalAttachments(
     await deleteLocalUris(uris);
     for (const uri of uris) pastedImageLocalUrisRef.current.delete(uri);
   };
+  const pasteReadDiscardsRef = useRef(new Set<() => void>());
+  const discardPasteReads = useCallback(() => {
+    for (const discard of pasteReadDiscardsRef.current) discard();
+    pasteReadDiscardsRef.current.clear();
+  }, []);
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
@@ -155,8 +160,10 @@ export function useMobileLocalAttachments(
       clearTimeout(pastePlaceholderTimerRef.current);
       pastePlaceholderTimerRef.current = null;
     }
+    if (total === 0) pasteReadDiscardsRef.current.clear();
     if (total > 0) {
       pastePlaceholderTimerRef.current = setTimeout(() => {
+        discardPasteReads();
         pastePlaceholderTimerRef.current = null;
         pastePlaceholderBatchesRef.current = [];
         setPastePlaceholderCount(0);
@@ -175,8 +182,9 @@ export function useMobileLocalAttachments(
     });
   };
 
-  const beginPastePlaceholders = (count: number) => {
+  const beginPastePlaceholders = (count: number, discardRead?: () => void) => {
     if (count <= 0 || !isAttachmentScopeActive()) return;
+    if (discardRead) pasteReadDiscardsRef.current.add(discardRead);
     pastePlaceholderBatchesRef.current.push(count);
     setImageSelectionRevision((revision) => revision + 1);
     syncPastePlaceholders();
@@ -282,6 +290,7 @@ export function useMobileLocalAttachments(
   }), []);
 
   const discardAllPendingUploads = useCallback(() => {
+    discardPasteReads();
     controller.removeAll();
     pastePlaceholderBatchesRef.current = [];
     setPastePlaceholderCount(0);
@@ -292,7 +301,7 @@ export function useMobileLocalAttachments(
     const waiters = pastePlaceholderWaitersRef.current;
     pastePlaceholderWaitersRef.current = [];
     for (const resolve of waiters) resolve();
-  }, [controller]);
+  }, [controller, discardPasteReads]);
 
   const discardAllPendingUploadsForScopeChange = useCallback(() => {
     if (
@@ -330,6 +339,7 @@ export function useMobileLocalAttachments(
   useEffect(() => () => {
     disposedRef.current = true;
     controller.dispose();
+    discardPasteReads();
     const deferredCleanups = [...deferredCleanupEntriesRef.current.values()];
     deferredCleanupEntriesRef.current.clear();
     for (const entry of deferredCleanups) {
@@ -347,7 +357,7 @@ export function useMobileLocalAttachments(
       pastePlaceholderTimerRef.current = null;
     }
     flushPastePlaceholderWaiters();
-  }, [controller]);
+  }, [controller, discardPasteReads]);
 
   const waitForPendingUploadsInScope = async (): Promise<{ failedCount: number }> => {
     if (!isAttachmentScopeActive()) return { failedCount: 0 };

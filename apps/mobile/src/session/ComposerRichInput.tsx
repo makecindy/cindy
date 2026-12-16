@@ -58,7 +58,7 @@ export interface ComposerRichInputProps {
   onHeightChange?: (height: number) => void;
   onPasteImages?: (uris: string[]) => void;
   onPasteImagesLoadFailed?: () => void;
-  onPasteImagesLoading?: (count: number) => void;
+  onPasteImagesLoading?: (count: number, discardRead?: () => void) => void;
   onScrollEdgeChange?: (edge: ComposerTextScrollEdge) => void;
   opticalPadding?: boolean;
   placeholder: string;
@@ -323,6 +323,14 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       }
     }, [generation, currentGeneration]);
 
+    const discardPendingImagePastes = useCallback(() => {
+      const uris = [...pendingImagePastesRef.current.values()].flatMap((batch) => [...batch.urisByIndex.values()]);
+      pendingImagePastesRef.current.clear();
+      pendingImagePasteOrderRef.current = [];
+      for (const uri of uris) pendingPastedImageFilesRef.current.delete(uri);
+      if (uris.length > 0) void deleteComposerPastedImageUris(uris);
+    }, []);
+
     const drainCompletedImagePastes = useCallback(() => {
       while (pendingImagePasteOrderRef.current.length > 0) {
         const requestId = pendingImagePasteOrderRef.current[0];
@@ -495,6 +503,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         return;
       }
       if (message.type === 'paste-images-start') {
+        if (!onPasteImages && Platform.OS === 'android') return;
         pendingImagePastesRef.current.set(message.requestId, {
           deliver: onPasteImages,
           fail: onPasteImages ? onPasteImagesLoadFailed : undefined,
@@ -503,7 +512,8 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           urisByIndex: new Map(),
         });
         pendingImagePasteOrderRef.current.push(message.requestId);
-        if (onPasteImages) onPasteImagesLoading?.(Math.max(0, message.count));
+        if (Platform.OS === 'android') onPasteImagesLoading?.(message.count, discardPendingImagePastes);
+        else if (onPasteImages) onPasteImagesLoading?.(message.count);
         return;
       }
       if (message.type === 'paste-image-failed') {
@@ -511,21 +521,24 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         return;
       }
       if (message.type === 'paste-image') {
+        const batch = pendingImagePastesRef.current.get(message.requestId);
+        if (!batch) return;
+        const stillPending = () => generation === currentGeneration.current && !disposedRef.current
+          && pendingImagePastesRef.current.get(message.requestId) === batch;
         void persistPastedImage(message)
           .then((uri) => {
-            if (generation === currentGeneration.current && !disposedRef.current) {
+            if (stillPending()) {
               settlePastedImage(message.requestId, message.index, uri);
             } else {
+              pendingPastedImageFilesRef.current.delete(uri);
               void deleteComposerPastedImageUris([uri]);
             }
           })
           .catch(() => {
-            if (generation === currentGeneration.current && !disposedRef.current) {
-              settlePastedImage(message.requestId, message.index);
-            }
+            if (stillPending()) settlePastedImage(message.requestId, message.index);
           });
       }
-    }, [applyDocument, commitPlainTextPaste, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
+    }, [applyDocument, commitPlainTextPaste, discardPendingImagePastes, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
 
     const heightStyle = useAnimatedStyle(() => ({ height: animatedHeight?.value ?? height }));
     const touchGesture = useMemo(() => Gesture.Native().enabled(Platform.OS === 'android'), []);

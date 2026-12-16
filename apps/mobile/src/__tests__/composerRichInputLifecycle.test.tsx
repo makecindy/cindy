@@ -846,6 +846,53 @@ it('restores a hidden dictation draft without focusing or losing its saved inser
   expect(ref.current?.getSelection('voice suffix')).toEqual({ start: 5, end: 5 });
 });
 
+it.each(['missing', 'writing', 'late-failure', 'queued'] as const)('lets the next Android paste through after discarding a batch: %s', async (state) => {
+  Platform.OS = 'android';
+  bridge.writeImage.mockResolvedValue(undefined);
+  bridge.deleteImage.mockResolvedValue(undefined);
+  const deliver = vi.fn();
+  const discards: Array<() => void> = [];
+  const { send, onPasteImagesLoadFailed } = mount(false, {
+    onPasteImages: deliver,
+    onPasteImagesLoading: (_, discard) => { if (discard) discards.push(discard); },
+  });
+  const image = (requestId: string, index: number) => send({
+    type: 'paste-image', requestId, index, mimeType: 'image/png', name: 'pic.png', base64: 'eA==',
+  });
+  send({ type: 'ready' });
+  send({ type: 'paste-images-start', requestId: 'old', count: 2 });
+  await act(async () => image('old', 0));
+  const staged = bridge.writeImage.mock.calls[0][0];
+  let finish!: () => void;
+  if (state === 'writing') {
+    bridge.writeImage.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await act(async () => image('old', 1));
+  }
+  if (state === 'queued') {
+    send({ type: 'paste-images-start', requestId: 'queued', count: 1 });
+    await act(async () => image('queued', 0));
+  }
+  await act(async () => { for (const discard of new Set(discards)) discard(); });
+  send({ type: 'paste-images-start', requestId: 'next', count: 1 });
+  if (state === 'writing') await act(async () => finish());
+  if (state === 'late-failure') send({ type: 'paste-image-failed', requestId: 'old', index: 1 });
+  await act(async () => image('next', 0));
+
+  try {
+    const current = bridge.writeImage.mock.lastCall![0];
+    expect(deliver).toHaveBeenCalledExactlyOnceWith([current]);
+    expect(onPasteImagesLoadFailed).not.toHaveBeenCalled();
+    expect(bridge.deleteImage).toHaveBeenCalledWith(staged, { idempotent: true });
+    if (state === 'writing' || state === 'queued') {
+      expect(bridge.deleteImage).toHaveBeenCalledWith(bridge.writeImage.mock.calls[1][0], { idempotent: true });
+    }
+    expect(bridge.deleteImage).not.toHaveBeenCalledWith(current, expect.anything());
+  } finally {
+    await act(async () => root?.unmount());
+    root = undefined;
+  }
+});
+
 it.each([false, true])('keeps image paste behind the sending lock while text remains editable (sending=%s)', async (sending) => {
   bridge.writeImage.mockResolvedValue(undefined);
   bridge.deleteImage.mockResolvedValue(undefined);
