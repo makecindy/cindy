@@ -1582,25 +1582,31 @@ function discardMockPrecreatedWorktree(raw) {
   return { discarded: true, branchDeleted: true };
 }
 
+function byokFixturePromptError(scenario) {
+  if (scenario === 'acp-action-required') {
+    return {
+      reason: 'acp-action-required',
+      message: 'Link this workspace to your organization in the plugin settings.',
+      providerId: byokLoginRouteProviderId,
+      actionRequired: {
+        action: 'open-plugin-settings',
+        userMessages: { zh: '请在插件设置中关联此工作区所属的组织。' },
+      },
+    };
+  }
+  return {
+    reason: 'acp-auth-required', message: 'Fixture plugin diagnostic should be hidden', providerId: byokLoginRouteProviderId,
+  };
+}
+
 async function enqueueMessage(controllerId, id, queued) {
   applyPendingAgentSwitchIntent(id);
   const text = typeof queued?.text === 'string' ? queued.text : 'mobile message';
   const userMessageId = byokFixture && typeof queued?.clientId === 'string' ? queued.clientId : `mock-user-${Date.now()}`;
   const userMessage = message(id, userMessageId, 'user', text, 0);
   const loginRequired = byokFixture && getSession(id)?.providerId === byokLoginRouteProviderId;
-  const actionRequired = loginRequired && scenario === 'acp-action-required';
-  const error = actionRequired ? {
-    reason: 'acp-action-required',
-    message: 'Link this workspace to your organization in the plugin settings.',
-    providerId: byokLoginRouteProviderId,
-    actionRequired: {
-      action: 'open-plugin-settings',
-      userMessages: { zh: '请在插件设置中关联此工作区所属的组织。' },
-    },
-  } : {
-    reason: 'acp-auth-required', message: 'Fixture plugin diagnostic should be hidden', providerId: byokLoginRouteProviderId,
-  };
-  const assistantMessage = loginRequired
+  const error = loginRequired ? byokFixturePromptError(scenario) : null;
+  const assistantMessage = error
     ? message(id, `mock-error-${Date.now()}`, 'error', JSON.stringify(error), 300)
     : message(id, `mock-assistant-${Date.now()}`, 'assistant', `Mock desktop received: ${text}`, 300);
   state.messages.set(id, [...(state.messages.get(id) ?? []), userMessage, assistantMessage]);

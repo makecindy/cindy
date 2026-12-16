@@ -56,6 +56,7 @@ import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ip
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
@@ -222,6 +223,36 @@ function createHarness(overrides = {}) {
   const onHubEvent = listener => { hubListeners.add(listener); return () => hubListeners.delete(listener); };
   return { maker, events, persisted, queue, onHubEvent };
 }
+
+test('Host persists action-required guidance and translations after a startup send failure', async t => {
+  const persisted = [];
+  const executor = createTurnExecutor({
+    getMaker: () => undefined,
+    isCurrent: () => true,
+    isCoordinatorErrorCurrent: () => true,
+    publishCoordinatorProjection() {},
+    hub: { publish() {} },
+    persistMessage: async (_id, row) => { persisted.push(row); return row; },
+    onPersistenceError: (_id, error) => { throw new Error(error); },
+  });
+  t.after(() => executor.close('action-required-task'));
+  const ports = hostCoordinatorDeps({
+    deps: {}, executor, autoResume: {},
+    coordinator: () => ({ getProjection: () => ({ recovery: null }) }),
+  });
+  const actionRequired = {
+    action: 'open-plugin-settings',
+    userMessages: { ja: '組織を連携してください。' },
+  };
+  const id = 'action-required-task';
+  const receipt = ports.persistTerminalSendError(id, 'Link your organization.', undefined, actionRequired);
+  await executor.autoResumeHistory(id).drain();
+  const row = persisted.find(item => item.role === 'error');
+  assert.equal(row?.clientId, receipt?.persistId);
+  assert.equal(row.content.message, 'Link your organization.');
+  assert.equal(row.content.reason, 'acp-action-required');
+  assert.deepEqual(row.content.actionRequired, actionRequired);
+});
 
 test('a terminal stream error can be queried only after its own writer commits', { timeout: 30_000 }, async t => {
   const writing = Promise.withResolvers();
