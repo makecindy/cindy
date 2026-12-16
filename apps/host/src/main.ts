@@ -4646,7 +4646,6 @@ const serverDeps = {
     providers: agentGraph?.modelContext.getSelectableCatalog().providers,
   }),
   modelGroups: hostModelGroups.handlers,
-  modelGroupsChanged: (ownerStamp: HostIpcOwnerStamp) => tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerStamp),
   agents: () => agentGraph?.maker.listAvailableAgents() ?? [],
   pluginEngines: {
     list: () => pluginEngines?.list() ?? [],
