@@ -636,8 +636,8 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
         kind: 'permission',
         requestId: 'req-allow-session',
         toolName: 'Bash',
-        input: { command: 'pnpm test' },
-        suggestions: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
+        input: { command: 'git status' },
+        suggestions: [{ destination: 'session', rule: 'Bash(git status)' }],
       },
     };
     const highRiskPending = {
@@ -768,27 +768,23 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(riskCard?.canAlwaysAllow).toBe(false);
     expect(riskCard?.riskSummary).toBeTruthy();
 
+    const normalCommand = { deviceId: 'pc', sessionId: 'sess-task-1', requestId: 'req-allow-session' } as const;
+    expect(watch.getState().approvals.find((item) => item.requestId === normalCommand.requestId))
+      .toMatchObject({ canAlwaysAllow: false, requiresPhone: false });
+    for (const forged of [
+      { ...normalCommand, decision: 'always_allow' },
+      { ...normalCommand, deviceId: 'pc-2', decision: 'allow_once' },
+      { ...normalCommand, sessionId: 'unknown', decision: 'allow_once' },
+    ] as const) {
+      await act(async () => { bus.sendCommandFromWatch({ type: 'resolve_approval', ...forged }); });
+    }
+    expect(resolvedCalls).toHaveLength(0);
     await act(async () => {
-      watch.resolveApproval({
-        deviceId: 'pc',
-        sessionId: 'sess-task-1',
-        requestId: 'req-allow-session',
-        decision: 'always_allow',
-      });
-      watch.resolveApproval({
-        deviceId: 'pc',
-        sessionId: 'sess-task-1',
-        requestId: 'req-allow-session',
-        decision: 'always_allow',
-      });
-      await Promise.resolve();
+      watch.resolveApproval({ ...normalCommand, decision: 'allow_once' });
+      watch.resolveApproval({ ...normalCommand, decision: 'allow_once' });
     });
     await vi.waitFor(() => expect(resolvedCalls).toHaveLength(1));
-    expect(resolvedCalls[0]?.decision).toMatchObject({
-      kind: 'permission',
-      behavior: 'allow',
-      permissionUpdates: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
-    });
+    expect(resolvedCalls[0]?.decision).toEqual({ kind: 'permission', behavior: 'allow' });
 
     await act(async () => {
       watch.resolveApproval({
@@ -1037,6 +1033,17 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     ));
 
     const answer = { type: 'answer_question', deviceId: 'pc', sessionId: 'sess-ask', requestId: 'ask-1', option: 'Green' } as const;
+    for (const other of [
+      { ...answer, deviceId: 'pc-2' }, { ...answer, sessionId: 'wrong' }, { ...answer, option: 'Red' },
+    ]) {
+      await act(async () => { bus.sendCommandFromWatch(other); });
+      expect(last('question_result')?.outcome).toBe('failed');
+    }
+    pending = [{ request: { ...question.request, questions: [{ ...question.request.questions[0], question: 'Which background?' }] } }];
+    await act(async () => { bus.sendCommandFromWatch(answer); });
+    expect(last('question_result')?.outcome).toBe('failed');
+    expect(resolved).toEqual([]);
+    pending = [question];
     await act(async () => {
       bus.sendCommandFromWatch(answer);
       bus.sendCommandFromWatch(answer);
@@ -1064,6 +1071,9 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(last('open_on_phone_result')?.ok).toBe(false);
     expect(h.routerPush).not.toHaveBeenCalled();
     h.appState = 'active';
+    await act(async () => { bus.sendCommandFromWatch({ ...open, deviceId: 'pc-2' }); });
+    expect(last('open_on_phone_result')?.ok).toBe(false);
+    expect(h.routerPush).not.toHaveBeenCalled();
     await act(async () => { bus.sendCommandFromWatch(open); });
     expect(last('open_on_phone_result')?.ok).toBe(true);
     expect(h.routerPush).toHaveBeenCalledWith({

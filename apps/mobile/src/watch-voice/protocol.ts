@@ -599,6 +599,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function interactionId(value: unknown): string | null {
+  return typeof value === 'string' && value === boundedString(value, 128) && !/[\u0000-\u001f\u007f]/.test(value)
+    ? value : null;
+}
+
 function boundedString(value: unknown, maxLen: number): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -856,7 +861,7 @@ function parseWatchApprovalItem(entry: unknown): WatchApprovalItem | null {
     title,
     detail,
     ...(riskSummary ? { riskSummary } : {}),
-    canAlwaysAllow: entry.canAlwaysAllow && !riskSummary,
+    canAlwaysAllow: false,
     requiresPhone: entry.requiresPhone !== false || Boolean(riskSummary),
     createdAtMs: Math.round(createdAtMs),
   };
@@ -1123,9 +1128,9 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       return { type: 'send_session_message', deviceId, sessionId, text, clientId };
     }
     case 'resolve_approval': {
-      const deviceId = boundedString(raw.deviceId, 128);
-      const sessionId = boundedString(raw.sessionId, 128);
-      const requestId = boundedString(raw.requestId, 128);
+      const deviceId = interactionId(raw.deviceId);
+      const sessionId = interactionId(raw.sessionId);
+      const requestId = interactionId(raw.requestId);
       const decision =
         typeof raw.decision === 'string' && VALID_APPROVAL_DECISIONS.has(raw.decision as WatchApprovalDecision)
           ? (raw.decision as WatchApprovalDecision)
@@ -1134,9 +1139,9 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       return { type: 'resolve_approval', deviceId, sessionId, requestId, decision };
     }
     case 'answer_question': {
-      const deviceId = boundedString(raw.deviceId, 128);
-      const sessionId = boundedString(raw.sessionId, 128);
-      const requestId = boundedString(raw.requestId, 128);
+      const deviceId = interactionId(raw.deviceId);
+      const sessionId = interactionId(raw.sessionId);
+      const requestId = interactionId(raw.requestId);
       const option = typeof raw.option === 'string' && raw.option.length <= 240 ? raw.option : '';
       if (!deviceId || !sessionId || !requestId || !option) return null;
       return { type: 'answer_question', deviceId, sessionId, requestId, option };

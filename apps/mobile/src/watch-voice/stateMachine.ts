@@ -606,11 +606,8 @@ export class WatchVoiceSessionMachine {
     if (!this.canSendCommands()) return;
     if (this.state.submittingApprovalIds.includes(input.requestId)) return;
     const item = this.state.approvals.find((a) => a.requestId === input.requestId);
-    if (!item || (item.requiresPhone && input.decision !== 'deny')) return;
-    const safeDecision: WatchApprovalDecision =
-      input.decision === 'always_allow' && (!item.canAlwaysAllow || Boolean(item.riskSummary))
-        ? 'allow_once'
-        : input.decision;
+    if (!item || item.deviceId !== input.deviceId || item.sessionId !== input.sessionId
+      || input.decision === 'always_allow' || (item.requiresPhone && input.decision !== 'deny')) return;
     this.patch({
       submittingApprovalIds: [...this.state.submittingApprovalIds, input.requestId],
     });
@@ -621,7 +618,7 @@ export class WatchVoiceSessionMachine {
         deviceId: input.deviceId,
         sessionId: input.sessionId,
         requestId: input.requestId,
-        decision: safeDecision,
+        decision: input.decision,
       },
     });
   }

@@ -7,7 +7,6 @@ import {
   DL_VOICE_CALL_CHANNEL,
   type RemoteVoiceCallSelection,
 } from '@cindy/device-link';
-import { readRequestId } from '@cindy/maker-shared/interaction';
 import { useAuth } from '@/auth/AuthContext';
 import { decodeJwtExpMs } from '@/auth/jwt';
 import {
@@ -40,7 +39,7 @@ import {
 } from '@/voice-call/mobileVoiceSettingsModel';
 import { native as defaultNative, type NativeWatchVoice, type WatchReachabilityStatus } from './native';
 import {
-  buildAuthoritativeWatchApprovalDecision,
+  type WatchInteractionCommand,
   buildWatchApprovalsAndSessions,
   projectWatchApprovalItem,
   projectWatchSessionMessages,
@@ -48,9 +47,7 @@ import {
   resolveWatchInteractionResilient,
 } from './projections';
 import {
-  buildWatchQuestionDecision,
   projectWatchHosts,
-  watchApprovalRequiresPhone,
   watchWakeProxies,
 } from './taskProjections';
 import {
@@ -59,7 +56,8 @@ import {
   WATCH_VOICE_MAX_COMPANIONS,
   WATCH_VOICE_MAX_TRANSCRIPT_ITEMS,
   type PhoneToWatchEvent,
-  type WatchApprovalDecision,
+  type WatchApprovalItem,
+  type WatchQuestionItem,
   type WatchApprovalOutcome,
   type WatchAudioCodec,
   type WatchAudioMode,
@@ -298,8 +296,9 @@ export function WatchVoiceBridge({
     const prefKey = `cindy:watch:companion:v1:${api.realm}:${api.userId}`;
     const deviceHosts = new Map<string, HostMeta>();
     const canonicalSessionsByActorId = new Map<string, string>();
-    const inFlightApprovals = new Set<string>();
-    const inFlightQuestions = new Set<string>();
+    const inFlightInteractions = new Set<string>();
+    let publishedApprovals: WatchApprovalItem[] = [];
+    let publishedQuestions: WatchQuestionItem[] = [];
     const submittedMessageClientIds = new Set<string>();
     const createdSessionRequests = new Set<string>();
     let mounted = true;
@@ -606,6 +605,8 @@ export function WatchVoiceBridge({
       if (!mounted) return;
       const call = buildCallSnapshot();
       const { sessions, approvals, questions } = buildSessionsAndApprovals();
+      publishedApprovals = approvals;
+      publishedQuestions = questions;
       const hosts = buildHosts();
       const accountId = api.enabled ? latestAuth.current.user?.id : undefined;
       const snapshot: PhoneToWatchEvent = {
@@ -650,6 +651,8 @@ export function WatchVoiceBridge({
     const publishSessionsAndApprovals = (force = false) => {
       if (!mounted || !reachable) return;
       const { sessions, approvals, questions } = buildSessionsAndApprovals();
+      publishedApprovals = approvals;
+      publishedQuestions = questions;
       const questionsSig = JSON.stringify(questions);
       if (force || questionsSig !== lastPublishedQuestionsSig) {
         lastPublishedQuestionsSig = questionsSig;
@@ -1286,131 +1289,41 @@ export function WatchVoiceBridge({
         { background: true },
       ));
 
-    const handleResolveApprovalFromWatch = async (cmd: {
-      deviceId: string;
-      sessionId: string;
-      requestId: string;
-      decision: WatchApprovalDecision;
-    }) => {
-      if (!ownerCurrent()) return;
-      if (inFlightApprovals.has(cmd.requestId)) return;
-      inFlightApprovals.add(cmd.requestId);
-      const releaseConn = latestLink.current.holdBackgroundConnection?.();
-      let outcome: WatchApprovalOutcome = 'failed';
-      let message: string | undefined;
-      try {
-        const readPending = () =>
-          latestLink.current.invoke<PendingInteraction[]>(
-            cmd.deviceId,
-            'maker:get-pending-interactions',
-            [cmd.sessionId],
-            { background: true, noResultCache: true },
-          );
-        const pending = await readPending();
-        if (!ownerCurrent()) return;
-        const matched = (Array.isArray(pending) ? pending : []).find(
-          (item) => readRequestId(item) === cmd.requestId && item.request?.kind === 'permission',
-        );
-        if (!matched) {
-          outcome = 'already_resolved';
-          remoteSessionStore.dismissInteraction(cmd.sessionId, cmd.requestId);
-        } else if (cmd.decision !== 'deny' && watchApprovalRequiresPhone(matched.request)) {
-          message = 'phone_required';
-        } else {
-          const decisionPayload = buildAuthoritativeWatchApprovalDecision(matched, cmd.decision);
-          try {
-            await resolveWatchInteractionResilient(
-              {
-                resolveInteraction: (id, value) =>
-                  latestLink.current.invoke(cmd.deviceId, 'maker:resolve-interaction', [id, value], {
-                    background: true,
-                  }),
-                getPendingInteractions: () => readPending(),
-              },
-              cmd.requestId,
-              decisionPayload,
-            );
-            outcome = 'resolved';
-            remoteSessionStore.dismissInteraction(cmd.sessionId, cmd.requestId);
-          } catch (err) {
-            const after = await readPending().catch(() => null);
-            const stillWaiting =
-              Array.isArray(after) &&
-              after.some((item) => readRequestId(item) === cmd.requestId);
-            if (Array.isArray(after) && !stillWaiting) {
-              outcome = 'already_resolved';
-              remoteSessionStore.dismissInteraction(cmd.sessionId, cmd.requestId);
-            } else {
-              outcome = 'failed';
-              message = err instanceof Error ? err.message.slice(0, 160) : 'resolve_failed';
-            }
-          }
-        }
-      } catch (err) {
-        outcome = 'failed';
-        message = err instanceof Error ? err.message.slice(0, 160) : 'resolve_failed';
-      } finally {
-        inFlightApprovals.delete(cmd.requestId);
-        releaseConn?.();
-      }
-      if (!ownerCurrent()) return;
-      void sendEvent({
-        type: 'approval_result',
-        requestId: cmd.requestId,
-        sessionId: cmd.sessionId,
-        outcome,
-        ...(message ? { message } : {}),
-      });
-      publishSessionsAndApprovals(true);
-    };
-
-    const handleAnswerQuestionFromWatch = async (cmd: {
-      deviceId: string;
-      sessionId: string;
-      requestId: string;
-      option: string;
-    }) => {
-      if (!ownerCurrent() || inFlightQuestions.has(cmd.requestId)) return;
-      inFlightQuestions.add(cmd.requestId);
+    const handleWatchInteraction = async (cmd: WatchInteractionCommand) => {
+      const { requestId, deviceId, sessionId } = cmd;
+      if (!ownerCurrent() || inFlightInteractions.has(requestId)) return;
+      const cards = cmd.type === 'resolve_approval' ? publishedApprovals : publishedQuestions;
+      const shown = cards.find((card) => card.requestId === requestId && card.sessionId === sessionId && card.deviceId === deviceId);
+      const generation = latestAuth.current.accountGeneration;
+      const active = () => ownerCurrent() && api.enabled && latestAuth.current.isAuthenticated
+        && generation === latestAuth.current.accountGeneration && reachable;
+      inFlightInteractions.add(requestId);
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
       let outcome: WatchApprovalOutcome = 'failed';
       try {
-        const readPending = () =>
-          latestLink.current.invoke<PendingInteraction[]>(
-            cmd.deviceId,
-            'maker:get-pending-interactions',
-            [cmd.sessionId],
-            { background: true, noResultCache: true },
-          );
-        const pending = await readPending();
-        if (!ownerCurrent()) return;
-        const matched = pending.find((item) => readRequestId(item) === cmd.requestId);
-        if (!matched) {
-          outcome = 'already_resolved';
-        } else {
-          const decision = buildWatchQuestionDecision(matched, cmd.option);
-          if (decision) {
-            await resolveWatchInteractionResilient(
-              {
-                resolveInteraction: (id, value) =>
-                  latestLink.current.invoke(cmd.deviceId, 'maker:resolve-interaction', [id, value], { background: true }),
-                getPendingInteractions: readPending,
-              },
-              cmd.requestId,
-              decision,
-            );
-            outcome = 'resolved';
-          }
+        if (shown && active()) {
+          outcome = await resolveWatchInteractionResilient(cmd, shown, {
+            currentPending: () => active() ? remoteSessionStore.getPendingInteractions(sessionId, deviceId) : [],
+            getPendingInteractions: () => latestLink.current.invoke<PendingInteraction[]>(
+              deviceId, 'maker:get-pending-interactions', [sessionId], { background: true, noResultCache: true },
+            ),
+            resolveInteraction: (value, preSend) => latestLink.current.invoke(
+              deviceId, 'maker:resolve-interaction', [requestId, value], { background: true, preSend },
+            ),
+          });
+          if (active() && outcome !== 'failed') remoteSessionStore.dismissInteraction(sessionId, requestId);
         }
-        if (outcome !== 'failed') remoteSessionStore.dismissInteraction(cmd.sessionId, cmd.requestId);
       } catch {
         outcome = 'failed';
       } finally {
-        inFlightQuestions.delete(cmd.requestId);
+        inFlightInteractions.delete(requestId);
         releaseConn?.();
       }
-      if (!ownerCurrent()) return;
-      void sendEvent({ type: 'question_result', requestId: cmd.requestId, sessionId: cmd.sessionId, outcome });
+      if (!active()) return;
+      void sendEvent({
+        type: cmd.type === 'resolve_approval' ? 'approval_result' : 'question_result',
+        requestId, sessionId, outcome,
+      });
       publishSessionsAndApprovals(true);
     };
 
@@ -1434,7 +1347,9 @@ export function WatchVoiceBridge({
 
     const handleOpenOnPhoneFromWatch = (deviceId: string, sessionId: string) => {
       if (!ownerCurrent()) return;
-      const ok = AppState.currentState === 'active';
+      const ok = AppState.currentState === 'active' && latestAuth.current.isAuthenticated
+        && remoteSessionStore.getSessions().some((session) => session.id === sessionId
+          && (session.canonicalDeviceId || session.deviceLinkDeviceId) === deviceId);
       if (ok) latestRouter.current.push({ pathname: '/sessions/[sessionId]', params: { sessionId, deviceId } });
       void sendEvent({ type: 'open_on_phone_result', deviceId, sessionId, ok });
     };
@@ -1686,10 +1601,8 @@ export function WatchVoiceBridge({
           void handleSendSessionMessageFromWatch(cmd);
           return;
         case 'resolve_approval':
-          void handleResolveApprovalFromWatch(cmd);
-          return;
         case 'answer_question':
-          void handleAnswerQuestionFromWatch(cmd);
+          void handleWatchInteraction(cmd);
           return;
         case 'stop_session':
           void handleStopSessionFromWatch(cmd);

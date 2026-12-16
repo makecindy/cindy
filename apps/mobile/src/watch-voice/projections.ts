@@ -9,7 +9,6 @@ import {
   permissionRiskSummary,
   readRequestId,
   remoteInteractionHandling,
-  sessionScopedPermissionSuggestions,
   type PendingInteractionLike,
 } from '@cindy/maker-shared/interaction';
 import type { ChatActor } from '@/chat/chatServerClient';
@@ -27,6 +26,8 @@ import {
   WATCH_VOICE_MAX_SETTINGS_VOICES,
   type WatchApprovalDecision,
   type WatchApprovalItem,
+  type WatchApprovalOutcome,
+  type WatchToPhoneCommand,
   type WatchQuestionItem,
   type WatchSessionMessagePreview,
   type WatchSessionStatus,
@@ -35,7 +36,13 @@ import {
   type WatchVoiceSettingModelOption,
   type WatchVoiceSettingsSnapshot,
 } from './protocol';
-import { condenseWatchConclusion, projectWatchQuestionItem, watchApprovalRequiresPhone } from './taskProjections';
+import {
+  buildWatchQuestionDecision,
+  condenseWatchConclusion,
+  projectWatchQuestionItem,
+  watchApprovalRequiresPhone,
+  watchRequestIsCurrent,
+} from './taskProjections';
 
 export type WatchHostMeta = { name?: string; online?: boolean | null };
 
@@ -114,8 +121,8 @@ export function projectWatchApprovalItem(
     title: presentation.title.slice(0, 200),
     detail: detailSource.slice(0, 320),
     ...(riskSummary ? { riskSummary: riskSummary.slice(0, 240) } : {}),
-    canAlwaysAllow: presentation.canAlwaysAllow && !riskSummary,
-    requiresPhone: Boolean(riskSummary) || watchApprovalRequiresPhone(item.request),
+    canAlwaysAllow: false,
+    requiresPhone: Boolean(riskSummary) || item.retainedDraft === true || watchApprovalRequiresPhone(item.request),
     createdAtMs,
   };
 }
@@ -128,59 +135,78 @@ function isRetryableWatchResolveError(error: unknown): boolean {
   return code === 'NOT_CONNECTED' || code === 'BACKPRESSURE';
 }
 
+export function buildAuthoritativeWatchApprovalDecision(
+  item: PendingInteractionLike,
+  decision: WatchApprovalDecision,
+): Record<string, unknown> | null {
+  if (item.request.kind !== 'permission' || item.retainedDraft || !watchRequestIsCurrent(item.request)) return null;
+  if (decision === 'deny') return buildPermissionDecision('deny', { reason: 'User denied on Apple Watch' });
+  if (decision !== 'allow_once' || watchApprovalRequiresPhone(item.request)) return null;
+  return buildPermissionDecision('allow');
+}
+
+export type WatchInteractionCommand = Extract<WatchToPhoneCommand, { type: 'resolve_approval' | 'answer_question' }>;
+
+function watchDecision(
+  cmd: WatchInteractionCommand,
+  shown: WatchApprovalItem | WatchQuestionItem,
+  pending: readonly PendingInteractionLike[],
+): Record<string, unknown> | null {
+  const matches = pending.filter((item) => readRequestId(item) === cmd.requestId);
+  if (matches.length !== 1 || shown.requestId !== cmd.requestId || shown.sessionId !== cmd.sessionId
+    || shown.deviceId !== cmd.deviceId) return null;
+  const item = matches[0]!;
+  if (cmd.type === 'answer_question') {
+    if (!('question' in shown) || shown.requiresPhone) return null;
+    const live = projectWatchQuestionItem(item, shown);
+    if (!live || live.requiresPhone || live.question !== shown.question
+      || JSON.stringify(live.options) !== JSON.stringify(shown.options)) return null;
+    return buildWatchQuestionDecision(item, cmd.option);
+  }
+  if (!('toolName' in shown)) return null;
+  const live = projectWatchApprovalItem(item, shown);
+  if (!live || live.toolName !== shown.toolName || live.detail !== shown.detail
+    || (cmd.decision !== 'deny' && (shown.requiresPhone || live.requiresPhone))) return null;
+  return buildAuthoritativeWatchApprovalDecision(item, cmd.decision);
+}
+
 export async function resolveWatchInteractionResilient(
+  cmd: WatchInteractionCommand,
+  shown: WatchApprovalItem | WatchQuestionItem,
   transport: {
-    resolveInteraction(requestId: string, decision: Record<string, unknown>): Promise<unknown>;
+    resolveInteraction(decision: Record<string, unknown>, preSend: () => void): Promise<{ accepted?: boolean } | void>;
     getPendingInteractions(): Promise<readonly PendingInteractionLike[]>;
+    currentPending(): readonly PendingInteractionLike[];
   },
-  requestId: string,
-  decision: Record<string, unknown>,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-): Promise<void> {
-  let lastError: unknown;
+): Promise<WatchApprovalOutcome> {
+  const waiting = (items: readonly PendingInteractionLike[]) => items.some((item) => readRequestId(item) === cmd.requestId);
   for (let attempt = 0; attempt <= 2; attempt += 1) {
-    try {
-      const receipt = (await transport.resolveInteraction(requestId, decision)) as
-        | { accepted?: boolean }
-        | undefined;
-      if (receipt && receipt.accepted === false) {
-        throw new Error('Interaction decision was not accepted');
+    const expected = watchDecision(cmd, shown, transport.currentPending());
+    if (!expected) return 'failed';
+    const pending = await transport.getPendingInteractions();
+    if (!waiting(pending)) return 'already_resolved';
+    const decision = watchDecision(cmd, shown, pending);
+    if (!decision || JSON.stringify(decision) !== JSON.stringify(expected)) return 'failed';
+    const preSend = () => {
+      if (JSON.stringify(watchDecision(cmd, shown, transport.currentPending())) !== JSON.stringify(expected)
+        || !watchDecision(cmd, shown, pending)) {
+        throw new Error('Watch interaction superseded');
       }
-      return;
+    };
+    try {
+      preSend();
+      const receipt = await transport.resolveInteraction(decision, preSend);
+      if (receipt?.accepted !== false) return 'resolved';
     } catch (error) {
-      lastError = error;
       if (attempt < 2 && isRetryableWatchResolveError(error)) {
         await sleep(300 * (attempt + 1));
         continue;
       }
-      try {
-        const pending = await transport.getPendingInteractions();
-        if (
-          Array.isArray(pending) &&
-          !pending.some((item) => readRequestId(item) === requestId)
-        ) {
-          return;
-        }
-      } catch {
-      }
-      throw lastError;
     }
+    return waiting(await transport.getPendingInteractions()) ? 'failed' : 'already_resolved';
   }
-}
-
-export function buildAuthoritativeWatchApprovalDecision(
-  livePendingItem: PendingInteractionLike,
-  decision: WatchApprovalDecision,
-): Record<string, unknown> {
-  if (decision === 'deny') {
-    return buildPermissionDecision('deny', { reason: 'User denied on Apple Watch' });
-  }
-  const suggestions = sessionScopedPermissionSuggestions(livePendingItem.request.suggestions);
-  const isHighRisk = Boolean(resolveWatchRiskSummary(livePendingItem.request));
-  if (decision === 'always_allow' && !isHighRisk && suggestions.length > 0) {
-    return buildPermissionDecision('allow', { permissionUpdates: suggestions });
-  }
-  return buildPermissionDecision('allow');
+  return 'failed';
 }
 
 export function buildWatchApprovalsAndSessions(input: {

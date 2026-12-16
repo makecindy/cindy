@@ -64,6 +64,108 @@ final class CindyWatchTaskCoreTests: XCTestCase {
     }
   }
 
+  private func approval(_ detail: String = "README.md", requiresPhone: Bool = false) -> CindyWatchApprovalCardModel {
+    CindyWatchApprovalCardModel(
+      requestId: "r", sessionId: "s 1", deviceId: "mac", sessionTitle: "Review", toolName: "Read",
+      title: "Allow?", detail: detail, canAlwaysAllow: true, requiresPhone: requiresPhone
+    )
+  }
+
+  private var read: [String: Any] {
+    ["requestId": "r", "kind": "permission", "toolName": "Read", "input": ["file_path": "README.md"]]
+  }
+
+  private var question: [String: Any] {
+    ["kind": "ask_user_question", "requestId": "q", "questions": [
+      ["id": "color", "question": "Which color?", "options": [["label": "Red"], ["label": "Blue"]]]
+    ]]
+  }
+
+  func testStandaloneApprovalsRecheckTheWholeRequestBeforeAllowingOnce() {
+    let pending = [["request": read]]
+    let answer = CindyWatchApprovalPolicy.decision(for: approval(), pending: pending, decision: .allowOnce)
+    XCTAssertEqual(answer as? [String: String], ["kind": "permission", "behavior": "allow"])
+    XCTAssertNil(CindyWatchApprovalPolicy.decision(for: approval(), pending: pending, decision: .alwaysAllow))
+    XCTAssertNil(CindyWatchApprovalPolicy.decision(for: approval(), pending: pending + pending, decision: .allowOnce))
+    XCTAssertNil(CindyWatchApprovalPolicy.decision(for: approval("Other"), pending: pending, decision: .allowOnce))
+    XCTAssertNil(CindyWatchApprovalPolicy.decision(for: approval(requiresPhone: true), pending: pending, decision: .allowOnce))
+    for changed in [
+      ["kind": "ask_user_question"], ["requestId": "other"], ["toolName": "Write"], ["toolName": "unknown"],
+      ["toolName": "ghost_call"], ["toolName": "mcp__bank__pay"], ["risk": "unknown"], ["expiresAtMs": 1],
+      ["metadata": ["autoReviewReason": "Needs review"]], ["input": ["file_path": "README.md", "action": "delete"]],
+      ["input": ["file_path": "a/.env"]], ["input": ["path": "C:\\secrets\\token"]],
+    ] as [[String: Any]] {
+      let live = read.merging(changed) { _, value in value }
+      XCTAssertNil(CindyWatchApprovalPolicy.decision(for: approval(), pending: [["request": live]], decision: .allowOnce))
+    }
+    let command: [String: Any] = ["kind": "permission", "toolName": "Bash"]
+    for unsafe in ["git status; git push", "git status --output=x", "npm test", "rm a", "ls\nls"] {
+      XCTAssertNil(CindyWatchApprovalPolicy.reviewableDetail(command.merging(["input": ["command": unsafe]]) { _, v in v }))
+    }
+    XCTAssertEqual(CindyWatchApprovalPolicy.reviewableDetail(
+      command.merging(["input": ["command": "git status", "cwd": "/repo"]]) { _, v in v }
+    ), "git status\n# cwd: /repo")
+  }
+
+  func testQuestionRequiresAnExactLiveChoiceAndNoConsequentialContext() {
+    let ask = CindyWatchQuestionChoice(question)
+    XCTAssertEqual(ask?.labels, ["Red", "Blue"])
+    func answer(_ request: [String: Any], _ option: String = "Blue") -> [String: Any]? {
+      CindyWatchQuestionChoice.decision(requestId: "q", question: "Which color?", options: ["Red", "Blue"],
+                                        option: option, pending: [["request": request]])
+    }
+    XCTAssertEqual(answer(question)?["answers"] as? [String: String], ["color": "Blue"])
+    XCTAssertNil(answer(question, "Green"))
+    for key in ["delivery", "riskSummary", "expiresAt"] {
+      var unsafe = question
+      unsafe[key] = "unknown"
+      XCTAssertNil(answer(unsafe))
+    }
+    for prompt in ["Which email should I send?", "哪个需要付款？", "删除哪一个？", "Proceed?", "Which to ＤＥＬＥＴＥ?"] {
+      XCTAssertFalse(CindyWatchInteraction.isOrdinaryChoice(question: prompt, labels: ["Blue"]))
+    }
+    for change in [
+      ["question": "Which size?"], ["multiSelect": true], ["header": "Send mail"],
+      ["options": [["label": "Blue"], ["label": "Red"]]],
+      ["options": [["label": "Red"], ["label": "Blue", "description": "transfer funds"]]],
+    ] as [[String: Any]] {
+      var unsafe = question
+      let item = (question["questions"] as! [[String: Any]])[0]
+      unsafe["questions"] = [item.merging(change) { _, value in value }]
+      XCTAssertNil(answer(unsafe))
+    }
+  }
+
+  func testMirroredActionsMatchTheTaskAndVisibleOperationAndExpire() throws {
+    let date = Date()
+    let route = "/sessions/s%201?deviceId=mac"
+    let action = ["requestId": "r", "kind": "permission"]
+    func notice(_ link: String, body: String = "Allow?\nREADME.md") -> CindyWatchTaskNotice? {
+      CindyWatchTaskNotice(category: "cindy.permission", body: body, userInfo: ["deepLink": link, "action": action],
+                           delivered: date)
+    }
+    let card = try XCTUnwrap(notice(route))
+    XCTAssertTrue(card.canApprove(approval(), now: date))
+    XCTAssertFalse(card.canApprove(approval(requiresPhone: true)))
+    XCTAssertFalse(card.canApprove(approval("other")))
+    XCTAssertFalse(card.canApprove(approval(), now: date.addingTimeInterval(900)))
+    XCTAssertFalse(card.canApprove(approval(), now: date.addingTimeInterval(-31)))
+    XCTAssertFalse(try XCTUnwrap(notice(route, body: "Allow?\nother\nREADME.md")).canApprove(approval()))
+    XCTAssertFalse(try XCTUnwrap(notice("/sessions/s%201?deviceId=pc")).canApprove(approval()))
+    XCTAssertNil(notice(route + "&deviceId=pc"))
+    XCTAssertNil(notice("https://example.com" + route))
+    XCTAssertNil(CindyWatchTaskNotice(category: "cindy.question.card", body: "Which?",
+                                     userInfo: ["deepLink": route, "action": action], delivered: date))
+    let question = try XCTUnwrap(CindyWatchTaskNotice(
+      category: "cindy.question.card", body: "Which?\n1. Red\n2. Blue", userInfo: [
+        "deepLink": route, "action": ["requestId": "q", "kind": "question", "options": ["Red", "Blue"]]
+      ], delivered: date
+    ))
+    XCTAssertTrue(question.canAnswer(question: "Which?", labels: ["Red", "Blue"]))
+    XCTAssertFalse(question.canAnswer(question: "Which?", labels: ["Blue", "Red"]))
+    XCTAssertFalse(question.canAnswer(question: "Which?", labels: ["Red", "Blue"], now: date.addingTimeInterval(901)))
+  }
+
   func testCacheIsBoundToAccountAndCapped() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
