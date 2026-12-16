@@ -8533,8 +8533,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const cancelling = !locked && editing?.clientId === clientId && editing.cancelling
             && queueEditLockOwnerRef.current?.callback === callback;
           const projection = await maker.input.setEditLock(session, clientId, locked, editLockId);
-          // Only an explicit cancel waits for confirmation. Keep the scoped lock and
-          // automatic recovery path intact for saves, navigation and unmount.
           if (cancelling && (!isQueueEditScopeCurrent() || queueEditingRef.current !== editing
             || projection?.sessionId !== session || !Array.isArray(projection.pendingQueue)
             || !Array.isArray(projection.queueEditLocks) || projection.accepted === false)) {
