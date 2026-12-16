@@ -649,6 +649,7 @@ export async function rotateOversizedBotCanonicalSessions(
           !current
           || current.status !== 'active'
           || current.source !== 'bot'
+          || current.clearedAt !== row.clearedAt
           || !current.sdkSessionId?.trim()
         ) {
           return null;

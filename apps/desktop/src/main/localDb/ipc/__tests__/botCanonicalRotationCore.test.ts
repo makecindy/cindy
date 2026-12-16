@@ -445,6 +445,46 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     }
   });
 
+  it('keeps a fresh native session when its clear boundary changes during the sweep', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, {
+        botId: 'bot-first', sessionId: 'sess-first', createdAt: 10_000,
+        lastActivityAt: 20_000, messageCount: policy.hardMessages,
+      });
+      seedCompanion(sqlite, {
+        botId: 'bot-fresh', sessionId: 'sess-fresh', createdAt: 10_000,
+        lastActivityAt: 48_000, messageCount: policy.hardMessages - 2,
+      });
+      const closeSession = vi.fn(async (sessionId: string) => {
+        if (sessionId !== 'sess-first') return;
+        sqlite.prepare(
+          "UPDATE sessions SET cleared_at = 49000, sdk_session_id = 'sdk-fresh', updated_at = 49500, last_activity_at = 49500 WHERE id = 'sess-fresh'",
+        ).run();
+        sqlite.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('fresh-user', 'fresh-user', 'sess-fresh', 'user', 'hi', 49100),
+                  ('fresh-reply', 'fresh-reply', 'sess-fresh', 'assistant', 'hello', 49500)`,
+        ).run();
+      });
+
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        client,
+        assertCurrent: () => {},
+        closeSession,
+        now: () => 50_000,
+        policy,
+      });
+
+      expect(rotated.map(item => item.sessionId)).toEqual(['sess-first']);
+      expect(closeSession.mock.calls).toEqual([['sess-first']]);
+      expect(sqlite.prepare("SELECT sdk_session_id, cleared_at FROM sessions WHERE id = 'sess-fresh'").get())
+        .toEqual({ sdk_session_id: 'sdk-fresh', cleared_at: 49_000 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('aborts the sweep immediately when the active account changes', async () => {
     const { sqlite, client } = createFixtureDb();
     try {
