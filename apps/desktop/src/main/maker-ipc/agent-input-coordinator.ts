@@ -13,6 +13,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
@@ -74,7 +75,7 @@ import {
   requiresAgentErrorConfigurationChange,
 } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { isImageInputUnsupportedError } from '../../shared/inputError.js';
+import { isClaudeInvalidImageError, isImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { UsageLimitRecoverySnapshot } from './usageLimitRecoveryStore.js';
@@ -328,6 +329,7 @@ export interface AgentInputSendOpts {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  userInitiatedRecovery?: boolean;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
@@ -1482,7 +1484,7 @@ export class AgentInputCoordinator {
   }
 
   getAcceptedInputProvenance(sessionId: string): {
-    clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; orcaSenderSessionId?: string; delegatedRequest?: ForwardedRequestSource;
+    clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; originKind?: string; orcaSenderSessionId?: string; dispatcherSessionId?: string; delegatedRequest?: ForwardedRequestSource;
   } | null {
     const active = this.states.get(sessionId)?.activeTurn;
     const item = active?.item;
@@ -1492,6 +1494,7 @@ export class AgentInputCoordinator {
       delegatedRequest: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined,
       originKind: item.origin?.kind,
       orcaSenderSessionId: item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined,
+      dispatcherSessionId: dispatchReplyTargetOf(item),
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 
@@ -3969,6 +3972,12 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     const automatic = Boolean(opts?.auto || usageWait || networkWait);
+    const claudeInvalidImage = recovery.kind === 'active-turn' && !recovery.item.createOpts.remoteHostId
+      && this.deps.getAgentKind(sessionId) === 'claude-code'
+      && isClaudeInvalidImageError({ message: state.error });
+    if (automatic && claudeInvalidImage) {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     if (!automatic) state.orcaReportsStopped = false;
     if (
       opts?.auto &&
@@ -3997,7 +4006,7 @@ export class AgentInputCoordinator {
     const freshFirstBeatCatalog =
       recoveryReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
       this.acpTransientRebuildRecoveries.get(recovery)?.freshFirstBeatCatalog === true;
-    const continuationOnly = opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
+    const continuationOnly = claudeInvalidImage || opts?.forceContinuationOnly || directGroupOnly || providerRestart || remoteRunEnded || reconnectNote !== undefined ||
       (!freshFirstBeatCatalog && isContinuationOnlyAutoResumeReason(recoveryReason));
     const groupRecovery = recovery.kind === 'active-turn'
       && isBotGroupClientId(recovery.item.retrySourceClientId ?? recovery.item.clientId);
@@ -4118,7 +4127,7 @@ export class AgentInputCoordinator {
           mentions: undefined,
           retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
           supersedesUserClientId: undefined,
-          createOpts: automatic || reconnectNote !== undefined
+          createOpts: automatic || reconnectNote !== undefined || (claudeInvalidImage && !hasProgress)
             ? { ...recovery.item.createOpts }
             : { ...recovery.item.createOpts, planMode: false },
           chatMessage: {
@@ -7126,6 +7135,7 @@ export class AgentInputCoordinator {
           }
         } } : {}),
         ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),
+        ...(this.manualUiInputs.has(head) && !head.autoResume ? { userInitiatedRecovery: true } : {}),
         ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [HOST_WAKE_ROUTE]: items.length === 1 ? hostWakeRouteOf(head) : undefined,

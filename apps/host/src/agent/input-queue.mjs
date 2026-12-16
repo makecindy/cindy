@@ -565,7 +565,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: async (id, _retry, freshInputClientId) => {
+      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery) => {
         assertCurrent();
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
@@ -574,7 +574,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery);
         assertCurrent();
         return rebuilt;
       },

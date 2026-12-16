@@ -187,7 +187,7 @@ import {
   logCollabDispatchFailure,
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
-import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
+import { admitTaskAction, TaskActionAuthorizationError, type TaskActionScope } from '../../maker-ipc/taskActionAuthorization.js';
 import { getDeviceId } from '../../authManager.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createDesktopMcpProviders, resetBackgroundCommandService } from '../mcp-providers.js';
@@ -617,6 +617,29 @@ describe('collab send outcome semantics', () => {
     await expect(helper.sendToSession!(request)).resolves.toEqual({
       ok: false, errorCode: 'INTERNAL', message: lookalike.message,
     });
+  });
+
+  it('does not forward a dispatch receipt to the new location of a moved dispatcher', async () => {
+    const studio = { ok: true as const, agentKind: 'codex' as const, wakeKind: 'already-active' as const, targetTitle: null, targetLastUserSendAt: null };
+    const { helper, deliveries, send } = movedDelivery({ 'studio::current': studio });
+    mockState.movedTaskRejection.mockReturnValue(movedTask('studio', 'current'));
+    const request = { targetSessionId: 'old-local', message: 'done', dispatcherSessionId: 'caller' };
+    const within = async (receiptRoute: boolean) => {
+      const scope: TaskActionScope = {
+        key: 'dispatch', ownerInput: false, delegated: receiptRoute, assertCurrent: async () => {},
+        dispatchReceipt: { targetSessionId: 'old-local', ...(receiptRoute ? { receiptRoute: true as const } : {}) },
+      };
+      const decision = await admitTaskAction({ sessionId: 'caller', server: 'cindy_helper', tool: 'send_to_session',
+        args: { target_session_id: 'old-local', message: 'done' } }, scope);
+      if (!decision.ok || !decision.run) throw new Error('missing admission');
+      return decision.run(() => helper.sendToSession!(request));
+    };
+    await expect(within(true)).resolves.toMatchObject({ ok: false, errorCode: 'TASK_MOVED',
+      message: expect.stringContaining('was not forwarded'), movedTo: { targetSessionId: 'studio::current' } });
+    expect(deliveries).toEqual([]);
+    await expect(within(false)).resolves.toMatchObject({ ok: true, movedTo: { targetSessionId: 'studio::current' } });
+    expect(deliveries).toEqual(['studio::current']);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('rejects attachments to a moved local alias before forwarding any text', async () => {

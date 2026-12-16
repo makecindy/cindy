@@ -47,6 +47,7 @@ import {
   readPanelCollapsed,
   writePanelCollapsed,
 } from '@/layout/collapsePrefs';
+import { resolveRightTabsWidthScope } from '@/layout/rightTabsWidthPrefs';
 import { BuiltinPanelBridgeProvider } from '@/panels/BuiltinPanelBridge';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { FeishuConflictDialogHost } from '@/components/feishuBot/FeishuConflictDialogHost';
@@ -512,6 +513,9 @@ function MainLayoutContent() {
   const rsbDetached = !isSecondaryWindow() && rsbWindow.loaded && rsbWindow.detached;
   const [rightSidebarAvailable, setRightSidebarAvailable] = useState(false);
   const [rightSidebarSessionId, setRightSidebarSessionId] = useState<string | null>(null);
+  const [rightSidebarPartnerScope, setRightSidebarPartnerScope] = useState<boolean | undefined>(
+    undefined,
+  );
   const [rightSidebarSubagentsAvailable, setRightSidebarSubagentsAvailable] = useState<
     boolean | undefined
   >(undefined);
@@ -581,6 +585,7 @@ function MainLayoutContent() {
       );
       latestRightSidebarDeclarationRef.current = sessionId ? { sessionId, opts } : null;
       setRightSidebarSessionId(sessionId);
+      setRightSidebarPartnerScope(sessionId ? opts.partnerScope : undefined);
       setRightSidebarSubagentsAvailable(sessionId ? opts.subagentsAvailable : undefined);
       if (!sessionId || !rsbWindow.loaded || rsbDetached) return;
       applyDeclaredRightSidebarState(sessionId, opts);
@@ -2219,7 +2224,7 @@ function MainLayoutContent() {
                 ref={mainRef}
                 data-panel-drag-root="chat-main"
                 className={cn(
-                  'relative flex flex-1 flex-col overflow-hidden bg-content-area',
+                  'group/chat-main relative flex flex-1 flex-col overflow-hidden bg-content-area',
                   isSettingsRoute ? 'min-w-0' : 'min-w-[var(--layout-chat-min,min(400px,100%))]',
                   isRightSidebarMaximized && 'hidden',
                 )}
@@ -2280,6 +2285,7 @@ function MainLayoutContent() {
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div
+                      data-task-corner-actions=""
                       data-testid="right-sidebar-fixed-trigger"
                       className={cn(
                         'pointer-events-none absolute z-float flex items-center gap-1',
@@ -2377,6 +2383,11 @@ function MainLayoutContent() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
+              rightTabsWidthScope={resolveRightTabsWidthScope({
+                isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
+                isPartnerSession:
+                  rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
+              })}
               onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>

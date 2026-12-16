@@ -111,6 +111,108 @@ test('show accepts a differently cased id and supports --json', async () => {
   assert.deepEqual(detail.models, [{ id: 'or/a', name: 'A', engines: ['pi'], contextWindow: 128000, disabled: false }]);
 });
 
+const everyEngine = (rows: () => unknown[]) =>
+  ({ 'claude-code': rows(), codex: rows(), pi: rows() });
+
+const CONTEXT_LIMIT_RESPONSE = {
+  providers: [{
+    id: 'xd', name: 'Cindy AI', source: 'builtin', connected: true, agents: ['claude-code', 'codex', 'pi'], auth: { method: 'managed' },
+    models: everyEngine(() => [
+      model('deepseek/deepseek-flash', 'DeepSeek Flash', 1_000_000, { contextWindowOverride: 200_000 }),
+      model('deepseek/deepseek-pro', 'DeepSeek Pro', 1_000_000),
+    ]),
+  }],
+};
+
+const CONTEXT_LIMIT_TABLE = [
+  'Cindy AI (xd)',
+  '  Status:        connected',
+  '  Source:        built-in',
+  '  Sign-in:       managed by Cindy',
+  '  Engines:       Claude Code, Codex, Pi',
+  '  Remote calls:  off',
+  '',
+  'Models (2)',
+  '  ID                       NAME            ENGINES                 CONTEXT',
+  '  deepseek/deepseek-flash  DeepSeek Flash  Claude Code, Codex, Pi     200K',
+  '  deepseek/deepseek-pro    DeepSeek Pro    Claude Code, Codex, Pi       1M',
+].join('\n');
+
+test('show reports the context limit the user set instead of the catalog window', async () => {
+  const table = await run(['show', 'xd'], async () => CONTEXT_LIMIT_RESPONSE);
+  assert.equal(table.exitCode, 0);
+  assert.equal(table.stderr, '');
+  assert.equal(table.stdout, CONTEXT_LIMIT_TABLE);
+
+  const json = await run(['show', 'xd', '--json'], async () => CONTEXT_LIMIT_RESPONSE);
+  assert.equal(json.exitCode, 0);
+  assert.deepEqual(JSON.parse(json.stdout).models, [
+    { id: 'deepseek/deepseek-flash', name: 'DeepSeek Flash', engines: ['claude-code', 'codex', 'pi'], contextWindow: 200000, disabled: false },
+    { id: 'deepseek/deepseek-pro', name: 'DeepSeek Pro', engines: ['claude-code', 'codex', 'pi'], contextWindow: 1000000, disabled: false },
+  ]);
+});
+
+test('show merges per-engine context limits by the largest window in effect', async () => {
+  const limited = (id: string, contextWindow: number, limit?: number) =>
+    model(id, id, contextWindow, limit === undefined ? {} : { contextWindowOverride: limit });
+  const response = {
+    providers: [{
+      id: 'custom', name: 'Custom', source: 'user', connected: true, agents: ['claude-code', 'codex', 'pi'], auth: { method: 'apiKey' },
+      models: {
+        'claude-code': [limited('one-engine', 1_000_000), limited('two-limits', 1_000_000, 300_000), limited('raised', 200_000, 1_000_000)],
+        codex: [limited('one-engine', 1_000_000), limited('two-limits', 1_000_000, 250_000), limited('raised', 200_000, 1_000_000)],
+        pi: [
+          limited('one-engine', 1_000_000, 200_000), limited('two-limits', 1_000_000, 250_000), limited('raised', 200_000, 1_000_000),
+          limited('unknown', 0, 64_000),
+        ],
+      },
+    }],
+  };
+  const result = await run(['show', 'custom', '--json'], async () => response);
+  assert.equal(result.exitCode, 0);
+  const windows = Object.fromEntries((JSON.parse(result.stdout).models as { id: string; contextWindow: number | null }[])
+    .map(entry => [entry.id, entry.contextWindow]));
+  assert.deepEqual(windows, { 'one-engine': 1000000, 'two-limits': 300000, raised: 1000000, unknown: 64000 });
+});
+
+test('show keeps the catalog window when the context limit is not a usable number', async () => {
+  const unusable: [string, unknown][] = [
+    ['zero', 0], ['negative', -200_000], ['text', '200000'], ['nothing', null], ['nan', Number.NaN], ['endless', Number.POSITIVE_INFINITY],
+  ];
+  const response = {
+    providers: [{
+      id: 'custom', name: 'Custom', source: 'user', connected: true, agents: ['pi'], auth: { method: 'apiKey' },
+      models: {
+        pi: [
+          ...unusable.map(([id, contextWindowOverride]) => model(id, id, 128_000, { contextWindowOverride })),
+          model('no-window', 'no-window', 0, { contextWindowOverride: 0 }),
+        ],
+      },
+    }],
+  };
+  const result = await run(['show', 'custom', '--json'], async () => response);
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(JSON.parse(result.stdout).models, [
+    ...unusable.map(([id]) => ({ id, name: id, engines: ['pi'], contextWindow: 128000, disabled: false })),
+    { id: 'no-window', name: 'no-window', engines: ['pi'], contextWindow: null, disabled: false },
+  ]);
+});
+
+test('show skips malformed model rows without failing', async () => {
+  const response = {
+    providers: [{
+      id: 'custom', name: 'Custom', source: 'user', connected: true, agents: ['codex', 'pi'], auth: { method: 'apiKey' },
+      models: {
+        codex: { broken: true },
+        pi: [null, 'row', { name: 'No ID', contextWindow: 1, contextWindowOverride: 2 }, model('kept', 'Kept', 128_000, { contextWindowOverride: 64_000 })],
+      },
+    }],
+  };
+  const result = await run(['show', 'custom', '--json'], async () => response);
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(JSON.parse(result.stdout).models, [{ id: 'kept', name: 'Kept', engines: ['pi'], contextWindow: 64000, disabled: false }]);
+});
+
 test('show reports an unknown provider with exit code 1', async () => {
   const result = await run(['show', 'nope']);
   assert.equal(result.exitCode, 1);
@@ -181,6 +283,32 @@ test('requestHostProviders posts to /api/providers with the local token and inst
 
   assert.deepEqual(await requestHostProviders(profile), { providers: [] });
   assert.deepEqual(seen, [{ method: 'POST', url: '/api/providers', authorization: 'Bearer token-1', instance: 'instance-1', body: '{}' }]);
+});
+
+test('providers show reads the context limit from a running Host over its local endpoint', async (t) => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-providers-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const server = http.createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(CONTEXT_LIMIT_RESPONSE));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  fs.writeFileSync(path.join(profile, 'host-endpoint.json'),
+    JSON.stringify({ pid: process.pid, baseUrl: `http://127.0.0.1:${address.port}`, instanceId: 'instance-1' }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), 'token-1\n');
+
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const exitCode = await runProvidersCommand(profile, ['show', 'xd'], { stdout: text => stdout.push(text), stderr: text => stderr.push(text) });
+  assert.equal(exitCode, 0);
+  assert.deepEqual(stderr, []);
+  assert.deepEqual(stdout, [CONTEXT_LIMIT_TABLE]);
 });
 
 test('requestHostProviders refuses when no Host endpoint is published', async (t) => {

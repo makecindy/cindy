@@ -27,6 +27,7 @@ import { ConnectionTokenProvider, connectionTokenRequestFor, type IssuedConnecti
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { hostOutbound } from '../outbound.mjs';
+import { projectGhostRoster } from './roster-changed.js';
 import { heldCredentialError, holdCredentialFetch } from '../agent/held-credentials.js';
 
 export interface PluginAccountPorts {
@@ -59,7 +60,7 @@ export function createHostPluginAuthorization(options: {
   const changes = new GhostSetupChangeBus(log);
   const changed = (id: string, source: 'oauth' | 'secret' | 'connection', ref?: string) => {
     assertCurrent(); changes.emit(id, { source, ref });
-    options.publish('ghosts:changed', { ghosts: options.list() });
+    options.publish('ghosts:changed', { ghosts: projectGhostRoster(options.list()) });
   };
   const target = (id: string) => {
     const ghost = getGhost(id);

@@ -5,6 +5,11 @@ import { createSessionExecutionResolver, resolveSessionExecutionSelection, Sessi
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { createIpcError, isIpcError } from '../../../shared/ipc-errors.js';
 import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
+import { sessionCreateToRow } from '../../localDb/mapper.js';
+import { createModelGroupSessionStart, type ModelGroupSessionStartPorts } from '../../model-groups/sessionStart.js';
+import { evaluateModelGroupBeforeSend } from '../../model-groups/turnRouting.js';
+import { recoveryContext } from '../../model-groups/recoveryPick.js';
+import { resolveModelGroupCandidateEffort } from '../../../shared/modelGroups.js';
 import type { CompanionModelRoute } from '@cindy/maker-shared/model-route';
 import * as path from 'node:path';
 import { createSessionOptionsReconciler, type SessionExecutionRow } from '../sessionOptionsReconciler.js';
@@ -15,7 +20,7 @@ import { createRemoteSessionHandoff } from '../../mcp-integrations/sessionHandof
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
-import { assertTaskActionCurrent, hasTaskActionAuthorization } from '../taskActionAuthorization.js';
+import { assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt } from '../taskActionAuthorization.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
 import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
 import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
@@ -246,6 +251,7 @@ function botTaskDispatchHarness(
     getSessionActiveInputClientIds: () => [],
     withPluginTaskService: asyncNoop,
     activeModelGroupBinding: async () => null,
+    recoveryContext,
     modelGroupSessionStart: null,
     pinRoutedLocalSource: asyncNoop,
     markModelGroupSessionTaskEffort: () => false,
@@ -272,7 +278,7 @@ function botTaskDispatchHarness(
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
     isProviderShareAgentDeviceId,
-    assertTaskActionCurrent, hasTaskActionAuthorization, captureTaskActionDeliveryGuard: () => undefined,
+    assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt, captureTaskActionDeliveryGuard: () => undefined,
     TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -2170,6 +2176,82 @@ describe('idle forwarded request authorization', () => {
     expect(h.readAutoReviewHistory).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: 'same account', choice: 'low', expected: 'low' },
+    { label: 'another account without an effort default during provisioning', choice: 'low', worktree: true, expected: 'low' },
+    { label: 'parent previously clamped to medium', choice: 'low', parentEffort: 'medium', expected: 'low' },
+    { label: 'legacy task choice without a stored level', choice: 'legacy', expected: 'low' },
+    { label: 'target with a higher minimum', choice: 'low', supported: ['medium', 'high'], expected: 'medium' },
+    { label: 'source default only', expected: 'high' },
+    { label: 'merged route without a default or task override', worktree: true, expected: 'low' },
+    { label: 'explicit group', choice: 'low', modelGroup: 'other', expected: 'high' },
+  ])('inherits only the task effort on implicit local routing: $label', async ({ choice, worktree, supported, modelGroup, parentEffort, expected }) => {
+    const parent = { id: 'parent', agentKind: 'codex' as const, model: 'gpt-6', providerId: 'openai',
+      effort: parentEffort ?? 'low', fastMode: false, permissionMode: 'auto', planModeEnabled: false };
+    const selection = { type: 'route' as const, id: 'frontline' };
+    const accountId = worktree ? 'second' : 'first';
+    const route = worktree ? { parent: { id: 'merged', name: 'OpenAI' } } : { effort: 'high' };
+    const bind = vi.fn<ModelGroupSessionStartPorts['bind']>();
+    const start = createModelGroupSessionStart({
+      resolve: async ({ context }) => ({
+        outcome: 'routed', groupName: 'Daily', modelName: parent.model, sourceName: accountId,
+        why: 'order', quota: null, trace: [], decisionId: 'pick',
+        route: { agentKind: parent.agentKind, providerId: parent.providerId, model: parent.model, accountId,
+          effort: resolveModelGroupCandidateEffort(route, {}, supported ?? ['low', 'high'], context) },
+      }),
+      bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key, locale: () => 'en',
+      locationName: () => 'Local', now: () => 1, createToken: () => 'token',
+    });
+    const dbChain = { from: () => dbChain, innerJoin: () => dbChain, where: () => dbChain, limit: async () => [parent] };
+    const pinRoutedLocalSource = vi.fn();
+    let child: ReturnType<typeof sessionCreateToRow>;
+    const openSession = vi.fn(async ({ body }: { body: SessionOpenBody }, create?: (row: object, guard: () => void) => Promise<unknown>) => {
+      child = sessionCreateToRow('child', body, 1);
+      return { row: child, value: await create?.(child, () => {}) };
+    });
+    const h = botTaskDispatchHarness({ parent }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => ({ set: () => ({ where: async () => {} }) }) } }),
+      getSessionRowSnapshot: async (id: string) => id === 'parent' ? parent : child,
+      maker: { getSession: () => undefined, getSessionMeta: async (id: string) => ({ ...(id === 'parent' ? parent : child), workDir: '/repo' }) },
+      activeModelGroupBinding: async () => ({ selection, pickedKey: 'first', at: 1,
+        ...(choice ? { taskEffort: true, taskEffortLevel: choice === 'legacy' ? undefined : choice } : {}) }),
+      modelGroupSessionStart: start, pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
+      randomUUID: () => 'child', worktreeManager: {}, resolveHandoffBaseRepo: async () => ({ baseRepo: '/repo' }),
+      handoffProvisioningHolder: worktree ? { beginProvisioning: async () => ({ state: 'provisioning' }), isBlocked: () => false } : null,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
+    });
+    const result = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent', title: 'Child', message: 'Delegate', useWorktree: worktree, modelGroup,
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'child', modelGroup: modelGroup ?? selection.id, effort: expected });
+    expect(openSession.mock.calls[0]![0].body.effort).toBe(expected);
+    expect(pinRoutedLocalSource).toHaveBeenCalledWith('child', 'openai', accountId);
+    if (!worktree) {
+      expect(h.bootstrapped[0]).toMatchObject({ effort: expected, modelGroupStart: 'token' });
+      start.attach('child', 'token');
+    }
+    const [id, group, pickedKey, options] = bind.mock.calls[0]!;
+    expect([id, group.id]).toEqual(['child', modelGroup ?? selection.id]);
+    if (choice && !modelGroup) {
+      expect(options).toEqual({ taskEffort: true, taskEffortLevel: 'low' });
+      const model = { agentKind: parent.agentKind, model: parent.model, providerId: parent.providerId };
+      const decision = await evaluateModelGroupBeforeSend({
+        readBinding: () => ({ selection: group, pickedKey, at: 1,
+          taskEffort: options?.taskEffort ? true : undefined, taskEffortLevel: options?.taskEffortLevel }),
+        config: () => ({ routes: [{ id: group.id, name: 'Daily', strategy: 'order', effort: 'high',
+          candidates: [{ ...model, accountId }, { ...model, accountId: 'replacement' }] }] }),
+        candidateFacts: async (groupRoute, context) => groupRoute.candidates.map(candidate => ({
+          available: candidate.accountId !== accountId, modelName: model.model, sourceName: candidate.accountId!, windows: null,
+          effort: resolveModelGroupCandidateEffort(groupRoute, candidate, ['low', 'high'], context),
+        })),
+        now: () => 2,
+      }, id, { ...model, source: 'desktop', effort: expected });
+      expect(decision).toMatchObject({ action: 'switch', crossAccount: true, target: { accountId: 'replacement', effort: 'low' } });
+    } else {
+      expect(options).toBeUndefined();
+    }
+  });
+
   it('inherits dispatcher local model group on send_to_session create and fails closed when explicit modelGroup is unavailable', async () => {
     const parentRow = {
       id: 'parent-1',
@@ -2220,6 +2302,7 @@ describe('idle forwarded request authorization', () => {
       getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => ({ set: () => ({ where: async () => undefined }) }) } }),
       activeModelGroupBinding: vi.fn(async () => ({
         selection: { type: 'route' as const, id: 'frontline' },
+        taskEffort: true, taskEffortLevel: 'low',
         pickedKey: 'codex\u0000openai\u0000gpt-6',
         at: 1,
       })),
@@ -2278,7 +2361,7 @@ describe('idle forwarded request authorization', () => {
       modelGroup: 'frontline',
       providerId: 'openai',
     });
-    expect(prepare).toHaveBeenCalledWith('frontline', expect.objectContaining({ keptModelName: 'claude-opus-fixture' }));
+    expect(prepare).toHaveBeenLastCalledWith('frontline', { keptModelName: 'claude-opus-fixture' });
     expect(h.bootstrapped[0]).toMatchObject({ effort: 'high' });
     expect(pinRoutedLocalSource).toHaveBeenCalledWith('child-mg', 'openai', 'second');
     expect(h.bootstrapped[0]).toMatchObject({ id: 'child-mg', modelGroupStart: 'mg-start-token' });
