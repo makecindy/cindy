@@ -1,6 +1,9 @@
+import { createLogger } from '@/lib/logger';
 import { RSB_PREFERRED_WIDTH_KEY_PREFIX } from '@/lib/sessionLayoutPrefs';
 
 export type RightTabsWidthScope = 'default' | 'partner' | 'group';
+
+const log = createLogger('layout.rightTabsWidthPrefs');
 
 const SCOPED_WIDTH_BUCKETS: readonly Exclude<RightTabsWidthScope, 'default'>[] = [
   'partner',
@@ -11,6 +14,7 @@ const MIN_PREFERRED_WIDTH_PX = 120;
 const MAX_PREFERRED_WIDTH_PX = 16000;
 
 const listeners = new Set<() => void>();
+const readFailedScopes = new Set<Exclude<RightTabsWidthScope, 'default'>>();
 
 function notifyListeners(): void {
   listeners.forEach((listener) => listener());
@@ -39,13 +43,18 @@ export function readRightTabsPreferredWidth(scope: RightTabsWidthScope): number 
   if (scope === 'default') return undefined;
   try {
     const raw = localStorage.getItem(storageKeyFor(scope));
+    readFailedScopes.delete(scope);
     if (raw === null) return undefined;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) return undefined;
     const rounded = Math.round(parsed);
     if (rounded < MIN_PREFERRED_WIDTH_PX || rounded > MAX_PREFERRED_WIDTH_PX) return undefined;
     return rounded;
-  } catch {
+  } catch (err) {
+    if (!readFailedScopes.has(scope)) {
+      readFailedScopes.add(scope);
+      log.warn('read right-tabs preferred width failed', { scope, err });
+    }
     return undefined;
   }
 }
@@ -62,7 +71,8 @@ export function writeRightTabsPreferredWidth(
     const next = String(rounded);
     if (localStorage.getItem(key) === next) return false;
     localStorage.setItem(key, next);
-  } catch {
+  } catch (err) {
+    log.warn('write right-tabs preferred width failed', { scope, width: rounded, err });
     return false;
   }
   notifyListeners();
@@ -71,15 +81,16 @@ export function writeRightTabsPreferredWidth(
 
 export function clearAllRightTabsPreferredWidths(): void {
   let changed = false;
-  try {
-    for (const scope of SCOPED_WIDTH_BUCKETS) {
+  for (const scope of SCOPED_WIDTH_BUCKETS) {
+    try {
       const key = storageKeyFor(scope);
       if (localStorage.getItem(key) !== null) {
         localStorage.removeItem(key);
         changed = true;
       }
+    } catch (err) {
+      log.warn('clear right-tabs preferred width failed', { scope, err });
     }
-  } catch {
   }
   if (changed) notifyListeners();
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RSB_PREFERRED_WIDTH_KEY_PREFIX } from '@/lib/sessionLayoutPrefs';
 import {
@@ -13,6 +13,10 @@ import {
 describe('rightTabsWidthPrefs', () => {
   beforeEach(() => {
     window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('resolves group before partner and falls back to default', () => {
@@ -76,5 +80,70 @@ describe('rightTabsWidthPrefs', () => {
     unsubscribe();
     writeRightTabsPreferredWidth('group', 500);
     expect(listener).toHaveBeenCalledTimes(3);
+  });
+
+  it('logs original errors on storage failure, throttles repeated read errors, and clears remaining buckets', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const writeErr = new Error('quota exceeded');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw writeErr;
+    });
+    expect(writeRightTabsPreferredWidth('partner', 380)).toBe(false);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('[layout.rightTabsWidthPrefs]'),
+      'write right-tabs preferred width failed',
+      expect.objectContaining({ scope: 'partner', width: 380, err: writeErr }),
+    );
+
+    warnSpy.mockClear();
+    const readErr = new Error('storage read blocked');
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw readErr;
+    });
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('[layout.rightTabsWidthPrefs]'),
+      'read right-tabs preferred width failed',
+      expect.objectContaining({ scope: 'partner', err: readErr }),
+    );
+
+    getItemSpy.mockRestore();
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+
+    warnSpy.mockClear();
+    const readErrAfterRecovery = new Error('storage read blocked again');
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw readErrAfterRecovery;
+    });
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    warnSpy.mockClear();
+    expect(writeRightTabsPreferredWidth('partner', 360)).toBe(true);
+    expect(writeRightTabsPreferredWidth('group', 540)).toBe(true);
+
+    const removeErr = new Error('remove blocked');
+    const originalRemove = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === `${RSB_PREFERRED_WIDTH_KEY_PREFIX}partner`) {
+        throw removeErr;
+      }
+      return originalRemove.call(this, key);
+    });
+
+    clearAllRightTabsPreferredWidths();
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('[layout.rightTabsWidthPrefs]'),
+      'clear right-tabs preferred width failed',
+      expect.objectContaining({ scope: 'partner', err: removeErr }),
+    );
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
   });
 });
