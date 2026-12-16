@@ -74,6 +74,7 @@ import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../package
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions.js';
 import { createOrcaInterAgentDispatcher, formatOrcaAgentText } from '../orcaInterAgentDispatcher.js';
 import { createSessionOptionsReconciler } from '../sessionOptionsReconciler.js';
+import { createSessionStderrOptions } from '../sessionRequest.js';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { formatQuotesForSend, stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import {
@@ -6490,8 +6491,10 @@ describe('maker SEND transaction', () => {
   it('warns and uses the new DB route when a live ACP Lead actually switches to Claude', async () => {
     const session = createSession({ agentKind: 'acp' });
     const warn = vi.fn();
+    const stderr = vi.fn();
     const { deps } = createDeps({
       isOrcaMcpHydrated: () => false,
+      buildCreateOptsWithStderr: createSessionStderrOptions({ warn: stderr }),
       synthesizeOrcaVendorOptionsFromDb: async () => true,
       reconcileCreateOptsWithDb: createSessionOptionsReconciler({
         log: { warn },
@@ -6508,6 +6511,9 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'claude-code', providerId: 'anthropic', model: 'new', resumeSessionId: 'new-history',
     }));
+    const start = vi.mocked(deps.bootstrapSession).mock.calls[0]![0];
+    (start.vendorOptions?.onStderrLine as (line: string) => void)('private');
+    expect(stderr.mock.calls).toEqual([['[claude-code/stderr] Received 7 bytes on stderr']]);
   });
 
   it('reconciles createOpts against DB before closing the old runtime on active Orca rehydrate (#2882)', async () => {
