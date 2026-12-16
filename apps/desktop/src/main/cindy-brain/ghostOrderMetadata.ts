@@ -31,6 +31,50 @@ export function readMarketGhostUpdatedAtById(
   return updatedAtById;
 }
 
+export interface GhostActivityTimestamps {
+  installedAt?: number;
+  updatedAt?: number;
+}
+
+function positiveTimestamp(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+export function readGhostActivityTimestampsById(
+  ghosts: readonly InstalledGhost[],
+  ledgerFilePath?: string,
+): Map<string, GhostActivityTimestamps> {
+  const timestampsById = new Map<string, GhostActivityTimestamps>();
+  for (const [id, updatedAt] of readMarketGhostUpdatedAtById(ghosts, ledgerFilePath)) {
+    timestampsById.set(id, { updatedAt });
+  }
+  try {
+    for (const entry of readGhostRecommendationEntries()) {
+      const addedAt = positiveTimestamp(entry.addedAt);
+      const entryInstalledAt = positiveTimestamp(entry.installedAt);
+      const installedAt =
+        addedAt !== undefined && entryInstalledAt !== undefined
+          ? Math.max(addedAt, entryInstalledAt)
+          : (addedAt ?? entryInstalledAt);
+      const entryUpdatedAt = positiveTimestamp(entry.updatedAt);
+      if (installedAt === undefined && entryUpdatedAt === undefined) continue;
+      const previous = timestampsById.get(entry.id);
+      const nextInstalledAt = installedAt ?? previous?.installedAt;
+      const nextUpdatedAt =
+        entryUpdatedAt !== undefined && previous?.updatedAt !== undefined
+          ? Math.max(entryUpdatedAt, previous.updatedAt)
+          : (entryUpdatedAt ?? previous?.updatedAt);
+      timestampsById.set(entry.id, {
+        ...(nextInstalledAt !== undefined ? { installedAt: nextInstalledAt } : {}),
+        ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
+      });
+    }
+  } catch {
+    return timestampsById;
+  }
+  return timestampsById;
+}
+
 export function readGhostComposerOrderHints(
   ghosts: readonly InstalledGhost[],
   ledgerFilePath?: string,
@@ -40,15 +84,10 @@ export function readGhostComposerOrderHints(
     recentIds = loadGhostRecentIds();
   } catch {
   }
-  const updatedAtById = readMarketGhostUpdatedAtById(ghosts, ledgerFilePath);
-  try {
-    for (const entry of readGhostRecommendationEntries()) {
-      const ts = Math.max(entry.updatedAt ?? 0, entry.addedAt ?? 0, entry.installedAt ?? 0);
-      if (!Number.isFinite(ts) || ts <= 0) continue;
-      const previous = updatedAtById.get(entry.id) ?? 0;
-      if (ts > previous) updatedAtById.set(entry.id, ts);
-    }
-  } catch {
+  const updatedAtById = new Map<string, number>();
+  for (const [id, timestamps] of readGhostActivityTimestampsById(ghosts, ledgerFilePath)) {
+    const latest = Math.max(timestamps.updatedAt ?? 0, timestamps.installedAt ?? 0);
+    if (latest > 0) updatedAtById.set(id, latest);
   }
   return { recentIds, updatedAtById };
 }

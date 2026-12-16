@@ -83,7 +83,6 @@ import { cn, basename } from '@/lib/utils';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   useGhostUnread,
-  useGhostUnreadEntries,
   useGhostUnreadSummary,
 } from '@/cindy-brain/ghostUnreadStore';
 import { getLastWorkingDir, subscribeToLastWorkingDir } from '@/state/lastWorkingDir';
@@ -117,7 +116,6 @@ import {
   ghostPrimaryAction,
   ghostPluginIconSource,
   marketPresentationForInstalledGhost,
-  installedVisibleCount,
   nextOpenPanelIdForOwner,
   sortInstalledForDisplay,
   type GhostPluginListItem,
@@ -776,9 +774,6 @@ function LocalPluginCatalogSource({
       scopeDir === null ? globallyEnabled : globallyEnabled && !projectDisabled.has(id),
     [projectDisabled, scopeDir],
   );
-  const [recentGhostIds, setRecentGhostIds] = useState(
-    () => window.electronAPI.ghosts.recentUsageSync().ids,
-  );
   useEffect(() => window.electronAPI.ghosts.onWorkdirPrefsChanged?.((policy, ownerStamp) => {
     if (!scopeDirRef.current || !isDataOwnerPushCurrent(ownerStamp)) return;
     if (scopeKeyRef.current === undefined) { handlePickScope(scopeDirRef.current); return; }
@@ -796,13 +791,6 @@ function LocalPluginCatalogSource({
           } catch {
           }
         }
-      }),
-    [],
-  );
-  useEffect(
-    () =>
-      window.electronAPI.ghosts.onRecentUsageChanged(({ ids }) => {
-        setRecentGhostIds(ids);
       }),
     [],
   );
@@ -969,18 +957,9 @@ function LocalPluginCatalogSource({
         ? 'all'
         : originFilter;
 
-  const unreadEntries = useGhostUnreadEntries();
-  const unreadAtById = useMemo(
-    () => new Map(unreadEntries.map((entry) => [entry.ghostId, entry.at])),
-    [unreadEntries],
-  );
   const displayInstalledItems = useMemo(
-    () =>
-      sortInstalledForDisplay(searchedInstalledItems, {
-        recentIds: recentGhostIds,
-        unreadAtById,
-      }),
-    [searchedInstalledItems, recentGhostIds, unreadAtById],
+    () => sortInstalledForDisplay(searchedInstalledItems, { locale: marketLocale }),
+    [searchedInstalledItems, marketLocale],
   );
   const primaryInstalledItems = useMemo(
     () => displayInstalledItems.slice(0, installedLimit),

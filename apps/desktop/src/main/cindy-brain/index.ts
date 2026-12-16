@@ -456,7 +456,12 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
 
 import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi, storedGhostHarnessAvailability } from '@cindy/plugin-protocol';
 import { buildGhostRecommendationSnapshot } from './ghostRecommendationSnapshot.js';
-import { readGhostComposerOrderHints, readMarketGhostUpdatedAtById } from './ghostOrderMetadata.js';
+import {
+  readGhostActivityTimestampsById,
+  readGhostComposerOrderHints,
+  readMarketGhostUpdatedAtById,
+  type GhostActivityTimestamps,
+} from './ghostOrderMetadata.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import {
   readGhostRecommendationEntries,
@@ -1573,7 +1578,18 @@ function availableGhosts(): InstalledGhost[] {
   return availableGhostsIn(getGhostManager);
 }
 
-function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
+function projectGhostForRenderer(
+  ghost: InstalledGhost,
+  timestamps?: GhostActivityTimestamps,
+): InstalledGhost {
+  const withTimestamps =
+    timestamps && (timestamps.installedAt !== undefined || timestamps.updatedAt !== undefined)
+      ? {
+          ...ghost,
+          ...(timestamps.installedAt !== undefined ? { installedAt: timestamps.installedAt } : {}),
+          ...(timestamps.updatedAt !== undefined ? { updatedAt: timestamps.updatedAt } : {}),
+        }
+      : ghost;
   try {
     const runtimeManifest = ghost.manifest;
     const storeId = installedGhostStoragePart(ghost);
@@ -1603,7 +1619,7 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
         publishedHarnessesStore().read(storeId), runtimeManifest.harnesses?.map(harness => harness.id) ?? [],
       ));
     return {
-      ...ghost,
+      ...withTimestamps,
       ...(managedBy ? { byokManagedBy: managedBy } : {}),
       ...(byokBindingRequired ? { byokBindingRequired: true as const } : {}),
       ...(expiredAccountCount > 0 ? { oauthAuthorizationExpired: { expiredAccountCount } } : {}),
@@ -1621,7 +1637,7 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
       ghostId: ghost.manifest.id,
       errorType: error instanceof Error ? error.name : typeof error,
     });
-    return ghost;
+    return withTimestamps;
   }
 }
 
@@ -11214,7 +11230,13 @@ export function registerGhostIpc(
   const displayList = createGhostDisplayListHandler({
     scopeKey: activeOwnerScopeKey,
     isBoundaryPending: isAppSessionBoundaryPending,
-    list: () => availableGhosts().map(projectGhostForRenderer),
+    list: () => {
+      const visible = availableGhosts();
+      const timestampsById = readGhostActivityTimestampsById(visible);
+      return visible.map((ghost) =>
+        projectGhostForRenderer(ghost, timestampsById.get(installedGhostStoragePart(ghost))),
+      );
+    },
     isScanComplete: () => getGhostManager().isInstallationScanComplete(),
     warn: () => log.warn('plugin display roster scan unavailable; retaining last owner projection'),
   });
@@ -12532,9 +12554,16 @@ function broadcastGhostsChanged(
     getGhostBrowserExtensionSlot().reconcile(ghosts);
     reconcilePluginHarnesses(ghosts);
   }
-  const visible = ghosts
-    .filter((ghost) => isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)))
-    .map(projectGhostForRenderer);
+  const available = ghosts.filter((ghost) =>
+    isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)),
+  );
+  const timestampsById =
+    typeof readGhostActivityTimestampsById === 'function'
+      ? readGhostActivityTimestampsById(available)
+      : undefined;
+  const visible = available.map((ghost) =>
+    projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost))),
+  );
   broadcastGhostWindowPush('ghosts:changed', { ghosts: visible });
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {
