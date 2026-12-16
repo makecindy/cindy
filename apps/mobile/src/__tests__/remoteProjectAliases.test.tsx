@@ -57,6 +57,9 @@ vi.mock('@/device-link/deviceLinkStateStore', () => ({
       .map((id) => `${id}:${String(!h.offline.has(id))}:${h.context.recoveringDeviceIds.has(id) ? 1 : 0}`)
       .join('|'),
   }),
+  useDeviceLinkConnectionReader: () => (id: string) => ({
+    status: h.offline.has(id) ? 'offline' : 'online',
+  }),
 }));
 import { useRemoteProjectAliases, useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';

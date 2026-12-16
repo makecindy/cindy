@@ -224,7 +224,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkConnectionReader, useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type {
   MobileAtResourceItem,
@@ -827,10 +827,12 @@ export function NewRemoteSessionContent({ creatingRef }: { creatingRef: { curren
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
+  const getConnectionState = useDeviceLinkConnectionReader();
+  const catalogDeviceOnline = (getConnectionState(selectedDeviceId).status ?? deviceLinkStatus) === 'online';
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
-    deviceAvailable,
+    deviceAvailable === false || !catalogDeviceOnline ? false : deviceAvailable,
     deviceConnectionEpoch,
   );
   const projectOptions = useMemo(

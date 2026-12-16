@@ -6,7 +6,7 @@ import {
   isMobileAuthOwnerCurrent,
 } from '@/auth/authOwnerGeneration';
 import { subscribeRemoteProjectAliasesChanged } from '@/device-link/DeviceLinkContext';
-import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkConnectionReader, useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -32,13 +32,15 @@ export function useRemoteProjectAliasesState(
   const sortedIds = useMemo(() => [...new Set(deviceIds.filter(Boolean))].sort(), [deviceIds]);
   const idsKey = JSON.stringify(sortedIds);
   const { status, connectionEpoch, availabilityKey } = useDeviceLinkTargetsAvailability(sortedIds, { includeRecovering: true });
+  const getConnectionState = useDeviceLinkConnectionReader();
   const unresponsive = useUnresponsiveDevices();
   const reachableKey = JSON.stringify(
     sortedIds.filter((id, index) => {
       if (unresponsive.has(id)) return false;
       const entry = availabilityKey.split('|')[index] ?? '';
       const parts = entry.split(':');
-      return parts.at(-2) !== 'false' && parts.at(-1) !== '1';
+      if (parts.at(-2) === 'false' || parts.at(-1) === '1') return false;
+      return (getConnectionState(id).status ?? status) === 'online';
     }),
   );
   const binding = JSON.stringify([
