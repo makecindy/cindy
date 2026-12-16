@@ -33,11 +33,12 @@ import { SessionPrManager } from '../SessionPrManager';
 const managerMocks = vi.hoisted(() => ({
   invalidate: vi.fn(),
   confirmedStatuses: new Map<string, PrStatusResult>(),
+  sharedRefs: [] as SessionPrRef[],
   sortables: [] as { element: HTMLElement; options: Record<string, unknown> }[],
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ invalidateRemotePrRefs: managerMocks.invalidate }),
-  usePrRefsForSession: () => [],
+  usePrRefsForSession: () => managerMocks.sharedRefs,
   usePrStatuses: () => ({ successfulStatuses: managerMocks.confirmedStatuses }),
 }));
 vi.mock('sortablejs', () => ({
@@ -777,6 +778,7 @@ describe('SessionPrManager', () => {
     managerMocks.sortables.length = 0;
     managerMocks.invalidate.mockClear();
     managerMocks.confirmedStatuses.clear();
+    managerMocks.sharedRefs = [];
     let refs: SessionPrRef[] = Array.from({ length: activeCount + 1 }, (_, index) => index + 1).map(
       (prNumber) => ({
         id: `manager-${prNumber}`,
@@ -875,6 +877,7 @@ describe('SessionPrManager', () => {
       statuses,
       invoke,
       statusFor,
+      refs,
       openExternal,
       addRef: (prNumber: number) => {
         refs = [
@@ -999,8 +1002,24 @@ describe('SessionPrManager', () => {
     managerMocks.confirmedStatuses.set(prStatusKey(merge), { ...merge, status: 'merged' });
     managerMocks.confirmedStatuses.set(prStatusKey(closed), { ...closed, status: 'closed' });
     await f.open();
-    expect(f.statuses.mock.calls.map(([queries]) => queries.map((query) => query.prNumber))).toEqual([[2, 3, 4]]);
+    expect(f.statuses.mock.calls.map(([queries]) => queries.map((query) => query.prNumber))).toEqual([[3, 4, 2]]);
     expect(screen.getByText('Title 1')).toBeTruthy();
+  });
+
+  it('orders rows using manager-fetched status when the shared cache has refs but no statuses', async () => {
+    const f = fixture();
+    managerMocks.sharedRefs = f.refs.filter((ref) => ref.removedAt == null);
+    f.statuses.mockImplementation(async (queries) => queries.map(({ prNumber }) => {
+      const status = f.statusFor(prNumber);
+      return prNumber === 2 && status.ok ? { ...status, status: 'closed' } : status;
+    }));
+
+    await f.open();
+
+    const dialog = screen.getByRole('dialog');
+    expect(Array.from(dialog.querySelectorAll('[data-sortable-id]'), (row) =>
+      row.getAttribute('data-sortable-id'))).toEqual(['manager-1', 'manager-3', 'manager-4', 'manager-2']);
+    expect(screen.getByRole('link', { name: 'Title 2' })).toBeTruthy();
   });
 
   it.each([undefined, 'device-2'])(

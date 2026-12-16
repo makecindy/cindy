@@ -19,7 +19,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
-import { usePrActions, usePrRefsForSession, usePrStatuses } from '@/contexts/PrRefsContext';
+import { usePrActions, usePrStatuses } from '@/contexts/PrRefsContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { extractIpcError } from '@/utils/ipcError';
@@ -43,7 +43,6 @@ export function SessionPrManager({
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
   const { invalidateRemotePrRefs } = usePrActions();
-  const sharedRefs = usePrRefsForSession(session.id);
   const { successfulStatuses } = usePrStatuses(session.id);
   const [rows, setRows] = useState<SessionPrRef[] | null>(null);
   const [statuses, setStatuses] = useState<Map<string, PrStatusResult>>(new Map());
@@ -82,10 +81,15 @@ export function SessionPrManager({
     }
   }, [busy, rows]);
 
+  const statusFor = (ref: SessionPrRef) => {
+    const key = prStatusKey(ref);
+    return successfulStatuses?.get(key) ?? statuses.get(key);
+  };
+
   const orderActive = (refs: SessionPrRef[]) => orderSessionPrs(
     refs.filter((ref) => ref.removedAt == null && ref.associationSource !== 'legacy'),
     (ref) => ref,
-    (ref) => (sharedRefs.length ? successfulStatuses : statuses)?.get(prStatusKey(ref)),
+    statusFor,
   );
 
   const fetchStatuses = async (result: SessionPrRef[], gen: number) => {
@@ -94,8 +98,7 @@ export function SessionPrManager({
       if (!activeIds.has(id)) requestedStatusIds.current.delete(id);
     }
     const pending = orderActive(result).filter((row) => {
-      const key = prStatusKey(row);
-      const status = successfulStatuses?.get(key) ?? statuses.get(key);
+      const status = statusFor(row);
       return !(status?.ok && status.status === 'merged');
     }).slice(0, PR_MANAGER_STATUS_LIMIT).filter((row) => !requestedStatusIds.current.has(row.id));
     if (pending.length === 0) return;
@@ -235,9 +238,7 @@ export function SessionPrManager({
     void run({ action: 'reorder', ids });
   };
   const renderRow = (ref: SessionPrRef, removed = false) => {
-    const status = statusCandidateIds.has(ref.id)
-      ? successfulStatuses?.get(prStatusKey(ref)) ?? statuses.get(prStatusKey(ref))
-      : undefined;
+    const status = statusCandidateIds.has(ref.id) ? statusFor(ref) : undefined;
     const kind = status?.ok ? status.status : null;
     const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
     const title = status?.ok ? status.title.trim() : '';
