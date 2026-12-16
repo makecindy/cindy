@@ -246,6 +246,18 @@ function marked(text: string): string {
   return `${BEGIN}\n${text}\n${END}`;
 }
 
+function redirectsPlainHttp(node: Directive, files: Map<string, string>, main: string): boolean {
+  if (node.name !== 'if') return false;
+  const condition = /^\(\s*\$(scheme|https|http_x_forwarded_proto)\s+(!?=)\s+([^\s$()]*)\s*\)$/.exec(node.args.join(' '));
+  if (!condition) return false;
+  const [, variable, operator, value] = condition;
+  const actual = variable === 'scheme' ? 'http' : '';
+  if (operator === '=' ? actual !== value : actual === value) return false;
+  return children(node.children ?? [], files, main).some(
+    (d) => d.name === 'return' && /^(?:30[12378]$|https?:\/\/|\$scheme)/.test(d.args[0]),
+  );
+}
+
 function location(port: number, tls: boolean): string {
   const routes = [API, '/api/agent-net/'].map((prefix) => `location ^~ ${prefix} {
     proxy_pass ${prefix === API && tls ? 'https' : 'http'}://127.0.0.1:${prefix === API ? port : 3348};
@@ -363,6 +375,11 @@ export function planNginx(options: {
     for (const server of httpServers) {
       patchServer(server, (body) => {
         const directives = parse('body', body);
+        if (directives.some((d) => redirectsPlainHttp(d, files, main))) {
+          throw new Error(
+            'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
+          );
+        }
         const oldChallenges = directives.filter((d) => d.name === 'location' && d.args.includes(CHALLENGE));
         if (oldChallenges.length > 1) throw new Error('Ambiguous Nginx ACME locations');
         let fallback = 'try_files $uri =404;';

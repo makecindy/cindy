@@ -650,6 +650,7 @@ import {
   reconcilePluginHarnesses,
 } from './pluginHarnesses.js';
 import { pluginEngineAccountRoot } from '../plugin-engine-accounts/paths.js';
+import { createPluginHarnessUsagePersistence } from '../usage/usageSnapshotPersistenceCore.js';
 import {
   handleGhostSetupStatusRequest,
   parseOauthConnectSecretKey,
@@ -10282,6 +10283,7 @@ export function registerGhostIpc(
       return response.ok && isDataOwnerBroadcastScopeCurrent(owner) ? response.result : null;
     },
     accountRoot: pluginEngineAccountRoot,
+    usagePersistence: createPluginHarnessUsagePersistence(),
     log,
   });
   setGhostSecretsHandler(async ({ ghostId, method, pathname, readBodyText, isCurrent }) => {

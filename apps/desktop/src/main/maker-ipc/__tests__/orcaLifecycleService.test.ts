@@ -13,6 +13,7 @@ import {
   ORCA_WORKER_READY_MESSAGE,
   type OrcaLifecycleDeps,
 } from '../orcaLifecycleService';
+import { createOrcaMemberCommands } from '../orcaMemberCommandsCore';
 import type { DispatchWorkerTaskResult } from '../orcaTeamService';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../orcaSessionStartOptions';
 import type {
@@ -933,6 +934,34 @@ describe('OrcaLifecycleService', () => {
       'broadcastSessionCreated:worker-session-1',
       'broadcastOrcaWorkerChanged:lead-1',
     ]);
+  });
+
+  it('keeps the route task effort separate from fallback effort through Desktop enable', async () => {
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('async function enableOrcaInternal(');
+    const adapter = source.slice(start, source.indexOf('async function assertLeadCollabProjectEnabled(', start));
+    const js = ts.transpileModule(`${adapter}\nreturn enableOrcaInternal;`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const bind = new Function('orcaLifecycleService', 'assertLeadCollabProjectEnabled', 'log', js);
+
+    for (const [modelGroup, routeTaskEffort] of [
+      ['coding', 'low'], ['coding', null], ['coding', undefined], ['coding', 'future-tier'], [undefined, 'low'],
+    ] as const) {
+      const { service, deps } = createDeps();
+      const commands = createOrcaMemberCommands({
+        projectOptions: async () => ({ fields: {}, remember: vi.fn() }),
+        enableOrca: bind(service, async () => 'pi', { info: vi.fn() }),
+        assertLead: vi.fn(), disableOrca: vi.fn(), createWorker: service.createWorker,
+        sendToWorker: vi.fn(), captureAuthority: vi.fn(), waitForLeadHistory: vi.fn(), runAssignmentOnce: vi.fn(),
+      });
+      await commands.enable({}, 'lead-1', {
+        workerAgent: 'pi', model: 'fallback', providerId: 'custom', effort: 'high', modelGroup, routeTaskEffort,
+      });
+      expect(deps.createWorkerInTeam).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        model: 'fallback', effort: 'high', modelGroup, routeTaskEffort: modelGroup ? routeTaskEffort : undefined,
+      }), undefined, expect.any(Function));
+    }
   });
 
   it('forwards the first Worker project and worktree to the same creation boundary', async () => {

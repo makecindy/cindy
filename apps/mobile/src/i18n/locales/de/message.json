@@ -398,6 +398,7 @@
     "annotateImageUnavailable": "Bild kommentieren (nicht verfügbar)"
   },
   "queue": {
+    "savingLocally": "Wird gespeichert…",
     "continueSystemInstruction": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
     "systemInstruction": "Systemanweisung",
     "withSource": "{{source}}: {{message}}",

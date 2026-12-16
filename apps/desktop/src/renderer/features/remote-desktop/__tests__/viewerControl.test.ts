@@ -178,6 +178,83 @@ const multiDisplayCaps = {
   ],
 };
 
+it.each([true, false])(
+  'gates manual display reconnect input until the new lease presents (liveDisplaySwitch %s)',
+  async (liveDisplaySwitch) => {
+    const { api } = await fixture(undefined, false, {
+      caps: { platform: 'win32', displays: multiDisplayCaps.displays, liveDisplaySwitch },
+    });
+    present();
+    const original = api.request;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (generation, operation) => {
+      if (operation.op === 'start') {
+        return { lease: 'new', display: multiDisplayCaps.displays[1], controlling: true };
+      }
+      return original(generation, operation);
+    });
+    controller.selectDisplay('two');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request.mock.calls.map(([, operation]) => operation.op)).toEqual([
+      'stop', 'capabilities', 'start',
+    ]);
+    const input = (epoch: string, sequence: number) =>
+      runtime.post?.({
+        type: 'input', epoch, sequence, events: [{ kind: 'move', x: 0.5, y: 0.5 }],
+      });
+    present();
+    input('lease', 1);
+    input('new', 2);
+    expect(snapshot).toMatchObject({ displayId: 'two', ready: false, controlling: false });
+    expect(request.mock.calls.some(([, operation]) => operation.op === 'input')).toBe(false);
+    expect(runtime.receive).toHaveBeenCalledWith({ type: 'ack', epoch: 'new', sequence: 2 });
+    runtime.post?.({ type: 'input', epoch: 'new', sequence: 3, events: [{ kind: 'release' }] });
+    runtime.post?.({ type: 'framePresented', epoch: 'new', displayRevision: 0 });
+    input('new', 4);
+    expect(snapshot.controlling).toBe(true);
+    expect(request.mock.calls.flatMap(([, op]) => op.op === 'input' ? [op.sequence] : []))
+      .toEqual([3, 4]);
+  },
+);
+
+it('does not control a fallback display if the manually selected display disappears', async () => {
+  const caps = { platform: 'win32', displays: multiDisplayCaps.displays };
+  const { api } = await fixture(undefined, false, { caps });
+  present();
+  const original = api.request;
+  const request = vi.spyOn(api, 'request');
+  caps.displays = multiDisplayCaps.displays.slice(0, 1);
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(request.mock.calls.map(([, operation]) => operation.op)).toEqual(['stop', 'capabilities']);
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, error: 'disconnected' });
+  caps.displays = multiDisplayCaps.displays;
+  request.mockImplementation(async (generation, operation) => {
+    if (operation.op === 'start') {
+      return { lease: 'restored', display: caps.displays[1], controlling: true };
+    }
+    return original(generation, operation);
+  });
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.find(([, op]) => op.op === 'start')?.[1]).toMatchObject({
+    displayId: 'two',
+  });
+  runtime.post?.({ type: 'streaming', epoch: 'restored' });
+  expect(snapshot).toMatchObject({ displayId: 'two', controlling: true, error: null });
+});
+
+it('stops a replacement lease reporting a different display before acquiring control', async () => {
+  const { api } = await fixture(undefined, false, { caps: { displays: multiDisplayCaps.displays } });
+  present();
+  const request = vi.spyOn(api, 'request');
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.map(([, operation]) => operation.op)).toEqual([
+    'stop', 'capabilities', 'start', 'stop',
+  ]);
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, error: 'disconnected' });
+});
+
 it('follows the remote window once, then respects a manual screen choice and move', async () => {
   const current = await fixture(undefined, false, { caps: multiDisplayCaps });
   present();

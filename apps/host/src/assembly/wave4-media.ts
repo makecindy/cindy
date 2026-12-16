@@ -28,6 +28,7 @@ declare module './family-ports.js' {
   }
 }
 
+const clearChatAttachments = 'cindy-media:chat-attachments-clear';
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
 const companionWallpapers = [
@@ -97,7 +98,7 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   };
 
-  function bind(channel: typeof report | typeof scan): HostIpcBinding {
+  function bind(channel: typeof clearChatAttachments | typeof report | typeof scan): HostIpcBinding {
     return async (args, request) => {
       const { scope } = capture(request);
       const db = getCurrentDbClientSnapshot();
@@ -131,7 +132,11 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   }
 
-  const bindings: Record<string, HostIpcBinding> = { [report]: bind(report), [scan]: bind(scan) };
+  const bindings: Record<string, HostIpcBinding> = {
+    [clearChatAttachments]: bind(clearChatAttachments),
+    [report]: bind(report),
+    [scan]: bind(scan),
+  };
   for (const name of wallpapers) {
     bindings[name] = async (args, request) => {
       const grant = capture(request);
@@ -160,15 +165,16 @@ export const wave4MediaFamily = {
   ports: { mediaAdmission: 'eager', mediaRuntime: 'eager' },
   nativeOwnerPushChannels: [COMPANION_WALLPAPERS_CHANGED_CHANNEL],
   bind: bindMedia,
-  replyChannels: [report, scan, ...wallpapers],
+  replyChannels: [clearChatAttachments, report, scan, ...wallpapers],
   replyScope: (ctx, channel) => {
     const db = getCurrentDbClientSnapshot();
     const lease = ctx.mediaAdmission?.();
-    const media = channel === report || channel === scan;
+    const media = channel === clearChatAttachments || channel === report || channel === scan;
     return () => (!media || (!!db && db === getCurrentDbClientSnapshot())) && !!lease && lease === ctx.mediaAdmission?.()
       && !ctx.localDbAdmission.isOwnerBoundaryPending();
   },
   resultFields: {
+    [clearChatAttachments]: { result: { cleared: 'required' } },
     'companion-wallpapers:reset': companionFields,
     'companion-wallpapers:set-patch': companionFields,
     'companion-wallpapers:remove-wallpaper': companionFields,

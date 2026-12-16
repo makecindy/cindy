@@ -15,6 +15,7 @@ import type {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import { HumanDesktopInput } from './inputOwnership';
 import {
   resolveLinuxInputBinary,
@@ -50,6 +51,7 @@ import { holdSystemLockShortcut } from './systemLockShortcut';
 
 const exec = promisify(execFile);
 const log = createLogger('remote-desktop:input');
+const NATIVE_INPUT_RETRY_WINDOW_MS = 1_000;
 const inputBinaryName = () =>
   process.platform === 'darwin' ? 'cindy-macos-desktop-input' : 'cindy-windows-desktop-input.exe';
 let build: Promise<string> | null = null;
@@ -178,7 +180,7 @@ async function resolveBinary(): Promise<string> {
 
 export { resolveBinary as resolveDesktopInputBinary };
 
-type DesktopLockState = 'locked' | 'unlocked' | 'unavailable';
+export type DesktopLockState = 'locked' | 'unlocked' | 'unavailable';
 async function probeDesktopLockState(): Promise<DesktopLockState> {
   try {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
@@ -347,6 +349,7 @@ export class DesktopInputHost {
     private readonly runtime: {
       platform?: NodeJS.Platform;
       openLinuxInput?: typeof openLinuxDesktopInput;
+      readLockState?: () => Promise<DesktopLockState>;
       resolveBinary(): Promise<string>;
       spawn(binary: string, args?: string[]): ChildProcessWithoutNullStreams;
     } = {
@@ -420,22 +423,48 @@ export class DesktopInputHost {
         this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
       } else this.linuxPoint = null;
-      if (
-        platform === 'win32' &&
-        !this.runtime.platform &&
-        (await readWindowsDesktopSupport()) === 'ready'
-      ) {
+      if (platform === 'win32' && !this.runtime.platform) {
+        const support = await readWindowsDesktopSupport();
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-        const connection = await openWindowsDesktopConnection({ mode: 'input' });
-        if (generation !== this.generation) {
-          connection.close();
-          throw new Error('DESKTOP_LEASE_EXPIRED');
+        let lockState: DesktopLockState | undefined;
+        const readLockState = async (): Promise<DesktopLockState> => {
+          if (lockState === undefined)
+            lockState = await (this.runtime.readLockState ?? readDesktopLockState)();
+          return lockState;
+        };
+        let attempts = support === 'unavailable' ? 2 : 1;
+        if (support === 'missing' && (await readLockState()) === 'unlocked') attempts = 0;
+        const retryDeadline = performance.now() + NATIVE_INPUT_RETRY_WINDOW_MS;
+        let failure: unknown;
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
+          if (attempt) {
+            if (performance.now() >= retryDeadline) break;
+            await new Promise((resolve) => setTimeout(resolve, 400));
+          }
+          if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          try {
+            const connection = await openWindowsDesktopConnection({ mode: 'input' });
+            if (generation !== this.generation) {
+              connection.close();
+              throw new Error('DESKTOP_LEASE_EXPIRED');
+            }
+            this.windows = connection;
+            this.displayId = displayId;
+            this.heartbeat = setInterval(() => this.write([]), 2000);
+            this.privacyPaused = false;
+            return;
+          } catch (error) {
+            if (error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED') throw error;
+            failure = error;
+          }
         }
-        this.windows = connection;
-        this.displayId = displayId;
-        this.heartbeat = setInterval(() => this.write([]), 2000);
-        this.privacyPaused = false;
-        return;
+        if (failure) {
+          if ((await readLockState()) !== 'unlocked') {
+            log.warn('Windows lock-screen input needs the system service', failure);
+            throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+          }
+          log.warn('Windows system input service unavailable', failure);
+        }
       }
       const binary = await this.runtime.resolveBinary();
       if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -462,7 +491,7 @@ export class DesktopInputHost {
         if (this.child === child) this.onFailure();
       });
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8000);
+        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8_000);
         let text = '';
         const finish = (error?: Error) => {
           clearTimeout(timer);
@@ -604,7 +633,7 @@ export class DesktopInputHost {
     wheel = false,
   ): Promise<boolean> {
     const child = this.child;
-    const line = `${JSON.stringify(events)}\n`;
+    const line = encodeNativeJsonLine(events);
     const connection = this.windows;
     const linuxX11 = this.linuxX11;
     const bytes = Buffer.byteLength(line);

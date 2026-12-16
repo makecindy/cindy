@@ -12,6 +12,7 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import {
   buildAgentCapabilitiesCacheKey,
   getCachedAgentCapabilities,
+  subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
 import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
@@ -90,8 +91,10 @@ export function AutomationModelPickerSheet({
   const auth = useAuth();
   const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
-  const providers = useDeviceProviders(visible ? deviceId : undefined, visible);
-  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(null);
+  const providers = useDeviceProviders(deviceId, visible, undefined, undefined, visible);
+  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>(() =>
+    deviceId ? getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, 'claude-code')) : null,
+  );
   const remoteSupported = capabilities?.supportsScheduleAgentDeviceSelection === true;
 
   useEffect(() => {
@@ -99,6 +102,9 @@ export function AutomationModelPickerSheet({
     let cancelled = false;
     const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, 'claude-code'));
     if (cached) setCapabilities(cached);
+    const unsubscribe = subscribeAgentCapabilities(deviceId, 'claude-code', (next) => {
+      if (!cancelled && next) setCapabilities(next);
+    });
     void loadMobileAgentCapabilities({
       deviceId,
       agentKind: 'claude-code',
@@ -114,6 +120,7 @@ export function AutomationModelPickerSheet({
       });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [deviceId, link.openLink, maker, visible]);
 
@@ -290,8 +297,9 @@ export function AutomationModelPickerSheet({
         scope: JSON.stringify([auth.user?.id, deviceId, 'automation']),
         agents: ALL_AUTOMATION_AGENTS,
         ...(modelGroups ? { modelGroups } : {}),
-        loadCapabilities: (kind) => loadMobileAgentCapabilities({
+        loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
           deviceId,
+          isCurrent: isOpen,
           agentKind: kind,
           openLink: link.openLink,
           getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),

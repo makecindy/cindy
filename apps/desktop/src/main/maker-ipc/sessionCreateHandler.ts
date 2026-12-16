@@ -9,8 +9,11 @@ import {
   readCreateSessionOpts,
   withCreateSessionStderr,
 } from './sessionRequest.js';
+import { createLogger } from '../logger.js';
 import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+
+const log = createLogger('maker-ipc:session-create');
 
 function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
   const msg = err instanceof Error ? err.message : String(err);
@@ -113,6 +116,9 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
         const remoteRouteCode = remoteRouteErrorCode(err);
         if (remoteRouteCode) {
           const msg = err instanceof Error ? err.message : String(err);
+          if (remoteRouteCode !== 'REMOTE_PROVIDER_UPDATING' && !(err instanceof Error && err.name === 'AbortError')) {
+            log.warn('session create route admission failed %j', { code: remoteRouteCode });
+          }
           throwIpcError(remoteRouteCode, msg);
         }
         throw err;
