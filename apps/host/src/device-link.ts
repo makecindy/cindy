@@ -199,6 +199,11 @@ import {
   parsePeerAppUpdateRequest,
 } from '@cindy/device-link';
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
+import {
+  archiveLinkedSideChatOnHost,
+  registerHostMakerObservabilityChannels,
+  type HostMakerObservabilityPorts,
+} from './device-link-maker-observability.js';
 import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
@@ -400,6 +405,7 @@ export interface HostDeviceLinkPorts {
     holdGeneration(): number;
     directory(): Promise<readonly DeviceView[]>;
   };
+  makerObservability?: HostMakerObservabilityPorts;
 }
 
 export interface RemotePushChange {
@@ -1474,6 +1480,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return readGitSafetyWire();
   });
+  registerHostMakerObservabilityChannels({
+    register: (channel, handler) => registry.register(channel, handler),
+    assertCurrent,
+    refuseWhileHeld,
+    captureControllerAccess: (peer, write) => captureControllerAccess(peer, write),
+    publish: deps.publish,
+    updateSessionBudget: async (sessionId, budget, assertAccess) => {
+      const caller = getDeviceLinkInvokeContext();
+      if (!caller || !assertAccess) throwIpcError('PERMISSION_DENIED', 'Device-link caller context is required');
+      const run = () => call('/api/sessions/update', { sessionId, patch: { contextWindowBudget: budget } });
+      await runDeviceLinkInvokeContext({ ...caller, assertSessionWriteAccess: assertAccess }, run);
+    },
+  }, {
+    ...deps.makerObservability,
+    getLiveSession: deps.makerObservability?.getLiveSession,
+  });
   registry.register('maker:create-session', async ([input]) => {
     const body = requireObject(input);
     const requestedId = typeof body.id === 'string' && body.id ? body.id : null;
@@ -1621,7 +1643,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         || patch.status !== 'archived' || Object.keys(raw).length !== 2) {
         throwIpcError('INVALID_PARAMS', 'Invalid linked follow-up archive intent');
       }
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Linked side-chat archive is not supported on the Node Host');
+      return archiveLinkedSideChatOnHost(
+        sessionId,
+        archiveSideChatParentId,
+        { assertCurrent, refuseWhileHeld, captureControllerAccess, publish: deps.publish },
+        deps.makerObservability?.finishSideChatArchive,
+      );
     }
     if (discardWorktreeChanges !== undefined) {
       if (discardWorktreeChanges !== true || patch.status !== 'archived') {

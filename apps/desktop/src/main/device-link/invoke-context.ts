@@ -32,6 +32,7 @@ export interface DeviceLinkInvokeContext {
   assertInputDeliveryAccess?: () => void;
   assertMessageDeleteAccess?: () => void;
   assertSessionDeleteAccess?: () => void;
+  assertSessionWriteAccess?: () => void;
   assertSessionModelSelectionAccess?: () => void;
   prepareMemberReply?: (prepare: () => Promise<() => void>) => void;
   memberNotification?: { scope: DataOwnerBroadcastScope; current(): boolean };

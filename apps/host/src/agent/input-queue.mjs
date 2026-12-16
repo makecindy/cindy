@@ -1279,7 +1279,7 @@ export function createInputQueue(deps) {
         const holdGeneration = profileHoldGeneration;
         return commandWithRouteLock(id, async (state, admission, signal) => {
           refuseWhileHeld();
-          const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation(); };
+          const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation?.(); };
           const row = await deps.readSession(id);
           await check();
           if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
@@ -1327,6 +1327,49 @@ export function createInputQueue(deps) {
           } finally {
             if (restored) await executor.closeRuntime(id);
           }
+        });
+      },
+      compact(id, createOpts, opts, beforeMutation) {
+        if (!createOpts || typeof createOpts !== 'object') {
+          throwIpcError('INVALID_PARAMS', 'createOpts required');
+        }
+        if (createOpts.agentKind !== 'claude-code') {
+          throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
+        }
+        const boundary = parseControlBoundary(id, opts);
+        const userName = opts && typeof opts === 'object' && typeof opts.userName === 'string'
+          ? opts.userName : undefined;
+        return command(id, async () => {
+          refuseWhileHeld();
+          await beforeMutation?.();
+          assertControlBoundary(id, boundary);
+          const stored = await deps.readSession(id);
+          assertCurrent();
+          refuseWhileHeld();
+          await beforeMutation?.();
+          if (!stored) throwIpcError('NOT_FOUND', 'Session does not exist');
+          if (stored.source === 'review') {
+            throwIpcError('PRECONDITION_FAILED', 'Review tasks cannot accept external input');
+          }
+          if (makerKind(stored.agentKind) !== 'claude-code') {
+            throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
+          }
+          const result = await coordinator.compact(id, storedSessionOptions(stored), {
+            ...(userName !== undefined ? { userName } : {}),
+            beforeMutation: async () => {
+              assertCurrent();
+              refuseWhileHeld();
+              await beforeMutation?.();
+              const latest = await deps.readSession(id);
+              assertCurrent();
+              refuseWhileHeld();
+              if (!latest) throwIpcError('NOT_FOUND', 'Session does not exist');
+              if (makerKind(latest.agentKind) !== 'claude-code') {
+                throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
+              }
+            },
+          });
+          return project(result);
         });
       },
       assertOrcaDispatchAllowed() {
@@ -1404,6 +1447,7 @@ export function createInputQueue(deps) {
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {
         await check(); assertCurrent();
+        const previous = deps.getMaker()?.getSession(id);
         const options = storedSessionOptions(await deps.readSession(id));
         await check(); assertCurrent();
         const [extraDirs, writableDirs] = await Promise.all([
@@ -1413,7 +1457,23 @@ export function createInputQueue(deps) {
         if (extraDirs?.length) Object.assign(options, directoryGrantsForRuntime(extraDirs));
         if (writableDirs?.length) options.writableDirs = writableDirs;
         const session = await executor.restoreSession(id, options, check);
-        await check(); assertCurrent(); return session;
+        try {
+          await check(); assertCurrent();
+        } catch (err) {
+          if (!previous && session) {
+            try {
+              const closed = await executor.closeRuntime(id, session);
+              if (closed === false) log.warn('restore failure cleanup deferred', { sessionId: id });
+            } catch (error) {
+              log.warn('restore failure cleanup failed', {
+                sessionId: id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+          throw err;
+        }
+        return session;
       }),
       enqueueDurableWrite: (id, label, fn) => command(id, () => executor.enqueueDurableWrite(id, label, fn)),
       readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError

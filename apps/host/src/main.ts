@@ -245,6 +245,7 @@ import { createProviderGroupStore } from '../../desktop/src/main/provider-group/
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
+import { reconcileStrandedOrcaLeads } from '../../desktop/src/main/localDb/orcaStrandedLeadReconcile.js';
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
 import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { captureCutoverStartup, startHostProfileCutover } from './agent/production-cutover.js';
@@ -465,6 +466,7 @@ import { hostReviewPdf } from './assembly/review/pdf.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
+import { createForkOrchestration } from '../../desktop/src/main/maker-orchestration/fork.js';
 import { registerPiUserDataMarkers, registerUserDataMarkers } from '../../desktop/src/main/process-monitor/agent-scan.js';
 import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { botProfiles, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
@@ -1451,6 +1453,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const opened = !startupSettled && realm && current()
     ? await migrationProgress.open({ owner: ownerId, realm, generation }, current, openDb) : await openDb();
   ownerDatabaseEpoch++;
+  reconcileStrandedOrcaLeads(opened.db);
   const client = createDbClientForHandle({
     db: opened.db,
     drizzle: opened.drizzle,
@@ -6074,9 +6077,58 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
+  const unsupportedHostRemoteFork = async (): Promise<never> => {
+    const err = new Error('Remote native history fork is not supported on this host') as Error & { code?: string };
+    err.code = 'REMOTE_NOT_SUPPORTED';
+    throw err;
+  };
+  const hostFork = createForkOrchestration({
+    getMaker: () => {
+      if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is unavailable');
+      return agentGraph.maker;
+    },
+    resolveHandoffWindow: async (sessionId, route) => {
+      if (!agentGraph || !route.model || route.remoteHostId || route.agentKind === 'acp') return null;
+      return agentGraph.contextRecovery.resolveHandoffWindow(sessionId, {
+        agentKind: route.agentKind,
+        model: route.model,
+        providerId: route.providerId,
+        agentDeviceId: route.agentDeviceId,
+      });
+    },
+    sharedTask: {
+      authorizeHistory: unsupportedHostRemoteFork,
+      authorizeExecutor: unsupportedHostRemoteFork,
+      release: unsupportedHostRemoteFork,
+      invoke: unsupportedHostRemoteFork,
+    },
+  });
   const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
   deviceLink = createHostDeviceLink({
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
+    makerObservability: {
+      getLiveSession: id => agentGraph?.maker.getSession(id),
+      listActiveSessions: () => agentGraph?.maker.listActiveSessions() ?? [],
+      getAgentMemoryStatus: agentKind => {
+        if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is unavailable');
+        return agentGraph.maker.getAgentMemoryStatus(agentKind);
+      },
+      resolveSessionContextWindowBounds: input => agentGraph?.modelWindow.resolveSessionContextWindowBounds(input) ?? null,
+      compactSession: (id, instructions, beforeMutation, beforeDelivery, assertAuthority) =>
+        inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery, assertAuthority),
+      compactInput: (id, createOpts, opts, beforeMutation) =>
+        inputQueue.compact(id, createOpts, opts, beforeMutation),
+      assertReviewSettingsUnlocked: id => runtimeSelection.assertReviewSettingsUnlocked(id),
+      createSideChat: (sourceSessionId, childId, beforeMutation) =>
+        hostFork.createSideChat(sourceSessionId, childId, beforeMutation),
+      finishSideChatArchive: async (sessionId, assertCurrent) => {
+        await agentGraph?.maker.closeSession(sessionId);
+        interactions.detach(sessionId, 'session_closed');
+        assertCurrent();
+        if (orca) await orca.endTeam(sessionId, assertCurrent);
+        orca?.publishWorkerChanged(sessionId);
+      },
+    },
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),
     companionEntry,

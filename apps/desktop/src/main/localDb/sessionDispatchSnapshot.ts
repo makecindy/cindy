@@ -35,6 +35,7 @@ export interface SessionRowSnapshot {
   agentKind?: string | null;
   source?: string | null;
   sideChatPromoted?: boolean;
+  sideChatClosePending?: boolean;
   model?: string | null;
   effort?: string | null;
   fastMode?: FastMode | null;
@@ -73,6 +74,7 @@ async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot 
       agentKind: sessions.agentKind,
       source: sessions.source,
       sideChatPromoted: sessions.sideChatPromoted,
+      sideChatClosePending: sessions.sideChatClosePending,
       model: sessions.model,
       effort: sessions.effort,
       fastMode: sessions.fastMode,

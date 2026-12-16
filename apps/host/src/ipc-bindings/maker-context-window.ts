@@ -205,7 +205,7 @@ function readContextTargets(targets: readonly ModelPriceOverrideTarget[]): Model
 export async function readHostSessionContextWindowRoute(
   sessionId: string,
   requestedRoute: ReturnType<typeof normalizeSessionContextWindowBoundsRoute>,
-  resolveContextWindowBounds: MakerContextWindowDeps['resolveContextWindowBounds'],
+  resolveContextWindowBounds: (input: Parameters<MakerContextWindowDeps['resolveContextWindowBounds']>[0]) => SessionContextWindowBounds | null,
 ): Promise<{ agent: AgentKind; providerId: string | null; modelId: string; bounds: SessionContextWindowBounds } | null> {
   const [row] = await getDbClient()
     .drizzle.select({
@@ -223,19 +223,16 @@ export async function readHostSessionContextWindowRoute(
     : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
   const modelId = requestedRoute?.model ?? row?.model ?? null;
   if (!modelId) return null;
-  return {
+  const bounds = resolveContextWindowBounds({
+    catalog: getActiveCatalog(),
     agent,
     providerId,
     modelId,
-    bounds: resolveContextWindowBounds({
-      catalog: getActiveCatalog(),
-      agent,
-      providerId,
-      modelId,
-      budget: readSessionContextWindowBudget(sessionId),
-      budgetCustomized: isSessionContextWindowBudgetCustomized(sessionId),
-    }),
-  };
+    budget: readSessionContextWindowBudget(sessionId),
+    budgetCustomized: isSessionContextWindowBudgetCustomized(sessionId),
+  });
+  if (!bounds) return null;
+  return { agent, providerId, modelId, bounds };
 }
 
 export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Record<string, HostIpcBinding> {

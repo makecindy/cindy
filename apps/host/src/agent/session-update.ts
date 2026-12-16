@@ -131,9 +131,12 @@ export function createHostSessionUpdate(deps: {
       delete patch.contextWindowBudget;
     }
     if (budgetOnly) {
+      assertOwnerCurrent();
       await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });
+      assertOwnerCurrent();
       const [row] = await db.select().from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
       if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
+      assertOwnerCurrent();
       return sessionToCamel({ ...row, messageCount: 0 });
     }
     const terminal = patch.status === 'archived' || patch.status === 'deleted';
@@ -223,11 +226,17 @@ export function createHostSessionUpdate(deps: {
       catch (error) { console.warn('[sessions] pinned summary trigger failed', { sessionId, error: error instanceof Error ? error.message : String(error) }); }
     }
     if (hasBudget) {
+      assertWriteAllowed();
+      let failure: unknown = null;
       try {
         await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });
       } catch (error) {
+        failure = error;
+      }
+      assertWriteAllowed();
+      if (failure !== null) {
         console.warn('[sessions] write context window budget failed; row update already applied', {
-          sessionId, error: error instanceof Error ? error.message : String(error),
+          sessionId, error: failure instanceof Error ? failure.message : String(failure),
         });
       }
     }
@@ -256,7 +265,9 @@ export function createHostSessionUpdate(deps: {
     }
     const deletedIds: string[] = [];
     const owner = getCurrentDbClientSnapshot();
-    const assertDeleteAccess = getDeviceLinkInvokeContext()?.assertSessionDeleteAccess;
+    const invokeCtx = getDeviceLinkInvokeContext();
+    const assertDeleteAccess = invokeCtx?.assertSessionDeleteAccess;
+    const assertSessionWriteAccess = invokeCtx?.assertSessionWriteAccess;
     const assertOwnerCurrent = () => {
       if (getCurrentDbClientSnapshot() !== owner) throwIpcError('NOT_FOUND', 'Host account changed');
     };
@@ -264,6 +275,7 @@ export function createHostSessionUpdate(deps: {
       assertOwnerCurrent();
       assertWriteAllowed?.();
       assertDeleteAccess?.();
+      assertSessionWriteAccess?.();
     };
     try {
       return await withSendToSessionLock(sessionId, () => {
