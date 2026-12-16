@@ -421,20 +421,31 @@ function RemoteFileBrowserContent() {
     openPreview(item.relPath);
   }, [openDirectory, openImageLightbox, openPreview]);
 
+  const searchPreviewSeqRef = useRef(0);
+  const cancelSearchPreview = useCallback(() => {
+    searchPreviewSeqRef.current++;
+  }, []);
+  useFocusEffect(useCallback(() => cancelSearchPreview, [
+    auth.accountGeneration, cancelSearchPreview, deviceId, relPath, sessionId, workdir,
+  ]));
 
   const openSearchResult = useCallback((match: FileBrowserNameMatch) => {
+    const seq = ++searchPreviewSeqRef.current;
     if (fileThumbKind(match.name) !== 'image') {
       openPreview(match.relPath);
       return;
     }
     void (async () => {
+      const isCurrent = () => seq === searchPreviewSeqRef.current;
       let mtimeMs = Date.now();
       let sizeBytes = 0;
       try {
         const raw = await withTransientRemoteRetry(async () => {
+          if (!isCurrent()) return [];
           await openLink(deviceId);
+          if (!isCurrent()) return [];
           return maker.fileBrowser.listDir(workdir, parentRelPath(match.relPath) ?? '');
-        });
+        }, { shouldRetry: isCurrent });
         const entry = normalizeRemoteOpDirEntries(raw).find((item) => item.relPath === match.relPath);
         if (entry) {
           mtimeMs = entry.mtimeMs;
@@ -442,6 +453,7 @@ function RemoteFileBrowserContent() {
         }
       } catch {
       }
+      if (!isCurrent()) return;
       openImageLightbox({
         key: `file:${match.relPath}`,
         name: match.name,
@@ -813,12 +825,19 @@ function RemoteFileBrowserContent() {
           loading={searchReady && (searchMode === 'content' ? searchQuery.length >= 2 && !currentContent : !hasFileIndex && !nameSearchFailed)}
           mode={searchMode}
           onCancel={() => {
+            cancelSearchPreview();
             setSearchOpen(false);
             setQuery('');
             setContentSearch(null);
           }}
-          onChangeMode={setSearchMode}
-          onChangeQuery={setQuery}
+          onChangeMode={(mode) => {
+            if (mode !== searchMode) cancelSearchPreview();
+            setSearchMode(mode);
+          }}
+          onChangeQuery={(value) => {
+            if (value !== query) cancelSearchPreview();
+            setQuery(value);
+          }}
           query={query}
           workdirLabel={pathLevels[pathLevels.length - 1]?.label ?? ''}
         />
