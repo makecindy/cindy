@@ -378,6 +378,9 @@ function profileMonitor(t, f, beforeInputRelease = () => {}) {
 test('Host retries a failed pause cleanup and publishes one current list and state', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
+  markGhostRecommendationInstalled(f.id);
+  const installedAt = readGhostRecommendationEntries().find(entry => entry.id === f.id).installedAt;
+  assert.ok(installedAt > 0);
   await f.runtime.reconcile();
   await f.call();
   const dispose = f.runtime.library.disposeGhost.bind(f.runtime.library);
@@ -432,6 +435,7 @@ test('Host retries a failed pause cleanup and publishes one current list and sta
   const events = f.pushes.filter(event => ['ghosts:changed', 'ghosts:runtime-changed'].includes(event.channel));
   assert.deepEqual(events.map(event => event.channel), ['ghosts:changed', 'ghosts:runtime-changed']);
   assert.equal(installedGhostStoragePart(events[0].payload.ghosts[0]), f.id);
+  assert.equal(events[0].payload.ghosts[0].installedAt, installedAt);
   assert.deepEqual(events[1].payload, f.runtime.runtimeStates());
   assert.deepEqual(await f.call(), { ok: true, result: true });
 });
