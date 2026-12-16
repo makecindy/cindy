@@ -984,6 +984,26 @@ describe('orca remote worker runtime', () => {
     expect(deps.onTurnEnded).toHaveBeenCalledWith('proxy-1', { status: 'done', finalText: 'Second reply' });
   });
 
+  it('requires a new running snapshot after reconnect even when another input was queued successfully', async () => {
+    const { runtime, deps, state } = setup({ running: true });
+    await runtime.pollNow();
+    expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(true);
+    expect(deps.onTurnStarted).not.toHaveBeenCalled();
+    state.offline = true;
+    await runtime.pollNow();
+    expect(runtime.isTurnRunning('proxy-1')).toBe(true);
+    state.offline = false;
+    await expect(runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'new input', clientId: 'c-1' }))
+      .resolves.toMatchObject({ ok: true, mode: 'queued' });
+    expect(runtime.isReachable('proxy-1')).toBe(true);
+    expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(false);
+    vi.mocked(deps.onWorkerStateChanged).mockClear();
+    await runtime.pollNow();
+    expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(true);
+    expect(deps.onWorkerStateChanged).toHaveBeenCalledWith('lead-1');
+    runtime.stop();
+  });
+
   it('marks the device unreachable without failing the worker, then recovers and still reports', async () => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });

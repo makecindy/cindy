@@ -111,6 +111,7 @@ type RemoteWorkerStatusProvider = (
 ) => {
   deviceName: string;
   reachable: boolean;
+  isTurnRunning: boolean;
   workingDir?: string;
   modelIdentity?: OrcaRemoteWorkerModelIdentity;
   bot?: OrcaWorkerBotIdentity;
@@ -572,15 +573,19 @@ export async function updateWorkerIdentity(input: {
   }
 }
 
+type WorkerListView = 'lifecycle' | 'display';
+
 export async function listWorkersByLead(
   leadSessionId: string,
+  view: WorkerListView = 'lifecycle',
 ): Promise<OrcaWorkerRecord[]> {
-  const grouped = await listWorkersByLeads([leadSessionId]);
+  const grouped = await listWorkersByLeads([leadSessionId], view);
   return grouped[leadSessionId] ?? [];
 }
 
 export async function listWorkersByLeads(
   leadSessionIds: readonly string[],
+  view: WorkerListView = 'lifecycle',
 ): Promise<Record<string, OrcaWorkerRecord[]>> {
   const uniqueLeadSessionIds = [...new Set(leadSessionIds)];
   const grouped = Object.fromEntries(uniqueLeadSessionIds.map((id) => [id, [] as OrcaWorkerRecord[]]));
@@ -621,7 +626,7 @@ export async function listWorkersByLeads(
             avatarColor: row.botAvatarColor ?? 'violet',
           }
         : undefined;
-    grouped[row.team.leadSessionId]?.push(workerToRecord(row.worker, row.team, row.session, bot));
+    grouped[row.team.leadSessionId]?.push(workerToRecord(row.worker, row.team, row.session, bot, view));
   }
   return grouped;
 }
@@ -1103,11 +1108,13 @@ function workerToRecord(
   team: typeof orcaTeams.$inferSelect,
   session: typeof sessions.$inferSelect,
   bot?: OrcaWorkerBotIdentity,
+  view: WorkerListView = 'lifecycle',
 ): OrcaWorkerRecord {
   const execution = worker.executionDeviceId && worker.remoteSessionId
     ? remoteWorkerStatusProvider?.(worker.sessionId, worker.executionDeviceId)
     : undefined;
-  const { modelIdentity, bot: remoteBot, ...executionStatus } = execution ?? {};
+  const { modelIdentity, bot: remoteBot, isTurnRunning, ...executionStatus } = execution ?? {};
+  const showRemoteTurn = view === 'display' && isTurnRunning && execution?.reachable;
   const resolvedBot = bot ?? remoteBot;
   const identity = worker.executionDeviceId ? modelIdentity : projectWorkerModelIdentity(session);
   const sourceId = identity ? identity.providerId : session.agentKind === 'acp' ? session.providerId : undefined;
@@ -1117,12 +1124,12 @@ function workerToRecord(
     teamId: worker.teamId,
     leadSessionId: team.leadSessionId,
     sessionId: worker.sessionId,
-    status: worker.status as OrcaWorkerStatus,
+    status: showRemoteTurn ? 'running' : worker.status,
     label: worker.label,
     worktreeBranch: worker.worktreeBranch,
     role: worker.role,
     focused: worker.focused,
-    idleSince: msToIso(worker.idleSince),
+    idleSince: showRemoteTurn ? null : msToIso(worker.idleSince),
     createdAt: new Date(worker.createdAt).toISOString(),
     updatedAt: new Date(worker.updatedAt).toISOString(),
     ...(session.status === 'archived' ? { archived: true } : {}),

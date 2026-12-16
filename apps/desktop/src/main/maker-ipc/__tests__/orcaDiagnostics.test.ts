@@ -95,6 +95,24 @@ describe('orca diagnostics read-only helpers', () => {
     expect(deps.readSessionActivity).not.toHaveBeenCalled();
   });
 
+  it('reports a remote turn consistently with the member list and drops stale activity on disconnect', async () => {
+    const local = createDeps();
+    const [worker] = await local.listWorkersByLead('lead-1');
+    local.listWorkersByLead = async () => [{ ...worker!, status: 'idle', executionDevice: { deviceId: 'remote' } }];
+    let reachable = true;
+    const deps = withRemoteWorkerDiagnostics(local, {
+      isRemote: () => true, isReachable: () => reachable, isTurnRunning: () => true, latestReply: async () => '',
+    });
+    const read = () => getOrcaWorkspaceInfoReadOnly(deps, 'lead-1');
+    await expect(read()).resolves.toMatchObject({ workers: [{
+      status: 'running', session_status: 'running', is_working: true, idle_ms: null,
+    }] });
+    reachable = false;
+    await expect(read()).resolves.toMatchObject({ workers: [{
+      status: 'idle', session_status: 'unreachable', is_working: false,
+    }] });
+  });
+
   it('keeps execution-device activity unknown and does not read proxy-local activity', async () => {
     const local = createDeps({ readSessionActivity: vi.fn(async () => ({ phase: 'needs-interaction', interactionKind: 'permission' })) });
     const deps = withRemoteWorkerDiagnostics(local, {

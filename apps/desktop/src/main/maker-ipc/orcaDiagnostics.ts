@@ -114,11 +114,11 @@ export function withRemoteWorkerDiagnostics(
     getSessionStatus(id) {
       if (!remote.isRemote(id)) return local.getSessionStatus(id);
       if (!remote.isReachable(id)) return 'unreachable';
-      return remote.isTurnRunning(id) ? 'running' : 'idle';
+      return remote.isTurnRunning(id, 'confirmed') ? 'running' : 'idle';
     },
     async getWorkerFlowStatus(id) {
       if (!remote.isRemote(id)) return local.getWorkerFlowStatus(id);
-      const running = remote.isTurnRunning(id);
+      const running = remote.isReachable(id) && remote.isTurnRunning(id, 'confirmed');
       return { isWorking: running, willQueue: running, queuedCount: 0, queuePaused: false };
     },
     readLatestAssistantMessage: id => remote.isRemote(id) ? remote.latestReply(id) : local.readLatestAssistantMessage(id),
@@ -144,6 +144,7 @@ async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnostic
   const archived = worker.archived === true;
   const worktree = archived || worker.executionDevice ? undefined : deps.getWorkerWorktree?.(worker.sessionId);
   const sessionStatus = archived ? 'archived' : deps.getSessionStatus(worker.sessionId);
+  const remoteRunning = worker.executionDevice && sessionStatus === 'running';
   const flow = archived
     ? { isWorking: false, willQueue: false, queuedCount: 0, queuePaused: false }
     : await deps.getWorkerFlowStatus(worker.sessionId);
@@ -152,13 +153,13 @@ async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnostic
   return {
     worker_id: worker.id,
     session_id: worker.sessionId,
-    status: worker.status,
+    status: remoteRunning ? 'running' : worker.status,
     ...(archived ? { archived: true } : {}),
     session_status: sessionStatus,
     activity_phase: activity?.phase ?? null,
     waiting_for_user: waitingForUser,
     interaction_kind: waitingForUser ? activity?.interactionKind ?? null : null,
-    idle_ms: idleMs(worker),
+    idle_ms: remoteRunning ? null : idleMs(worker),
     restored_from_storage: sessionStatus === 'not_running',
     is_working: flow.isWorking,
     will_queue: flow.willQueue,

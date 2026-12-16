@@ -940,6 +940,30 @@ describe('wrapTeamDeps', () => {
     }
   });
 
+  it('only interrupts a directly started turn on an idle proxy while the execution device is reachable', async () => {
+    let offline = false;
+    const h = await trackedTeam({ handle: (_device, channel) => {
+      if (channel === 'maker:list-active') return offline ? fail('DEVICE_OFFLINE', 'offline')
+        : ok({ sessions: [{ sessionId: 'remote-1', isTurnRunning: true }] });
+    } });
+    const idle = () => h.service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' });
+    const aborts = () => h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:abort-session');
+    try {
+      await h.workers.runtime.pollNow();
+      expect(h.getWorker().status).toBe('idle');
+      expect(h.deps.updateWorkerStatus).not.toHaveBeenCalled();
+      offline = true;
+      await h.workers.runtime.pollNow();
+      await expect(idle()).resolves.toMatchObject({ ok: false, errorCode: 'ALREADY_IDLE' });
+      expect(aborts()).toHaveLength(0);
+      offline = false;
+      await h.workers.runtime.pollNow();
+      await expect(idle()).resolves.toEqual({ ok: true, workerId: 'w-1', remoteRuntimeRetained: true });
+      expect(aborts()).toEqual([['mac-mini', 'maker:abort-session', ['remote-1']]]);
+      expect(h.deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
+    } finally { h.workers.stop(); }
+  });
+
   it.each(['idle', 'release'] as const)('retains remote done without background evidence but honors explicit %s', async (action) => {
     const report = reportService();
     const h = await trackedTeam({ handle: report.handle });
