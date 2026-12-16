@@ -47,6 +47,7 @@ import {
 
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
+import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 
 export interface HostIpcOwnerView {
   readonly dataOwnerId: string | null;
@@ -63,6 +64,7 @@ export interface HostIpcProxyDeps {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
   readonly fetch?: typeof fetch;
   readonly readOwner: () => HostIpcOwnerView;
   readonly isOwnerBoundaryPending?: () => boolean;
@@ -134,7 +136,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const doFetch = deps.fetch ?? fetch;
   const documentPolicy = deps.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY;
   const pinned = deps.instanceId ?? null;
-  let instanceId: string | null = pinned;
+  let instanceId: string | null = deps.expectedRelease ? null : pinned;
   let connectionGeneration = 0;
   let manifest: { instanceId: string; load: Promise<NegotiatedHost> } | null = null;
   const mismatched = new Set<string>();
@@ -410,6 +412,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           deps.log?.('Host instance changed; staying on the pinned instance', { pinned, attached: body.instanceId });
           return null;
         }
+        if (deps.expectedRelease && !verifyHostAttachmentRelease(body, deps.expectedRelease)) {
+          deps.log?.('Host attachment release mismatch; refusing attachment', { attached: body.instanceId });
+          return null;
+        }
         if (body.ready !== true) {
           deps.log?.('Host attachment not ready', { instanceId: body.instanceId });
           return null;
@@ -437,10 +443,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (reply.status === 503 && body?.error === HOST_STOPPING) throw new ReattachNeeded('Host is stopping', instance);
       if (reply.status === 404) {
         deps.log?.('Host IPC manifest not offered', { status: reply.status });
+        if (deps.expectedRelease) {
+          throw createIpcError('CONNECTION_FAILED', 'Host IPC manifest is required for this release');
+        }
         return { entries: new Map<string, string>() };
       }
       if (reply.status === 200 && body?.protocol !== HOST_IPC_PROTOCOL) {
         deps.log?.('Host IPC manifest has another protocol', { protocol: body?.protocol });
+        if (deps.expectedRelease) {
+          throw createIpcError('CONNECTION_FAILED', 'Host IPC manifest protocol is incompatible with this release');
+        }
         return { entries: new Map<string, string>() };
       }
       if (reply.status !== 200 || body?.instanceId !== instance || !Array.isArray(body.entries)) {

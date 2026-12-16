@@ -9,7 +9,10 @@ import {
 
 const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => logger }));
-vi.mock('@cindy/maker-core/spawn-owned-codex', () => ({ getCodexOwnerGuard: vi.fn() }));
+vi.mock(import('@cindy/maker-core/spawn-owned-codex'), async importOriginal => ({
+  ...await importOriginal(),
+  getCodexOwnerGuard: vi.fn(),
+}));
 
 const platform = process.platform;
 const root = 900100;

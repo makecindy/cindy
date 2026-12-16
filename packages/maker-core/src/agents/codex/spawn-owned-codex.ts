@@ -21,10 +21,19 @@ printf '%s\\n' "$!" >&3
 exec "$@" 3<&-
 `;
 
-const ownerGuards = new WeakMap<ChildProcess, { pid?: number }>();
+export interface OwnedCodexInvocation {
+  readonly binary: string;
+  readonly firstArg: string | undefined;
+}
+
+const ownerGuards = new WeakMap<ChildProcess, { pid?: number; invocation: OwnedCodexInvocation }>();
 
 export function getCodexOwnerGuard(child: ChildProcess): Readonly<{ pid?: number }> | undefined {
   return ownerGuards.get(child);
+}
+
+export function getOwnedCodexInvocation(child: ChildProcess): OwnedCodexInvocation | undefined {
+  return ownerGuards.get(child)?.invocation;
 }
 
 export function spawnOwnedCodex(
@@ -49,7 +58,7 @@ export function spawnOwnedCodex(binary: string, args: string[], options: SpawnOp
     stdio: [...stdio, 'pipe'],
   });
   const ownerChannel = child.stdio[3] as Duplex;
-  const guard: { pid?: number } = {};
+  const guard: { pid?: number; invocation: OwnedCodexInvocation } = { invocation: { binary, firstArg: args[0] } };
   ownerGuards.set(child, guard);
   const handshake = createInterface({ input: ownerChannel });
   handshake.on('error', () => handshake.close());
