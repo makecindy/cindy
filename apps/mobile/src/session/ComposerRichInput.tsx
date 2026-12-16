@@ -572,7 +572,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           if (message.type !== 'snapshot' || message.sendRevision === undefined) { rejectSnapshot(); return; }
           const captured = parseStoredComposerDocument(message.sendDocument);
           if (!captured) { rejectSnapshot(); return; }
-          send = { document: normalizeComposerDocument(captured), revision: message.sendRevision };
+          send = { document: captured, revision: message.sendRevision };
         }
         if ('editRevision' in message && message.editRevision !== undefined) {
           if (message.editRevision < editRevisionRef.current) {

@@ -153,7 +153,7 @@ function existingHarness(args = 'target') {
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
     persistComposerDraftBeforeDetach: vi.fn(async () => () => {}), persistDetachedComposerSend: vi.fn(async () => {}),
-    mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}), showLocalSave: vi.fn(), dismissLocalSave: vi.fn(), noteLocalSaveFailure: vi.fn(), getLocalSaves: () => [] }, rememberSentAttachmentPreviews: noop,
+    mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}), showLocalSave: vi.fn(), dismissLocalSave: vi.fn(), noteLocalSaveFailure: vi.fn(), getLocalSaves: () => [], getSnapshot: () => [] }, rememberSentAttachmentPreviews: noop,
     releaseUploadedSources: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop,
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
