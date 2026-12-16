@@ -94,6 +94,16 @@ function createSessionCloseContextHarness<S>(bindings: Record<string, unknown>):
   return new Function(...Object.keys(bindings), compiledCloseContext)(...Object.values(bindings));
 }
 
+const userActionStart = REGISTER_SOURCE.indexOf('    onUserAction: (sessionId) => {');
+const userActionEnd = REGISTER_SOURCE.indexOf('\n    onSchedulerQueueHeadRetryClaim:', userActionStart);
+if (userActionStart < 0 || userActionEnd < userActionStart) throw new Error('User action callback not found');
+const compiledUserAction = transpileModule('return ({' + REGISTER_SOURCE.slice(userActionStart, userActionEnd) + '}).onUserAction;', {
+  compilerOptions: { target: ScriptTarget.ES2022 },
+}).outputText;
+function createUserActionHandler(bindings: Record<string, unknown>): (sessionId: string) => void {
+  return new Function(...Object.keys(bindings), compiledUserAction)(...Object.values(bindings)) as (sessionId: string) => void;
+}
+
 const STOP_ALL_NOTE_SESSION_RESET = [
   'noteSessionReset: (sessionId) => {',
   'resetAutomaticRecoveryForExplicitStop(sessionId);',
@@ -139,9 +149,17 @@ interface FakeSession {
   wasClosedByRuntime(): boolean;
 }
 
-function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: boolean } = {}) {
+function setup(options: {
+  bComesBack?: boolean;
+  scheduled?: boolean;
+  shared?: boolean;
+  pausedB?: boolean;
+  prepareProviderGroupBeforeSend?: boolean;
+} = {}) {
   let running = false;
-  const config: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [MAC_B, LOCAL] };
+  const config: ProviderGroupConfig = {
+    strategy: 'order', autoSwitch: true, members: [options.pausedB ? { ...MAC_B, paused: true } : MAC_B, LOCAL],
+  };
   const offline = new Set<string>([MAC_B.key]);
   const bindings = new Map<string, ProviderGroupBinding>([[SID, { providerId: 'anthropic', memberKey: MAC_B.key, at: 1 }]]);
   const row: ProviderGroupSessionRow = {
@@ -155,15 +173,34 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
   const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (_sid, _message, _createOpts, sendOpts) => {
     scheduledOriginsAtSend.push(coordinator.scheduledQuotaOrigin(_sid, sendOpts.persistUserMessage?.clientId));
     const persist = sendOpts.persistUserMessage;
+    if (options.prepareProviderGroupBeforeSend) {
+      await service.beforeSend(_sid, { clientId: persist?.clientId });
+    }
     (persist as { onPersisting?: () => void } | undefined)?.onPersisting?.();
     await persist?.onPersisted?.();
+    if (persist) persistedClientIds.push(persist.clientId);
     running = true;
     return { kind: 'session-dispatch', source: 'test', dispatched: true };
   });
   let service!: ReturnType<typeof createProviderGroupService>;
+  const persistedClientIds: string[] = [];
   const pendingSchedulerAutoResumeRunBySession = new Map<string, {
     runId: string; usageLimitToken: number; providerGroupPending: boolean;
   }>();
+  const providerGroupServicePort = {
+    resetUserSendExclusions(sessionId: string) {
+      const reset = (service as unknown as {
+        resetUserSendExclusions?: (sessionId: string) => void;
+      }).resetUserSendExclusions;
+      reset?.(sessionId);
+    },
+  };
+  const onUserAction = createUserActionHandler({
+    providerGroupService: providerGroupServicePort,
+    usageLimitAutoResume: { noteUserAction: vi.fn() },
+    networkRecoveryAutoResume: { noteUserAction: vi.fn() },
+    turnNotificationRegistry: { onUserAction: vi.fn() },
+  });
   const coordinator = new AgentInputCoordinator({
     closeSessionForRebuild: async () => {},
     sendToAgent,
@@ -177,6 +214,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
     emitProjection: () => {},
     isResumableTurnErrorCandidate: () => false,
     onResumableTurnError: () => null,
+    onUserAction,
     providerGroupSwitchCandidate: (sessionId, signals) =>
       service.mayHandleTurnError(sessionId, signals) ? 'unavailable' : null,
     onUsageLimitedTurnError: (sessionId, signals, input, token) => {
@@ -402,6 +440,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
     bindings,
     sendToAgent,
     scheduledOriginsAtSend,
+    persistedClientIds,
     leaseResults,
     closeContexts,
     resetAutoResume,
@@ -656,6 +695,23 @@ describe('provider group failover vs. the terminal-error drain close (#5880)', (
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
     expect(h.row.agentDeviceId).toBeNull();
     expect(h.bindings.get(SID)?.memberKey).toBe(LOCAL.key);
+  });
+
+  it('retries a previously rejected member before persisting a fresh user message', async () => {
+    const h = setup({ pausedB: true, prepareProviderGroupBeforeSend: true });
+    h.deps.switchAgentLocation.mockRejectedValueOnce(Object.assign(
+      new Error('[MODEL_SELECTION_UNAVAILABLE] the selected model is unavailable for this connection'),
+      { codexErrorInfo: 'modelNotFound' },
+    ));
+
+    await expect(h.service.beforeSend(SID)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+
+    h.coordinator.enqueue(SID, item('fresh-send', 'send again'));
+    await flush();
+
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(2);
+    expect(h.persistedClientIds).toEqual(['fresh-send']);
   });
 
   it('stop all while the task is being moved before sending keeps it on B', async () => {

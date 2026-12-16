@@ -243,7 +243,12 @@ export interface ProviderGroupService {
   claimGuestStartSwitch(sessionId: string): boolean;
   prepareGuestStartSwitch(sessionId: string, options?: { directOnly?: true; offerOnly?: true; signal?: AbortSignal }): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
   trackGuestStartRecovery(sessionId: string): { signal: AbortSignal; isCurrent(): boolean; dispose(): void };
-  noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void;
+  resetUserSendExclusions(sessionId: string): void;
+  noteUserAction(
+    sessionId: string,
+    ownReconnectRecoverySignal?: AbortSignal,
+    options?: { preserveModelUnavailable?: boolean },
+  ): void;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
   rebalanceSuggestion(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
   rebalanceDecision(sessionId: string, memberKey: string, remember: boolean, clientId?: string): Promise<boolean>;
@@ -2631,14 +2636,19 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
     },
 
-    noteUserAction(sessionId, ownReconnectRecoverySignal) {
+    resetUserSendExclusions(sessionId) {
+      router.resetTurn(sessionId);
+      modelUnavailableBySession.delete(sessionId);
+    },
+
+    noteUserAction(sessionId, ownReconnectRecoverySignal, options) {
       for (const run of runningSwitches.get(sessionId) ?? []) {
         if (ownReconnectRecoverySignal && run.recoverySignal === ownReconnectRecoverySignal) continue;
         run.superseded = true;
         run.onSuperseded?.();
       }
       resetRound(sessionId);
-      modelUnavailableBySession.delete(sessionId);
+      if (!options?.preserveModelUnavailable) modelUnavailableBySession.delete(sessionId);
       deps.guestSwitch?.drop(sessionId);
     },
 

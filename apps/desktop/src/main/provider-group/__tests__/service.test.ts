@@ -1016,6 +1016,35 @@ describe('onTurnError (automatic switch)', () => {
     expect(h.deps.continueSession).not.toHaveBeenCalled();
   });
 
+  it('preserves model rejections discovered during send preparation through the durable user action', async () => {
+    const third = member('device', 'studio', 'anthropic-5e6f7a8b');
+    const h = harness({
+      members: [LOCAL, { ...MINI, paused: true }, third],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    const attempts: string[] = [];
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      attempts.push(route.agentDeviceId ?? 'local');
+      if (route.agentDeviceId === null) {
+        throw Object.assign(new Error('[MODEL_SELECTION_UNAVAILABLE] the selected model is unavailable for this connection'), {
+          codexErrorInfo: 'modelNotFound',
+        });
+      }
+      h.row.agentDeviceId = route.agentDeviceId;
+      h.row.providerId = route.providerId;
+    });
+
+    await h.service.beforeSend('s1');
+    expect(attempts).toEqual(['local', third.agentDeviceId]);
+
+    h.service.noteUserAction('s1', undefined, { preserveModelUnavailable: true });
+    h.config.members = h.config.members.map(member => member.key === third.key ? { ...member, paused: true } : member);
+    await expect(h.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+
+    expect(attempts).toEqual(['local', third.agentDeviceId]);
+  });
+
   it('passes the earliest other member reset to fallback when all provider-group computers are usage-limited', async () => {
     const h = harness({ members: [LOCAL, MINI] });
     const now = Date.parse('2026-11-12T13:00:00Z');
