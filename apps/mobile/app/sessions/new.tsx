@@ -351,6 +351,7 @@ import {
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
+  pluginEngineCatalogueReady,
   resolveRecoveredPluginEngineState,
   normalizeRemoteDirectoryDrives,
   shouldRetryRemoteBrowseDrives,
@@ -1888,10 +1889,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     catalogFailed: deviceProviders.error !== null,
     modelRowCount: modelRows.length,
   });
-  const recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.controlledDeviceId === selectedDeviceId
-    && (pluginEngineChoice?.selection.deviceId
+  const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({
+    controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
+    selectedDeviceId,
+    selection: pluginEngineChoice?.selection,
+    providerCatalogueReady: deviceProviders.ready,
+    catalogueSettled: pluginEngineChoice?.selection.deviceId
       ? hasSettledControlledPluginEngineCatalogue(pluginEngineChoice.controlledDeviceId, pluginEngineChoice.selection.deviceId)
-      : hasSettledPluginEngineCatalogue(selectedDeviceId));
+      : hasSettledPluginEngineCatalogue(selectedDeviceId),
+  });
   const recoveredPluginEngineState = resolveRecoveredPluginEngineState({
     recoveryPending: pluginEngineChoice
       ? (!recoveredPluginEngineCatalogueSettled || !activePluginEngineRaw)

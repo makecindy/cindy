@@ -19,6 +19,7 @@ import {
   canResolveStoredAgentRuntime,
   assertSubmitModelResolved,
   isNewSessionRuntimePending,
+  pluginEngineCatalogueReady,
   resolveRecoveredPluginEngineState,
   isStoredAgentRestorePending,
   nextStoredAgentRestoreStep,
@@ -584,7 +585,34 @@ describe('isNewSessionRuntimePending', () => {
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
     expect(source).toContain('disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}');
-    expect(source).toContain('recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.controlledDeviceId === selectedDeviceId');
+    expect(source).toContain('const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({');
+  });
+
+  it('uses the provider catalogue for bound BYOK selections', () => {
+    const base = {
+      controlledDeviceId: 'host-a',
+      selectedDeviceId: 'host-a',
+      selection: { providerId: 'acp-plugin:mock-engine:droid@byok-openai' },
+      providerCatalogueReady: true,
+      catalogueSettled: false,
+    };
+    expect(pluginEngineCatalogueReady(base)).toBe(true);
+    expect(pluginEngineCatalogueReady({ ...base, providerCatalogueReady: false })).toBe(false);
+    expect(pluginEngineCatalogueReady({ ...base, selection: { providerId: 'acp-plugin:mock-engine:droid@byok-openai', deviceId: 'peer-1' } })).toBe(true);
+  });
+
+  it('keeps plugin-engine catalogue settlement for other selections', () => {
+    const base = {
+      controlledDeviceId: 'host-a',
+      selectedDeviceId: 'host-a',
+      selection: { providerId: 'plugin-demo' },
+      providerCatalogueReady: true,
+      catalogueSettled: false,
+    };
+    expect(pluginEngineCatalogueReady(base)).toBe(false);
+    expect(pluginEngineCatalogueReady({ ...base, catalogueSettled: true })).toBe(true);
+    expect(pluginEngineCatalogueReady({ ...base, controlledDeviceId: 'host-b' })).toBe(false);
+    expect(pluginEngineCatalogueReady({ ...base, selection: null })).toBe(false);
   });
 
   it('aborts creation instead of sending an empty model after the submit-time catalog check', () => {
