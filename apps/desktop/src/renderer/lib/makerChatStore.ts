@@ -1,3 +1,4 @@
+import { omittedImageName } from './omittedImageName';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
@@ -2048,6 +2049,7 @@ function hasActiveTurnStateForOwnerBoundary(state: SessionChatState): boolean {
 }
 
 export function invalidateLiveIngressForDataOwnerBoundary(): void {
+  resetIdlePlanDiscovery();
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
   pendingThinkingDeltaBatches.clear();
@@ -3301,7 +3303,6 @@ function _purgeSession(
     remoteSession: opts?.remoteSession,
   });
   clearWakeBridgeReconcileTimer(sessionId);
-  cancelIdlePlanDiscovery(sessionId);
   cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
   syncPendingIssueConfirmSession(sessionId, false);
@@ -4419,7 +4420,6 @@ function _softEvictIdleSessions(): void {
 }
 
 function _softEvictSession(sessionId: string): void {
-  cancelIdlePlanDiscovery(sessionId);
   releaseRemoteHistoryView(sessionId);
   invalidateMessageHistoryWindow(sessionId);
   setState(sessionId, (s) => ({
@@ -5913,6 +5913,16 @@ function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean 
   return m.agentKind === 'pi' && text.trim() === '[Reasoning redacted]';
 }
 
+function omittedImageNotice(message: string, messages: readonly ChatMessage[]): string | null {
+  const name = omittedImageName(message);
+  if (name === null) return null;
+  const images = messages.findLast(item => item.role === 'user')?.images;
+  const matches = images?.filter(image => 'url' in image &&
+    image.url.split('/').pop() === name);
+  const original = matches?.length === 1 && matches[0].originalName;
+  return original ? message.replace(/^Image "(?:[^"\\]|\\.)*"/, () => `Image ${JSON.stringify(original)}`) : message;
+}
+
 function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: unknown }): boolean {
   return event.type === 'error' && event.source === 'vision-bridge' &&
     (event.data as { isTerminal?: unknown } | null)?.isTerminal === false;
@@ -6623,17 +6633,19 @@ export function handleStreamEvent(
             },
           };
         }
+        const omission = event.source === 'claude-code' && errorData?.isTerminal === false
+          ? omittedImageNotice(errMsg, state.messages) : null;
         const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
           usageLimitRecovery: null,
-          errorReason: reason ?? null,
+          errorReason: omission ? 'claude-image-omitted' : reason ?? null,
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
-          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
+          recoverableError: omission ?? (marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg),
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,
@@ -7468,6 +7480,7 @@ const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
 type MakerEventPayload = {
   sessionId?: string;
+  sdkSessionIdPersisted?: boolean;
   event?: {
     type: string;
     data: unknown;
@@ -8294,12 +8307,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     flushPendingTextDelta(sessionId, deferNotification || isLiveStatusRefreshFrame);
 
     if (event.type === 'session_id') {
+      const persisted = payload.sdkSessionIdPersisted === true;
+      if (persisted && (ingress.remoteDeviceId || isRemoteSessionSticky(sessionId))) return;
       const sdkSessionId = typeof event.data === 'string' ? event.data : undefined;
       if (!sdkSessionId || sdkSessionId.length > 4096 || /[\r\n\0]/.test(sdkSessionId)) return;
       const current = getOrCreateState(sessionId);
       if (current.sdkSessionId === sdkSessionId) return;
       setState(sessionId, (s) => ({ ...s, sdkSessionId }));
-      if (isSidebarWindow()) return;
+      if (persisted || isSidebarWindow()) return;
       if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
       sessionService
         .update(sessionId, { sdkSessionId })
@@ -9967,6 +9982,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 }
 
 function __teardownGlobalListeners(): void {
+  resetIdlePlanDiscovery();
   for (const unsub of ipcUnsubscribers) unsub();
   ipcUnsubscribers.length = 0;
   globalListenersInitialized = false;
@@ -12158,6 +12174,8 @@ function bumpMessagesEpoch(sessionId: string): void {
 }
 
 function invalidateMessageHistoryWindow(sessionId: string): void {
+  cancelIdlePlanDiscovery(sessionId);
+  _completedIdlePlanLookups.delete(sessionId);
   getRemoteHistoryView(sessionId)?.reset();
   bumpMessagesEpoch(sessionId);
   resetSessionAutomaticHistoryLoadCompletion(sessionId);
@@ -12601,6 +12619,7 @@ function ensureInitialMessages(sessionId: string): void {
   _historyFetchToken.set(sessionId, historyFetchToken);
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
+  const sdkSessionIdAtFetchStart = state.sdkSessionId;
   const planModeRevAtFetchStart = state.planModeRev;
   const contextReadingAtFetchStart = state.contextReadingRevision;
 
@@ -12636,7 +12655,7 @@ function ensureInitialMessages(sessionId: string): void {
         if (s.sessionProviderId !== nextSessionProviderId) {
           updates.sessionProviderId = nextSessionProviderId;
         }
-        if (session.sdkSessionId && s.sdkSessionId !== session.sdkSessionId) {
+        if (session.sdkSessionId && s.sdkSessionId === sdkSessionIdAtFetchStart && s.sdkSessionId !== session.sdkSessionId) {
           updates.sdkSessionId = session.sdkSessionId;
         }
         if (session.fastMode !== undefined && s.fastMode !== session.fastMode) {
@@ -12981,6 +13000,17 @@ function ensureInitialMessages(sessionId: string): void {
 
 const IDLE_PLAN_DISCOVERY_DELAY_MS = 200;
 const _idlePlanDiscoveryHandles = new Map<string, ReturnType<typeof setTimeout>>();
+const _completedIdlePlanLookups = new Map<string, {
+  owner: DataOwnerGeneration;
+  deviceId: string | undefined;
+  latestId: string | undefined;
+}>();
+
+function resetIdlePlanDiscovery(): void {
+  for (const handle of _idlePlanDiscoveryHandles.values()) clearTimeout(handle);
+  _idlePlanDiscoveryHandles.clear();
+  _completedIdlePlanLookups.clear();
+}
 
 function cancelIdlePlanDiscovery(sessionId: string): void {
   const handle = _idlePlanDiscoveryHandles.get(sessionId);
@@ -12989,15 +13019,28 @@ function cancelIdlePlanDiscovery(sessionId: string): void {
   clearTimeout(handle);
 }
 
-function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
+function pendingIdlePlanLookup(sessionId: string) {
   if (!_activeViewSessions.has(sessionId)) return;
   const state = sessions.get(sessionId);
   if (!state?.historyLoaded || state.isLoadingMore || !state.hasMoreMessages) return;
   const planState = getLatestMessageTodoState(state.messages, {
     taskHistoryMayBeIncomplete: state.hasMoreMessages || state.historyWindowIslands.length > 0,
   });
-  if (planState.hasPlanEvent && planState.isResolved) return;
+  if (planState.hasPlanEvent) return planState.isResolved ? undefined : 'resolve';
+  const lastItem = getRemoteHistoryView(sessionId)?.getSnapshot().items.at(-1);
+  const latestId = lastItem?.type === 'work'
+    ? lastItem.summary.lastMessageId
+    : lastItem?.messages.at(-1)?.id ?? state.messages.at(-1)?.clientId;
+  const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const previous = _completedIdlePlanLookups.get(sessionId);
+  if (previous && isDataOwnerGenerationCurrent(previous.owner)
+    && previous.deviceId === deviceId && previous.latestId === latestId) return;
+  return { owner: getDataOwnerGeneration(), deviceId, latestId };
+}
+
+function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
   if (_idlePlanDiscoveryHandles.has(sessionId)) return;
+  if (!pendingIdlePlanLookup(sessionId)) return;
 
   const run = () => {
     _idlePlanDiscoveryHandles.delete(sessionId);
@@ -13007,24 +13050,16 @@ function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
   _idlePlanDiscoveryHandles.set(sessionId, setTimeout(run, IDLE_PLAN_DISCOVERY_DELAY_MS));
 }
 
-function loadOneOlderPageForPlanDiscovery(sessionId: string): Promise<boolean> {
-  if (!_activeViewSessions.has(sessionId)) return Promise.resolve(false);
-  const state = sessions.get(sessionId);
-  if (!state?.historyLoaded || state.isLoadingMore || !state.hasMoreMessages) {
-    return Promise.resolve(false);
+async function loadOneOlderPageForPlanDiscovery(sessionId: string): Promise<void> {
+  const lookup = pendingIdlePlanLookup(sessionId);
+  if (!lookup) return;
+  if (lookup !== 'resolve') {
+    const epoch = _messagesEpoch.get(sessionId);
+    if (!await loadOlderMessages(sessionId, false, 1)) return;
+    if (_messagesEpoch.get(sessionId) !== epoch || !isDataOwnerGenerationCurrent(lookup.owner)) return;
+    _completedIdlePlanLookups.set(sessionId, lookup);
   }
-  const planState = getLatestMessageTodoState(state.messages, {
-    taskHistoryMayBeIncomplete: state.hasMoreMessages || state.historyWindowIslands.length > 0,
-  });
-  if (planState.hasPlanEvent && planState.isResolved) return Promise.resolve(false);
-  if (planState.hasPlanEvent && !planState.isResolved) {
-    return continuePlanResolutionAfterIdleDiscovery(sessionId).then(() => true);
-  }
-  return loadOlderMessages(sessionId, false, 1).then(async (advanced) => {
-    if (!advanced) return false;
-    await continuePlanResolutionAfterIdleDiscovery(sessionId);
-    return advanced;
-  });
+  await continuePlanResolutionAfterIdleDiscovery(sessionId);
 }
 
 const MAX_IDLE_PLAN_RESOLUTION_PAGES = 10;

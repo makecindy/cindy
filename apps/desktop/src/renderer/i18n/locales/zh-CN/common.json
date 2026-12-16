@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "剩余 {{remaining}} / {{total}} credits"
     },
+    "minimax": {
+      "title": "MiniMax 套餐余量",
+      "currentWindow": "当前窗口",
+      "thirdPartyTitle": "第三方套餐余量"
+    },
     "mimo": {
       "usage": "查看 MiMo Token Plan 用量",
       "period": "当前周期",
@@ -1330,6 +1335,7 @@
     "live": "实时画面",
     "controlling": "正在控制",
     "viewOnly": "仅查看",
+    "encryptionRequired": "未能建立加密连接。请检查两台设备上的 Cindy 是否都已登录并在线，然后重试。",
     "upgrade": "请升级电脑端 Cindy 后使用远程桌面。",
     "disabled": "请在电脑端的「设置 → 远程连接」中开启远程桌面。",
     "busy": "其他设备或 Agent 正在操作电脑。请先停止其他设备的操作，或等待 Agent 操作结束。",
@@ -1550,7 +1556,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "SSH 配置已保存，但 Cindy 刷新失败。请重新加载 SSH 配置。",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy 无法安全管理此 SSH 配置。请重新加载，并确认 Cindy 所有权标记存在且主机别名唯一。",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy 无法安全复现此主机的部分 SSH 配置规则。终端 SSH 仍可能成功；请检查 Match、条件 Include、IdentityAgent、IdentitiesOnly 和公钥设置。",
-    "SSH_AGENT_UNAVAILABLE": "本机 SSH 密钥代理（ssh-agent）不可用。请确认代理已启动，并用 ssh-add -l 检查所需密钥是否已加载；可在「管理密钥」中查看排查指引。",
+    "SSH_AGENT_UNAVAILABLE": "本机 SSH 密钥代理（ssh-agent）不可用。请确认代理已启动，并用 ssh-add -l 检查所需密钥是否已加载；可在「管理密钥」中查看排查指引。如使用未加密的 IdentityFile，也可在首次声明该别名的实际 SSH 配置文件（~/.ssh/config 或 Include 引入的文件，如 ~/.ssh/cindy.conf）中显式开启私钥直连并点击「重新读取 ~/.ssh/config」。",
     "SSH_HOST_PREFS_WRITE_FAILED": "主机仍已保存，但显示名称或 Agent Proxy 设置未能保存。请检查本地存储权限后重试。",
     "REMOTE_WORKDIR_INVALID": "远程项目目录无效，请重新选择项目目录。",
     "REMOTE_WORKDIR_NOT_FOUND": "远程项目目录不存在，请重新选择项目目录。",
@@ -2208,7 +2214,8 @@
       "agentError": {
         "environmentUnset": "IdentityAgent 引用的环境变量未在 Cindy 中设置。请为 Cindy 设置该变量，或修正 SSH 配置中的 IdentityAgent",
         "endpointEmpty": "IdentityAgent 解析后的端点为空。请修正 SSH 配置中的 IdentityAgent",
-        "endpointUnavailable": "IdentityAgent 配置的 SSH 密钥代理端点不可用。请检查该端点及其代理；默认 ssh-agent 可能使用不同端点"
+        "endpointUnavailable": "IdentityAgent 配置的 SSH 密钥代理端点不可用。请检查该端点及其代理；默认 ssh-agent 可能使用不同端点",
+        "defaultUnavailable": "本机 SSH 密钥代理（ssh-agent）不可用。请确认代理已启动，并用 ssh-add -l 检查所需密钥是否已加载；可在「管理密钥」中查看排查指引。若同意由 Cindy 将未加密私钥读入进程内存用于签名，可编辑首次声明该别名的实际 SSH 配置文件（~/.ssh/config 或 Include 引入的文件，如 ~/.ssh/cindy.conf；不要在 Include 后追加同名主机块），在该主机块内将已有认证标记（如 {{agentMarker}}）替换为 {{marker}}，没有标记时再单独添加 {{marker}}（保留同一块内的 IdentityFile），再点击「重新读取 ~/.ssh/config」（直连仅支持未加密私钥）。"
       },
       "configWarning": "部分 SSH 配置规则 Cindy 无法解析，主机列表或连接信息可能与终端 SSH 不一致。",
       "configDiagnostic": {
@@ -8813,12 +8820,14 @@
         "fullAccessConfirm": {
           "title": "让「{{name}}」以完全访问执行？",
           "description": "之后在这个群新建的任务都会直接执行、不再逐条确认，群里任何人 @ 机器人都一样。群聊内容由成员控制，请确认群里的人都可信。",
+          "dmDescription": "之后在该机器人的任何私聊中新建的任务都将使用「完全访问」，不再逐条确认。",
           "confirm": "改为完全访问",
           "cancel": "取消"
         },
         "widerConfirm": {
           "title": "放宽「{{name}}」的权限？",
           "description": "之后在这个群新建的任务会从「{{current}}」变成「{{next}}」，群里任何人 @ 机器人都一样。群聊内容由成员控制，请确认群里的人都可信。",
+          "dmDescription": "之后在该机器人的任何私聊中新建的任务，权限会从「{{current}}」变为「{{next}}」。",
           "confirm": "仍然更改",
           "cancel": "取消"
         },
@@ -14177,6 +14186,8 @@
         "stop": "停止",
         "stopping": "正在停止…",
         "queued": "等待开始…",
+        "replyTo": "回复 {{person}}",
+        "replyingTo": "正在回复 {{person}}",
         "stopMine": "停止我发起的",
         "stopAll": "全部停止",
         "stopAllHint": "包括其他人发起的"
@@ -14555,7 +14566,6 @@
         "modelFallback": "这台电脑上没有选定的模型，这次改用 {{model}} 回答。",
         "modelFallbackUnnamed": "这台电脑上没有选定的模型，这次改用本机可用的模型回答。",
         "earlierOmitted": "（更早的消息略去）",
-        "actingFor": "{{name}} · 替 {{person}}",
         "checkout": {
           "preparing": "（Cindy）这个群的项目 {{repo}} 正在下载到这台电脑的当前目录，几分钟内会好。下载完成前目录可能是空的：只是闲谈、提问就直接回答；要用到代码时，等目录里出现项目文件再做。",
           "gitMissing": "（Cindy）这个群的项目 {{repo}} 还没下载到这台电脑：这台电脑还没有安装 git。{{guide}}装好后再 @Cindy，Cindy 会自动下载项目并在里面干活。",
@@ -17793,6 +17803,11 @@
       "cancel": "取消"
     },
     "pendingQueue": {
+      "steerWaiting": "正在等待插话确认…",
+      "steerDelivered": "已插话",
+      "steerTurn": "消息已作为新一轮发送",
+      "steerQueued": "消息仍在排队，尚未确认插话。无需重复发送。",
+      "steerUnconfirmed": "插话未获确认，请查看消息状态。",
       "waitingForDevice": "尚未发送，等另一台电脑恢复连接后发送",
       "stopping": "停止处理中",
       "queued": "排队中",
@@ -18856,7 +18871,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "最近一段生成速度，不含工具执行与等待。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "本轮未缓存的输入和全部输出之和，不含缓存读写。"
     },
     "shareImage": {
       "entry": "分享为图片",
@@ -18897,6 +18913,7 @@
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
       "turnPolicyUnsupported": "当前引擎不支持此对话所需的逐条权限确认。请换用其他引擎（如 Codex），再从原对话发送消息。",
       "chooseAnotherModel": "换个模型",
+      "imageOmitted": "图片“{{name}}”已损坏，已跳过。文字已保留，如有需要可重新发送其他图片。",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
       "retryTitle": "重新发送最后一条消息",
@@ -18927,6 +18944,8 @@
       "accountBoundaryPending": "Cindy 正在切换账号状态，暂时无法开始这个任务。稍等片刻后点「重试」；如果一直出现，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权模式已切换，当前任务无法继续。新建任务后即可生效。",
       "codexStartupAuthBlocked": "模型来源缺少授权，Codex 无法启动。原消息尚未发送。请在为本任务提供模型的电脑或服务上恢复授权，然后重试。",
+      "codexFallbackMetadataStale": "无法启动这个任务：Codex 版本与本机 {{appName}} 期望的不一致。",
+      "codexFallbackMetadataStaleRecovery": "请把本机 {{appName}} 和 Codex 更新到最新版后点「重试」。如果仍然失败，请把这条错误反馈给 {{appName}} 团队。",
       "codexTaskLoginDisconnected": "此任务使用的 Codex 登录已断开。请重新登录 ChatGPT，然后重试。",
       "codexSharedAuthLinkUnavailable": "本机的 Codex 已经登录，但这个任务读不到那份登录：指向它的链接建不出来（Windows 上通常是普通权限建不了）。请确认这台电脑上的 {{appName}} 有权限创建链接（Windows 上可以用管理员身份运行一次，或开启开发者模式），然后点「重试」。也可以点「重新登录 ChatGPT」，让 Cindy 用自己的一份登录来跑这个任务。",
       "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试",
@@ -22075,6 +22094,7 @@
         "menu": "提升为项目自动化",
         "noWorkingDir": "未设置工作目录的自动化无法提升为项目自动化",
         "pluginEngine": "插件引擎只在这台电脑上可用，不能提升为项目自动化",
+        "script": "项目自动化不支持「仅运行脚本」模式",
         "success": "已提升为项目自动化"
       },
       "editProject": {
@@ -27540,6 +27560,7 @@
     "loginSignedInElsewhere": "命令行仍登录着另一个账号，重新登录不会切换账号。请先在命令行里退出登录，再点「重新登录」；单独添加的账号可以移出后重新添加。",
     "unassigned": "账号待分配",
     "boundUnavailable": "账号已不可用",
+    "codexLoginUnconfirmed": "未能确认 ChatGPT 登录状态。请检查 Codex 是否使用 ChatGPT 账号登录，然后重试。",
     "providerManagedAuth": "当前 Codex 供应商未提供 ChatGPT 账号信息。请在添加供应商时选择「$t(subscriptionAccounts.signIn.anotherAccount)」，以使用独立目录。",
     "signIn": {
       "checking": "正在检测本机账号…",
@@ -27658,7 +27679,9 @@
       "cancel": "取消",
       "undo": "撤销",
       "close": "关闭",
-      "moveList": "要挪的任务",
+      "ratioMoves": "按比例调整 · {{count}}",
+      "disabledMoves": "从停用来源移走 · {{count}}",
+      "rangeSources": "所选天数内的来源分布",
       "pendingList": "待换的任务",
       "waiting": "等待下一条消息",
       "taskCount_other": "{{count}} 个",

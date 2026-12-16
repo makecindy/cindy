@@ -546,18 +546,18 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       window.dispatchEvent(new CustomEvent('workdir-open-project-search'));
       return true;
     },
-    { stopImmediate: true },
+    { enabled: visible, stopImmediate: true },
   );
 
   useAppShortcut(
     'save-file',
     () => {
-      if (mermaidModalOpen()) return false;
+      if (mermaidModalOpen() || hasOpenLightboxLayer(bodyRootRef.current)) return false;
       if (!canEdit || !editMode) return false;
       if (!saving) void writeToDisk();
       return true;
     },
-    { stopImmediate: true },
+    { enabled: visible, stopImmediate: true },
   );
 
   useLayoutEffect(() => {
