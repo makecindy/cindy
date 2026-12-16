@@ -9,6 +9,10 @@ import {
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from '../../../../desktop/src/main/task-management/eligibility.js';
+import {
+  isHandoffTakenOverByUser,
+  loadBotCreatedIds,
+} from '../../../../desktop/src/main/task-management/botArchiveContext.js';
 import { createTaskArchiveEngine } from '../../../../desktop/src/main/task-management/engine.js';
 import { createTaskArchiveScheduler } from '../../../../desktop/src/main/task-management/scheduler.js';
 import { taskManagementScope, taskManagementStore } from '../../../../desktop/src/main/task-management/store.js';
@@ -166,6 +170,8 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
     notice: ports.notice,
     now,
     warn: () => ports.warn('Idle task archive check skipped or interrupted'),
+    loadBotCreatedIds: () => loadBotCreatedIds(),
+    isUserTakenOver: (id) => isHandoffTakenOverByUser(id),
     ...(ports.yieldToUser ? { yieldToUser: ports.yieldToUser } : {}),
   });
 

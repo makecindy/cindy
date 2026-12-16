@@ -442,6 +442,7 @@ mod platform {
         scale_factor: f64,
         max_edge: i32,
         cursor_overlay: bool,
+        cursor_visible: bool,
         cursor_cache: HashMap<usize, CachedCursorImage>,
     }
 
@@ -469,6 +470,7 @@ mod platform {
                 scale_factor: safe_scale,
                 max_edge: max_edge.clamp(64, 4096),
                 cursor_overlay,
+                cursor_visible: false,
                 cursor_cache: HashMap::new(),
             })
         }
@@ -477,9 +479,16 @@ mod platform {
             unsafe {
                 let mut cursor: CURSORINFO = mem::zeroed();
                 cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
-                if GetCursorInfo(&mut cursor) == 0 || cursor.hCursor.is_null() {
-                    return None;
-                }
+                self.cursor_update((GetCursorInfo(&mut cursor) != 0).then_some(cursor))
+            }
+        }
+
+        fn cursor_update(&mut self, cursor: Option<CURSORINFO>) -> Option<Value> {
+            let cursor = cursor?;
+            if cursor.hCursor.is_null() {
+                return mem::take(&mut self.cursor_visible).then_some(Value::Null);
+            }
+            unsafe {
                 let handle_key = cursor.hCursor as usize;
                 let cached = if let Some(hit) = self.cursor_cache.get(&handle_key) {
                     hit.clone()
@@ -517,6 +526,7 @@ mod platform {
                 let cy = (f64::from(cursor.ptScreenPos.y) - f64::from(ry)) / f64::from(rh);
                 let visible =
                     cursor.flags == CURSOR_SHOWING && (0.0..1.0).contains(&cx) && (0.0..1.0).contains(&cy);
+                self.cursor_visible = visible;
                 Some(json!({
                     "visible": visible,
                     "x": cx.clamp(0.0, 1.0),
@@ -644,6 +654,61 @@ mod platform {
                     height: h,
                     cursor,
                 })
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn capturer() -> WindowsScreenCapturer {
+            WindowsScreenCapturer {
+                rect: [-640, 0, 640, 180],
+                scale_factor: 1.5,
+                max_edge: 1280,
+                cursor_overlay: true,
+                cursor_visible: false,
+                cursor_cache: HashMap::new(),
+            }
+        }
+
+        fn crosshair() -> CURSORINFO {
+            let mut cursor: CURSORINFO = unsafe { mem::zeroed() };
+            cursor.hCursor = unsafe { LoadCursorW(ptr::null_mut(), IDC_CROSS) };
+            assert!(!cursor.hCursor.is_null());
+            cursor.flags = CURSOR_SHOWING;
+            cursor.ptScreenPos = POINT { x: -320, y: 90 };
+            cursor
+        }
+
+        #[test]
+        fn missing_handle_clears_once_and_query_failure_preserves_visibility() {
+            let mut capture = capturer();
+            let missing = Some(unsafe { mem::zeroed::<CURSORINFO>() });
+            let visible = Some(crosshair());
+            assert_eq!(capture.cursor_update(missing), None);
+            let first = capture.cursor_update(visible).unwrap();
+            assert_eq!(first["visible"], true);
+            assert_eq!(capture.cursor_update(None), None);
+            assert_eq!(capturer().cursor_update(missing), None);
+            assert_eq!(capture.cursor_update(missing), Some(Value::Null));
+            assert_eq!(capture.cursor_update(missing), None);
+            assert_eq!(capture.cursor_update(visible), Some(first));
+            assert_eq!(capture.cursor_update(missing), Some(Value::Null));
+        }
+
+        #[test]
+        fn hidden_suppressed_and_offscreen_cursors_need_no_extra_clear() {
+            let mut capture = capturer();
+            for (flags, x) in [(0, -320), (CURSOR_SUPPRESSED, -320), (CURSOR_SHOWING, 0)] {
+                let mut cursor = crosshair();
+                assert_eq!(capture.cursor_update(Some(cursor)).unwrap()["visible"], true);
+                cursor.flags = flags;
+                cursor.ptScreenPos.x = x;
+                let hidden = capture.cursor_update(Some(cursor)).unwrap();
+                assert_eq!(hidden["visible"], false);
+                assert_eq!(capture.cursor_update(Some(unsafe { mem::zeroed() })), None);
             }
         }
     }
