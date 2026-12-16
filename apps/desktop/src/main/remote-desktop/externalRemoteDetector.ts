@@ -32,7 +32,7 @@ const APPLE_SCREEN_SHARING_EXECUTABLES = new Set([
   'AppleVNCServer',
 ]);
 
-const RUSTDESK_MAC_BINARY_RE = /^\/(?:[^\0]*\/)?RustDesk\.app\/Contents\/MacOS\/RustDesk(?=\s|$)/;
+const RUSTDESK_MAC_BINARY_RE = /^\/(?:[^\0]*\/)?RustDesk\.app\/Contents\/MacOS\/RustDesk(?=\s|$)/i;
 const RUSTDESK_CM_FLAG_RE = /(?:^|\s)--cm(?:\s|$)/;
 
 export function parsePsArgsOutput(stdout: string): string[] {

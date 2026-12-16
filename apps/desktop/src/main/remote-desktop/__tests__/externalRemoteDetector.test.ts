@@ -129,8 +129,21 @@ describe('externalRemoteDetector parsers and probes', () => {
     ).toBe(true);
 
     expect(
+      rustDeskProbe.detect({
+        processes: ['/Applications/RustDesk.app/Contents/MacOS/rustdesk --cm'],
+        assertions: idle,
+      }),
+    ).toBe(true);
+
+    expect(
       hasRustDeskConnectionManager([
         '/Users/test user/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm --extra',
+      ]),
+    ).toBe(true);
+
+    expect(
+      hasRustDeskConnectionManager([
+        '/Users/test user/Applications/RustDesk.app/Contents/MacOS/rustdesk --cm --extra',
       ]),
     ).toBe(true);
 
@@ -139,10 +152,14 @@ describe('externalRemoteDetector parsers and probes', () => {
         processes: [
           '/Applications/RustDesk.app/Contents/MacOS/service',
           '/Applications/RustDesk.app/Contents/MacOS/RustDesk --server',
+          '/Applications/RustDesk.app/Contents/MacOS/rustdesk --server',
           '/Applications/RustDesk.app/Contents/MacOS/RustDesk --tray',
           '/Applications/RustDesk.app/Contents/MacOS/RustDesk',
+          '/Applications/RustDesk.app/Contents/MacOS/rustdesk',
           '/Applications/RustDesk.app/Contents/MacOS/RustDesk --connect 123456',
+          '/Applications/RustDesk.app/Contents/MacOS/rustdesk-helper --cm',
           '/usr/bin/grep RustDesk --cm',
+          '/usr/bin/grep rustdesk --cm',
         ],
         assertions: idle,
       }),
@@ -164,6 +181,11 @@ describe('externalRemoteDetector parsers and probes', () => {
       'apple-screen-sharing',
       'rustdesk',
     ]);
+    await expect(
+      probeMacExternalRemoteSessions(
+        runner(snapshot(), '/Applications/RustDesk.app/Contents/MacOS/rustdesk --cm'),
+      ),
+    ).resolves.toEqual(['rustdesk']);
     expect(runCommand).toHaveBeenCalledWith('/bin/ps', ['-axo', 'args=']);
     expect(runCommand).toHaveBeenCalledWith('/usr/bin/pmset', ['-g', 'assertions']);
 
