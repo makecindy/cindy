@@ -414,6 +414,12 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
       expect(workspace.mapCommand(`bash -c 'printf %s ${SHADOW}"/sub"'`))
         .toBe(`bash -c 'printf %s ${agentStyle(workingDir)}"/sub"'`);
+      expect(workspace.mapCommand(`suffix=/sub; printf %s "${SHADOW}"$suffix`))
+        .toBe(`suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix`);
+      expect(workspace.mapCommand(`suffix=/sub; printf %s ${SHADOW}"$suffix"`))
+        .toBe(`suffix=/sub; printf %s ${agentStyle(workingDir)}"$suffix"`);
+      expect(workspace.mapCommand(`printf %s ${SHADOW}'$suffix'`))
+        .toBe(`printf %s ${localBackup}'$suffix'`);
       expect(workspace.mapCommand(`bash -c "echo $HOME '${SHADOW}/sub'"`))
         .toBe(`bash -c "echo $HOME '${agentStyle(workingDir)}/sub'"`);
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
@@ -458,6 +464,8 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c "bash -c 'printf %s '\\\\''/tmp/\\$(printf INJECTED)'\\\\'''"`);
       expect(metacharWorkspace.mapCommand(`q="'"; bash -c "printf %s \${q}/agent/project\${q}"`))
         .toBe(`q="'"; bash -c "printf %s \${q}/tmp/\\$(printf INJECTED)\${q}"`);
+      expect(metacharWorkspace.mapCommand(`bash -c "printf '%s' \\"\\$(python3 -c 'print(\\"/agent/project/sub\\")')\\""`))
+        .toBe(`bash -c "printf '%s' \\"\\$(python3 -c 'print(\\"/tmp/\\$(printf INJECTED)/sub\\")')\\""`);
       expect(metacharWorkspace.mapCommand(`n=$((1 << 2))\nprintf '%s\\n' /agent/project`))
         .toBe(`n=$((1 << 2))\nprintf '%s\\n' '/tmp/$(printf INJECTED)'`);
       expect(metacharWorkspace.mapCommand(`cat <<<'data'\nprintf '%s\\n' /agent/project`))

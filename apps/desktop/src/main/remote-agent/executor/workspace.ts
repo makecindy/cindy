@@ -959,6 +959,7 @@ export class ExecutorWorkspace {
       openIndex: number,
       outerQuote: 'single' | 'double',
       outerDialect: CommandDialect,
+      innerDialect: CommandDialect,
     ): { tokenEnd: number; decoded: string; srcOffsets: number[] } | null => {
       const srcOffsets: number[] = [];
       let decoded = '';
@@ -1062,6 +1063,10 @@ export class ExecutorWorkspace {
       }
       const afterClose = input[closeIndex + 1];
       if (afterClose !== undefined && !/[\s;|&()<>]/.test(afterClose)) return null;
+      if (innerDialect === 'bash' && (decoded.includes('$(') || decoded.includes('${') || decoded.includes("$'") || decoded.includes('\x60'))) {
+        return null;
+      }
+      if (innerDialect === 'powershell' && decoded.includes('$(')) return null;
       return { tokenEnd: closeIndex + 1, decoded, srcOffsets };
     };
 
@@ -1253,7 +1258,7 @@ export class ExecutorWorkspace {
       if (depth < MAX_SHELL_DEPTH) {
         const spanScanner = createScanner();
         advanceScanner(spanScanner, input, input.length, currentDialect, (openIndex, outerQuote, innerDialect) => {
-          const decodedToken = decodePayloadToken(input, openIndex, outerQuote, currentDialect);
+          const decodedToken = decodePayloadToken(input, openIndex, outerQuote, currentDialect, innerDialect);
           if (!decodedToken) return null;
           const innerEdits = mapDialectEdits(decodedToken.decoded, innerDialect, depth + 1);
           const projected = innerEdits.map((edit) => ({
@@ -1295,10 +1300,11 @@ export class ExecutorWorkspace {
               i += 2;
               continue;
             }
-            return text[i + 1] === '/';
+            if (text[i + 1] === '/') return true;
+            return ch === '"' && (text[i + 1] === '$' || text[i + 1] === '\x60');
           }
           if (ch === '\\' && text[i + 1] === '/') return true;
-          if (/[\s/;|&()<>]/.test(ch)) return true;
+          if (/[\s/;|&()<>$\x60*?[{]/.test(ch)) return true;
           if (ch === listSeparator && inPathList(start)) return true;
           return false;
         }
