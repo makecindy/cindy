@@ -134,6 +134,26 @@ describe('useAvailableAgents roster cache', () => {
     }
   });
 
+  it('never asks a shared-task host for its roster, while a shared model still reads it', async () => {
+    const { sharedTaskHostPeer } = await import('@cindy/device-link');
+    const { api, statusListeners } = installDeviceLinkApi();
+    api.invoke.mockResolvedValue(['codex']);
+    const { useAvailableAgents } = await import('../useAvailableAgents');
+    const guest = renderHook(() => useAvailableAgents(sharedTaskHostPeer('shared-task', 'host-device')));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      for (const listener of statusListeners) listener({ status: 'online' });
+    });
+    expect(guest.result.current).toEqual({ availableVendors: new Set(), loaded: false, loading: false });
+    expect(api.invoke).not.toHaveBeenCalled();
+
+    const sharedModel = renderHook(() => useAvailableAgents('share:share-1'));
+    await waitFor(() => expect(sharedModel.result.current.loaded).toBe(true));
+    expect(api.invoke).toHaveBeenCalledExactlyOnceWith('share:share-1', 'maker:list-available-agents', []);
+    guest.unmount();
+    sharedModel.unmount();
+  });
+
   it('ignores a pre-change roster response that resolves after the change push', async () => {
     const first = deferred<RuntimeAgentKind[]>();
     const second = deferred<RuntimeAgentKind[]>();

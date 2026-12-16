@@ -1,6 +1,7 @@
 import { withSendToSessionLock, advanceSessionRewindGeneration } from './sendToSessionLock.js';
 import { assertTaskActionCurrent } from './taskActionAuthorization.js';
 
+import { retryStoppedRewind } from '../maker-orchestration/sessionRewindCommitCore.js';
 import { ipcMain } from 'electron';
 
 import { createLogger } from '../logger.js';
@@ -34,8 +35,7 @@ import {
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
 
 const log = createLogger('maker-ipc/rewind');
-const STOPPED_REWIND_RETRY_MS = 100;
-const STOPPED_REWIND_TIMEOUT_MS = 15_000;
+
 
 function assertRewindOwner(scope: RewindCommitOptions['ownerScope']) {
   if (scope && !isDataOwnerBroadcastScopeCurrent(scope)) {
@@ -46,24 +46,6 @@ function assertRewindOwner(scope: RewindCommitOptions['ownerScope']) {
 function assertTrustedRewindCaller(event: Electron.IpcMainInvokeEvent) {
   if (!isDeviceLinkInvoke()) {
     assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
-  }
-}
-
-async function commitAfterStopping(
-  sessionId: string,
-  clientId: string,
-  opts: RewindCommitOptions,
-) {
-  const deadline = Date.now() + STOPPED_REWIND_TIMEOUT_MS;
-  while (true) {
-    try {
-      return await commitAfterPersistBarrier(sessionId, clientId, opts);
-    } catch (err) {
-      if (!isIpcError(err) || err.code !== 'SESSION_RUNNING' || Date.now() >= deadline) {
-        throw err;
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, STOPPED_REWIND_RETRY_MS));
-    }
   }
 }
 
@@ -118,9 +100,10 @@ export function registerMakerRewindIpc(): void {
             assertRewindOwner(ownerScope);
             await prepareSessionForHistoryAction(sid, 'rewind');
             assertRewindOwner(ownerScope);
-            return await previewRewindAtMessage(sid, cid);
+            return await previewRewindAtMessage(sid, cid, () => assertRewindOwner(ownerScope));
           } finally {
             await releaseSessionAfterHistoryAction(sid);
+            assertRewindOwner(ownerScope);
           }
         });
       } catch (err) {
@@ -173,7 +156,7 @@ export async function commitTaskRewind(sessionId: unknown, clientId: unknown, op
     await assertTaskActionCurrent();
     const result = stopIfRunning
       ? await withSessionInputStoppedForRewind(sid, () =>
-          commitAfterStopping(sid, cid, commitOpts))
+          retryStoppedRewind(() => commitAfterPersistBarrier(sid, cid, commitOpts)))
       : await commitAfterPersistBarrier(sid, cid, commitOpts);
     visibleSubagentIdentitiesAfterCommit =
       await listVisibleSubagentObservationIdentities(sid);

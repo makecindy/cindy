@@ -367,6 +367,7 @@ export async function findMoveRepository(
 const networkOpts = (timeoutMs: number): GitExecOpts => ({
   timeoutMs,
   idleTimeoutMs: NETWORK_IDLE_MS,
+  disableAutoMaintenance: true,
   extraEnv: NETWORK_ENV,
 });
 
@@ -411,6 +412,7 @@ async function fetchBundle(repo: string, directory: string, ref: string) {
       `${ref}:${ref}`,
     ],
     repo,
+    { disableAutoMaintenance: true },
   );
 }
 

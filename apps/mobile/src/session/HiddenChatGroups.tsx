@@ -1,29 +1,39 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eye, RefreshCw } from 'lucide-react-native';
 import type { HiddenChatGroup } from '@cindy/maker-shared/chatConversationList';
 import { useChatClient } from '@/chat/useChatServer';
-import { Text } from '@/components/AppText';
-import { useTheme, useThemedStyles } from '@/theme';
-import { iconSize, iconStroke } from '@/theme/tokens';
-import { HomeReadingRow } from './HomeReadingRow';
-import { homeListStyles } from './HomeListVisuals';
 import { HomeSectionOptionsSheet, type HomeSectionOptionItem } from './HomeSectionOptionsSheet';
+import { MountOnFirstOpen } from './MountOnFirstOpen';
 
-export function HiddenChatGroups({ refresh }: { refresh(): Promise<void> }) {
+export function HiddenChatGroupsSheet({ visible, onClose, refresh }: {
+  visible: boolean;
+  onClose(): void;
+  refresh(): Promise<void>;
+}) {
   const api = useChatClient();
-  return api.enabled ? <HiddenChatGroupsPanel key={api.owner} api={api} refresh={refresh} /> : null;
+  const open = visible && api.enabled;
+  return (
+    <MountOnFirstOpen key={api.owner} open={open}>
+      {() => <HiddenChatGroupsSheetBody api={api} visible={open} onClose={onClose} refresh={refresh} />}
+    </MountOnFirstOpen>
+  );
 }
 
-function HiddenChatGroupsPanel({ api, refresh }: { api: ReturnType<typeof useChatClient>; refresh(): Promise<void> }) {
+function HiddenChatGroupsSheetBody({ api, visible, onClose, refresh }: {
+  api: ReturnType<typeof useChatClient>;
+  visible: boolean;
+  onClose(): void;
+  refresh(): Promise<void>;
+}) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
-  const styles = useThemedStyles(homeListStyles);
-  const [open, setOpen] = useState(false);
   const [groups, setGroups] = useState<HiddenChatGroup[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const pending = useRef(false);
+  const reloadOnIdle = useRef(false);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const title = t('groupChat.hiddenGroups.title');
 
   const load = async () => {
@@ -31,10 +41,15 @@ function HiddenChatGroupsPanel({ api, refresh }: { api: ReturnType<typeof useCha
     if (api.current()) setGroups(rows);
   };
   const run = async (group?: HiddenChatGroup) => {
-    if (pending.current || !api.current()) return;
+    if (!api.current()) return;
+    if (pending.current) {
+      if (!group) reloadOnIdle.current = true;
+      return;
+    }
     pending.current = true;
     setBusy(true);
     setError(undefined);
+    if (!group) setGroups([]);
     try {
       if (!group) await load();
       else {
@@ -54,18 +69,33 @@ function HiddenChatGroupsPanel({ api, refresh }: { api: ReturnType<typeof useCha
       }
     } finally {
       pending.current = false;
-      if (api.current()) setBusy(false);
+      if (api.current()) {
+        if (reloadOnIdle.current && visibleRef.current) {
+          reloadOnIdle.current = false;
+          void run();
+        } else {
+          reloadOnIdle.current = false;
+          setBusy(false);
+        }
+      }
     }
   };
+  const runRef = useRef(run);
+  runRef.current = run;
+  useEffect(() => {
+    if (visible) void runRef.current();
+  }, [visible]);
+
   const items: HomeSectionOptionItem[] = groups.map(group => ({
     id: group.id,
     title: group.name,
     subtitle: t('groupChat.hiddenGroups.restore'),
+    sfSymbol: 'eye',
     icon: Eye,
     disabled: busy,
     onPress: () => void run(group),
   }));
-  if (busy || (!groups.length && !error)) items.push({
+  if (!groups.length && (busy || !error)) items.push({
     id: 'status',
     title: t(busy ? 'groupChat.hiddenGroups.loading' : 'groupChat.hiddenGroups.empty'),
     disabled: true,
@@ -75,24 +105,19 @@ function HiddenChatGroupsPanel({ api, refresh }: { api: ReturnType<typeof useCha
     id: 'retry',
     title: t('devices.resources.retry'),
     subtitle: t(error),
+    sfSymbol: 'arrow.clockwise',
     icon: RefreshCw,
     disabled: busy,
     onPress: () => void run(),
   });
 
   return (
-    <>
-      <HomeReadingRow accessibilityRole="button" accessibilityLabel={title} testID="home.hiddenChatGroups"
-        rowStyle={styles.projectRow} disabled={busy} onPress={() => {
-          setGroups([]);
-          setOpen(true);
-          void run();
-        }}>
-        <Eye color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
-        <Text style={styles.projectTitle}>{title}</Text>
-      </HomeReadingRow>
-      {open && <HomeSectionOptionsSheet visible title={title} testID="home.hiddenChatGroupsSheet"
-        sections={[{ id: 'groups', items }]} onClose={() => setOpen(false)} />}
-    </>
+    <HomeSectionOptionsSheet
+      visible={visible}
+      title={title}
+      testID="home.hiddenChatGroupsSheet"
+      sections={[{ id: 'groups', items }]}
+      onClose={onClose}
+    />
   );
 }

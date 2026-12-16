@@ -93,3 +93,30 @@ export function serializeModelRoutes(routes: readonly CompanionModelRoute[]): st
     ? { ...route, providerId: REMOTE_SOURCE_PREFIX + JSON.stringify([route.agentDeviceId, route.providerId]) }
     : route));
 }
+
+export interface TurnModelChange {
+  fromModel: string;
+  toModel: string;
+  fromProviderId?: string | null;
+  toProviderId?: string | null;
+  fromProviderDeviceId?: string;
+  toProviderDeviceId?: string;
+  modelOnly: true;
+}
+
+export interface TurnModelProvider {
+  id: string;
+  name?: string | null;
+  removed?: boolean;
+}
+
+export function formatTurnModelChange(data: Record<string, unknown>, providers?: readonly TurnModelProvider[], catalogDeviceId?: string | null): string {
+  function label(provider: unknown, model: unknown, deviceId: unknown): string {
+    const modelName = typeof model === 'string' ? model : '';
+    if (typeof provider !== 'string' || !provider) return modelName;
+    const source = catalogDeviceId && deviceId === catalogDeviceId
+      ? providers?.find(entry => entry.id === provider && !entry.removed) : undefined;
+    return `${source?.name?.trim() || provider} · ${modelName}`;
+  }
+  return `${label(data.fromProviderId, data.fromModel, data.fromProviderDeviceId)} → ${label(data.toProviderId, data.toModel, data.toProviderDeviceId)}`;
+}

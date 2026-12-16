@@ -1,4 +1,6 @@
 import { BotChannelsPage } from '../../../src/renderer/features/bots/BotChannelsPage';
+import { BotImConnectionDialog } from '../../../src/renderer/features/bots/BotImConnectionDialog';
+import type { BotImConnectionView } from '../../../src/shared/botImConnection';
 import type { BotProfile } from '../../../src/renderer/features/bots/botStore';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 
@@ -9,7 +11,11 @@ mountPage({
     const connections = ctx.data.imessage ? [{ id: 'aabbccddeeff', botId: 'fixture-cindy', channel: 'imessage',
       createdAt: 1, status: { kind: 'connected', appId: 'fixture' }, identity: { username: null, ownerUserId: null },
       ...(ctx.data.denied ? { health: { uncertainInputs: 0, uncertainSends: 1, automationDenied: true } } : {}),
-      ...(ctx.data.groupEdit ? { botContextId: 'fixture' } : {}) }] : [];
+      ...(ctx.data.groupEdit ? { botContextId: 'fixture' } : {}) }] : ctx.data.connected ? [{
+        id: 'feishu-local', botId: 'fixture-cindy', channel: 'feishu', service: 'lark', createdAt: 1,
+        status: { kind: 'connected', appId: 'cli_0123456789abcdef' },
+        botContextId: 'cli_0123456789abcdef', identity: { username: null, ownerUserId: null },
+      }] : [];
     return {
     botImConnection: {
       list: async () => ({ connections }),
@@ -22,19 +28,8 @@ mountPage({
           : ctx.data.groupEdit === 'replace' ? [{ chatId: 'any;+;old-group', chatName: 'Old group', activation: 'mention' }] : [] }),
         setGroupActivation: forbid('botImConnection.setGroupActivation'),
       } : {}),
-      listAdoptable: async () => ({ bots: [] }),
-      feishuRegistrationBegin: async () => ({
-        ok: true,
-        userCode: 'ABCD-EFGH',
-        verificationUrl: 'https://open.feishu.cn/page/cli?user_code=ABCD-EFGH',
-        expiresIn: 600,
-        runId: 1,
-      }),
-      feishuRegistrationCancel: async () => ({ ok: true }),
-      onFeishuRegistrationStatus: subscription('feishuRegistration'),
       onChanged: subscription('connections'),
       add: forbid('botImConnection.add'),
-      adopt: forbid('botImConnection.adopt'),
       remove: forbid('botImConnection.remove'),
     },
     openExternal: async () => undefined,
@@ -49,7 +44,33 @@ mountPage({
     },
     };
   },
-  render: () => <div className="mx-auto max-w-xl p-4">
-    <BotChannelsPage bot={{ id: 'fixture-cindy', name: 'Cindy', status: 'active' } as BotProfile} />
-  </div>,
+  render: (ctx) => {
+    if (ctx.data.connected) {
+      const larkConnection: BotImConnectionView = {
+        id: 'feishu-local',
+        botId: 'fixture-cindy',
+        channel: 'feishu',
+        service: 'lark',
+        createdAt: 1,
+        status: { kind: 'connected', appId: 'cli_0123456789abcdef' },
+        botContextId: 'cli_0123456789abcdef',
+        identity: { username: null, ownerUserId: null },
+      };
+      return (
+        <div className="mx-auto max-w-xl p-4">
+          <BotImConnectionDialog
+            connection={larkConnection}
+            api={window.electronAPI.botImConnection}
+            botName="Cindy"
+            open
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="mx-auto max-w-xl p-4">
+        <BotChannelsPage bot={{ id: 'fixture-cindy', name: 'Cindy', status: 'active' } as BotProfile} />
+      </div>
+    );
+  },
 });

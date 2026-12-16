@@ -134,11 +134,11 @@ export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: s
   return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
-export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings'>;
+export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings' | 'activatingBranch'>;
 
 const WORKTREE_META_KEYS = [
   'sessionId', 'name', 'path', 'baseRepo', 'branch', 'sourceBranch', 'createdAt', 'generation',
-  'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'sparseProfile', 'multibox', 'multiboxEnv',
+  'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'pendingCommit', 'creationMs', 'sparseProfile', 'multibox', 'multiboxEnv',
   'pendingSessionTransfer', 'ownerStamp',
 ] as const satisfies readonly (keyof HostWorktreeMeta)[];
 

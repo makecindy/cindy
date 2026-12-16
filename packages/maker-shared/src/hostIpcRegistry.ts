@@ -1,11 +1,17 @@
 import * as domains from './hostIpcDomains/index.js';
+import { createHostIpcDocumentPolicy, type HostIpcDocumentScope } from './hostIpcDocumentPolicy.js';
 
 export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
+export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
+export {
+  createHostIpcDocumentPolicy, LEGACY_DOCUMENT_CONNECTION_CHANNELS, LEGACY_DOCUMENT_LIFETIME_CHANNELS,
+  type HostIpcDocumentPolicy, type HostIpcDocumentScope,
+} from './hostIpcDocumentPolicy.js';
 
 export type HostIpcAudience = 'local';
 
@@ -75,6 +81,7 @@ export interface HostIpcEntry {
   readonly result: HostIpcSchema;
   readonly timeoutMs?: number;
   readonly awaitsAcceptedWork?: true | 'write';
+  readonly documentScope?: HostIpcDocumentScope;
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -148,6 +155,8 @@ export const HOST_IPC_FAMILIES: FamilyRegistry = Object.fromEntries(
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);
 
 export const HOST_IPC_ENTRIES: readonly HostIpcEntry[] = Object.values(HOST_IPC_FAMILIES).flat().sort(byChannel);
+
+export const HOST_IPC_DOCUMENT_POLICY = createHostIpcDocumentPolicy(HOST_IPC_ENTRIES);
 
 export function isSavedSettingsRead(channel: string): boolean {
   return HOST_IPC_FAMILIES['saved-settings'].some(entry => entry.channel === channel);

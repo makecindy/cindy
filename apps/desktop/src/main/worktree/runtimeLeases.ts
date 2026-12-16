@@ -305,6 +305,12 @@ async function isAbandonedLease(
   return Date.now() - mtimeMs > grace;
 }
 
+let hostSingletonProof: ((pid: number, profile: string) => boolean) | undefined;
+
+export function configureWorktreeHostSingletonProof(proof: (pid: number, profile: string) => boolean): void {
+  hostSingletonProof = proof;
+}
+
 async function readCompatibleInstancePids(): Promise<Set<number> | null> {
   const registry = path.join(getUserDataDir(), '.dev-instances');
   const names = new Set((await fs.readdir(registry)).map((name) => name.replace(/\.bak$/, '')));
@@ -346,7 +352,7 @@ async function readCompatibleInstancePids(): Promise<Set<number> | null> {
       const match = /-(\d+)$/.exec(target);
       if (!match) return null;
       const pid = Number(match[1]);
-      if (pidMayBeAlive(pid) && !compatiblePids.has(pid)) {
+      if (pidMayBeAlive(pid) && !compatiblePids.has(pid) && !hostSingletonProof?.(pid, getUserDataDir())) {
         const raw = reusedInstanceRecords.get(pid);
         if (!raw) return null;
         try {

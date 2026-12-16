@@ -1035,4 +1035,119 @@ describe('Session turn stall watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('coalesces watchdog timer updates across high-frequency streaming deltas while keeping exact deadline', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const stub = createStubHandle();
+      const session = new Session({
+        id: 'session-stream-coalesce',
+        agentKind: 'claude-code',
+        workDir: '/repo',
+        handle: stub.handle,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+        turnStallMs: STALL_MS,
+      });
+      const seen: AgentEvent[] = [];
+      session.onEvent((ev) => seen.push(ev));
+
+      await session.send('stream tokens');
+      setTimeoutSpy.mockClear();
+
+      for (let i = 0; i < 200; i += 1) {
+        await vi.advanceTimersByTimeAsync(10);
+        stub.pushEvent({ type: 'text', data: { text: 'a', isFinal: false } } as AgentEvent);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(0);
+
+      await vi.advanceTimersByTimeAsync(STALL_MS - 10);
+      expect(seen.some((ev) => ev.type === 'error')).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect(seen.some((ev) => ev.type === 'error')).toBe(true);
+      expect(stub.abort).toHaveBeenCalledTimes(1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards clean streaming events without cloning while still redacting sensitive errors', async () => {
+    const stub = createStubHandle();
+    const session = new Session({
+      id: 'session-cow-redact',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle: stub.handle,
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      turnStallMs: 0,
+    });
+    const received: AgentEvent[] = [];
+    session.onEvent((ev) => received.push(ev));
+
+    await session.send('hello');
+    const cleanText = { type: 'text', data: { text: 'hello world', isFinal: false } } as AgentEvent;
+    stub.pushEvent(cleanText);
+    stub.pushEvent({
+      type: 'error',
+      data: { message: 'Authorization: Bearer secret-token', isTerminal: true },
+    } as AgentEvent);
+
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(received[0]?.data).toBe(cleanText.data);
+    expect((received[1]?.data as { message?: string }).message).toContain('[REDACTED]');
+    expect((received[1]?.data as { message?: string }).message).not.toContain('secret-token');
+  });
+
+  it('仅在实际有效档位为 persistent 时拉长看门狗到 24 小时，降级档位维持 45 分钟', async () => {
+    vi.useFakeTimers();
+    const priorEnv = process.env.XDT_SESSION_TURN_STALL_MS;
+    delete process.env.XDT_SESSION_TURN_STALL_MS;
+    try {
+      const clampedStub = createStubHandle();
+      clampedStub.handle.getEffort = () => 'persistent';
+      clampedStub.handle.getEffectiveEffort = () => 'ultra';
+      const clampedSession = new Session({
+        id: 'session-clamped-persistent',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle: clampedStub.handle,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+      });
+
+      await clampedSession.send('run clamped');
+      await vi.advanceTimersByTimeAsync(45 * 60_000 + 1);
+      expect(clampedStub.abort).toHaveBeenCalledTimes(1);
+      await clampedSession.close();
+
+      const activeStub = createStubHandle();
+      activeStub.handle.getEffort = () => 'persistent';
+      activeStub.handle.getEffectiveEffort = () => 'persistent';
+      const activeSession = new Session({
+        id: 'session-active-persistent',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle: activeStub.handle,
+        capabilities: {} as never,
+        logger: createLogger() as never,
+      });
+
+      await activeSession.send('run persistent');
+      await vi.advanceTimersByTimeAsync(23 * 60 * 60_000);
+      expect(activeStub.abort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      expect(activeStub.abort).toHaveBeenCalledTimes(1);
+      await activeSession.close();
+    } finally {
+      if (priorEnv === undefined) delete process.env.XDT_SESSION_TURN_STALL_MS;
+      else process.env.XDT_SESSION_TURN_STALL_MS = priorEnv;
+      vi.useRealTimers();
+    }
+  });
 });

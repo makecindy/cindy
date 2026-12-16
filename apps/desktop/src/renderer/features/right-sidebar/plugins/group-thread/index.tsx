@@ -1,3 +1,4 @@
+import { lazy } from 'react';
 import { MessagesSquare } from 'lucide-react';
 import {
   hydrateGroupThreadTabState,
@@ -5,7 +6,10 @@ import {
 } from '@/features/bots/botGroupSidebarSession';
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin } from '../../types';
-import { GroupThreadTabBody } from './GroupThreadTabBody';
+
+const GroupThreadTabBody = lazy(() =>
+  import('./GroupThreadTabBody').then((module) => ({ default: module.GroupThreadTabBody })),
+);
 
 const groupThreadPlugin: TabKindPlugin<GroupThreadTabState> = {
   kind: 'group-thread',

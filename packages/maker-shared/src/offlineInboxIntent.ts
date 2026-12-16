@@ -13,6 +13,7 @@ export interface OfflineInboxIntent {
   basedOnUserSendAt: string | null;
   sessionTitle?: string;
   deviceName?: string;
+  expectedCompletionToken?: string;
 }
 
 export interface OfflineInboxSessionSnapshot {
@@ -86,6 +87,12 @@ function normalizeOptionalLabel(value: unknown): string | undefined {
   return trimmed ? trimmed.slice(0, MAX_LABEL_CHARS) : undefined;
 }
 
+function normalizeOptionalCompletionToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= 128 ? trimmed : undefined;
+}
+
 function maxIsoTimestamp(a: string, b: string | null | undefined): string {
   const aMs = parseIsoMs(a);
   const bMs = parseIsoMs(b);
@@ -109,6 +116,7 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
   const basedOnUserSendAt = normalizeOptionalIso(record.basedOnUserSendAt);
   const sessionTitle = normalizeOptionalLabel(record.sessionTitle);
   const deviceName = normalizeOptionalLabel(record.deviceName);
+  const expectedCompletionToken = normalizeOptionalCompletionToken(record.expectedCompletionToken);
   if (kind === 'snooze') {
     const rawUntil = record.snoozedUntil;
     let snoozedUntil: string | null;
@@ -142,6 +150,7 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
     basedOnUserSendAt,
     ...(sessionTitle ? { sessionTitle } : {}),
     ...(deviceName ? { deviceName } : {}),
+    ...(expectedCompletionToken ? { expectedCompletionToken } : {}),
   };
 }
 
@@ -182,10 +191,12 @@ function createOfflineArchiveLikeIntent(
   sessionId: string,
   session: OfflineInboxSessionSnapshot,
   nowIso: string,
+  options?: { expectedCompletionToken?: string },
 ): OfflineInboxIntent {
   const { basedOnActivityAt, basedOnUserSendAt } = captureSessionActivityAnchor(session);
   const sessionTitle = normalizeOptionalLabel(session.title);
   const deviceName = normalizeOptionalLabel(session.deviceLinkDeviceName);
+  const expectedCompletionToken = normalizeOptionalCompletionToken(options?.expectedCompletionToken);
   return {
     deviceId: deviceId.trim(),
     sessionId: sessionId.trim(),
@@ -195,6 +206,7 @@ function createOfflineArchiveLikeIntent(
     basedOnUserSendAt,
     ...(sessionTitle ? { sessionTitle } : {}),
     ...(deviceName ? { deviceName } : {}),
+    ...(expectedCompletionToken ? { expectedCompletionToken } : {}),
   };
 }
 
@@ -203,8 +215,9 @@ export function createOfflineCompleteIntent(
   sessionId: string,
   session: OfflineInboxSessionSnapshot,
   nowIso: string = new Date().toISOString(),
+  options?: { expectedCompletionToken?: string },
 ): OfflineInboxIntent {
-  return createOfflineArchiveLikeIntent('complete', deviceId, sessionId, session, nowIso);
+  return createOfflineArchiveLikeIntent('complete', deviceId, sessionId, session, nowIso, options);
 }
 
 export function createOfflineArchiveIntent(

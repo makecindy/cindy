@@ -5,15 +5,19 @@ import {
   CAPACITY_SAMPLE_RETENTION_MS,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
+  capacityPlanLabel,
   compactCapacityPoolLabel,
   computeCapacityEstimate,
   formatCapacityMoney,
   formatCapacityTokens,
+  normalizeCapacityPlanTier,
   normalizeCapacityPoolSlug,
   observeCapacityQuota,
   parseSubscriptionCapacityFile,
   percentileSorted,
   recordCapacityTurn,
+  resolveMemberCapacityWeights,
+  type SubscriptionCapacityEstimate,
   type SubscriptionCapacityPoolRecord,
 } from '../subscriptionCapacity';
 
@@ -76,7 +80,7 @@ describe('subscriptionCapacity', () => {
     const settledFirst = recordCapacityTurn(start, { ...pool, usd: 10, tokens: 3_000, atMs: BASE_MS + 10 });
     const midNextTurn = observeCapacityQuota(settledFirst, {
       ...quota,
-      usedPercent: 6,
+      usedPercent: 5,
       atMs: BASE_MS + 20,
       localTurnInFlight: true,
     });
@@ -87,6 +91,111 @@ describe('subscriptionCapacity', () => {
     const settledSecond = recordCapacityTurn(midNextTurn.record, { ...pool, usd: 40, tokens: 3_000, atMs: BASE_MS + 30 });
     const closing = observeCapacityQuota(settledSecond, { ...quota, usedPercent: 10, atMs: BASE_MS + 40 });
     expect(closing.record.samples).toMatchObject([{ deltaPercent: 10, usd: 50, fullUsd: 500 }]);
+  });
+
+  it('freezes a reading taken during overlapping turns and settles it with their pre-reading share of spend', () => {
+    const pool = { accountScopeKey: 'anthropic:a', poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES, percentPrecision: 'integer' as const };
+    const at = (seconds: number) => BASE_MS + seconds * 1_000;
+    const launch = { localTurnTrackerId: 'launch-a' };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 12, atMs: at(0) }).record;
+    const firstTurn = recordCapacityTurn(start, { ...pool, usd: 100, tokens: 3_000, atMs: at(100), spanStartMs: at(0) });
+    const belowDouble = observeCapacityQuota(firstTurn, {
+      ...quota, usedPercent: 21, atMs: at(190), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+    });
+    expect(belowDouble.record.active).toMatchObject({ baselineUsedPercent: 12, segmentUsd: 100 });
+    expect(belowDouble.record.active?.pendingCut).toBeUndefined();
+
+    const frozen = observeCapacityQuota(belowDouble.record, {
+      ...quota, usedPercent: 22, atMs: at(200), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+    });
+    expect(frozen.sampleEmitted).toBe(false);
+    expect(frozen.record.active).toMatchObject({
+      baselineUsedPercent: 22,
+      segmentUsd: 0,
+      pendingCut: { baselineUsedPercent: 12, baselineAtMs: at(0), usedPercent: 22, atMs: at(200), segmentUsd: 100, turnTrackerId: 'launch-a' },
+    });
+    const restored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: frozen.record } }).pools.weekly;
+    expect(restored?.active?.pendingCut).toEqual(frozen.record.active?.pendingCut);
+    const writtenAfterFreeze = recordCapacityTurn(restored, { ...pool, usd: 10, tokens: 1_000, atMs: at(195), spanStartMs: at(150) });
+    expect(writtenAfterFreeze?.active).toMatchObject({ segmentUsd: 0, pendingCut: { segmentUsd: 110 } });
+    expect(recordCapacityTurn(restored, { ...pool, usd: 10, tokens: 1_000, atMs: at(0) })).toBe(restored);
+
+    const secondTurn = recordCapacityTurn(restored, { ...pool, usd: 160, tokens: 3_000, atMs: at(300), spanStartMs: at(100) });
+    const stillRunning = observeCapacityQuota(secondTurn, {
+      ...quota, usedPercent: 27, atMs: at(320), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(150),
+    });
+    expect(stillRunning.sampleEmitted).toBe(false);
+    const thirdTurn = recordCapacityTurn(stillRunning.record, { ...pool, usd: 80, tokens: 3_000, atMs: at(350), spanStartMs: at(150) });
+    const settled = observeCapacityQuota(thirdTurn, {
+      ...quota, usedPercent: 29, atMs: at(360), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(355),
+    });
+    expect(settled.record.samples).toMatchObject([{ deltaPercent: 10, usd: 200, fullUsd: 2_000, observedAtMs: at(200) }]);
+    expect(settled.record.active).toMatchObject({ baselineUsedPercent: 22, segmentUsd: 140 });
+    expect(settled.record.active?.pendingCut).toBeUndefined();
+
+    const idle = observeCapacityQuota(settled.record, { ...quota, ...launch, usedPercent: 29, atMs: at(400) });
+    expect(idle.record.samples).toHaveLength(2);
+    expect(idle.record.samples[1]).toMatchObject({ deltaPercent: 7, usd: 140 });
+    expect(idle.record.samples[1]?.fullUsd).toBeCloseTo(2_000, 6);
+    expect(computeCapacityEstimate(idle.record, { nowMs: at(400) }).fullUsd).toBeCloseTo(2_000, 6);
+
+    const relaunched = observeCapacityQuota(secondTurn, { ...quota, localTurnTrackerId: 'launch-b', usedPercent: 29, atMs: at(600) });
+    expect(relaunched.record.samples).toEqual([]);
+    expect(relaunched.record.active).toMatchObject({ baselineUsedPercent: 29, segmentUsd: 0, segmentTurns: 0 });
+    expect(relaunched.record.active?.pendingCut).toBeUndefined();
+    expect(relaunched.discardedSegment).toMatchObject({ reason: 'turn-tracking-restarted', turns: 3, usd: 260 });
+
+    const relaunchedMidTurn = observeCapacityQuota(secondTurn, {
+      ...quota, localTurnTrackerId: 'launch-b', usedPercent: 29, atMs: at(600), localTurnInFlight: true, localTurnsUnbookedSinceMs: at(500),
+    });
+    expect(relaunchedMidTurn.record.samples).toEqual([]);
+    expect(relaunchedMidTurn.record.active).toMatchObject({
+      baselineUsedPercent: 29,
+      segmentUsd: 0,
+      pendingCut: { usedPercent: 29, atMs: at(600), discard: true, segmentUsd: 0, turnTrackerId: 'launch-b' },
+    });
+    const relaunchedRestored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: relaunchedMidTurn.record } }).pools.weekly;
+    expect(relaunchedRestored?.active?.pendingCut).toEqual(relaunchedMidTurn.record.active?.pendingCut);
+    const straddling = recordCapacityTurn(relaunchedRestored, { ...pool, usd: 60, tokens: 3_000, atMs: at(700), spanStartMs: at(500) });
+    expect(straddling?.active).toMatchObject({ segmentUsd: 30, pendingCut: { segmentUsd: 30 } });
+    const discardSettled = observeCapacityQuota(straddling, { ...quota, localTurnTrackerId: 'launch-b', usedPercent: 31, atMs: at(720) });
+    expect(discardSettled.record.samples).toEqual([]);
+    expect(discardSettled.record.active).toMatchObject({ baselineUsedPercent: 29, segmentUsd: 30 });
+    expect(discardSettled.record.active?.pendingCut).toBeUndefined();
+
+    const reset = observeCapacityQuota(frozen.record, {
+      ...quota, usedPercent: 2, resetsAtMs: RESET_MS + 7 * 86_400_000, atMs: at(500), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
+    });
+    expect(reset.record.samples).toEqual([]);
+    expect(reset.record.active?.pendingCut).toBeUndefined();
+    expect(reset.discardedSegment).toMatchObject({ reason: 'window-reset', turns: 1, usd: 100 });
+  });
+
+  it('reports the local spend it throws away when the quota window restarts', () => {
+    const pool = { accountScopeKey: 'anthropic:a', poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES, percentPrecision: 'integer' as const };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 12, atMs: BASE_MS });
+    expect(start.discardedSegment).toBeUndefined();
+    const booked = recordCapacityTurn(start.record, { ...pool, usd: 30, tokens: 3_000, atMs: BASE_MS + 10 });
+    const shifted = observeCapacityQuota(booked, {
+      ...quota, usedPercent: 14, resetsAtMs: RESET_MS + 86_400_000, atMs: BASE_MS + 20,
+    });
+    expect(shifted.discardedSegment).toEqual({
+      reason: 'window-reset', turns: 1, droppedSamples: 0, usd: 30, baselineUsedPercent: 12, lastUsedPercent: 12, usedPercent: 14, resetShiftMinutes: 1_440,
+    });
+    expect(observeCapacityQuota(shifted.record, { ...quota, usedPercent: 3, resetsAtMs: RESET_MS + 2 * 86_400_000, atMs: BASE_MS + 30 }).discardedSegment)
+      .toBeUndefined();
+  });
+
+  it.each([
+    { account: { plan: 'max', planTier: 'max_5x', planDisplayName: 'Ultra' }, label: 'Ultra', tierKey: 'max-20x' },
+    { account: { plan: 'max', planTier: 'max_20x', planDisplayName: 'Max' }, label: 'max_20x', tierKey: 'max-20x' },
+    { account: { plan: 'max', planTier: 'max_5x', planDisplayName: 'Max' }, label: 'max_5x', tierKey: 'max-5x' },
+    { account: { plan: 'max', planTier: 'max_20x', planDisplayName: 'Max 5x' }, label: 'Max 5x', tierKey: 'max-5x' },
+  ])('reads the Claude tier from $account.planDisplayName before a stale $account.planTier', ({ account, label, tierKey }) => {
+    expect(capacityPlanLabel('claude', account)).toBe(label);
+    expect(normalizeCapacityPlanTier('claude', capacityPlanLabel('claude', account))?.tierKey).toBe(tierKey);
   });
 
   it('does not pair late-settled spend with a later percentage segment', () => {
@@ -176,17 +285,17 @@ describe('subscriptionCapacity', () => {
 
     const ready = computeCapacityEstimate(record, { remainingPercent: 79, nowMs: BASE_MS + 300_000 });
     expect(ready.status).toBe('ready');
-    expect(ready.fullUsd).toBeCloseTo(215, 4);
-    expect(ready.remainingUsd).toBeCloseTo(215 * 0.79, 4);
-    expect(ready.fullTokens).toBe(43_000_000);
-    expect(ready.remainingTokens).toBe(Math.round(43_000_000 * 0.79));
+    expect(ready.fullUsd).toBeCloseTo(23.2 / 0.11, 4);
+    expect(ready.remainingUsd).toBeCloseTo((23.2 / 0.11) * 0.79, 4);
+    expect(ready.fullTokens).toBe(Math.round(4_640_000 / 0.11));
+    expect(ready.remainingTokens).toBe(Math.round(Math.round(4_640_000 / 0.11) * 0.79));
     expect(ready.cacheReadRatio).toBeCloseTo((1_500_000 + 2_112_000) / 4_640_000, 4);
     expect(ready.currentWindowUsd).toBeCloseTo(23.2, 4);
     expect(ready.sampleCount).toBe(2);
     expect(ready.observedDeltaPercent).toBe(11);
   });
 
-  it('rejects external-usage pollution via baseline advancement and P75 aggregation', () => {
+  it('rejects external-usage pollution via baseline advancement and delta-weighted trimming', () => {
     let record: SubscriptionCapacityPoolRecord | undefined;
     ({ record } = observeCapacityQuota(record, {
       accountScopeKey: 'openai:acct-1',
@@ -254,7 +363,7 @@ describe('subscriptionCapacity', () => {
 
     const estimate = computeCapacityEstimate(record!, { remainingPercent: 58, nowMs: t });
     expect(estimate.status).toBe('ready');
-    expect(estimate.fullUsd).toBeCloseTo(100.5, 2);
+    expect(estimate.fullUsd).toBeCloseTo(100, 6);
   });
 
   it('resets active window cleanly without emitting cross-reset samples', () => {
@@ -349,13 +458,14 @@ describe('subscriptionCapacity', () => {
             sample(3, 900, BASE_MS - 5_000),
             sample(3, 1_000, BASE_MS - 4_000),
             sample(3, 1_100, BASE_MS - 3_000),
-            sample(6, 400, BASE_MS - 2_000),
-            sample(8, 420, BASE_MS - 1_000),
+            sample(6, 800, BASE_MS - 2_000),
+            sample(8, 840, BASE_MS - 1_000),
           ],
         },
       },
     }).pools['openai:a|weekly']!;
-    expect(computeCapacityEstimate(stored, { nowMs: BASE_MS })).toMatchObject({ sampleCount: 5, fullUsd: 1_000 });
+    expect(computeCapacityEstimate(stored, { nowMs: BASE_MS })).toMatchObject({ sampleCount: 5, observedDeltaPercent: 23 });
+    expect(computeCapacityEstimate(stored, { nowMs: BASE_MS }).fullUsd).toBeCloseTo((27 + 30 + 33 + 48 + 67.2) / 0.23, 6);
 
     const { record } = observeCapacityQuota(stored, {
       accountScopeKey: 'openai:a',
@@ -370,7 +480,7 @@ describe('subscriptionCapacity', () => {
     expect(computeCapacityEstimate(record, { nowMs: BASE_MS })).toMatchObject({
       status: 'ready',
       sampleCount: 2,
-      fullUsd: 415,
+      fullUsd: (48 + 67.2) / 0.14,
     });
     expect(parseSubscriptionCapacityFile({ version: 1, pools: { pool: record } }).pools.pool)
       .toMatchObject({ percentPrecision: 'integer' });
@@ -559,5 +669,148 @@ describe('subscriptionCapacity', () => {
     expect(incompatible.sampleEmitted).toBe(false);
     expect(incompatible.record.samples).toHaveLength(0);
     expect(incompatible.record.windowMinutes).toBe(300);
+  });
+
+  it('keeps the measured capacity when another device on the same account pollutes most samples', () => {
+    const sample = (deltaPercent: number, fullUsd: number, observedAtMs: number) => ({
+      resetsAtMs: RESET_MS,
+      deltaPercent,
+      usd: (fullUsd * deltaPercent) / 100,
+      tokens: fullUsd * deltaPercent * 1_000,
+      cacheReadTokens: 0,
+      fullUsd,
+      fullTokens: fullUsd * 100_000,
+      turnCount: 1,
+      observedAtMs,
+    });
+    const record = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: {
+        'openai:a|weekly': {
+          accountScopeKey: 'openai:a',
+          poolKey: CAPACITY_WEEKLY_POOL_KEY,
+          windowMinutes: WEEK_MINUTES,
+          updatedAtMs: BASE_MS,
+          active: null,
+          samples: [
+            sample(5, 80, BASE_MS - 7_000),
+            sample(5, 100, BASE_MS - 6_000),
+            sample(5, 120, BASE_MS - 5_000),
+            sample(40, 1_000, BASE_MS - 4_000),
+            sample(5, 150, BASE_MS - 3_000),
+            sample(5, 200, BASE_MS - 2_000),
+            sample(10, 1_000, BASE_MS - 1_000),
+          ],
+        },
+      },
+    }).pools['openai:a|weekly']!;
+
+    expect(computeCapacityEstimate(record, { nowMs: BASE_MS })).toMatchObject({
+      status: 'ready',
+      sampleCount: 2,
+      observedDeltaPercent: 50,
+      fullUsd: 1_000,
+      fullTokens: 100_000_000,
+    });
+  });
+
+  it.each([
+    { label: 'one sample reads far above the rest', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [5, 1_000]], expected: { status: 'ready', sampleCount: 4, fullUsd: 100 } },
+    { label: 'one contaminated sample spans most of the quota', samples: [[5, 1_000], [5, 1_000], [5, 1_000], [70, 100]], expected: { status: 'ready', sampleCount: 3, observedDeltaPercent: 15, fullUsd: 1_000 } },
+    { label: 'a cleaner interval covers more quota than several small low samples combined', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [60, 1_000]], expected: { status: 'ready', sampleCount: 1, observedDeltaPercent: 60, fullUsd: 1_000 } },
+    { label: 'one high outlier is large but does not cover most of the quota', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [20, 1_000]], expected: { status: 'ready', sampleCount: 4, observedDeltaPercent: 20, fullUsd: 100 } },
+    { label: 'trimming leaves too little quota to trust', samples: [[5, 400], [5, 150]], expected: { status: 'warming', sampleCount: 1, fullUsd: null } },
+  ])('keeps the estimate honest when $label', ({ samples, expected }) => {
+    const record = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: {
+        'openai:a|weekly': {
+          accountScopeKey: 'openai:a',
+          poolKey: CAPACITY_WEEKLY_POOL_KEY,
+          windowMinutes: WEEK_MINUTES,
+          updatedAtMs: BASE_MS,
+          active: null,
+          samples: samples.map(([deltaPercent, fullUsd], index) => ({
+            resetsAtMs: RESET_MS,
+            deltaPercent,
+            usd: (fullUsd! * deltaPercent!) / 100,
+            tokens: 1_000_000,
+            cacheReadTokens: 0,
+            fullUsd,
+            fullTokens: 100_000_000,
+            weightedTokens: fullUsd! * deltaPercent! * 1_000,
+            fullWeightedTokens: fullUsd! * 100_000,
+            turnCount: 1,
+            observedAtMs: BASE_MS - (samples.length - index) * 1_000,
+          })),
+        },
+      },
+    }).pools['openai:a|weekly']!;
+    const estimate = computeCapacityEstimate(record, { nowMs: BASE_MS });
+    expect(estimate).toMatchObject(expected);
+    expect(estimate.fullWeightedTokens).toBe(expected.fullUsd === null ? undefined : expected.fullUsd * 100_000);
+  });
+
+  it.each([
+    { pricedCount: 1, weightedCount: 3, fullUsd: null, fullWeightedTokens: 8_000_000, count: 3 },
+    { pricedCount: 3, weightedCount: 1, fullUsd: 100, fullWeightedTokens: undefined, count: 3 },
+  ])('reports only the capacity metrics with sufficient independent coverage ($pricedCount priced, $weightedCount weighted)', ({
+    pricedCount, weightedCount, fullUsd, fullWeightedTokens, count,
+  }) => {
+    const record: SubscriptionCapacityPoolRecord = {
+      accountScopeKey: 'openai:a', poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: WEEK_MINUTES,
+      updatedAtMs: BASE_MS, active: null,
+      samples: Array.from({ length: 3 }, (_, index) => ({
+        resetsAtMs: RESET_MS, deltaPercent: 5, tokens: 1_000_000, cacheReadTokens: 0,
+        usd: index < pricedCount ? 5 : 0, fullUsd: index < pricedCount ? 100 : 0,
+        fullTokens: 20_000_000, turnCount: 1, observedAtMs: BASE_MS - index * 1_000,
+        ...(index < weightedCount ? { weightedTokens: 400_000, fullWeightedTokens: 8_000_000 } : {}),
+      })),
+    };
+    const estimate = computeCapacityEstimate(record, { nowMs: BASE_MS, remainingPercent: 50 });
+    expect(estimate).toMatchObject({
+      status: 'ready', fullUsd, fullTokens: 20_000_000,
+      sampleCount: count, observedDeltaPercent: 15,
+      remainingUsd: fullUsd === null ? null : fullUsd / 2,
+    });
+    expect(estimate.fullWeightedTokens).toBe(fullWeightedTokens);
+    expect(estimate.remainingWeightedTokens).toBe(fullWeightedTokens === undefined ? undefined : fullWeightedTokens / 2);
+  });
+
+  const readyEstimate = (fullUsd: number): SubscriptionCapacityEstimate => ({
+    poolKey: CAPACITY_WEEKLY_POOL_KEY,
+    windowMinutes: WEEK_MINUTES,
+    status: 'ready',
+    fullUsd,
+    fullTokens: null,
+    remainingUsd: null,
+    remainingTokens: null,
+    remainingPercent: null,
+    currentWindowUsd: 0,
+    currentWindowTokens: 0,
+    cacheReadRatio: null,
+    sampleCount: 2,
+    observedDeltaPercent: 20,
+    requiredDeltaPercent: CAPACITY_REQUIRED_DELTA_PERCENT,
+    updatedAtMs: BASE_MS,
+  });
+
+  it.each([
+    { label: 'max_20x', otherPlan: 'Max', expectedUsd: 1_200 },
+    { label: 'Max 20x', otherPlan: 'Pro', expectedUsd: 240 },
+  ])('scales a measured Claude $label week to an unmeasured $otherPlan by weekly multiples', ({ label, otherPlan, expectedUsd }) => {
+    const [, other] = resolveMemberCapacityWeights([
+      { id: 'measured', family: 'claude', plan: label, primaryWindowMinutes: WEEK_MINUTES, estimate: readyEstimate(2_400) },
+      { id: 'other', family: 'claude', plan: otherPlan, primaryWindowMinutes: WEEK_MINUTES },
+    ]);
+    expect(other).toMatchObject({ source: 'tier-scaled', fullUsd: expectedUsd });
+  });
+
+  it('scales a measured ChatGPT Pro Max week to Pro Lite by the published weekly multiples', () => {
+    const [, lite] = resolveMemberCapacityWeights([
+      { id: 'max', family: 'codex', plan: 'promax', primaryWindowMinutes: WEEK_MINUTES, estimate: readyEstimate(1_650) },
+      { id: 'lite', family: 'codex', plan: 'prolite', primaryWindowMinutes: WEEK_MINUTES },
+    ]);
+    expect(lite).toMatchObject({ source: 'tier-scaled', fullUsd: 330 });
   });
 });

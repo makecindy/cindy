@@ -25,6 +25,7 @@ overrides:
   "@anthropic-ai/sdk": 0.93.0
   js-yaml@^3.0.0: ^3.15.3
   js-yaml@^4.0.0: ^4.3.3
+  "@xmldom/xmldom@^0.8.0": ^0.8.15
   zod: 4.6.7
   tmp: ^0.2.7
   fast-uri: ^3.1.9
@@ -51,11 +52,22 @@ overrides:
   compression@^1.0.0: ^1.8.2
   prosemirror-model@^1.0.0: ^1.25.13
   prosemirror-view@^1.0.0: ~1.42.3
+  prosemirror-transform@^1.0.0: ^1.13.0
   source-map-js@^1.0.0: ^1.2.2
   unzipper@^0.10.0: ^0.12.4
   hono@^4.0.0: ^4.13.16
   baseline-browser-mapping@^2.0.0: ^2.11.0
   postcss-selector-parser@^6.0.0: ^6.1.5
+  css-what@<8.1.0: ^8.1.0
+  katex@^0.16.0: ^0.18.2
+  glob@^10.0.0: ^14.0.9
+  glob@^13.0.0: ^14.0.9
+  minimatch@^9.0.0: ^11.0.13
+  minimatch@^10.0.0: ^11.0.13
+  ws@^7.0.0: ^7.5.14
+  ws@^8.0.0: ^8.23.0
+  browserslist: ^4.28.7
+  image-size: ^2.0.3
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
@@ -75,6 +87,8 @@ patchedDependencies:
   '@expo/ui@58.0.27': dependency-patches/@expo__ui@58.0.27.patch
   react-native@0.88.1: dependency-patches/react-native@0.88.1.patch
   react-native-reanimated@4.7.1: dependency-patches/react-native-reanimated@4.7.1.patch
+  expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch
+  '@electron-forge/plugin-vite@7.11.2': dependency-patches/@electron-forge__plugin-vite@7.11.2.patch
 allowUnusedPatches: true
 allowBuilds:
   "@parcel/watcher": true
@@ -86,5 +100,8 @@ allowBuilds:
   sharp: true
   "@google/genai": false
   cpu-features: false
+  koffi: false
   protobufjs: false
   ssh2: false
+minimumReleaseAgeExclude:
+  - minimatch@11.0.13

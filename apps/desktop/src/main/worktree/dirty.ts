@@ -12,6 +12,7 @@ import { createLogger } from '../logger';
 const log = createLogger('worktree:dirty');
 
 const UNMERGED_PORCELAIN_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+const MIN_GIT_MINOR_FOR_FSMONITOR_REUSE = 38;
 
 export type WorktreeStatusInspection =
   | { status: 'clean' }
@@ -27,15 +28,50 @@ function isTimedOutOrAbortedError(error: unknown): boolean {
   return candidate.timedOut === true || candidate.aborted === true || candidate.name === 'AbortError';
 }
 
+type WorktreeStatusGitOpts = Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>;
+
+async function canReuseRunningBuiltinFsMonitor(
+  worktreePath: string,
+  opts: WorktreeStatusGitOpts,
+  exec: typeof gitExec,
+): Promise<boolean> {
+  try {
+    const probeOpts = {
+      ...opts,
+      disableFsMonitor: true,
+      extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
+    };
+    await exec(['fsmonitor--daemon', 'status'], worktreePath, probeOpts);
+    const { stdout: version } = await exec(['--version'], worktreePath, probeOpts);
+    const release = /^git version (\d+)\.(\d+)\.\d+(?:\.windows\.\d+| \(Apple Git-[^)]+\))?$/.exec(version.trim());
+    if (!release) return false;
+    const major = Number(release[1]);
+    const minor = Number(release[2]);
+    if (major < 2 || (major === 2 && minor < MIN_GIT_MINOR_FOR_FSMONITOR_REUSE)) return false;
+
+    const { stdout: indexModes } = await exec(['ls-files', '--format=%(objectmode)'], worktreePath, probeOpts);
+    return !/^160000$/m.test(indexModes);
+  } catch (error) {
+    if (isTimedOutOrAbortedError(error)) throw error;
+    return false;
+  }
+}
+
 export async function inspectWorktreeStatus(
   worktreePath: string,
-  opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>,
+  opts?: WorktreeStatusGitOpts & { reuseRunningFsMonitor?: boolean },
   exec = gitExec,
 ): Promise<WorktreeStatusInspection> {
   try {
-    const { stdout } = await exec(['status', '--porcelain'], worktreePath, {
-      ...opts,
-      disableFsMonitor: true,
+    const { reuseRunningFsMonitor, ...gitOpts } = opts ?? {};
+    const reuseFsMonitor = reuseRunningFsMonitor === true
+      && await canReuseRunningBuiltinFsMonitor(worktreePath, gitOpts, exec);
+    const statusArgs = reuseFsMonitor
+      ? ['status', '--porcelain', '--ignore-submodules=dirty']
+      : ['status', '--porcelain'];
+    const { stdout } = await exec(statusArgs, worktreePath, {
+      ...gitOpts,
+      ...(reuseFsMonitor ? { reuseBuiltinFsMonitor: true } : { disableFsMonitor: true }),
       extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
     });
     if (stdout.trim().length === 0) return { status: 'clean' };

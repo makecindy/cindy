@@ -4,7 +4,8 @@ import type { RemoteResource } from '@cindy/device-link';
 import { AppState } from 'react-native';
 import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getRemoteResource, invokeRemoteResourceAction } from '@/device-link/remoteResources';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
@@ -12,6 +13,7 @@ import { createRemoteSyncCoordinator, retryRemoteSyncRead, type RemoteSyncRun } 
 import { isAutoRecoveringRemoteError, formatRemoteError } from '@/device-link/remoteStatus';
 import { forgetRemoteResource, markRemoteResourceRead } from '@/device-link/remoteResourceCache';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
+import { rememberResolvedCompanionSession } from './companionHomeResolution';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
@@ -30,7 +32,8 @@ export function useRemoteResourceSession(
   const threadRootClientId = typeof params.resourceThreadRootClientId === 'string' ? params.resourceThreadRootClientId : '';
   const threadEntry = !!(threadRootSessionId || threadRootClientId);
   const transcriptEntry = params.resourceHistorySessionId === sessionId;
-  const { invoke, openLink, connectionEpoch, status, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
+  const { invoke, openLink, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLinkActions();
+  const { connectionEpoch, status } = useDeviceLinkPeerConnection();
   const { user, accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
   const router = useRouter();
@@ -150,8 +153,16 @@ export function useRemoteResourceSession(
           if (!valid()) return;
           if (!session || session.id !== target.sessionId || (resourceKind === 'bot' && session.source !== 'bot')) throw new Error(t('devices.resources.noConversation'));
           const prior = remoteSessionStore.getSessionDeviceId(session.id);
-          if (prior && prior !== deviceId) throw new Error(t('devices.resources.noConversation'));
-          remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+          if (prior && prior !== deviceId) {
+            const rebound = resourceKind === 'bot' && session.source === 'bot'
+              && remoteSessionStore.rebindCompanionSessionDevice?.(deviceId, deviceName, session) === true;
+            if (!rebound) throw new Error(t('devices.resources.noConversation'));
+          } else {
+            remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+          }
+          if (resourceKind === 'bot') {
+            rememberResolvedCompanionSession(session.id, { deviceId, deviceName, botId: resourceId });
+          }
           onCanonicalRedirect?.({ collectionId, kind: resourceKind, id: resourceId });
           router.setParams({ sessionId: session.id });
           return;

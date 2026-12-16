@@ -36,8 +36,9 @@ vi.mock('../awayGuardShortcut', () => ({
 vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
+const logWarn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), warn: logWarn, info: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../lifecycle', () => ({
   onQuit: (_key: string, quit: () => void) => { away.quit = quit; },
@@ -64,8 +65,9 @@ vi.mock('../privacyInput', () => ({
 }));
 vi.mock('electron', () => ({
   app: { focus: vi.fn() },
+  nativeTheme: { shouldUseDarkColors: false },
   powerMonitor: new EventEmitter(),
-  powerSaveBlocker: { start: () => 1, stop: vi.fn() },
+  powerSaveBlocker: { start: () => 1, stop: vi.fn(), isStarted: () => true },
   ipcMain: { handle: vi.fn() },
   dialog: { showMessageBox: state.confirm },
   BrowserWindow: class extends EventEmitter {
@@ -106,7 +108,7 @@ vi.mock('electron', () => ({
     setBounds(bounds: typeof this.bounds) {
       this.bounds = bounds;
     }
-    showInactive() {}
+    showInactive = vi.fn();
     focus = vi.fn();
     isVisible() {
       return true;
@@ -139,14 +141,28 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { PRIVACY_REARM_INTERVAL_MS, PrivacyScreen } from '../privacyScreen';
+import {
+  PRIVACY_CONFIRM_TIMEOUT_MS,
+  PRIVACY_REARM_INTERVAL_MS,
+  PrivacyScreen,
+} from '../privacyScreen';
 import {
   isLocalPrivacyScreenActive,
   onLocalPrivacyScreenChange,
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
-import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL } from '../../../shared/awayGuard';
-import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
+import {
+  AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_ENABLED_CHANNEL,
+} from '../../../shared/awayGuard';
+import {
+  coverRemoteDesktopExit,
+  registerAwayGuardIpc,
+  setLinuxPrivacyAvailable,
+  startAwayGuard,
+} from '../awayGuardService';
+import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
@@ -760,14 +776,22 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       msSinceOwnerInput: () => Infinity,
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }), writeEnabled: vi.fn(), writeDelay: vi.fn(),
+      read: () => ({ enabled, delaySeconds: 30 }),
+      writeEnabled: (next) => { enabled = next; },
+      writeDelay: vi.fn(),
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
+    const setEnabled = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
     const event = {} as Electron.IpcMainInvokeEvent;
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
     expect(away.shortcutEnabled()).toBe(true);
     enabled = false;
     expect(away.shortcutEnabled()).toBe(false);
+    await expect(coverRemoteDesktopExit()).rejects.toThrow('DESKTOP_PRIVACY_DISABLED');
+    const lockBeforeDisable = away.lock.mock.calls.length;
+    await setEnabled(event, false);
+    await settle();
+    expect(away.lock).toHaveBeenCalledTimes(lockBeforeDisable);
     enabled = true;
     away.permission.mockResolvedValue('missing');
     await away.shortcut();
@@ -861,6 +885,20 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     await settle();
     expect(slow.destroyed).toBe(true);
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
+
+    enabled = true;
+    await coverRemoteDesktopExit();
+    const covered = state.windows.at(-1);
+    expect(covered.destroyed).toBe(false);
+    away.helperLock.mockResolvedValueOnce(true);
+    await setEnabled(event, false);
+    await settle();
+    expect(enabled).toBe(false);
+    expect(away.helperLock).toHaveBeenCalled();
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await settle();
+    expect(covered.destroyed).toBe(true);
   } finally {
     away.quit();
     powerMonitor.removeAllListeners();
@@ -900,4 +938,244 @@ it('configures macOS stationary shielding behavior and publishes local privacy p
     second.masks.stop();
     unsub();
   }
+});
+
+it('logs and keeps the Linux cover up without unhandled rejections when disabling privacy screen fails to lock', async () => {
+  const realProcess = process;
+  vi.useFakeTimers();
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+  const lockError = new Error('HYPRCTL_LOCK_FAILED');
+  const native = {
+    prepare: vi.fn(async () => {}),
+    call: vi.fn(async (request: Record<string, unknown>) => {
+      if (request.op === 'lock') throw lockError;
+      return 'active';
+    }),
+    labels: () => ['status'],
+  };
+  const linuxPrivacy = new LinuxPrivacyScreen(
+    vi.fn(),
+    async () => async () => {},
+    native,
+  );
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  realProcess.on('unhandledRejection', onUnhandled);
+  let enabled = true;
+  try {
+    await linuxPrivacy.coverOnExit(() => true);
+    expect(linuxPrivacy.inputShielded).toBe(true);
+    setLinuxPrivacyAvailable(true, () => linuxPrivacy.lockOnExit());
+    vi.mocked(ipcMain.handle).mockClear();
+    logWarn.mockClear();
+    registerAwayGuardIpc({
+      read: () => ({ enabled, delaySeconds: 30 }),
+      writeEnabled: (next) => {
+        enabled = next;
+      },
+      writeDelay: vi.fn(),
+    });
+    const setEnabled = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
+    await setEnabled({} as Electron.IpcMainInvokeEvent, false);
+    await settle();
+    expect(enabled).toBe(false);
+    expect(unhandled).toEqual([]);
+    expect(logWarn).toHaveBeenCalledWith('privacy disable lock failed', lockError);
+    expect(linuxPrivacy.inputShielded).toBe(true);
+    expect(native.call).toHaveBeenCalledWith(expect.objectContaining({ op: 'lock' }));
+    expect(native.call).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'stop' }));
+  } finally {
+    realProcess.off('unhandledRejection', onUnhandled);
+    setLinuxPrivacyAvailable(false);
+    linuxPrivacy.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('publishes excluded mask IDs only after the input watcher is ready and waits for in-flight prepare on concurrent set', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let resolveWatch!: (monitor: typeof f.monitor) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveWatch = resolve;
+      }),
+  );
+  const first = f.masks.set(true, () => true);
+  await settle();
+  expect(state.windows).toHaveLength(1);
+  const mask = state.windows[0];
+  expect(mask.showInactive).not.toHaveBeenCalled();
+  expect(f.excluded).not.toHaveBeenCalled();
+
+  let secondResolved = false;
+  const second = f.masks.set(true, () => true).then(() => {
+    secondResolved = true;
+  });
+  await settle();
+  expect(secondResolved).toBe(false);
+
+  resolveWatch(f.monitor);
+  await Promise.all([first, second]);
+  expect(secondResolved).toBe(true);
+  expect(f.excluded).toHaveBeenCalledExactlyOnceWith([mask.id]);
+  expect(f.excluded).toHaveBeenCalledBefore(mask.showInactive);
+  f.masks.stop();
+});
+
+it('does not restart privacy after explicit stop or real prepare failure while a concurrent set is waiting', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let resolveWatch!: (monitor: typeof f.monitor) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveWatch = resolve;
+      }),
+  );
+  const first = f.masks.set(true, () => true);
+  await settle();
+  const second = f.masks.set(true, () => true);
+  await settle();
+  await f.masks.set(false, () => true);
+  resolveWatch(f.monitor);
+  await expect(first).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  await expect(second).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  expect(f.masks.active).toBe(false);
+  expect(f.watch).toHaveBeenCalledOnce();
+
+  let rejectWatch!: (error: Error) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectWatch = reject;
+      }),
+  );
+  const failedFirst = f.masks.set(true, () => true);
+  await settle();
+  const failedSecond = f.masks.set(true, () => true);
+  await settle();
+  rejectWatch(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await expect(failedFirst).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  await expect(failedSecond).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(f.masks.active).toBe(false);
+  expect(f.watch).toHaveBeenCalledTimes(2);
+
+  let leaseOneAlive = true;
+  let resolveExpiredWatch!: (monitor: typeof f.monitor) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveExpiredWatch = resolve;
+      }),
+  );
+  const expiredFirst = f.masks.set(true, () => leaseOneAlive);
+  await settle();
+  const replacementSecond = f.masks.set(true, () => true);
+  await settle();
+  leaseOneAlive = false;
+  resolveExpiredWatch(f.monitor);
+  await expect(expiredFirst).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  await expect(replacementSecond).resolves.toBeUndefined();
+  expect(f.masks.active).toBe(true);
+  f.masks.stop();
+});
+
+it.each(['resolve', 'reject'] as const)(
+  'aborts an unanswered exit confirmation after timeout and resumes passive privacy input (%s)',
+  async (abortOutcome) => {
+    vi.useFakeTimers();
+    const stopped = vi.fn();
+    const excluded = vi.fn();
+    const resume = vi.fn(async () => {});
+    const suspend = vi.fn(async () => resume);
+    const monitor = {
+      confirm: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+    };
+    let local!: () => void;
+    const watch = vi.fn(async (onLocal: () => void) => {
+      local = onLocal;
+      return monitor;
+    });
+    const masks = new PrivacyScreen(excluded, stopped, suspend, watch, {
+      confirmTimeoutMs: PRIVACY_CONFIRM_TIMEOUT_MS,
+    });
+    let observedSignal!: AbortSignal;
+    state.confirm.mockImplementationOnce(
+      (_win: unknown, opts: { signal: AbortSignal }) =>
+        new Promise((resolve, reject) => {
+          observedSignal = opts.signal;
+          opts.signal.addEventListener(
+            'abort',
+            () => {
+              if (abortOutcome === 'reject') reject(new Error('AbortError'));
+              else resolve({ response: 0 });
+            },
+            { once: true },
+          );
+        }),
+    );
+    try {
+      await masks.set(true, () => true);
+      const window = state.windows[0];
+      local();
+      await settle();
+      expect(state.confirm).toHaveBeenCalledOnce();
+      expect(observedSignal.aborted).toBe(false);
+      expect(resume).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(PRIVACY_CONFIRM_TIMEOUT_MS);
+      await settle();
+
+      expect(observedSignal.aborted).toBe(true);
+      expect(stopped).not.toHaveBeenCalled();
+      expect(masks.active).toBe(true);
+      expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+      expect(window.setFocusable).toHaveBeenLastCalledWith(false);
+      expect(resume).toHaveBeenCalledOnce();
+      expect(monitor.resume).toHaveBeenCalledOnce();
+
+      state.confirm.mockResolvedValueOnce({ response: 0 });
+      local();
+      await settle();
+      expect(state.confirm).toHaveBeenCalledTimes(2);
+      expect(resume).toHaveBeenCalledTimes(2);
+    } finally {
+      masks.stop();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('still disconnects when exit confirmation fails without an intentional abort', async () => {
+  const f = fixture();
+  state.confirm.mockRejectedValueOnce(new Error('dialog crashed'));
+  await f.masks.set(true, () => true);
+  f.local();
+  await settle();
+  expect(f.stopped).toHaveBeenCalledOnce();
+  expect(f.masks.active).toBe(false);
+});
+
+it('does not abort a settled confirmation dialog when disconnect tears down the parent mask', async () => {
+  const f = fixture();
+  let observedSignal!: AbortSignal;
+  state.confirm.mockImplementationOnce((_win: unknown, opts: { signal: AbortSignal }) => {
+    observedSignal = opts.signal;
+    return Promise.resolve({ response: 1 });
+  });
+  await f.masks.set(true, () => true);
+  f.local();
+  await settle();
+  expect(f.stopped).toHaveBeenCalledOnce();
+  expect(f.masks.active).toBe(false);
+  expect(observedSignal.aborted).toBe(false);
 });

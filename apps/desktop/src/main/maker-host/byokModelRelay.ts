@@ -288,15 +288,18 @@ function observeJsonUsage() {
 interface ByokModelRelayPorts {
   metadata: HostModelProxyLimits & { modelId: string; protocol: 'anthropic-messages' };
   current(): boolean;
+  bindingRemoved?(): boolean;
+  readEffort?(): import('@cindy/maker-core').Effort | null;
   resolveUpstream(): { url: string; key: string } | null;
   outboundFetch(url: string, init: RequestInit, beforeDispatch: () => void): Promise<Response>;
   beginUsage(): (usage: Usage, at: number) => void;
   watchAuthority(recheck: () => void): () => void;
 }
 
-export function byokModelRelayRevokedStartupError(): AgentStartupStoppedError {
+export function byokModelRelayRevokedStartupError(bindingRemoved?: boolean): AgentStartupStoppedError {
   return new AgentStartupStoppedError(new AcpConnectionClosedError({
     reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+    ...(bindingRemoved ? { byokBindingRemoved: true } as const : {}),
   }));
 }
 
@@ -306,6 +309,11 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
   const expiresAt = Date.now() + FALLBACK_LIFETIME_MS;
   const revoked = new Set<() => void>();
   let authorityRevoked = false;
+  let bindingWasRemoved = false;
+  const bindingRemoved = () => {
+    if (authorityRevoked) return bindingWasRemoved;
+    try { return ports.bindingRemoved?.() === true; } catch { return false; }
+  };
   let pending = 0;
   let stopWatching: (() => void) | undefined;
   let proxy: Awaited<ReturnType<typeof createAnthropicCompatProxy>> | undefined;
@@ -323,14 +331,15 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
     if (proxy) closing ??= proxy.dispose();
     return closing ?? Promise.resolve();
   };
-  const revoke = () => {
+  const revoke = (removed = false) => {
     if (lifetime.signal.aborted) return;
+    bindingWasRemoved = removed;
     authorityRevoked = true;
     void close().catch(() => {});
     for (const notify of revoked) notify();
     revoked.clear();
   };
-  const recheck = () => { if (!current()) revoke(); };
+  const recheck = () => { if (!current()) revoke(bindingRemoved()); };
   const authorizeForward = (signal: AbortSignal) => {
     signal.throwIfAborted();
     if (!current()) throw new Error('Enterprise BYOK model permission is no longer current');
@@ -375,6 +384,11 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
           fail(res, 529, 'overloaded_error', 'The enterprise BYOK model relay is busy.');
           return;
         }
+        const effort = ports.readEffort?.();
+        const outputConfig = object(request.output_config);
+        if (effort && (request.output_config === undefined || (outputConfig && !Object.hasOwn(outputConfig, 'effort')))) {
+          request.output_config = { ...outputConfig, effort };
+        }
         const payload = JSON.stringify({ ...request, model: ports.metadata.modelId });
         const queryStart = ctx.url.indexOf('?');
         const rawQuery = queryStart === -1 ? '' : ctx.url.slice(queryStart);
@@ -391,7 +405,7 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             const upstream = ports.resolveUpstream();
             if (!upstream) {
               fail(res, 403, 'permission_error', 'The enterprise BYOK model is no longer available. Restart the task engine.', undefined, REVOKED_CODE);
-              revoke();
+              revoke(bindingRemoved());
               return;
             }
             let response: Response;
@@ -571,13 +585,14 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
   timer = setTimeout(revoke, FALLBACK_LIFETIME_MS);
   timer.unref();
   if (!current()) {
+    const removed = bindingRemoved();
     await close();
-    throw byokModelRelayRevokedStartupError();
+    throw byokModelRelayRevokedStartupError(removed);
   }
   return {
     url: proxy.url + '/v1', token,
     ...ports.metadata,
-    byokRelay: { current: authorityCurrent, revoke: () => { void close().catch(() => {}); } },
+    byokRelay: { current: authorityCurrent, bindingRemoved, revoke: () => { void close().catch(() => {}); } },
     close,
     onRevoked(listener) {
       if (authorityRevoked) { listener(); return () => {}; }

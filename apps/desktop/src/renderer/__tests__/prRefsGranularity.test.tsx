@@ -182,6 +182,40 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
       await act(async () => { finishStatuses([]); });
     } finally { unmount(); focus.mockRestore(); }
   });
+
+  it('本机补拉最多并发 8 次，成功和失败都按登记顺序放行仍有订阅的会话', async () => {
+    const { gitContext } = installElectronApi();
+    const success = Promise.withResolvers<SessionPrRef[]>();
+    const failure = Promise.withResolvers<SessionPrRef[]>();
+    const rest = Promise.withResolvers<SessionPrRef[]>();
+    gitContext.listPrRefs
+      .mockReturnValueOnce(success.promise)
+      .mockReturnValueOnce(failure.promise)
+      .mockReturnValue(rest.promise);
+    const started = () => gitContext.listPrRefs.mock.calls.map(([sessionId]) => sessionId);
+    const initial = Array.from({ length: 8 }, (_, i) => `local-${i}`);
+    const { result } = renderHook(() => usePrActions(), { wrapper });
+
+    await act(async () => {
+      const { registerPrConsumer } = result.current;
+      for (const id of initial) registerPrConsumer(id);
+      const release = registerPrConsumer('released');
+      const releaseFirst = registerPrConsumer('first');
+      registerPrConsumer('second');
+      registerPrConsumer('first');
+      releaseFirst();
+      release();
+    });
+    expect(started()).toEqual(initial);
+
+    await act(async () => { success.resolve([]); });
+    expect(started()).toEqual([...initial, 'first']);
+    await act(async () => { failure.reject(new Error('read failed')); });
+    expect(started()).toEqual([...initial, 'first', 'second']);
+    await act(async () => { rest.resolve([]); });
+    expect(started()).toEqual([...initial, 'first', 'second']);
+  });
+
   it('某会话 refs 更新只重渲染该会话的订阅行,其它行不醒', async () => {
     const api = installElectronApi();
     api.gitContext.listPrRefs.mockImplementation(async (sessionId: string) =>
@@ -218,6 +252,37 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
 });
 
 describe('PrRefsProvider owner 切换的在飞隔离', () => {
+  it('切换账号后旧查询释放名额给同 ID 的新查询，迟到的旧结果不会覆盖新值', async () => {
+    const { gitContext } = installElectronApi();
+    const old = Promise.withResolvers<SessionPrRef[]>();
+    const others = Promise.withResolvers<SessionPrRef[]>();
+    gitContext.listPrRefs.mockReturnValueOnce(old.promise).mockReturnValue(others.promise);
+    const { result, rerender } = renderHook(() => ({
+      register: usePrActions().registerPrConsumer,
+      refs: usePrRefsForSession('shared'),
+    }), { wrapper });
+    await act(async () => {
+      result.current.register('shared');
+      for (let i = 0; i < 7; i++) {
+        const release = result.current.register(`old-${i}`);
+        release();
+      }
+    });
+
+    const current = makeRef('shared', 42);
+    gitContext.listPrRefs.mockResolvedValue([current]);
+    mockOwner = 'owner-2';
+    await act(async () => { rerender(); });
+    expect(gitContext.listPrRefs).toHaveBeenCalledTimes(8);
+
+    await act(async () => { others.resolve([]); });
+    expect(gitContext.listPrRefs).toHaveBeenCalledTimes(9);
+    expect(gitContext.listPrRefs).toHaveBeenLastCalledWith('shared');
+    expect(result.current.refs).toEqual([current]);
+    await act(async () => { old.resolve([makeRef('shared', 1)]); });
+    expect(result.current.refs).toEqual([current]);
+  });
+
   it('旧 owner 的远程 refs 响应在 owner 切换后被整体丢弃', async () => {
     const api = installElectronApi();
     let resolveInvoke: ((value: SessionPrRef[]) => void) | null = null;

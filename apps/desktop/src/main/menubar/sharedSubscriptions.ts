@@ -1,13 +1,15 @@
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
-import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
-import { parseProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
+import { hasResolvedPluginWindowModels, labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
+import { parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
 function sharedAccountWindows(account: ProviderShareQuotaAccount, nowMs: number, isAntigravity: boolean): MenubarWindowInput[] {
-  return account.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
+  return account.windows.filter(window => (!hasResolvedModelScopes || window.models?.length !== 0)
+    && (window.resetsAt === null || window.resetsAt > nowMs)).map(window => ({
     kind: window.kind, label: window.label,
     ...(isAntigravity && window.label ? { displayLabel: window.label } : {}),
     ...(window.models !== undefined ? { models: window.models } : {}),
@@ -17,17 +19,18 @@ function sharedAccountWindows(account: ProviderShareQuotaAccount, nowMs: number,
   }));
 }
 
-function sharedQuotaProjection(share: ProviderShareReceived, raw: unknown, nowMs: number): {
+function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShareInsights, nowMs: number): {
   source: MenubarSubscriptionInput;
   routingPool?: QuotaRoutingPoolSummary;
 } | null {
-  const view = parseProviderShareInsights(raw);
-  if (!view?.capabilities.quota || view.status.quota !== 'ready' || !view.quota) return null;
+  if (!view.capabilities.quota || view.status.quota !== 'ready' || !view.quota) return null;
   const isAntigravity = isAntigravityProviderId(share.providerId, share.providerLabel);
   const candidates = view.quota.accounts.flatMap(account => {
     if (account.state !== 'ready' || account.balance) return [];
+    const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
     const liveWeeks = account.windows.filter(
-      window => window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
+      window => (!hasResolvedModelScopes || window.models?.length !== 0)
+        && window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
     );
     const geminiWeek = isAntigravity
       ? liveWeeks.find(window =>
@@ -57,9 +60,13 @@ function sharedQuotaProjection(share: ProviderShareReceived, raw: unknown, nowMs
   };
   if (!isAntigravity || view.quota.accounts.length < 2) return { source };
   const readyAccounts = view.quota.accounts.filter(entry => entry.state === 'ready' && !entry.balance);
-  if (readyAccounts.some(entry => !entry.routing || entry.windows.some(window =>
-    (window.resetsAt === null || window.resetsAt > nowMs)
-    && window.models === undefined && labelHasModelScope(window.label)))) return { source };
+  if (readyAccounts.some(entry => {
+    const hasResolvedModelScopes = hasResolvedPluginWindowModels(entry.windows);
+    return !entry.routing || entry.windows.some(window =>
+      (window.resetsAt === null || window.resetsAt > nowMs)
+      && (window.models === undefined || (!hasResolvedModelScopes && Array.isArray(window.models) && window.models.length === 0))
+      && labelHasModelScope(window.label));
+  })) return { source };
   const routingAccounts = view.quota.accounts.flatMap((entry, index) => {
     if (entry.state !== 'ready' || entry.balance || !entry.routing) return [];
     const windows = sharedAccountWindows(entry, nowMs, isAntigravity);
@@ -76,7 +83,8 @@ function sharedQuotaProjection(share: ProviderShareReceived, raw: unknown, nowMs
 }
 
 export function sharedSubscription(share: ProviderShareReceived, raw: unknown, nowMs: number): MenubarSubscriptionInput | null {
-  return sharedQuotaProjection(share, raw, nowMs)?.source ?? null;
+  const insights = parseProviderShareInsights(raw);
+  return insights ? sharedQuotaProjection(share, insights, nowMs)?.source ?? null : null;
 }
 
 export interface SharedQuotaDeps {
@@ -92,7 +100,8 @@ export interface SharedQuotaDeps {
 interface SharedQuotaReading {
   share: ProviderShareReceived;
   accessEpoch: number;
-  raw: unknown;
+  scope: string;
+  insights: ProviderShareInsights;
 }
 
 export class SharedQuotaReader {
@@ -118,15 +127,15 @@ export class SharedQuotaReader {
     return JSON.stringify([this.deps.scope(), this.deps.shares()]);
   }
 
-  private isCurrentReading(reading: Pick<SharedQuotaReading, 'share' | 'accessEpoch'>): boolean {
+  private isCurrentReading(reading: Pick<SharedQuotaReading, 'share' | 'accessEpoch' | 'scope'>): boolean {
     const latest = this.deps.shares().find(share => share.shareId === reading.share.shareId);
-    return this.deps.accessEpoch(reading.share.shareId) === reading.accessEpoch
+    return this.deps.scope() === reading.scope && this.deps.accessEpoch(reading.share.shareId) === reading.accessEpoch
       && latest !== undefined && JSON.stringify(latest) === JSON.stringify(reading.share);
   }
 
   cachedQuota(shareId: string) {
     const reading = this.readings.find(item => item.share.shareId === shareId);
-    return reading && this.isCurrentReading(reading) ? parseProviderShareInsights(reading.raw) : null;
+    return reading && this.isCurrentReading(reading) ? reading.insights : null;
   }
 
   private handleChange(): void {
@@ -226,22 +235,19 @@ export class SharedQuotaReader {
   private async read(revision: number): Promise<void> {
     const scope = this.deps.scope();
     const current = () => this.open && this.revision === revision && scope !== null && this.deps.scope() === scope;
-    if (!current()) return;
+    if (scope === null || !current()) return;
     const targets = this.deps.shares().filter(share => share.status === 'active' && share.hostOnline && share.hostCapable);
     const results: SharedQuotaReading[] = [];
     for (let offset = 0; offset < targets.length && current(); offset += 3) {
       await Promise.all(targets.slice(offset, offset + 3).map(async share => {
-        const target = { share, accessEpoch: this.deps.accessEpoch(share.shareId) };
+        const target = { share, scope, accessEpoch: this.deps.accessEpoch(share.shareId) };
         try {
           const result = await this.deps.read(share.shareId);
           if (!current()) return;
-          const reading = { ...target, raw: result };
-          if (!this.isCurrentReading(reading)) return;
-          if (!sharedSubscription(share, result, Date.now())) {
-            this.removeReading(share.shareId);
-            return;
-          }
-          results.push(reading);
+          if (!this.isCurrentReading(target)) return;
+          const insights = parseProviderShareInsights(result);
+          if (!insights || !sharedQuotaProjection(share, insights, Date.now())) this.removeReading(share.shareId);
+          if (insights) results.push({ ...target, insights });
         } catch {
           if (current() && this.isCurrentReading(target)) this.removeReading(share.shareId);
         }
@@ -266,7 +272,7 @@ export class SharedQuotaReader {
     const now = Date.now();
     const projections = this.readings.flatMap(reading => {
       if (!this.isCurrentReading(reading)) return [];
-      const projection = sharedQuotaProjection(reading.share, reading.raw, now);
+      const projection = sharedQuotaProjection(reading.share, reading.insights, now);
       return projection ? [projection] : [];
     });
     const sources = projections.map(projection => projection.source).sort((a, b) => a.id.localeCompare(b.id));

@@ -151,7 +151,7 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
-import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerHost';
+import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerViews';
 import { __resetForTest as resetEnginePrefs } from '@/state/modelEnginePrefs';
 import {
   __resetForTest as resetFavorites,

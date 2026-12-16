@@ -3,7 +3,7 @@ import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
 import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
-import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { normalizeScheduledBaselineModelGroupId, parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
@@ -14,6 +14,8 @@ export interface ScheduledModelSelection {
   agentDeviceId?: string | null;
   model: string;
   providerId: string | null;
+  accountId?: string | null;
+  modelGroupId?: string;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
@@ -48,21 +50,39 @@ export function createScheduledModelScope(deps: {
   ownerEpoch?: () => string;
   prepareBaseline?: (sessionId: string) => Promise<void>;
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
+  resolveRestoreProfile?: (baseline: ScheduledModelBaseline) => ScheduledModelSelection;
+  restorePriorTaskAccounts?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    options?: { skipCurrentRowProvider?: boolean; restoredProfile?: ScheduledModelSelection },
+  ) => Promise<void>;
   onRestoreDeferred?: (sessionId: string, error: unknown) => void;
 }) {
   const assertOwner = (owner: string | undefined) => {
     if (owner !== deps.ownerEpoch?.()) throw new Error('Account changed during scheduled model selection');
   };
   const scope = {
-    async begin(sessionId: string): Promise<string | undefined> {
+    async begin(sessionId: string, options?: { modelGroupId?: string | null }): Promise<string | undefined> {
       const owner = deps.ownerEpoch?.();
       let row = await deps.read(sessionId);
       assertOwner(owner);
       if (!row) return undefined;
+      const hasModelGroupOption = options !== undefined && options.modelGroupId !== undefined;
+      const normalizedModelGroupId = hasModelGroupOption
+        ? (options.modelGroupId === null ? undefined : (normalizeScheduledBaselineModelGroupId(options.modelGroupId) ?? undefined))
+        : undefined;
       const reuseBaseline = async (existing: ScheduledModelBaseline, captured: NonNullable<typeof row>) => {
-        if (existing.agentDeviceId === undefined) {
-          const written = await deps.write(sessionId,
-            { ...existing, agentDeviceId: captured.profile.agentDeviceId ?? null }, captured.profileRevision, captured.baseline);
+        const needsDeviceUpgrade = existing.agentDeviceId === undefined;
+        const needsModelGroupUpdate = hasModelGroupOption && existing.modelGroupId !== normalizedModelGroupId;
+        if (needsDeviceUpgrade || needsModelGroupUpdate) {
+          const { modelGroupId: _existingGroupId, ...rest } = existing;
+          const nextGroupId = hasModelGroupOption ? normalizedModelGroupId : existing.modelGroupId;
+          const nextBaseline: ScheduledModelBaseline = {
+            ...rest,
+            agentDeviceId: existing.agentDeviceId === undefined ? (captured.profile.agentDeviceId ?? null) : existing.agentDeviceId,
+            ...(nextGroupId ? { modelGroupId: nextGroupId } : {}),
+          };
+          const written = await deps.write(sessionId, nextBaseline, captured.profileRevision, captured.baseline);
           assertOwner(owner);
           if (written === false) {
             throw new ScheduledModelSelectionBusyError('Companion profile changed during baseline upgrade');
@@ -89,8 +109,13 @@ export function createScheduledModelScope(deps: {
       }
       if (prepared) return reuseBaseline(prepared, row);
       const scopeId = deps.createId();
-      const written = await deps.write(sessionId, { ...row.profile, agentDeviceId: row.profile.agentDeviceId ?? null,
-        effort: row.profile.effort || null, scopeId }, profileRevision, row.baseline);
+      const written = await deps.write(sessionId, {
+        ...row.profile,
+        agentDeviceId: row.profile.agentDeviceId ?? null,
+        effort: row.profile.effort || null,
+        ...(normalizedModelGroupId ? { modelGroupId: normalizedModelGroupId } : {}),
+        scopeId,
+      }, profileRevision, row.baseline);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope creation');
       return scopeId;
@@ -105,14 +130,16 @@ export function createScheduledModelScope(deps: {
       if (baseline.pendingBotProfileVersion) return;
       const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (choice?.kind === 'route' || choice?.kind === 'manual') return;
+      const restoreProfile = deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
       let restoredProfile: void | ScheduledModelSelection;
       try {
-        restoredProfile = await deps.apply(sessionId, baseline);
+        restoredProfile = await deps.apply(sessionId, restoreProfile);
       } catch (error) {
         assertOwner(owner);
         if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
           await deps.recoverUnavailableBaseline?.(sessionId, row!.baseline!)) {
           assertOwner(owner);
+          await deps.restorePriorTaskAccounts?.(sessionId, baseline, { skipCurrentRowProvider: true });
           return;
         }
         throw error;
@@ -121,6 +148,9 @@ export function createScheduledModelScope(deps: {
       const written = await deps.write(sessionId, null, row!.profileRevision, row!.baseline, restoredProfile || undefined);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
+      await deps.restorePriorTaskAccounts?.(sessionId, baseline, {
+        ...(restoredProfile ? { restoredProfile } : {}),
+      });
     },
     async restoreBeforeSend(sessionId: string): Promise<void> {
       const owner = deps.ownerEpoch?.();
@@ -152,6 +182,19 @@ export async function writeScheduledModelBaselineIfProfileCurrent(
   return result.changes === 1;
 }
 
+export async function updateScheduledModelBaselineIfUnchanged(
+  db: { exec: (sql: string, params: unknown[]) => Promise<{ changes: number }> },
+  sessionId: string,
+  nextBaseline: ScheduledModelBaseline,
+  expectedBaseline: string,
+): Promise<boolean> {
+  const result = await db.exec(
+    'UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ? AND scheduled_model_baseline = ?',
+    [JSON.stringify(nextBaseline), sessionId, expectedBaseline],
+  );
+  return result.changes === 1;
+}
+
 export { ScheduledModelSelectionBusyError };
 
 export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
@@ -177,6 +220,7 @@ export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
 interface ScheduledModelTarget {
   agentKind: EngineKind;
   providerId?: string | null;
+  accountId?: string | null;
   agentDeviceId?: string | null;
   status: string;
   source?: string | null;
@@ -338,15 +382,26 @@ export async function applyScheduledModelSelection(
   }
   if (deps.isBusy()) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
   assertScheduledHarnessSupported(target, selection.agentKind, selection.agentDeviceId, selection.providerId);
-  const resolved = await deps.resolveSelection({ ...selection,
+  const rawResolved = await deps.resolveSelection({ ...selection,
     ...(selection.agentKind === 'acp' ? { fastMode: false } : {}),
     ...(selection.agentDeviceId === undefined && target.agentDeviceId !== undefined
       ? { agentDeviceId: target.agentDeviceId } : {}),
   }, target);
+  const resolved: ScheduledModelSelection = rawResolved.agentDeviceId
+    ? { ...rawResolved, accountId: undefined }
+    : rawResolved;
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
-  const needsSwitch = target.agentKind !== resolved.agentKind || changesDevice || changesPluginEngine;
+  const targetAccountId = target.accountId ?? null;
+  const changesAccount = !resolved.agentDeviceId
+    && resolved.accountId !== undefined
+    && ((target.providerId ?? null) !== (resolved.providerId ?? null)
+      || targetAccountId !== resolved.accountId);
+  const needsSwitch = target.agentKind !== resolved.agentKind
+    || changesDevice
+    || changesPluginEngine
+    || changesAccount;
   if (needsSwitch) {
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
     const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);
@@ -361,4 +416,25 @@ export async function applyScheduledModelSelection(
     await deps.applyModel(resolved);
   }
   return resolved;
+}
+
+export function reconcileResolvedSelectionRoute(
+  resolvedSelection: ScheduledModelSelection,
+  row: { agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null },
+  toEngineKind: (dbKind: string | null | undefined) => EngineKind,
+): ScheduledModelSelection {
+  if (row.model !== resolvedSelection.model || toEngineKind(row.agentKind) !== resolvedSelection.agentKind) {
+    return resolvedSelection;
+  }
+  const nextDeviceId = row.agentDeviceId ?? null;
+  const deviceChanged = nextDeviceId !== (resolvedSelection.agentDeviceId ?? null);
+  const nextProviderId = deviceChanged ? (row.providerId ?? null) : (row.providerId ?? resolvedSelection.providerId);
+  if (!deviceChanged && nextProviderId === resolvedSelection.providerId) {
+    return resolvedSelection;
+  }
+  return {
+    ...resolvedSelection,
+    providerId: nextProviderId,
+    agentDeviceId: nextDeviceId,
+  };
 }

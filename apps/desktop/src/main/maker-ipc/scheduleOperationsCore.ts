@@ -1,3 +1,4 @@
+import { prepareTemplate, withTemplateWrite, type TemplateAuthority, type TemplateResources } from './scheduleTemplateCreateCore.js';
 import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, SchedulerRuntimeSnapshot, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
@@ -171,6 +172,18 @@ export async function createSchedule(
   });
 }
 
+export async function createFromScheduleTemplate(raw: unknown, authority: TemplateAuthority, resources: TemplateResources,
+  withScheduler: WithScheduler, desktopNotifications = true) {
+  const { input, check } = await prepareTemplate(raw, authority, resources);
+  check();
+  if (!desktopNotifications) input.notify = { ...input.notify, desktop: false };
+  return withScheduler(async ({ scheduler }) => {
+    const result = await withTemplateWrite(check, authority.deliver, () => scheduler.create(input));
+    authority.deliver();
+    return result;
+  });
+}
+
 export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext) {
   const { withScheduler, isRemoteInvoke, hookPathDeps, ...events } = options;
   return {
@@ -244,8 +257,14 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       const scheduleId = requireString(id, 'id');
       const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
         ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
-      return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
+      const runOptions = {
+        ...(options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : {}),
+        ...(isRemoteInvoke() ? { returnOnAccept: true } : {}),
+      };
+      return withScheduler(({ scheduler }) => scheduler.runNow(
+        scheduleId,
+        Object.keys(runOptions).length > 0 ? runOptions : undefined,
+      ));
     },
 
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {

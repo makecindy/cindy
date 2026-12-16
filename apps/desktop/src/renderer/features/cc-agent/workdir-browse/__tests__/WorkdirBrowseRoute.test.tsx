@@ -8,6 +8,7 @@ import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/c
 import { resetDirtyWorktreePreflightCache } from '@/lib/worktreeRemovalWarning';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 
 const state = vi.hoisted(() => ({
   onClose: null as null | ((id: string, neighbor: string | null) => Promise<void>),
@@ -15,12 +16,14 @@ const state = vi.hoisted(() => ({
   createSession: vi.fn(),
   confirm: vi.fn(), confirmWithCheckboxes: vi.fn(), worktreeRemovalPreview: vi.fn(),
   setStatus: vi.fn(), navigate: vi.fn(), cleanupAttachments: vi.fn(),
+  refreshInBackground: vi.fn(),
   sessions: [{ id: 'file-task', title: 'file-task', status: 'active', workingDir: '/synthetic-project', workspaceKind: 'project' }] as Session[],
   empty: [] as never[],
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate, useParams: () => ({ sessionId: 'file-task' }), useSearchParams: () => [new URLSearchParams(), vi.fn()] }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: state.sessions, patchLocal: vi.fn(), refreshSessions: vi.fn(), createSession: state.createSession }) }));
+vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { refreshInBackground: state.refreshInBackground } }));
 vi.mock('@/lib/sessionService', () => ({ setStatus: state.setStatus }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { getRunningSnapshot: () => new Map(), closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: state.confirm, confirmWithCheckbox: vi.fn(), confirmWithCheckboxes: state.confirmWithCheckboxes, confirmThree: vi.fn() }) }));
@@ -94,6 +97,28 @@ it.each(['unchanged', 'changed', 'returned'] as const)(
   },
 );
 describe('file-view session tab archive', () => {
+  it('stops a linked automation before closing its tab and deletes it only after archiving', async () => {
+    const linked = { id: 'daily', name: 'Daily', deviceId: null, targetSessionId: 'file-task', deletable: true };
+    const active = { ...linked, source: 'user', status: 'active', createdAt: 10, updatedAt: 10 };
+    const paused = { ...active, status: 'paused', updatedAt: 20 };
+    const schedule = {
+      get: vi.fn().mockResolvedValueOnce(active).mockResolvedValueOnce(paused),
+      pause: vi.fn().mockResolvedValue(paused),
+      delete: vi.fn().mockResolvedValue(undefined),
+    };
+    Object.assign(window.electronAPI, { maker: { schedule } });
+    vi.mocked(loadActiveBoundSchedules).mockResolvedValueOnce(new Map([['file-task', [linked]]]));
+    state.confirmWithCheckboxes.mockResolvedValueOnce({ ok: true, checkedIds: ['delete-schedules'] });
+    render(<WorkdirBrowseRoute />);
+    await act(async () => { await state.onClose!('file-task', 'neighbor'); });
+    expect(schedule.pause).toHaveBeenCalledWith('daily');
+    expect(state.setStatus).toHaveBeenCalledWith('file-task', 'archived');
+    expect(schedule.delete).toHaveBeenCalledWith('daily');
+    expect(state.refreshInBackground).toHaveBeenCalledWith('all', 'workdir-browse-archive');
+    expect(schedule.pause.mock.invocationCallOrder[0]).toBeLessThan(state.setStatus.mock.invocationCallOrder[0]);
+    expect(state.setStatus.mock.invocationCallOrder[0]).toBeLessThan(schedule.delete.mock.invocationCallOrder[0]);
+  });
+
   it.each(['archived', 'active'] as const)('keeps %s Worker file navigation on the correct session', async status => {
     state.sessions = [{ ...state.sessions[0], orcaRole: 'worker', status } as Session];
     const getByWorkerSession = vi.fn(async () => ({ leadSessionId: 'old-lead' }));
