@@ -30,6 +30,7 @@ import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-contin
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion';
+import { sliceByCodePoints } from '../../shared/codePointSlice.js';
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../shared/liveTaskPriority';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 
@@ -2901,7 +2902,7 @@ function latestUserActivityTitle(session: AgentIslandSessionState): string | nul
   if (!latestUserLine) return null;
   const text = latestUserLine.text;
   if (!text) return null;
-  return text.slice(0, 72);
+  return sliceByCodePoints(text, 72);
 }
 
 function getOrCreateSession(

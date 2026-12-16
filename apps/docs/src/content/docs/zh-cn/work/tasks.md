@@ -19,6 +19,8 @@ sources:
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/offlineInboxIntents.ts"
+  - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
@@ -37,8 +39,8 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-15
-verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
+verified: 2026-12-16
+verifiedRevision: 2ad967800453968130301b4ef0029af1b680af36
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -57,6 +59,8 @@ verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
+
+手机与电脑断开连接时，你仍可在收件箱里点 **完成**。重连后，如果电脑上的任务有新进展，Cindy 会保留任务，在列表底部短暂提示。多个任务有新进展时，提示会显示总数。查看最新内容后，仍想结束任务时再点一次 **完成**。
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
 

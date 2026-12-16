@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 
@@ -167,6 +168,7 @@ interface UseCCAgentChatReturn {
   usageLimitRecovery: UsageLimitRecoveryHint | null;
   errorSourceProviderId?: string;
   errorReason: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ChatMessage['reconnectHandoff'];
   toolLoop: ToolLoopErrorDetails | null;
   outputLimit: OutputLimitDetails | null;
@@ -924,6 +926,7 @@ export function useCCAgentChat(
           ? (lightState.errorReason ?? null)
           : null,
     reconnectHandoff: lightState.error ? lightState.reconnectHandoff : undefined,
+    actionRequired: lightState.error ? lightState.actionRequired : undefined,
     toolLoop: lightState.error ? (lightState.toolLoop ?? null) : null,
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,

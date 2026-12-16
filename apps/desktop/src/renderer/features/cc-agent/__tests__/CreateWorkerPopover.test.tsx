@@ -66,7 +66,7 @@ import { useOrcaTeamCanvasProgress } from '../OrcaTeamEnableProgress';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
 import { createOrcaEnableRequest, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
-import { OrcaTeamEnableChatCard, OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { OrcaTeamEnableChatCard, OrcaTeamCardActionsContext } from '../OrcaTeamEnableChatCard';
 import { useOrcaWorkerCreationDialog } from '../useOrcaWorkerCreationDialog';
 import { WorkerListToolbar } from '../RolePillDropdown';
 import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
@@ -2767,9 +2767,9 @@ describe('CreateWorkerPopover', () => {
               }
             }}
           />
-          <OrcaTeamProgressViewContext.Provider value="lead-view">
+          <OrcaTeamCardActionsContext.Provider value={{ viewId: 'lead-view' }}>
             {runs.map(run => <OrcaTeamEnableChatCard key={run.id} sessionId={leadSessionId} runId={run.id} />)}
-          </OrcaTeamProgressViewContext.Provider>
+          </OrcaTeamCardActionsContext.Provider>
         </>;
       }
 
@@ -2919,9 +2919,9 @@ describe('CreateWorkerPopover', () => {
           appendTeamLimits={{ activeCount: 1, hardLimit: 8 }}
           teamEnable={{ leadName: 'Lead', editDraft: isTeam ? draft : undefined, onSubmit: start }}
           onSingleSubmit={(member, submittedDraft) => start([member], submittedDraft)} />
-        <OrcaTeamProgressViewContext.Provider value="member-view">
+        <OrcaTeamCardActionsContext.Provider value={{ viewId: 'member-view' }}>
           {runs.map(run => <OrcaTeamEnableChatCard key={run.id} sessionId={leadSessionId} runId={run.id} />)}
-        </OrcaTeamProgressViewContext.Provider>
+        </OrcaTeamCardActionsContext.Provider>
         {showSidebar && <WorkerListToolbar worker={selected} workers={roster} selectedWorkerId={selected.workerId}
           activeWorkerCount={roster.length} softLimit={4} hardLimit={8} onSwitchFocus={vi.fn()}
           onArchiveWorker={vi.fn()} onOpenCreate={vi.fn()} />}
@@ -2959,7 +2959,7 @@ describe('CreateWorkerPopover', () => {
     expect(append.mock.calls.map(([request]) => request.label)).toEqual(collision
       ? [...plannedLabels, ...actualLabels] : actualLabels);
 
-    fireEvent.click(within(card).getByRole('button', { name: 'orca.teamChatCard.viewProgress' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'orca.teamChatCard.viewTeam' }));
     const progress = await screen.findByRole('dialog');
     const canvas = within(within(progress).getByTestId('worker-team-canvas'));
     const details = within(progress).getByRole('list', { hidden: true });

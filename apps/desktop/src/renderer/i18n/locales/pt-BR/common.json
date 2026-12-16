@@ -14480,6 +14480,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Esta solicitação foi encerrada.\nPeça ao proprietário do amigo para verificar se a Cindy está funcionando e se o computador está conectado à rede."
         },
+        "effortRecovery": {
+          "buddy": "O modelo de {{name}} não aceita o esforço de raciocínio selecionado.\nEscolha outro modelo ou esforço de raciocínio nas configurações do amigo e mencione o amigo novamente.",
+          "group": "O modelo de {{name}} não aceita o esforço de raciocínio selecionado.\nEscolha outro modelo ou esforço de raciocínio nas configurações de execução do grupo e mencione o amigo novamente."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Se você enviou a solicitação, confira nas configurações do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente em um novo tópico.",
           "buddy": "Escolha um modelo conectado e disponível nas configurações do amigo e envie sua mensagem novamente.",
@@ -15003,6 +15007,13 @@
             "runtimeSectionTitle": "Configurações de execução do grupo",
             "guestSectionTitle": "Acesso de membros do grupo a {{name}}",
             "scopeCaption": "As alterações entram em vigor na próxima resposta neste grupo e valem apenas neste computador.",
+            "scopeCaptionRemote": "As alterações entram em vigor na próxima resposta neste grupo em {{device}}.",
+            "scopeCaptionRemoteUnknown": "As alterações entram em vigor na próxima resposta neste grupo no computador deste amigo.",
+            "remoteOfflineNotice": "{{device}} está offline. As configurações de execução e permissões detalhadas do grupo não podem ser alteradas agora.",
+            "remoteControlOffNotice": "O controle remoto está desativado em {{device}}. As configurações de execução e permissões detalhadas do grupo não podem ser alteradas agora.",
+            "remoteUnsupportedNotice": "Atualize o Cindy em {{device}} para editar aqui todas as configurações de execução e permissões do grupo.",
+            "remoteLoadFailedNotice": "Não foi possível conectar a {{device}} para carregar as configurações de execução do grupo.",
+            "remoteRetry": "Tentar novamente",
             "statusPaused": "Membros pausados",
             "statusReadOnly": "Projeto somente leitura",
             "statusAuto": "Aprovação automática",
@@ -19095,6 +19106,7 @@
       "viewBalance": "Ver saldo",
       "pluginEngineSignIn": "Entrar",
       "pluginLoginRequired": "Você precisa entrar em {{pluginName}}. Entre nas configurações do plugin e tente novamente.",
+      "openNamedPluginSettings": "Abrir configurações de {{pluginName}}",
       "openPluginSettings": "Abrir configurações do plugin",
       "viewBalanceTitle": "Abra Uso e cobrança para verificar seu saldo e adicionar fundos",
       "credentialSwitchBusy": "Outra tarefa do Codex ainda está em execução, então o provedor desta tarefa ainda não pode ser aplicado (o processo compartilhado do Codex precisa ser reiniciado). Tente novamente quando essas tarefas terminarem.",
@@ -24766,8 +24778,7 @@
       "notStarted": "Não iniciado: {{reason}}",
       "branchUnavailable": "Branch indisponível",
       "companionModel": "Modelo próprio do amigo",
-      "leadMemberUpdates": "O líder receberá avisos sobre mudanças na equipe e poderá consultar a lista completa de membros",
-      "viewProgress": "Ver progresso",
+      "viewTeam": "Ver equipe",
       "retryFailed": "Tentar criar novamente os membros que falharam",
       "taskComputer": "Computador que executa a tarefa",
       "append": {
@@ -28274,7 +28285,7 @@
       "billingRecovery": "Saldo insuficiente. A distribuição será retomada após um teste de conexão bem-sucedido.",
       "quotaResetOn": "Cota esgotada, redefinição: {{time}}",
       "quotaResetTime": "Cota esgotada, será redefinida às {{time}}",
-      "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas. 1\u2060–\u20601000.",
+      "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas. 1⁠–⁠1000.",
       "sources": "Fontes que ela pode usar",
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",
@@ -28435,6 +28446,7 @@
       "ownTitleWithRest_many": "Amigos com modelo próprio · {{count}} outros usam o padrão",
       "ownTitleWithRest_one": "Amigos com modelo próprio · {{count}} outro usa o padrão",
       "ownTitleWithRest_other": "Amigos com modelo próprio · {{count}} outros usam o padrão",
+      "chooseDefaultFirst": "Escolha primeiro um modelo padrão.",
       "addOwn": "Dar a um amigo um modelo próprio",
       "allFollow": "Todos os amigos usam o modelo padrão.",
       "otherComputers": "Amigos em outros computadores",

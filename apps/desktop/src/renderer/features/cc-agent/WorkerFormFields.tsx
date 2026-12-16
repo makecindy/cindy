@@ -428,18 +428,26 @@ export interface WorkerModelFieldProps {
 
 export function WorkerModelField({ selector, fastToggle, savedModelUnavailable, panel = false }: WorkerModelFieldProps & { panel?: boolean }) {
   const { t } = useTranslation();
+  const control = selector ? (
+    <ModelSelector {...selector} purpose="task-config"
+      {...(panel ? { triggerVariant: 'field', engineIconOnly: true, ariaContext: t('orca.teamView.engineAndModel') } : {})} />
+  ) : (
+    <Button type="button" size="sm" variant="secondary" disabled>
+      {t('settings.remote.deviceUnavailable')}
+    </Button>
+  );
   return (
     <>
       {fastToggle && <FastModeToggle {...fastToggle} />}
       {savedModelUnavailable ? (
         <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
       ) : null}
-      {selector ? <ModelSelector {...selector} purpose="task-config"
-        {...(panel ? { ariaContext: t('orca.teamView.engineAndModel') } : {})} /> : (
-        <Button type="button" size="sm" variant="secondary" disabled>
-          {t('settings.remote.deviceUnavailable')}
-        </Button>
-      )}
+      {panel ? (
+        <div className="grid min-w-0 gap-1.5">
+          <span className="text-12 text-[var(--text-secondary)]">{t('orca.rolePill.modelLabel')}</span>
+          {control}
+        </div>
+      ) : control}
     </>
   );
 }

@@ -350,6 +350,7 @@ export function isAcpSignInRequiredStartupError(message: string): boolean {
 }
 
 export function isProviderSafetyRefusalError(message: string, reason?: unknown): boolean {
+  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
   if (reason === PROVIDER_SAFETY_REFUSAL_REASON) return true;
   if (!message) return false;
   const sample = message.length > 64_000 ? message.slice(0, 64_000) : message;
@@ -383,6 +384,64 @@ export function redactSensitiveText(input: string): string {
   );
   output = output.replace(/\baigw:(?!\[REDACTED\])[^\s"'`,;)\]}]+/gi, 'aigw:[REDACTED]');
   return output;
+}
+
+export const ACP_ACTION_REQUIRED_REASON = 'acp-action-required';
+
+export interface AcpActionRequiredDetails {
+  userMessages?: Record<string, string>;
+  action?: 'open-plugin-settings';
+}
+
+export function sanitizeAcpActionRequiredText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const plainText = value
+    .replace(/\p{Bidi_Control}/gu, '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
+  return Array.from(redactSensitiveText(plainText)).slice(0, 300).join('').trimEnd();
+}
+
+function canonicalAcpLanguageTag(value: string): string | undefined {
+  if (!/^[a-z]{2,8}(?:-[a-z0-9]{1,8}){0,4}$/i.test(value)) return undefined;
+  try {
+    return Intl.getCanonicalLocales(value)[0];
+  } catch {
+    return undefined;
+  }
+}
+
+export function readAcpActionRequiredDetails(value: unknown): AcpActionRequiredDetails {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const { action, userMessages } = value as { action?: unknown; userMessages?: unknown };
+  const messages = new Map<string, string>();
+  if (userMessages && typeof userMessages === 'object' && !Array.isArray(userMessages)) {
+    for (const [tag, rawText] of Object.entries(userMessages)) {
+      const language = canonicalAcpLanguageTag(tag);
+      if (!language || messages.has(language)) continue;
+      const text = sanitizeAcpActionRequiredText(rawText);
+      if (text) messages.set(language, text);
+      if (messages.size === 16) break;
+    }
+  }
+  return {
+    ...(messages.size ? { userMessages: Object.fromEntries(messages) } : {}),
+    ...(action === 'open-plugin-settings' ? { action } : {}),
+  };
+}
+
+export function formatAcpActionRequiredMessage(
+  message: string,
+  details: AcpActionRequiredDetails | undefined,
+  locale: string,
+  engineName?: string | null,
+): string {
+  const language = canonicalAcpLanguageTag(locale);
+  const localized = language && (details?.userMessages?.[language] ?? details?.userMessages?.[language.split('-')[0]]);
+  const text = redactSensitiveText(localized || message);
+  if (!engineName) return text;
+  const separator = /^(?:zh|ja)(?:-|$)/i.test(locale) ? '：' : ': ';
+  return `${engineName}${separator}${text}`;
 }
 
 export function redactSensitiveTextDeep(input: unknown): unknown {

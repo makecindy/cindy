@@ -123,6 +123,10 @@ export function mirrorMessageText(row: CompanionMirrorRow, options: { placeholde
   return options.placeholders === false ? text.trim() : result;
 }
 
+function mirrorUploadText(text: string): string {
+  return text.replaceAll('\0', '\uFFFD');
+}
+
 export function splitMirrorText(text: string): string[] {
   const parts: string[] = [];
   let rest = text;
@@ -215,8 +219,11 @@ export function createCompanionMirror(deps: {
       for (const file of deps.uploadMedia ? [...mirrorAttachments(row), ...replyFiles] : []) {
         if (file.size > MIRROR_ATTACHMENT_MAX_BYTES) continue;
         await guard();
-        try { media.push(...await deps.uploadMedia!(roomId, sourceId, [file], authorId)); uploaded.push(file.name); }
-        catch (error) {
+        try {
+          const attachment = { ...file, name: mirrorUploadText(file.name) };
+          media.push(...await deps.uploadMedia!(roomId, sourceId, [attachment], authorId));
+          uploaded.push(file.name);
+        } catch (error) {
           if (isTransientAttachmentFailure(error)) throw error;
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
         }
@@ -226,7 +233,7 @@ export function createCompanionMirror(deps: {
       const text = media.length
         ? [mirrorMessageText(row, { placeholders: false }) ?? '', ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n')
         : mirrorMessageText(row) ?? '';
-      const pieces = text ? splitMirrorText(text) : [''];
+      const pieces = text ? splitMirrorText(mirrorUploadText(text)) : [''];
       pieces.forEach((piece, n) => {
         const last = n === pieces.length - 1;
         const message: ImportMessage = {

@@ -14356,6 +14356,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.\nBitte den Besitzer des Freundes zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht."
         },
+        "effortRecovery": {
+          "buddy": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle in den Einstellungen des Freundes ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut.",
+          "group": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle unter „Laufzeiteinstellungen der Gruppe“ ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
           "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
@@ -14873,6 +14877,13 @@
             "runtimeSectionTitle": "Laufzeiteinstellungen der Gruppe",
             "guestSectionTitle": "Zugriff für Gruppenmitglieder auf {{name}}",
             "scopeCaption": "Änderungen werden ab der nächsten Antwort in dieser Gruppe wirksam und gelten auf diesem Computer.",
+            "scopeCaptionRemote": "Änderungen gelten ab der nächsten Antwort in dieser Gruppe auf {{device}}.",
+            "scopeCaptionRemoteUnknown": "Änderungen gelten ab der nächsten Antwort in dieser Gruppe auf dem Computer dieses Freundes.",
+            "remoteOfflineNotice": "{{device}} ist offline. Laufzeit- und detaillierte Berechtigungseinstellungen der Gruppe können derzeit nicht geändert werden.",
+            "remoteControlOffNotice": "Die Fernsteuerung ist auf {{device}} deaktiviert. Laufzeit- und detaillierte Berechtigungseinstellungen der Gruppe können derzeit nicht geändert werden.",
+            "remoteUnsupportedNotice": "Aktualisiere Cindy auf {{device}}, um hier alle Laufzeit- und Berechtigungseinstellungen der Gruppe zu bearbeiten.",
+            "remoteLoadFailedNotice": "{{device}} konnte nicht erreicht werden, um die Gruppen-Laufzeiteinstellungen zu laden.",
+            "remoteRetry": "Erneut versuchen",
             "statusPaused": "Mitglieder pausiert",
             "statusReadOnly": "Projekt schreibgeschützt",
             "statusAuto": "Automatische Genehmigung",
@@ -18908,6 +18919,7 @@
       "viewBalance": "Guthaben anzeigen",
       "pluginEngineSignIn": "Anmelden",
       "pluginLoginRequired": "Für {{pluginName}} ist eine Anmeldung erforderlich. Melde dich in den Plugin-Einstellungen an und versuche es erneut.",
+      "openNamedPluginSettings": "Einstellungen von {{pluginName}} öffnen",
       "openPluginSettings": "Plugin-Einstellungen öffnen",
       "viewBalanceTitle": "Öffne „Nutzung und Abrechnung“, um dein Guthaben zu prüfen und aufzuladen",
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Aufgabe noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
@@ -24490,8 +24502,7 @@
       "notStarted": "Nicht gestartet: {{reason}}",
       "branchUnavailable": "Branch nicht verfügbar",
       "companionModel": "Eigenes Modell des Freundes",
-      "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
-      "viewProgress": "Fortschritt ansehen",
+      "viewTeam": "Team anzeigen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen",
       "taskComputer": "Computer, auf dem die Aufgabe läuft",
       "append": {
@@ -27937,7 +27948,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1\u2060–\u20601000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1⁠–⁠1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
@@ -28093,6 +28104,7 @@
       "ownTitle": "Freunde mit eigenem Modell",
       "ownTitleWithRest_one": "Freunde mit eigenem Modell · {{count}} weiterer nutzt den Standard",
       "ownTitleWithRest_other": "Freunde mit eigenem Modell · {{count}} weitere nutzen den Standard",
+      "chooseDefaultFirst": "Wähle zuerst ein Standardmodell aus.",
       "addOwn": "Einem Freund ein eigenes Modell geben",
       "allFollow": "Alle Freunde nutzen das Standardmodell.",
       "otherComputers": "Freunde auf anderen Computern",

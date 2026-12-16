@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
@@ -448,8 +449,10 @@ export function prepareSessionEvent(
       });
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
-    isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
-    isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    if (errData?.reason !== ACP_ACTION_REQUIRED_REASON) {
+      isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
+      isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    }
     if (isPlannedUpgradeClose) {
       deps.agentInputCoordinatorHolder?.noteSuppressedTerminalError(session.id, {
         generation: event.sessionTurnGeneration,

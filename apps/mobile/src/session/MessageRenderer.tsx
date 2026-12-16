@@ -1,3 +1,5 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
@@ -5245,9 +5247,13 @@ function MessageBubble({
       {dispatchRouteNotice}
       {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
-        <ErrorNotice message={pluginLoginMessage ?? (showErrorRetry && item.message.rawError
+        <ErrorNotice message={pluginLoginMessage ?? ((showErrorRetry || item.message.errorReason === ACP_ACTION_REQUIRED_REASON) && item.message.rawError
           ? localizeAgentError(item.message.errorReason, null, item.message.rawError, undefined, undefined, {
               providerId: item.message.errorProviderId,
+              actionRequired: item.message.actionRequired,
+              ...(actions.boundByokLoginEngine && (!item.message.errorProviderId
+                || actions.boundByokLoginEngine.providerId === item.message.errorProviderId)
+                ? { pluginEngineName: pluginEngineHarnessName(actions.boundByokLoginEngine) } : {}),
               retry: true,
             }) ?? displayBubbleBody
           : displayBubbleBody)}>
