@@ -487,6 +487,7 @@ describe('Codex custom context model catalog', () => {
     const isolated = await prepareCodexNativeIsolationCatalog({ binaryPath, codexHome: root });
     expect(isolated.catalogPath).toContain(path.join('cindy-runtime', 'model-catalogs'));
     const written = JSON.parse(await fs.readFile(isolated.catalogPath, 'utf8'));
+    expect(isolated.modelCatalog).toEqual(written);
     expect(written.models.map((m: { slug: string }) => m.slug)).toEqual(['gpt-6.2-sol']);
   });
 });

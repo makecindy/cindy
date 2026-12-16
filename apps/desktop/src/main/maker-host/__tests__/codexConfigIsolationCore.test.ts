@@ -14,7 +14,6 @@ import {
   isCindyManagedCodexCatalogPath,
   isOfficialOpenAiBaseUrl,
   isRoutePrefixedThirdPartyModelId,
-  prepareSanitizedCodexProbeHome,
   reportCodexExternalConfigOverrideOnce,
   reportCodexNonOfficialModelsFilteredOnce,
   resetCodexConfigIsolationDiagnosticsForTest,
@@ -84,8 +83,6 @@ describe('codexConfigIsolationCore', () => {
       externalModelCatalog: true,
       externalModelProvider: false,
       hasProfileOverride: false,
-      cliAuthCredentialsStore: 'file',
-      forcedChatgptWorkspaceId: 'ws_123',
     });
     expect(inspectCodexConfigExternalOverridesSync(root)).toEqual(magpie);
 
@@ -129,37 +126,19 @@ describe('codexConfigIsolationCore', () => {
     ]);
   });
 
-  it('creates a sanitized probe home copying auth.json without external config overrides or dirty cache', async () => {
-    const source = await makeTempDir();
-    await fs.writeFile(path.join(source, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fixture-token' } }));
-    await fs.writeFile(path.join(source, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'group/coding' }] }));
-    await fs.writeFile(path.join(source, 'config.toml'), [
-      'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"',
-      'model_catalog_json = "magpie-desktop-models.json"',
-      'model_provider = "magpie"',
+  it('leaves the credential store and forced workspace to the original CLI profile', async () => {
+    const home = await makeTempDir();
+    const config = [
+      'chatgpt_base_url = "http://localhost:3425/backend-api"',
       'cli_auth_credentials_store = "file"',
       'forced_chatgpt_workspace_id = "ws_clean"',
-    ].join('\n'));
-
-    const probe = await prepareSanitizedCodexProbeHome(source);
-    try {
-      expect(probe.codexHome).not.toBe(source);
-      expect(JSON.parse(await fs.readFile(path.join(probe.codexHome, 'auth.json'), 'utf8'))).toEqual({
-        tokens: { access_token: 'fixture-token' },
-      });
-      const probeConfig = await fs.readFile(path.join(probe.codexHome, 'config.toml'), 'utf8');
-      expect(probeConfig).not.toContain('openai_base_url');
-      expect(probeConfig).not.toContain('model_catalog_json');
-      expect(probeConfig).not.toContain('model_provider');
-      expect(probeConfig).toContain('cli_auth_credentials_store = "file"');
-      expect(probeConfig).toContain('forced_chatgpt_workspace_id = "ws_clean"');
-      expect(await probe.readModelsCache()).toBeNull();
-      await fs.writeFile(path.join(probe.codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.2-sol' }] }));
-      expect(await probe.readModelsCache()).toEqual({ models: [{ slug: 'gpt-6.2-sol' }] });
-    } finally {
-      await probe.cleanup();
-    }
-    await expect(fs.stat(probe.codexHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    ].join('\n');
+    await fs.writeFile(path.join(home, 'config.toml'), config);
+    const overrides = await inspectCodexConfigExternalOverrides(home);
+    expect(buildOfficialCodexConfigOverrideArgs(overrides)).toEqual([
+      '-c', 'chatgpt_base_url="https://chatgpt.com/backend-api"',
+    ]);
+    expect(await fs.readFile(path.join(home, 'config.toml'), 'utf8')).toBe(config);
   });
 
   it('filters third-party route-prefixed slugs while keeping native and openai/chatgpt-prefixed IDs', () => {

@@ -20,11 +20,8 @@ import {
 } from './codex-custom-context-catalog.js';
 import {
   buildOfficialCodexConfigOverrideArgs,
-  canUseTemporaryCodexHome,
   inspectCodexConfigExternalOverrides,
-  prepareSanitizedCodexProbeHome,
   reportCodexExternalConfigOverrideOnce,
-  type SanitizedCodexProbeHome,
 } from './codexConfigIsolationCore.js';
 import { needsOpenAiApiCodexFastDeclaration, needsOpenAiApiCodexUltrafastDeclaration } from './codex-api-model-capabilities.js';
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
@@ -351,7 +348,6 @@ export function createCodexSpawnConfig(ports: {
             throw fatal;
           }
         }
-        let isolatedControlPlaneProbe: SanitizedCodexProbeHome | undefined;
         let officialConfigOverrideArgs: string[] = [];
         if (externalConfigOverrides?.hasExternalOverride) {
           officialConfigOverrideArgs = buildOfficialCodexConfigOverrideArgs(
@@ -359,11 +355,7 @@ export function createCodexSpawnConfig(ports: {
             { includeModelProvider: false },
           );
           try {
-            if (isControlPlane && ctx.modelDiscoveryOnly && canUseTemporaryCodexHome(externalConfigOverrides)) {
-              isolatedControlPlaneProbe = await prepareSanitizedCodexProbeHome(effectiveCodexHome, {
-                overrides: externalConfigOverrides,
-              });
-            } else if (customContextCatalogArgs.length === 0 && !smartSubagentConfig) {
+            if (customContextCatalogArgs.length === 0 && !smartSubagentConfig) {
               const isolatedCatalog = await prepareCodexNativeIsolationCatalog({
                 binaryPath: ports.binaryPath,
                 codexHome: effectiveCodexHome,
@@ -399,7 +391,6 @@ export function createCodexSpawnConfig(ports: {
           extraEnv: {
             ...mcpExtraEnv,
             ...codexCustomProviderSpawn.extraEnv,
-            ...(isolatedControlPlaneProbe ? { CODEX_HOME: isolatedControlPlaneProbe.codexHome } : {}),
           },
           ...(smartSubagentConfig
             ? { smartSubagentRoutes: smartSubagentConfig.routes }
@@ -430,13 +421,12 @@ export function createCodexSpawnConfig(ports: {
           ...(useOAuthBearer && ready
             ? { codexRemoteCompactionProviderId: CODEX_OPENAI_COMPACT_PROVIDER_ID }
             : {}),
-          ...(usesScopedProxy || closeHostMcpInstances || isolatedControlPlaneProbe
+          ...(usesScopedProxy || closeHostMcpInstances
             ? {
                 onHostRetired: async () => {
                   closeHostMcpInstances?.();
                   releaseScopedCapabilities?.();
                   if (usesScopedProxy) await releaseCodexCustomContextProxy(scopedProxyKey);
-                  await isolatedControlPlaneProbe?.cleanup();
                 },
               }
             : {}),

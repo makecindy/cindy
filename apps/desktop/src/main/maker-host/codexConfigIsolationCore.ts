@@ -1,5 +1,4 @@
 import { promises as fs, readFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { parseCodexConfigToml } from './codex-config-toml.js';
 import {
@@ -33,14 +32,6 @@ export interface CodexConfigExternalOverrides {
   externalModelCatalog: boolean;
   externalModelProvider: boolean;
   hasProfileOverride: boolean;
-  cliAuthCredentialsStore?: string;
-  forcedChatgptWorkspaceId?: string;
-}
-
-export interface SanitizedCodexProbeHome {
-  codexHome: string;
-  readModelsCache: () => Promise<unknown>;
-  cleanup: () => Promise<void>;
 }
 
 const EMPTY_OVERRIDES: CodexConfigExternalOverrides = {
@@ -184,9 +175,6 @@ function resolveOverridesFromConfigs(
     || externalModelCatalog
     || externalModelProvider;
 
-  const cliAuthCredentialsStore = nonEmptyString(effective.cli_auth_credentials_store);
-  const forcedChatgptWorkspaceId = nonEmptyString(effective.forced_chatgpt_workspace_id);
-
   return {
     hasExternalOverride,
     externalOpenAiBaseUrl,
@@ -194,8 +182,6 @@ function resolveOverridesFromConfigs(
     externalModelCatalog,
     externalModelProvider,
     hasProfileOverride,
-    ...(cliAuthCredentialsStore ? { cliAuthCredentialsStore } : {}),
-    ...(forcedChatgptWorkspaceId ? { forcedChatgptWorkspaceId } : {}),
   };
 }
 
@@ -245,63 +231,6 @@ export function buildOfficialCodexConfigOverrideArgs(
     args.push('-c', `chatgpt_base_url=${JSON.stringify(CODEX_OFFICIAL_CHATGPT_BASE_URL)}`);
   }
   return args;
-}
-
-export function canUseTemporaryCodexHome(overrides: CodexConfigExternalOverrides): boolean {
-  return overrides.cliAuthCredentialsStore === undefined || overrides.cliAuthCredentialsStore === 'file';
-}
-
-export async function prepareSanitizedCodexProbeHome(
-  sourceDir: string,
-  options?: { overrides?: CodexConfigExternalOverrides; userDataDir?: string },
-): Promise<SanitizedCodexProbeHome> {
-  const overrides = options?.overrides
-    ?? await inspectCodexConfigExternalOverrides(sourceDir, { userDataDir: options?.userDataDir });
-  const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-probe-'));
-  let cleaned = false;
-  const cleanup = async () => {
-    if (cleaned) return;
-    cleaned = true;
-    await fs.rm(codexHome, { recursive: true, force: true }).catch(() => {});
-  };
-  try {
-    if (process.platform !== 'win32') await fs.chmod(codexHome, 0o700);
-    try {
-      const authContent = await fs.readFile(path.join(sourceDir, 'auth.json'));
-      const targetAuth = path.join(codexHome, 'auth.json');
-      await fs.writeFile(targetAuth, authContent, { mode: 0o600 });
-      if (process.platform !== 'win32') await fs.chmod(targetAuth, 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-
-    const lines = ['check_for_update_on_startup = false'];
-    if (overrides.cliAuthCredentialsStore) {
-      lines.push(`cli_auth_credentials_store = ${JSON.stringify(overrides.cliAuthCredentialsStore)}`);
-    }
-    if (overrides.forcedChatgptWorkspaceId) {
-      lines.push(`forced_chatgpt_workspace_id = ${JSON.stringify(overrides.forcedChatgptWorkspaceId)}`);
-    }
-    lines.push('', '[analytics]', 'enabled = false', '');
-    const configPath = path.join(codexHome, 'config.toml');
-    await fs.writeFile(configPath, lines.join('\n'), { mode: 0o600 });
-    if (process.platform !== 'win32') await fs.chmod(configPath, 0o600);
-
-    return {
-      codexHome,
-      readModelsCache: async () => {
-        try {
-          return JSON.parse(await fs.readFile(path.join(codexHome, 'models_cache.json'), 'utf8'));
-        } catch {
-          return null;
-        }
-      },
-      cleanup,
-    };
-  } catch (error) {
-    await cleanup();
-    throw error;
-  }
 }
 
 export function isRoutePrefixedThirdPartyModelId(modelId: string): boolean {

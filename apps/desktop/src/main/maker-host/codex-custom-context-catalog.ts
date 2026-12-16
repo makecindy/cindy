@@ -465,13 +465,13 @@ export async function prepareCodexNativeIsolationCatalog(params: {
   codexHome: string;
   outputCodexHome?: string;
   scanChunkBytes?: number;
-}): Promise<{ catalogPath: string; extraArgs: string[] }> {
+}): Promise<{ modelCatalog: CodexModelCatalog; catalogPath: string; extraArgs: string[] }> {
   const native = await readBundledCodexNativeCatalog(params.binaryPath, params.scanChunkBytes);
   const catalogPath = await persistCatalog(
     params.outputCodexHome ?? params.codexHome,
     `${JSON.stringify(native)}\n`,
   );
-  return { catalogPath, extraArgs: buildCodexModelCatalogSpawnArgs(catalogPath) };
+  return { modelCatalog: native, catalogPath, extraArgs: buildCodexModelCatalogSpawnArgs(catalogPath) };
 }
 
 export async function prepareCodexGuestModelCatalog(params: {
