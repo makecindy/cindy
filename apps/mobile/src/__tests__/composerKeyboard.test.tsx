@@ -210,18 +210,43 @@ function padding() {
   return (container.firstElementChild as HTMLElement).style.paddingBottom;
 }
 
-it('lifts the composer by the window-local keyboard overlap in Duo Split View', () => {
+it.each([664, 700])('lifts the composer by the window-local overlap with screenY=%s in Duo Split View', (screenY) => {
   native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
   const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
   act(() => root.render(<Harness adaptive={geometry} />));
-  const originalEvent = keyboardEvent(664, 278);
+  const originalEvent = keyboardEvent(screenY, 278);
   const event = { ...originalEvent, endCoordinates: { ...originalEvent.endCoordinates, width: 942 } };
   emit('keyboardWillShow', event);
   expect(height()).toBe(278);
   expect(padding()).toBe('278px');
+  emit('keyboardDidShow', event);
+  expect(height()).toBe(278);
   act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 310 }} />));
   expect(height()).toBe(310);
   emit('keyboardWillHide', event);
+  expect(height()).toBe(0);
+});
+
+it.each([false, true])('retains split-window frames until native overlap arrives (isPad=%s)', (isPad) => {
+  native.platform.isPad = isPad;
+  native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
+  const geometry = { width: 466, height: 678, keyboardOverlap: 0 } as WindowGeometry;
+  const originalEvent = keyboardEvent(700, 278);
+  const event = { ...originalEvent, endCoordinates: { ...originalEvent.endCoordinates, width: 942 } };
+  render({ adaptive: geometry });
+  emit('keyboardWillShow', event);
+  emit('keyboardDidShow', event);
+  expect(height()).toBe(0);
+  render({ adaptive: { ...geometry, keyboardOverlap: 278 } });
+  expect(height()).toBe(278);
+  expect(padding()).toBe('278px');
+  render({ adaptive: geometry });
+  expect(height()).toBe(0);
+  render({ adaptive: { ...geometry, keyboardOverlap: 310 } });
+  expect(height()).toBe(310);
+  emit('keyboardWillHide', event);
+  emit('keyboardDidHide', event);
+  render({ adaptive: { ...geometry, keyboardOverlap: 278 } });
   expect(height()).toBe(0);
 });
 

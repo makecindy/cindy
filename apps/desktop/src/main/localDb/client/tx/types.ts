@@ -703,14 +703,56 @@ export interface BotsRestoreRotatedCanonicalSessionArgs {
     id: string;
     clientId: string;
     content: string;
+    expectedClearedAt?: number | null;
   } | null;
   now: number;
 }
+
+export type BotsRestoreRotatedCanonicalSessionPatch = {
+  title?: string;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
+  model?: string;
+  providerId?: string | null;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  permissionMode?: string;
+  planModeEnabled?: boolean;
+  agentKind?: string;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  notificationsMuted?: boolean;
+  pinnedAt?: string | null;
+  summary?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  usedProjectContext?: boolean;
+  inboxHandledAt?: string | null;
+  hiddenAt?: string | null;
+  archivedAt?: string | null;
+  clearedAt?: string | null;
+  userSendAt?: string | null;
+  lastActivityAt?: string | null;
+  lastTurnEndedAt?: number | null;
+  activeTurnStartedAt?: number | null;
+  contextWindow?: number;
+  preview?: string | null;
+};
 
 export interface BotsRestoreRotatedCanonicalSessionResult {
   restored: boolean;
   canonicalSessionId: string | null;
   restoredMessageCount: number;
+  updatedAt?: number;
+  clearedAt?: number | null;
+  restoredPatch?: BotsRestoreRotatedCanonicalSessionPatch;
+  restoredRuntimeInputs?: {
+    scheduledModelBaseline?: string | null;
+    pendingModelChoice?: string | null;
+  };
   retargetedScheduleIds?: string[];
   retargetedImBindings?: number;
   retargetedDelegations?: number;

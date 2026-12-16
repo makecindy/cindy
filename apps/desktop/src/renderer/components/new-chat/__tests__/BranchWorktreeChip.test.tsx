@@ -841,6 +841,36 @@ it('hides worktree controls when a project-mode draft has no selected project', 
   expect(onEnabledChange).not.toHaveBeenCalled();
 });
 
+it('enables on demand when supported and still allows immediate checkout or switching off', async () => {
+  setupCheckout();
+  const onEnabledChange = vi.fn();
+  const onIsolationChange = vi.fn();
+  const row = (enabled: boolean, onDemand: boolean) => (
+    <WorktreeChipsRow
+      cwd="/repo"
+      enabled={enabled}
+      onEnabledChange={onEnabledChange}
+      onDemand={onDemand}
+      onIsolationChange={onIsolationChange}
+      sourceBranch="main"
+      onSourceBranchChange={vi.fn()}
+      variant="advancedOnly"
+    />
+  );
+  const view = render(row(false, false));
+  await waitFor(() => expect(branchName()).toBe('main'));
+  await toggleWorktreeSwitch();
+  expect(onIsolationChange).toHaveBeenCalledExactlyOnceWith(true);
+  expect(onEnabledChange).not.toHaveBeenCalled();
+  await act(async () => view.rerender(row(true, true)));
+  await openPopover();
+  fireEvent.click(screen.getByTestId('worktree-immediate'));
+  expect(onIsolationChange).toHaveBeenLastCalledWith(false);
+  await act(async () => view.rerender(row(true, false)));
+  await toggleWorktreeSwitch();
+  expect(onEnabledChange).toHaveBeenCalledExactlyOnceWith(false);
+});
+
 it('allows promoting a one-off worktree fallback into the persisted default switch explicitly', async () => {
   setupCheckout(true, { blocked: 'busy' });
   const onEnabledChange = vi.fn();

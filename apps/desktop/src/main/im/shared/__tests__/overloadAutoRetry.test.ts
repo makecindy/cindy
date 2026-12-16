@@ -192,6 +192,51 @@ describe('overloadAutoRetry decision matrix', () => {
     ).toMatchObject({ action: 'retry-same-source', attempt: 4, maxAttempts: 4 });
   });
 
+  describe('inline media budget failures', () => {
+    const message = 'ACP session/prompt failed (-32603): resolving message[503] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    const fields = { reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false };
+    const recovery = {
+      sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true, botFallback: true,
+    };
+
+    it.each([
+      ['terminal event', { ...fields, message }],
+      ['Error', Object.assign(new Error(message), fields)],
+      ['unclassified Error', new Error(message)],
+      ['legacy error field', { error: message }],
+      ['plain text', message],
+    ] as const)('stops before account or source recovery for %s', (_label, errorData) => {
+      expect(extractChannelTurnErrorSignals(errorData)).toMatchObject({ message, sdkError: 'invalid_request', usageLimit: false });
+      expect(isChannelFallbackCandidateError(errorData)).toBe(false);
+      expect(isPreDispatchAccountSwitchError(errorData)).toBe(false);
+      for (const modelGroupAutoSwitch of [false, true]) {
+        expect(decideChannelFallbackRecovery({ ...recovery, errorData, modelGroupAutoSwitch })).toEqual({ action: 'stop' });
+      }
+    });
+
+    it.each([
+      [{ reason: 'acp-usage-limit', usageLimit: true, message }, 'usage-limit'],
+      [{ usageLimit: true, message }, 'usage-limit'],
+      [{ reason: 'acp-auth-required', message }, 'auth'],
+      [{ reason: 'acp-overloaded', errorStatus: 529, message }, 'overload'],
+      [{ usageLimit: false, message: 'account budget exceeded' }, 'usage-limit'],
+      [{ message: `${message}; quota exhausted` }, 'usage-limit'],
+      [{ message: `${message}; account budget exhausted` }, 'usage-limit'],
+    ] as const)('preserves independent recovery signals for %j', (errorData, cause) => {
+      expect(decideChannelFallbackRecovery({
+        ...recovery, errorData, modelGroupAutoSwitch: true, hadInTurnOverloadRetry: true, canSwitchAccount: false,
+      })).toMatchObject({ action: 'switch-model-group', cause });
+    });
+
+    it('keeps a network failure recoverable and an ordinary invalid request terminal', () => {
+      const network = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const invalid = { ...fields, message: 'invalid argument' };
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: network, modelGroupAutoSwitch: true }))
+        .toMatchObject({ action: 'retry-same-source' });
+      expect(isChannelFallbackCandidateError(invalid)).toBe(false);
+    });
+  });
+
   it('shows same-source retries, pending switches and confirmed destinations', () => {
     setMainLocale('zh-CN');
     expect(
@@ -444,6 +489,25 @@ describe('createChannelModelGroupOverloadFallback', () => {
       'auth',
       'bot-msg-anchor-1',
     );
+  });
+
+  it('keeps an ACP inline media budget failure on the current companion and account', () => {
+    const message = 'ACP session/prompt failed (-32603): agent executor error: generating and executing: resolving message[204] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    const failure = { message, reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false };
+    for (const errorData of [failure, Object.assign(new Error(message), failure), message]) {
+      expect(decideChannelFallbackRecovery({
+        errorData,
+        errorReason: failure.reason,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        botFallback: true,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+      expect(extractChannelTurnErrorSignals(errorData).usageLimit).not.toBe(true);
+    }
+    expect(extractChannelTurnErrorSignals(failure)).toMatchObject({ message, sdkError: 'invalid_request' });
   });
 
   it('switches sibling pool account on non-overload usage limit when Smart Routing auto-switch is off', () => {

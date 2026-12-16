@@ -124,6 +124,14 @@ export function unwrapUpstreamErrorBody(sample: string): string {
   }
 }
 
+const CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE =
+  /^Nothing was sent: this session can(?:'|’)t continue on your current sign-in\b/i;
+
+export function isClaudeSessionOwnerRefusedError(message: string, reason?: unknown): boolean {
+  return reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON
+    || CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE.test(unwrapUpstreamErrorBody(message));
+}
+
 function hasFilteredAzureContentResult(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   for (const entry of Object.values(value as Record<string, unknown>)) {
@@ -485,7 +493,7 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
   const usageLimit =
     !isProviderSafetyRefusalError(input) &&
     /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
-      input,
+      input.replace(/\brequest inline media budget exceeded\b/gi, ' '),
     );
 
   const errorStatus = statusMatch

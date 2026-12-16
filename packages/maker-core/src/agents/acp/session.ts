@@ -1517,9 +1517,13 @@ export class AcpSession {
 
   private async selectModel(model: string): Promise<void> {
     const option = findModelOption(this.configOptions);
-    if (this.requireSelectedModel && model === 'default' && !option?.options.some(entry => entry.value === model)) {
-      if (!option || !this.initialModel) return;
-      model = this.initialModel;
+    if (model === 'default' && !option?.options.some(entry => entry.value === model)) {
+      if (!option || option.options.length === 0) return;
+      const fallback = [this.initialModel, option.currentValue, option.options[0]?.value]
+        .find((candidate): candidate is string =>
+          Boolean(candidate) && option.options.some((entry) => entry.value === candidate));
+      if (!fallback) return;
+      model = fallback;
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
     if (!option.options.some((entry) => entry.value === model)) {

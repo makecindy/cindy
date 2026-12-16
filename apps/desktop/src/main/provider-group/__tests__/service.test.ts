@@ -2129,6 +2129,30 @@ describe('onTurnError for a shared user (the sharer’s group picks the computer
     },
   );
 
+  it.each(['none', 'stale', 'current'] as const)(
+    'prepares a quota reopen without probing the direct Host (%s offer)', async mode => {
+      const h = guestHarness();
+      const requestSwitch = vi.fn(async () => 'token-direct-aaaaaaaaaaaa');
+      const service = createProviderGroupService({ ...h.deps, guestSwitch: h.guestSwitch,
+        directGuestSession: () => ({
+          ownerRoute: SHARE_ROUTE, requestSwitch,
+          captureRecovery: () => ({ ownerRoute: SHARE_ROUTE, requestSwitch, isCurrent: () => true }),
+        }),
+      });
+      if (mode !== 'none') h.guestSwitch.offer('s1', 'token-aaaaaaaaaaaaaaaa');
+      if (mode === 'stale') h.tick(PROVIDER_GROUP_SWITCH_OFFER_TTL_MS + 1);
+
+      const recovery = await service.prepareGuestStartSwitch('s1', { offerOnly: true });
+      try {
+        expect(recovery?.isCurrent() ?? false).toBe(mode === 'current');
+        expect(h.guestSwitch.takeForOpen('s1')).toBe(mode === 'current' ? 'token-aaaaaaaaaaaaaaaa' : undefined);
+        expect(requestSwitch).not.toHaveBeenCalled();
+      } finally {
+        recovery?.dispose();
+      }
+    },
+  );
+
   it('ignores a stale token, a token the user already took over from, and failures any computer would hit', async () => {
     const stale = guestHarness();
     stale.guestSwitch.offer('s1', 'token-aaaaaaaaaaaaaaaa');

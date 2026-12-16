@@ -30,6 +30,15 @@ import {
 } from '../botCanonicalRotationHandoff.js';
 import { bindingStore, SqliteBindingStore } from '../../../im/binding.js';
 
+function idleRestorePorts() {
+  return {
+    ensureQueueRestored: async () => true,
+    hasPendingInput: () => false,
+    onScheduleChanged: vi.fn(),
+    getScheduleReplyOrigins: () => scheduleReplyOrigins,
+  };
+}
+
 function createFixtureDb(): { sqlite: Database.Database; client: DbClient } {
   const sqlite = new Database(':memory:');
   sqlite.exec(`
@@ -577,6 +586,10 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       sqlite.prepare(
         "INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at) VALUES ('ev-2', 'bot-legacy', 'sess-3', 'canonical-rotated', ?, 20000)",
       ).run(JSON.stringify({ previousCanonicalSessionId: 'sess-2' }));
+      sqlite.prepare("UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'sess-1'").run();
+      tx(sqlite, { name: 'bots.updateProfile', args: {
+        id: 'bot-legacy', expectedCurrentVersion: 1, canonicalPermissionMode: 'ask', now: 24_000,
+      } });
 
       sqlite.prepare(
         "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('m-s2', 'c-s2', 'sess-2', 'user', 'mid message', 12000, NULL), ('m-s3', 'c-s3', 'sess-3', 'user', 'latest message', 22000, NULL)",
@@ -591,9 +604,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       const onBotProfileChanged = vi.fn();
 
       const restored = await restoreRotatedBotCanonicalSessions({
-        ensureQueueRestored: async () => true, hasPendingInput: () => false,
-        onScheduleChanged: vi.fn(),
-        getScheduleReplyOrigins: () => scheduleReplyOrigins,
+        ...idleRestorePorts(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -615,24 +626,266 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-1' AND rewind_at IS NULL").pluck().get())
         .toBe(5);
       expect(retargetSpy).toHaveBeenCalledWith('sess-3', 'sess-1');
-      expect(onSessionPatched).toHaveBeenCalledWith('sess-1', {
+      expect(onSessionPatched).toHaveBeenCalledTimes(1);
+      expect(onSessionPatched).toHaveBeenCalledWith('sess-1', expect.objectContaining({
         status: 'active',
+        permissionMode: 'ask',
         sdkSessionId: null,
         contextTokens: 0,
         updatedAt: new Date(30_000).toISOString(),
-      });
+      }));
       expect(onBotProfileChanged).toHaveBeenCalledWith('bot-legacy');
 
       const secondPass = await restoreRotatedBotCanonicalSessions({
-        ensureQueueRestored: async () => true, hasPendingInput: () => false,
-        onScheduleChanged: vi.fn(),
-        getScheduleReplyOrigins: () => scheduleReplyOrigins,
+        ...idleRestorePorts(),
         client,
         assertCurrent: () => {},
         closeSession,
         now: () => 31_000,
       });
       expect(secondPass).toEqual([]);
+      expect(tx(sqlite, { name: 'bots.reconcileLanePermission', args: { sessionId: 'sess-1' } }))
+        .toMatchObject({ mode: 'ask', changed: false });
+      expect(sqlite.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode, s.sdk_session_id
+        FROM bot_session_links l JOIN sessions s ON s.id = l.session_id WHERE l.bot_id = 'bot-legacy'`).all())
+        .toEqual([{ session_id: 'sess-1', profile_version: 2, permission_mode: 'ask', sdk_session_id: null }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps latest profile version, current route settings, and handoff metadata when restoring multi-hop rotations', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-prof', sessionId: 'sess-1', createdAt: 1_000, lastActivityAt: 5_000, messageCount: 2 });
+      sqlite.prepare("UPDATE sessions SET status = 'archived', permission_mode = 'auto', agent_kind = 'cc', model = 'claude-sonnet-4-6' WHERE id = 'sess-1'").run();
+      sqlite.prepare("UPDATE bot_session_links SET role = 'history', profile_version = 1, archived_at = 10000 WHERE session_id = 'sess-1'").run();
+      sqlite.prepare(
+        "INSERT INTO bot_profile_versions (id, bot_id, version, identity_source, capabilities_json, created_at) VALUES ('bot-prof:v2', 'bot-prof', 2, 'updated', '{}', 15000)",
+      ).run();
+      sqlite.prepare("UPDATE bot_profiles SET current_version = 2, canonical_session_id = 'sess-2' WHERE id = 'bot-prof'").run();
+      sqlite.prepare(
+        "INSERT INTO sessions (id, title, status, source, permission_mode, agent_kind, model, provider_id, effort, fast_mode, created_at, updated_at, last_activity_at) VALUES ('sess-2', 'Renamed Companion', 'active', 'bot', 'bypassPermissions', 'codex', 'gpt-5', 'openai', 'xhigh', 1, 10000, 20000, 20000)",
+      ).run();
+      sqlite.prepare(
+        "INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at) VALUES ('bot-prof:sess-2', 'bot-prof', 'sess-2', 2, 'canonical', 10000, NULL)",
+      ).run();
+      sqlite.prepare(
+        "INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at) VALUES ('ev-prof', 'bot-prof', 'sess-2', 'canonical-rotated', ?, 10000)",
+      ).run(JSON.stringify({ previousCanonicalSessionId: 'sess-1' }));
+      sqlite.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('m-p2', 'c-p2', 'sess-2', 'user', 'post rotation message', 18000, NULL)",
+      ).run();
+
+      const onSessionPatched = vi.fn();
+      const restored = await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        onSessionPatched,
+        now: () => 25_000,
+      });
+
+      expect(restored).toHaveLength(1);
+      expect(sqlite.prepare("SELECT profile_version FROM bot_session_links WHERE session_id = 'sess-1'").pluck().get()).toBe(2);
+      expect(sqlite.prepare("SELECT title, permission_mode, agent_kind, model, provider_id, effort, fast_mode FROM sessions WHERE id = 'sess-1'").get()).toEqual({
+        title: 'Renamed Companion',
+        permission_mode: 'bypassPermissions',
+        agent_kind: 'codex',
+        model: 'gpt-5',
+        provider_id: 'openai',
+        effort: 'xhigh',
+        fast_mode: 1,
+      });
+      const markerJson = sqlite.prepare("SELECT content FROM messages WHERE session_id = 'sess-1' AND role = 'context_rebuild'").pluck().get() as string;
+      expect(JSON.parse(markerJson)).toMatchObject({
+        sourceAgentKind: 'codex',
+        sourceModel: 'gpt-5',
+        sourceProviderId: 'openai',
+      });
+      expect(onSessionPatched).toHaveBeenCalledWith('sess-1', expect.objectContaining({
+        status: 'active',
+        title: 'Renamed Companion',
+        permissionMode: 'bypassPermissions',
+        agentKind: 'codex',
+        model: 'gpt-5',
+        providerId: 'openai',
+      }));
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('respects transient cleared_at boundaries during handoff generation and restoration', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-clear-empty', sessionId: 'ce-1', createdAt: 1_000, lastActivityAt: 2_000, messageCount: 2 });
+      sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'ce-1'").run();
+      sqlite.prepare("UPDATE bot_session_links SET role = 'history', archived_at = 5000 WHERE session_id = 'ce-1'").run();
+      sqlite.prepare(
+        "INSERT INTO sessions (id, title, status, source, cleared_at, created_at, updated_at, last_activity_at) VALUES ('ce-2', 'bot-clear-empty', 'active', 'bot', 12000, 5000, 12000, 12000)",
+      ).run();
+      sqlite.prepare(
+        "INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at) VALUES ('bot-clear-empty:ce-2', 'bot-clear-empty', 'ce-2', 1, 'canonical', 5000, NULL)",
+      ).run();
+      sqlite.prepare("UPDATE bot_profiles SET canonical_session_id = 'ce-2' WHERE id = 'bot-clear-empty'").run();
+      sqlite.prepare(
+        "INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at) VALUES ('ev-ce', 'bot-clear-empty', 'ce-2', 'canonical-rotated', ?, 5000)",
+      ).run(JSON.stringify({ previousCanonicalSessionId: 'ce-1' }));
+      sqlite.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('m-ce-pre', 'c-ce-pre', 'ce-2', 'user', 'secret before clear', 9000, NULL)",
+      ).run();
+
+      const onSessionPatchedEmpty = vi.fn();
+      await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        onSessionPatched: onSessionPatchedEmpty,
+        now: () => 20_000,
+      });
+
+      expect(sqlite.prepare("SELECT cleared_at FROM sessions WHERE id = 'ce-1'").pluck().get()).toBe(12_000);
+      expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'ce-1' AND role = 'context_rebuild'").pluck().get()).toBe(0);
+      expect(onSessionPatchedEmpty).toHaveBeenCalledWith('ce-1', expect.objectContaining({
+        clearedAt: new Date(12_000).toISOString(),
+        preview: null,
+      }));
+
+      seedCompanion(sqlite, {
+        botId: 'bot-clear-post',
+        sessionId: 'cp-1',
+        createdAt: 1_000,
+        lastActivityAt: 2_000,
+        messageCount: 2,
+        messageContent: 'ARCHIVED_SECRET_BEFORE_CLEAR',
+      });
+      sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'cp-1'").run();
+      sqlite.prepare("UPDATE bot_session_links SET role = 'history', archived_at = 5000 WHERE session_id = 'cp-1'").run();
+      sqlite.prepare(
+        "INSERT INTO sessions (id, title, status, source, cleared_at, created_at, updated_at, last_activity_at) VALUES ('cp-2', 'bot-clear-post', 'active', 'bot', 12000, 5000, 15000, 15000)",
+      ).run();
+      sqlite.prepare(
+        "INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at) VALUES ('bot-clear-post:cp-2', 'bot-clear-post', 'cp-2', 1, 'canonical', 5000, NULL)",
+      ).run();
+      sqlite.prepare("UPDATE bot_profiles SET canonical_session_id = 'cp-2' WHERE id = 'bot-clear-post'").run();
+      sqlite.prepare(
+        "INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at) VALUES ('ev-cp', 'bot-clear-post', 'cp-2', 'canonical-rotated', ?, 5000)",
+      ).run(JSON.stringify({ previousCanonicalSessionId: 'cp-1' }));
+      sqlite.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('m-cp-pre', 'c-cp-pre', 'cp-2', 'user', 'SECRET_BEFORE_CLEAR', 9000, NULL), ('m-cp-post', 'c-cp-post', 'cp-2', 'user', 'VISIBLE_AFTER_CLEAR', 15000, NULL)",
+      ).run();
+
+      await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        now: () => 20_000,
+      });
+
+      expect(sqlite.prepare("SELECT cleared_at FROM sessions WHERE id = 'cp-1'").pluck().get()).toBe(12_000);
+      const markerRow = sqlite.prepare("SELECT content, created_at FROM messages WHERE session_id = 'cp-1' AND role = 'context_rebuild'").get() as { content: string; created_at: number };
+      expect(markerRow.created_at).toBeGreaterThan(12_000);
+      expect(markerRow.content).toContain('VISIBLE_AFTER_CLEAR');
+      expect(markerRow.content).not.toContain('SECRET_BEFORE_CLEAR');
+      expect(markerRow.content).not.toContain('ARCHIVED_SECRET_BEFORE_CLEAR');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('skips multi-hop restoration when any intermediate transient session still has a composer draft', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-draft', sessionId: 'dr-1', createdAt: 1_000, lastActivityAt: 2_000, messageCount: 2 });
+      sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'dr-1'").run();
+      sqlite.prepare("UPDATE bot_session_links SET role = 'history', archived_at = 5000 WHERE session_id = 'dr-1'").run();
+      sqlite.prepare(
+        "INSERT INTO sessions (id, title, status, source, created_at, updated_at, last_activity_at) VALUES ('dr-2', 'bot-draft', 'archived', 'bot', 5000, 6000, 6000), ('dr-3', 'bot-draft', 'active', 'bot', 7000, 8000, 8000)",
+      ).run();
+      sqlite.prepare(
+        "INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at) VALUES ('bot-draft:dr-2', 'bot-draft', 'dr-2', 1, 'history', 5000, 7000), ('bot-draft:dr-3', 'bot-draft', 'dr-3', 1, 'canonical', 7000, NULL)",
+      ).run();
+      sqlite.prepare("UPDATE bot_profiles SET canonical_session_id = 'dr-3' WHERE id = 'bot-draft'").run();
+      sqlite.prepare(
+        "INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at) VALUES ('ev-dr-1', 'bot-draft', 'dr-2', 'canonical-rotated', ?, 5000), ('ev-dr-2', 'bot-draft', 'dr-3', 'canonical-rotated', ?, 7000)",
+      ).run(
+        JSON.stringify({ previousCanonicalSessionId: 'dr-1' }),
+        JSON.stringify({ previousCanonicalSessionId: 'dr-2' }),
+      );
+
+      const onSessionPatched = vi.fn();
+      const restored = await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: id => id === 'dr-2',
+        onSessionPatched,
+        now: () => 20_000,
+      });
+
+      expect(restored).toEqual([]);
+      expect(onSessionPatched).not.toHaveBeenCalled();
+      expect(sqlite.prepare("SELECT status FROM sessions WHERE id = 'dr-2'").pluck().get()).toBe('archived');
+      expect(sqlite.prepare("SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-draft'").pluck().get()).toBe('dr-3');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('ignores archive-only slimming cleared_at on archived chain sessions and aborts if a draft appears mid-restore', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-slim', sessionId: 'sl-1', createdAt: 1_000, lastActivityAt: 2_000, messageCount: 0 });
+      sqlite.prepare("UPDATE sessions SET status = 'archived', cleared_at = 50000 WHERE id = 'sl-1'").run();
+      sqlite.prepare("UPDATE bot_session_links SET role = 'history', archived_at = 5000 WHERE session_id = 'sl-1'").run();
+      sqlite.prepare(
+        "INSERT INTO sessions (id, title, status, source, cleared_at, created_at, updated_at, last_activity_at) VALUES ('sl-2', 'bot-slim', 'archived', 'bot', 50000, 5000, 10000, 10000), ('sl-3', 'bot-slim', 'active', 'bot', NULL, 10000, 25000, 25000)",
+      ).run();
+      sqlite.prepare(
+        "INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at) VALUES ('bot-slim:sl-2', 'bot-slim', 'sl-2', 1, 'history', 5000, 10000), ('bot-slim:sl-3', 'bot-slim', 'sl-3', 1, 'canonical', 10000, NULL)",
+      ).run();
+      sqlite.prepare("UPDATE bot_profiles SET canonical_session_id = 'sl-3' WHERE id = 'bot-slim'").run();
+      sqlite.prepare(
+        "INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at) VALUES ('ev-sl-1', 'bot-slim', 'sl-2', 'canonical-rotated', ?, 5000), ('ev-sl-2', 'bot-slim', 'sl-3', 'canonical-rotated', ?, 10000)",
+      ).run(
+        JSON.stringify({ previousCanonicalSessionId: 'sl-1' }),
+        JSON.stringify({ previousCanonicalSessionId: 'sl-2' }),
+      );
+      sqlite.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('m-sl-3', 'c-sl-3', 'sl-3', 'user', 'LIVE_ACTIVE_MESSAGE', 25000, NULL)",
+      ).run();
+
+      let draftCreated = false;
+      const aborted = await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {
+          draftCreated = true;
+        }),
+        hasDraft: id => draftCreated && id === 'sl-3',
+        now: () => 60_000,
+      });
+      expect(aborted).toEqual([]);
+      expect(sqlite.prepare("SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-slim'").pluck().get()).toBe('sl-3');
+
+      const restored = await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: () => false,
+        now: () => 60_000,
+      });
+      expect(restored).toHaveLength(1);
+      expect(sqlite.prepare("SELECT cleared_at FROM sessions WHERE id = 'sl-1'").pluck().get()).toBeNull();
+      const markerContent = sqlite.prepare("SELECT content FROM messages WHERE session_id = 'sl-1' AND role = 'context_rebuild'").pluck().get() as string;
+      expect(markerContent).toContain('LIVE_ACTIVE_MESSAGE');
     } finally {
       sqlite.close();
     }
@@ -645,9 +898,7 @@ describe('startBotCanonicalRotationMaintenance', () => {
     const { sqlite, client } = createFixtureDb();
     try {
       const read = vi.fn(() => ({
-        ensureQueueRestored: async () => true, hasPendingInput: () => false,
-        onScheduleChanged: vi.fn(),
-        getScheduleReplyOrigins: () => scheduleReplyOrigins,
+        ...idleRestorePorts(),
         client,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),

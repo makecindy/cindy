@@ -8,6 +8,7 @@ import { extOfMime, imageMimeFromUrl, type RemoteMediaDiskCacheHit } from '@/ses
 const STORAGE_KEY = 'xdt.sentAttachmentThumbs.v1';
 const THUMB_DIR_NAME = 'sent-attachment-thumbs';
 const KNOWN_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp']);
+const MAX_THUMB_ENTRIES = 256;
 
 interface ThumbEntry {
   accountKey: string;
@@ -85,9 +86,35 @@ function imageMimeForRef(ref: string): string | undefined {
 }
 
 function rememberEntry(ref: string, entry: ThumbEntry): void {
-  entries.set(scopedKey(entry.accountKey, ref), entry);
+  const key = scopedKey(entry.accountKey, ref);
+  entries.delete(key);
+  entries.set(key, entry);
   const hash = contentHash(ref);
-  if (hash) entriesByHash.set(scopedKey(entry.accountKey, hash), entry);
+  if (hash) {
+    const hashKey = scopedKey(entry.accountKey, hash);
+    entriesByHash.delete(hashKey);
+    entriesByHash.set(hashKey, entry);
+  }
+  while (entries.size > MAX_THUMB_ENTRIES) {
+    const oldest = entries.entries().next().value as [string, ThumbEntry] | undefined;
+    if (!oldest) break;
+    const [oldKey, oldEntry] = oldest;
+    entries.delete(oldKey);
+    try {
+      const oldRef = (JSON.parse(oldKey) as [string, string])[1];
+      const oldHash = contentHash(oldRef);
+      if (oldHash) {
+        const oldHashKey = scopedKey(oldEntry.accountKey, oldHash);
+        if (entriesByHash.get(oldHashKey) === oldEntry) entriesByHash.delete(oldHashKey);
+      }
+    } catch {
+    }
+  }
+  while (entriesByHash.size > MAX_THUMB_ENTRIES) {
+    const oldestHashKey = entriesByHash.keys().next().value;
+    if (oldestHashKey === undefined) break;
+    entriesByHash.delete(oldestHashKey);
+  }
 }
 
 export function ensureSentAttachmentThumbsHydrated(
@@ -204,12 +231,17 @@ export function getSentAttachmentThumbsVersion(): number {
   return version;
 }
 
-export function useSentAttachmentThumbsVersion(): number {
-  return useSyncExternalStore(
-    subscribeSentAttachmentThumbs,
-    getSentAttachmentThumbsVersion,
-    getSentAttachmentThumbsVersion,
-  );
+const ignoreChanges = () => () => {};
+const inactiveVersion = () => 0;
+
+export function useSentAttachmentThumbsVersion(enabled = true): number {
+  const snapshot = enabled ? getSentAttachmentThumbsVersion : inactiveVersion;
+  return useSyncExternalStore(enabled ? subscribeSentAttachmentThumbs : ignoreChanges, snapshot, snapshot);
+}
+
+export function useSentAttachmentThumbUri(ref?: string | null): string | null {
+  const snapshot = () => ref ? getSentAttachmentThumbUri(ref) : null;
+  return useSyncExternalStore(ref ? subscribeSentAttachmentThumbs : ignoreChanges, snapshot, snapshot);
 }
 
 function extForUri(uri: string): string {
