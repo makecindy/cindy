@@ -1,5 +1,12 @@
 import { getUserDataDir } from '../userDataPath.js';
 import { prepareCodexAccountReadCatalog } from '../maker-host/codex-custom-context-catalog.js';
+import {
+  buildOfficialCodexConfigOverrideArgs,
+  inspectCodexConfigExternalOverridesSync,
+  prepareSanitizedCodexProbeHome,
+  reportCodexExternalConfigOverrideOnce,
+  type SanitizedCodexProbeHome,
+} from '../maker-host/codexConfigIsolationCore.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -348,8 +355,9 @@ export function codexAccountRpc(
   params: unknown,
   canDispatch?: () => boolean | Promise<boolean>,
   refreshId?: string,
+  onIsolatedProbe?: (probeModelsCache: unknown) => void,
 ): Promise<unknown> {
-  return runCodexAccountRpc(directory, [{ method, params }], { canDispatch, refreshId })
+  return runCodexAccountRpc(directory, [{ method, params }], { canDispatch, refreshId, onIsolatedProbe })
     .then(([result]) => result);
 }
 
@@ -398,10 +406,11 @@ async function runCodexAccountRpcOnce(
   binary: string,
   directory: string,
   requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
-  { canDispatch, refreshId, checkCredential }: {
+  { canDispatch, refreshId, checkCredential, onIsolatedProbe }: {
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;
     checkCredential?: () => void;
+    onIsolatedProbe?: (probeModelsCache: unknown) => void;
   },
   attempt: number,
   willRetryOnClose: boolean,
@@ -409,14 +418,31 @@ async function runCodexAccountRpcOnce(
   const args = ['app-server'];
   const accountOnly = requests.length > 0 && requests.every(request => request.method === 'account/rateLimits/read'
     || (request.method === 'account/read' && (request.params as { refreshToken?: unknown } | null)?.refreshToken === false));
+  const readOnly = isReadOnlyCodexAccountRpc(requests);
+  const overrides = inspectCodexConfigExternalOverridesSync(directory, { userDataDir: getUserDataDir() });
+  reportCodexExternalConfigOverrideOnce('subscription-native-cli', directory, overrides, (message, fields) => {
+    desktopMakerLogger.warn(message, fields);
+  });
+  let probeHome: SanitizedCodexProbeHome | undefined;
+  let effectiveDirectory = directory;
+  if (overrides.hasExternalOverride) {
+    if (readOnly) {
+      probeHome = await prepareSanitizedCodexProbeHome(directory, { overrides, userDataDir: getUserDataDir() });
+      effectiveDirectory = probeHome.codexHome;
+    } else {
+      args.push(...buildOfficialCodexConfigOverrideArgs(overrides));
+    }
+  }
   if (accountOnly) {
     args.push('--disable', 'plugins', '--disable', 'remote_plugin');
     if (attempt === 1) args.push(...await accountReadCatalogArgs());
+  } else if (overrides.hasExternalOverride && !readOnly && overrides.externalModelCatalog && attempt === 1) {
+    args.push(...await accountReadCatalogArgs());
   }
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
       cwd: homedir(),
-      env: codexProfileEnv(directory),
+      env: codexProfileEnv(effectiveDirectory),
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     });
@@ -430,8 +456,27 @@ async function runCodexAccountRpcOnce(
       settled = true;
       clearTimeout(timer);
       child.kill();
-      if (error) reject(error);
-      else resolve(results);
+      if (!probeHome) {
+        if (error) reject(error);
+        else resolve(results);
+        return;
+      }
+      const activeProbe = probeHome;
+      void (async () => {
+        try {
+          if (!error && onIsolatedProbe) {
+            onIsolatedProbe(await activeProbe.readModelsCache());
+          }
+        } finally {
+          await activeProbe.cleanup();
+        }
+      })().then(
+        () => {
+          if (error) reject(error);
+          else resolve(results);
+        },
+        (cleanupError) => reject(error ?? cleanupError),
+      );
     };
     const startTimeout = () => setTimeout(
       () => finish(new AccountServiceUnreachableError('Codex account read timed out')), 15_000);
@@ -527,6 +572,7 @@ function runCodexAccountRpc(
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;
     checkCredential?: () => void;
+    onIsolatedProbe?: (probeModelsCache: unknown) => void;
   },
 ): Promise<unknown[]> {
   const binary = getReadyBinaryPath('codex');

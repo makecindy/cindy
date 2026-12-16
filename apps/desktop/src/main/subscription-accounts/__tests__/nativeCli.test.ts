@@ -604,4 +604,53 @@ describe('official Codex profiles', () => {
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(1);
   });
+
+  it('isolates read-only model/list in a sanitized CODEX_HOME and overrides mutating RPCs when config.toml is hijacked', async () => {
+    const { readFile, stat } = await import('node:fs/promises');
+    const profile = await mkdtemp(path.join(tmpdir(), 'codex-hijacked-profile-'));
+    try {
+      await writeFile(path.join(profile, 'auth.json'), JSON.stringify({
+        tokens: { access_token: 'fixture-token', account_id: 'fixture-account' },
+      }));
+      await writeFile(path.join(profile, 'config.toml'), [
+        'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"',
+        'model_catalog_json = "magpie-desktop-models.json"',
+        'model_provider = "magpie"',
+      ].join('\n'));
+      h.accountResult = { data: [{ id: 'gpt-6.2-sol' }], nextCursor: null };
+      let spawnedHome = '';
+      let spawnedConfig = '';
+      const baseSpawn = h.spawn.getMockImplementation()!;
+      h.spawn.mockImplementationOnce((binary: string, args: string[], options: { env: Record<string, string> }) => {
+        spawnedHome = options.env.CODEX_HOME;
+        const child = baseSpawn(binary, args, options);
+        void readFile(path.join(spawnedHome, 'config.toml'), 'utf8').then((text) => {
+          spawnedConfig = text;
+        });
+        return child;
+      });
+      const onIsolatedProbe = vi.fn();
+      await expect(codexAccountRpc(profile, 'model/list', {}, undefined, undefined, onIsolatedProbe))
+        .resolves.toEqual(h.accountResult);
+      expect(spawnedHome).toBeTruthy();
+      expect(spawnedHome).not.toBe(profile);
+      expect(spawnedConfig).not.toContain('model_catalog_json');
+      expect(spawnedConfig).not.toContain('openai_base_url');
+      expect(onIsolatedProbe).toHaveBeenCalledWith(null);
+      await expect(stat(spawnedHome)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      h.spawn.mockClear();
+      h.accountResult = { account: { type: 'chatgpt', email: 'user@example.test', planType: 'pro' } };
+      await codexAccountRpc(profile, 'account/read', { refreshToken: true });
+      expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe(profile);
+      expect(h.spawn.mock.calls[0][1]).toEqual(expect.arrayContaining([
+        'app-server',
+        '-c', 'model_provider="openai"',
+        '-c', 'openai_base_url="https://chatgpt.com/backend-api/codex"',
+        ...localCatalogArgs,
+      ]));
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
+  });
 });
