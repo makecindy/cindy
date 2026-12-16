@@ -5254,6 +5254,36 @@ describe('GoalController', () => {
     expect(h.session.sends.length).toBe(before + 1);
   });
 
+  it.each([
+    'Check quota settings',
+    'Your usage limit has been reached',
+    'HTTP 529 overloaded_error',
+    'Your subscription was cancelled. Check settings.',
+  ])('blocks a goal without retrying when the plugin asks for action: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-action-required', message,
+          actionRequired: { action: 'open-plugin-settings' },
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+    } finally {
+      await local.controller.dispose();
+    }
+  });
+
   it('reactive: an upstream-capacity turn error → usageLimited with a short resume window', async () => {
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await startGoal(h);

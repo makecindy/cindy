@@ -8574,6 +8574,22 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getQueueControlSnapshot(revokedSid).pendingQueue).toEqual([]);
   });
 
+  it('keeps the plugin action reason available when reporting an undispatched startup failure', async () => {
+    const h = createHarness();
+    const sid = 'action-required-at-start';
+    const reasonAtFailure = vi.fn();
+    h.onUndispatchedInputFailure.mockImplementation(id => reasonAtFailure(h.coordinator.getProjection(id).errorReason));
+    h.sendToAgent.mockResolvedValueOnce({
+      kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
+      startupAdmission: 'no-automatic-replay', message: 'Check your usage limit',
+      actionRequired: { action: 'open-plugin-settings' },
+    });
+    h.coordinator.enqueue(sid, makeItem('plugin-start', 'Check workspace'));
+    await flush();
+    expect(reasonAtFailure).toHaveBeenCalledExactlyOnceWith('acp-action-required');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
   it('triggers onUndispatchedInputFailure across persisted startup failures and thrown send preparation errors', async () => {
     const h = createHarness();
     const persistedNotDispatchedSid = 'worker-persisted-not-dispatched';
