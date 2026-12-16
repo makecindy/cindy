@@ -1,3 +1,4 @@
+import { attachmentFailureKey, attachmentRetryKey } from "./attachmentFailure";
 import { NativePreviewModal } from "./NativePreviewModal";
 import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
@@ -38,7 +39,7 @@ type PreviewState =
   | { status: 'loading' }
   | { status: 'ready'; text: string }
   | { status: 'empty' }
-  | { status: 'failed' }
+  | { status: 'failed'; reason?: ReturnType<typeof attachmentFailureKey> }
   | { status: 'too-large' }
   | { status: 'binary' };
 
@@ -84,11 +85,11 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
 
   const deviceRef = useRef(resolveDeviceMedia);
   deviceRef.current = resolveDeviceMedia;
-  const authorizedSource = async (signal?: AbortSignal) => {
+  const authorizedSource = async (signal?: AbortSignal, forceRefresh = false) => {
     if (deviceRef.current && deviceSource)
       return deviceRef.current(
         { kind: "file", url: deviceSource, previewable: false },
-        { front: true, signal },
+        { front: true, signal, ...(forceRefresh ? { forceRefresh } : {}) },
       );
     if (!resolveRef.current) throw new Error("ATTACHMENT_RESOLVER_MISSING");
     const attachment = await resolveRef.current(attachmentId, signal);
@@ -108,12 +109,12 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
     return request;
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forceRefresh = false) => {
     const request = beginRead();
     setState({ status: 'loading' });
     let tooLarge = false;
     try {
-      const attachment = await authorizedRef.current(request.signal);
+      const attachment = await authorizedRef.current(request.signal, forceRefresh);
       if (request.signal.aborted) return;
       const result = await withDownloadedRemoteMediaFile<ReadResult>(
         attachment.url,
@@ -135,8 +136,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
       setState(result.kind === 'binary'
         ? { status: 'binary' }
         : result.text.length === 0 ? { status: 'empty' } : { status: 'ready', text: result.text });
-    } catch {
-      if (!request.signal.aborted) setState({ status: 'failed' });
+    } catch (error) {
+      if (!request.signal.aborted) setState({ status: 'failed', reason: deviceRef.current ? attachmentFailureKey(error) : undefined });
     }
   }, [attachmentId, beginRead]);
 
@@ -251,10 +252,10 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
           ) : null}
           {state.status === 'failed' || state.status === 'too-large' || state.status === 'binary' || state.status === 'empty' ? (
             <View style={styles.messageState} testID={'groupChat.server.attachmentPreview.' + state.status}>
-              <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{message}</Text>
+              <Text style={[textStyles.footnote, styles.stateCopy, { color: colors.textSecondary }]}>{state.status === 'failed' && state.reason ? t(state.reason) : message}</Text>
               {state.status === 'failed' || state.status === 'too-large' ? (
-                <Pressable accessibilityRole="button" onPress={() => { void load(); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
-                  <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t('groupChat.server.attachmentPreviewRetry')}</Text>
+                <Pressable accessibilityRole="button" onPress={() => { void load(true); }} style={[styles.action, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]} testID="groupChat.server.attachmentPreviewRetry">
+                  <Text style={[textStyles.body, { color: colors.textPrimary }]}>{t(state.status === 'failed' && state.reason ? attachmentRetryKey(state.reason) : 'groupChat.server.attachmentPreviewRetry')}</Text>
                 </Pressable>
               ) : null}
               {!resolveDeviceMedia &&

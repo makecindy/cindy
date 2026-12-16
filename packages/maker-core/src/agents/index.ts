@@ -147,11 +147,13 @@ export type {
   CatastrophicDeleteShell,
   CredentialCommandOptions,
   GitRead,
+  ReadOnlyShellInspectionOptions,
   ReviewableAction,
 } from './shared/auto-review.js';
 export {
   classifyShellCommand,
   findCatastrophicDeleteTarget,
+  isReadOnlyShellInspectionCommand,
   reviewAction,
   shellCommandReadsCredentials,
 } from './shared/auto-review.js';

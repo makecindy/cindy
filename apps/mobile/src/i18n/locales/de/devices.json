@@ -726,7 +726,9 @@
         "pendingSync": "Synchronisierung ausstehend",
         "pendingArchiveSync": "Wird archiviert, sobald der Computer wieder online ist",
         "offlineCompleteRejectedDirty": "„{{title}}“ wurde nach Ausstehend zurückgestellt: nicht übertragene Änderungen im Worktree erfordern eine Bestätigung vor dem Archivieren.",
-        "offlineCompleteRejectedNewActivity": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Während der Offline-Zeit gab es neue Aktivitäten auf dem Computer.",
+        "offlineCompleteRejectedNewActivity": "„{{title}}“ bleibt wegen neuer Aktivitäten offen.",
+        "offlineNewActivityCount": "{{count}} Aufgaben bleiben wegen neuer Aktivitäten offen.",
+        "offlineChangesSkipped": "Änderungen an {{count}} Aufgaben wurden nicht synchronisiert. Prüfe den Posteingang.",
         "offlineCompleteRejectedRunning": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Die Aufgabe wird derzeit ausgeführt.",
         "offlineCompleteRejectedAttached": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Die Aufgabe ist verbunden oder geteilt und wurde nicht automatisch archiviert.",
         "offlineCompleteRejectedPreflight": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Der Worktree-Status konnte vor dem Archivieren nicht geprüft werden."

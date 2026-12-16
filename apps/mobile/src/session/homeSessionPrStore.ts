@@ -9,6 +9,8 @@ import {
 } from '@cindy/maker-shared';
 import type { RemoteResourceBlock } from '@cindy/device-link';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from './mobileColdStartCache';
 import { utf8ByteLength } from './mobileHomeListCache';
 import {
   PR_STATUS_REFRESH_INTERVAL_MS,
@@ -81,7 +83,7 @@ const DEVICE_PR_REFS_ALL_CACHE_MS = 10_000;
 const DEVICE_PR_REFS_ALL_TRUNCATED_CACHE_MS = 5 * 60_000;
 const DEVICE_PR_REFS_ALL_LIMIT = 2_000;
 const MAX_DEVICE_PR_REFS_CACHE = 32;
-const MAX_CONCURRENT_PR_STATUS_PER_DEVICE = 2;
+const MAX_CONCURRENT_PR_READS_PER_DEVICE = 2;
 
 interface DevicePrRefsAllEntry {
   deviceId: string;
@@ -92,7 +94,7 @@ interface DevicePrRefsAllEntry {
   promise?: Promise<DevicePrRefsAllEntry>;
 }
 
-interface DevicePrStatusQueue {
+interface DevicePrReadQueue {
   active: number;
   waiters: Array<() => void>;
 }
@@ -102,7 +104,7 @@ const listeners = new Map<string, Set<() => void>>();
 const invalidationListeners = new Map<string, Set<() => void>>();
 const deviceStatusListeners = new Map<string, Set<(status: PrStatusResult) => void>>();
 const devicePrRefsCache = new Map<string, DevicePrRefsAllEntry>();
-const devicePrStatusQueues = new Map<string, DevicePrStatusQueue>();
+const devicePrReadQueues = new Map<string, DevicePrReadQueue>();
 interface LatestDeviceStatusEntry {
   status: PrStatusResult;
   fromPush: boolean;
@@ -221,7 +223,7 @@ export function readHomeSessionPr(key: string): HomeSessionPrInfo | null {
 function invalidateDevicePrRefsCache(deviceId: string | null): void {
   if (!deviceId) return;
   for (const [cacheKey, item] of devicePrRefsCache.entries()) {
-    if (item.deviceId === deviceId && !item.unsupported) {
+    if (item.deviceId === deviceId && !item.unsupported && !item.truncated) {
       devicePrRefsCache.delete(cacheKey);
     }
   }
@@ -741,17 +743,21 @@ async function loadDevicePrRefsForSession(
   sessionId: string,
   generationKey: string,
   signal: AbortSignal,
+  shouldContinue?: () => boolean,
 ): Promise<unknown> {
   const cacheKey = JSON.stringify([generationKey, deviceId]);
   let entry = devicePrRefsCache.get(cacheKey);
-  if (entry?.unsupported) {
-    return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
-  }
   const now = Date.now();
-  const cacheTtlMs = entry?.truncated ? DEVICE_PR_REFS_ALL_TRUNCATED_CACHE_MS : DEVICE_PR_REFS_ALL_CACHE_MS;
+  const fallback = () => runWithDevicePrReadSlot(deviceId, signal,
+    () => invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]), shouldContinue);
+  if (entry?.unsupported) return fallback();
+  for (const previous of devicePrRefsCache.values()) {
+    if (previous.deviceId === deviceId && previous.truncated && now >= previous.fetchedAt
+      && now - previous.fetchedAt < DEVICE_PR_REFS_ALL_TRUNCATED_CACHE_MS) return fallback();
+  }
   if (entry?.promise) {
     entry = await entry.promise;
-  } else if (!entry || !entry.bySession || now - entry.fetchedAt >= cacheTtlMs) {
+  } else if (!entry || !entry.bySession || now - entry.fetchedAt >= DEVICE_PR_REFS_ALL_CACHE_MS) {
     const next: DevicePrRefsAllEntry = {
       deviceId,
       fetchedAt: now,
@@ -763,8 +769,8 @@ async function loadDevicePrRefsForSession(
       try {
         const raw = await invoke<unknown>(deviceId, DEVICE_PR_REFS_ALL_CHANNEL, []);
         if (Array.isArray(raw)) {
-          next.bySession = groupSessionPrRefs(raw);
           next.truncated = raw.length >= DEVICE_PR_REFS_ALL_LIMIT;
+          next.bySession = next.truncated ? null : groupSessionPrRefs(raw);
           next.fetchedAt = Date.now();
         } else if (raw === null) {
           next.bySession = new Map();
@@ -801,43 +807,43 @@ async function loadDevicePrRefsForSession(
     entry = await task;
   }
   if (signal.aborted) return [];
-  if (entry.unsupported || entry.bySession === null || entry.truncated) {
-    return invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
-  }
+  if (entry.unsupported || entry.bySession === null) return fallback();
   return entry.bySession.get(sessionId) ?? [];
 }
 
-async function runWithDevicePrStatusSlot<T>(
+async function runWithDevicePrReadSlot<T>(
   deviceId: string,
   signal: AbortSignal,
   task: () => Promise<T>,
   shouldContinue?: () => boolean,
 ): Promise<T> {
   if (signal.aborted || (shouldContinue && !shouldContinue())) throw new Error('PR read superseded');
-  let queue = devicePrStatusQueues.get(deviceId);
+  let queue = devicePrReadQueues.get(deviceId);
   if (!queue) {
     queue = { active: 0, waiters: [] };
-    devicePrStatusQueues.set(deviceId, queue);
+    devicePrReadQueues.set(deviceId, queue);
   }
-  if (queue.active >= MAX_CONCURRENT_PR_STATUS_PER_DEVICE) {
+  if (queue.active >= MAX_CONCURRENT_PR_READS_PER_DEVICE) {
     await new Promise<void>((resolve, reject) => {
       const wake = () => {
+        queue!.active += 1;
         signal.removeEventListener('abort', onAbort);
         resolve();
       };
       const onAbort = () => {
         const idx = queue!.waiters.indexOf(wake);
         if (idx >= 0) queue!.waiters.splice(idx, 1);
-        if (queue!.active === 0 && queue!.waiters.length === 0 && devicePrStatusQueues.get(deviceId) === queue) {
-          devicePrStatusQueues.delete(deviceId);
+        if (queue!.active === 0 && queue!.waiters.length === 0 && devicePrReadQueues.get(deviceId) === queue) {
+          devicePrReadQueues.delete(deviceId);
         }
         reject(new Error('PR read superseded'));
       };
       signal.addEventListener('abort', onAbort, { once: true });
       queue!.waiters.push(wake);
     });
+  } else {
+    queue.active += 1;
   }
-  queue.active += 1;
   try {
     if (signal.aborted || (shouldContinue && !shouldContinue())) throw new Error('PR read superseded');
     return await task();
@@ -846,8 +852,8 @@ async function runWithDevicePrStatusSlot<T>(
     const next = queue.waiters.shift();
     if (next) {
       next();
-    } else if (queue.active === 0 && devicePrStatusQueues.get(deviceId) === queue) {
-      devicePrStatusQueues.delete(deviceId);
+    } else if (queue.active === 0 && devicePrReadQueues.get(deviceId) === queue) {
+      devicePrReadQueues.delete(deviceId);
     }
   }
 }
@@ -912,9 +918,15 @@ async function loadHomeSessionPrData(
     return false;
   };
   if (isCancelled()) return previous;
-  const refs = options?.batchGenerationKey
-    ? await loadDevicePrRefsForSession(invoke, deviceId, sessionId, options.batchGenerationKey, signal)
-    : await invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+  let refs: unknown;
+  try {
+    refs = options?.batchGenerationKey
+      ? await loadDevicePrRefsForSession(invoke, deviceId, sessionId, options.batchGenerationKey, signal, options.shouldContinue)
+      : await invoke<unknown>(deviceId, 'git-context:pr-refs:list', [sessionId]);
+  } catch (error) {
+    if (isCancelled()) return previous;
+    throw error;
+  }
   if (isCancelled()) return previous;
   const ref = latestPrRef(refs);
   if (!ref) return null;
@@ -951,7 +963,7 @@ async function loadHomeSessionPrData(
     });
   try {
     statuses = options?.batchGenerationKey
-      ? await runWithDevicePrStatusSlot(deviceId, signal, readStatuses, options.shouldContinue)
+      ? await runWithDevicePrReadSlot(deviceId, signal, readStatuses, options.shouldContinue)
       : await readStatuses();
   } catch {
     if (isCancelled()) return previous;
@@ -999,7 +1011,9 @@ let pendingPersist: { scope: string; userId: string } | null = null;
 let storageEpoch = 0;
 
 function storageKeyForUser(userId: string): string {
-  return `${STORAGE_KEY_PREFIX}${userId}`;
+  const relay = getActiveSelfHostedRelay();
+  if (!relay) return `${STORAGE_KEY_PREFIX}${userId}`;
+  return `${STORAGE_KEY_PREFIX}${userId}.${coldStartRelayKey(relay)}`;
 }
 
 export function hydrateHomeSessionPr(scope: string, userId: string): Promise<void> {
@@ -1074,11 +1088,14 @@ async function writeSnapshot(scope: string, userId: string): Promise<void> {
   if (epoch !== storageEpoch) await AsyncStorage.removeItem(storageKey).catch(() => undefined);
 }
 
-export async function clearHomeSessionPrCache(): Promise<void> {
+function resetHomeSessionPrMemory(): void {
   storageEpoch += 1;
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = null;
   pendingPersist = null;
+  for (const entry of entries.values()) {
+    entry.cancelLoad?.();
+  }
   hydrations.clear();
   entries.clear();
   lastPushSeq.clear();
@@ -1089,6 +1106,17 @@ export async function clearHomeSessionPrCache(): Promise<void> {
   devicePrRefsCache.clear();
   pushSeq = 0;
   prReadSupport.forget();
+  for (const set of listeners.values()) {
+    set.forEach((listener) => listener());
+  }
+}
+
+subscribeSelfHostedRelayRoute(() => {
+  resetHomeSessionPrMemory();
+});
+
+export async function clearHomeSessionPrCache(): Promise<void> {
+  resetHomeSessionPrMemory();
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
   const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
   if (targets.length > 0) await AsyncStorage.multiRemove(targets).catch(() => undefined);

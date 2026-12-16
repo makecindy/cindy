@@ -5,6 +5,9 @@ export default {
   real: 'Production ModelGroupsSection, ModelSelector, and ModelGroupsOverview: map layout and connectors, quota per cell, the row that unfolds recent choices',
   notCovered: 'Expanding routes from the live catalog, the real quota reads and decision log in the main process',
   stubs: {
+    'src/renderer/features/cc-agent/hooks/useAutomationScheduleSessionIndex': {
+      partial: 'const empty = new Map(); export const usePublishedAutomationScheduleSessionIndex = () => window.recoveredTaskSchedules ?? empty;',
+    },
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ mode: "local", dataOwnerId: null, user: null });' },
     'src/renderer/hooks/useAgentCapabilities': { partial: 'const state = { capabilities: { availableModels: [], effortLevels: [], permissionModes: [] }, loading: false, error: null }; export const useAgentCapabilities = (_kind, deviceId) => { if (deviceId) window.overviewFixture.capabilityReads.push(deviceId); return state; };' },
     'src/renderer/hooks/useModelRouteDevices': { partial: 'export const useModelRouteDevices = () => ({ devices: window.overviewFixture.editDevices });' },
@@ -17,6 +20,8 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'recovered-source-task': { about: 'A completed retry on a source with an unread previous failure', data: { remoteCredits: true, recoveredTask: true }, viewport: { width: 1080, height: 860 } },
+    'read-failed-source-task': { about: 'A source task with a read scheduled failure and no retry', data: { remoteCredits: true, recoveredTask: true, readFailedTask: true }, viewport: { width: 1080, height: 860 } },
     'remote-credits': { about: 'Credits opt-in for a single same-account remote source and balances on its accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
@@ -46,6 +51,19 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.recoveredTask) {
+      const pill = page.locator('[data-source-route-member="0"] [data-provider-tasks-pill] button');
+      const key = 'settings.providers.tasksInUse';
+      const status = ui.role === 'before' && ui.data.readFailedTask ? 'error' : 'idle';
+      const capture = ui.data.readFailedTask ? 'read-failed-source' : 'recovered-source';
+      await pill.getByText(await ui.t(`${key}.count.${status}`, { count: 1 }), { exact: true }).waitFor();
+      await ui.capture(`${capture}-entry`);
+      await pill.click();
+      const row = page.getByRole('dialog').locator('.provider-task-row');
+      await row.getByText(await ui.t(`${key}.status.${status}`), { exact: true }).waitFor();
+      await ui.capture(`${capture}-list`);
+      return;
+    }
     if (ui.data.remoteCredits) {
       const single = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 A' });
       const pool = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 B' });

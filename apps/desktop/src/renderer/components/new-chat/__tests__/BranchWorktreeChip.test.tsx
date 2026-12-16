@@ -688,6 +688,32 @@ it('keeps remote refresh available while worktree is off and disables capsule du
   expect(branchButton().getAttribute('aria-disabled')).toBe('true');
   await act(async () => resolve({ status: { ...checkoutStatus, current: 'feature' } }));
 });
+it('distinguishes a successful empty branch list from a failed refresh and recovers after the first commit', async () => {
+  const checkout = setupCheckout(true, { current: '', head: '' });
+  vi.mocked(window.electronAPI.worktreeDetectCwd).mockResolvedValue({
+    isGitRepo: true,
+    gitInstalled: true,
+    isInsideWorktree: false,
+    repoRoot: '/repo',
+    supportsCheckout: true,
+  });
+  const list = vi.mocked(window.electronAPI.worktreeListBranches).mockResolvedValue({ current: '', branches: [] });
+  render(<CheckoutRow defaultEnabled remembered="" />);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+  await openPopover();
+  const refresh = await screen.findByRole('button', { name: 'newChat.branchChip.empty' });
+  expect(screen.queryByText('newChat.branchChip.loadFailed')).toBeNull();
+  list.mockRejectedValue(new Error('offline'));
+  fireEvent.click(refresh);
+  const retry = await screen.findByRole('button', { name: 'newChat.branchChip.loadFailed' });
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+  list.mockResolvedValue({ current: 'main', branches: ['main'] });
+  fireEvent.click(retry);
+  await screen.findByRole('option', { name: 'main' });
+  expect(screen.queryByText('newChat.branchChip.loadFailed')).toBeNull();
+  expect(checkout.mock.calls.every(([request]) => request.action === 'status')).toBe(true);
+});
+
 it('lazy-loads branches on menu open and does not refetch them on focus', async () => {
   const checkout = setupCheckout();
   const listBranches = vi.mocked(window.electronAPI.worktreeListBranches);
@@ -706,6 +732,44 @@ it('lazy-loads branches on menu open and does not refetch them on focus', async 
   expect(listBranches).toHaveBeenCalledTimes(1);
   expect(checkout).toHaveBeenCalled();
 });
+it('distinguishes a failed request from an empty branch list and refreshes after the first commit', async () => {
+  setupCheckout(true, { current: 'HEAD', head: '' });
+  const retry = Promise.withResolvers<{ current: string; branches: string[] }>();
+  vi.mocked(window.electronAPI.worktreeListBranches)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockReturnValueOnce(retry.promise)
+    .mockResolvedValueOnce({ current: 'main', branches: ['main'] });
+  const onEnabledChange = vi.fn();
+  render(<CheckoutRow onEnabledChange={onEnabledChange} />);
+  await waitFor(() => expect(branchName()).toBe('HEAD'));
+  await openPopover();
+  fireEvent.click(await screen.findByRole('button', { name: 'newChat.branchChip.loadFailed' }));
+  expect(screen.getByText('newChat.branchChip.loading')).toBeTruthy();
+  await act(async () => retry.resolve({ current: '', branches: [] }));
+  expect(screen.queryByText('newChat.branchChip.loadFailed')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.branchChip.empty' }));
+  expect(await screen.findByRole('option', { name: 'main' })).toBeTruthy();
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+  expect(onEnabledChange).not.toHaveBeenCalled();
+});
+
+it.each([
+  { remoteDefaultBranch: 'refs/remotes/origin/main', linkedWorktrees: [] },
+  {
+    remoteDefaultBranch: undefined,
+    linkedWorktrees: [
+      { branch: 'feature', path: '/repo/feature', managed: true, dirtyFiles: 0, sessions: [] },
+    ],
+  },
+])('keeps the only available candidate searchable without local branches %j', async (options) => {
+  render(<BranchWorktreeChip {...props} branches={[]} {...options} />);
+  await openPopover();
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'missing' } });
+  expect(screen.getByText('newChat.branchChip.noMatch')).toBeTruthy();
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+});
+
 it('shows actual checkout when off and the remembered source when on; toggles never mutate Git', async () => {
   const checkout = setupCheckout();
   const branchView = vi.fn();
@@ -839,6 +903,36 @@ it('hides worktree controls when a project-mode draft has no selected project', 
     sourceBranch="main" onSourceBranchChange={vi.fn()} variant="advancedOnly" />);
   expect(screen.queryByTestId('create-agent-branch-chip')).toBeNull();
   expect(onEnabledChange).not.toHaveBeenCalled();
+});
+
+it('enables on demand when supported and still allows immediate checkout or switching off', async () => {
+  setupCheckout();
+  const onEnabledChange = vi.fn();
+  const onIsolationChange = vi.fn();
+  const row = (enabled: boolean, onDemand: boolean) => (
+    <WorktreeChipsRow
+      cwd="/repo"
+      enabled={enabled}
+      onEnabledChange={onEnabledChange}
+      onDemand={onDemand}
+      onIsolationChange={onIsolationChange}
+      sourceBranch="main"
+      onSourceBranchChange={vi.fn()}
+      variant="advancedOnly"
+    />
+  );
+  const view = render(row(false, false));
+  await waitFor(() => expect(branchName()).toBe('main'));
+  await toggleWorktreeSwitch();
+  expect(onIsolationChange).toHaveBeenCalledExactlyOnceWith(true);
+  expect(onEnabledChange).not.toHaveBeenCalled();
+  await act(async () => view.rerender(row(true, true)));
+  await openPopover();
+  fireEvent.click(screen.getByTestId('worktree-immediate'));
+  expect(onIsolationChange).toHaveBeenLastCalledWith(false);
+  await act(async () => view.rerender(row(true, false)));
+  await toggleWorktreeSwitch();
+  expect(onEnabledChange).toHaveBeenCalledExactlyOnceWith(false);
 });
 
 it('allows promoting a one-off worktree fallback into the persisted default switch explicitly', async () => {
@@ -2130,6 +2224,139 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await screen.findByText('newChat.workspaceCleanup.branchOnlyEmpty');
     expect(screen.getByTestId('run-direct-cleanup-btn').hasAttribute('disabled')).toBe(true);
     expect(cleanupIdle).not.toHaveBeenCalled();
+  });
+
+  describe('direct cleanup scan availability', () => {
+    const empty = {
+      baseRepo: '/repo', isMacOs: false, totalIdleBytes: 0, safeReclaimableBytes: 0,
+      items: [], measuredCount: 0, candidateCount: 0,
+    };
+    const item = {
+      name: 'idle', path: '/repo/.cindy-worktrees/idle', managed: true, merged: false,
+      dirtyFiles: 0, unpushedCommits: 0, idleDays: 10, hasKeepSentinel: false, failedRecycle: false,
+    };
+    const rescan = 'settings.worktreeStorage.rescan';
+    const unavailable = 'ccAgent.worktreeStorage.shortUnavailable';
+    const cooling = new Error('Worktree scan cooling down after Git timeout');
+
+    async function openCleanup(read: ReturnType<typeof vi.fn>) {
+      const cleanupIdle = vi.fn();
+      const legacy = vi.fn();
+      Object.assign(window.electronAPI, {
+        worktreeWorkspaceClutterSummaryV3: vi.fn().mockResolvedValue({
+          localBranchCount: 10, cindyBranchCount: 6, worktreeCount: 2, idleWorktreeCount: 2,
+          activeWorktreeCount: 0, failedCleanupCount: 0, protectedWorktreePaths: [], tier: 'suggest',
+        }),
+        worktreeCleanupCandidates: legacy,
+        worktreeCleanupCandidatesV3: (request: { cacheOnly?: boolean }) => request.cacheOnly ? Promise.resolve(null) : read(request),
+        worktreeCleanupIdle: cleanupIdle,
+      });
+      const chip = (baseRepo: string) => <BranchWorktreeChip {...props} baseRepo={baseRepo} onOrganizeWorkspace={vi.fn()} />;
+      const { rerender } = render(chip(props.baseRepo));
+      await openPopover();
+      fireEvent.click(await screen.findByTestId('workspace-cleanup-entry'));
+      return { cleanupIdle, legacy, switchRepo: (repo: string) => rerender(chip(repo)) };
+    }
+
+    function expectUnavailable() {
+      expect(screen.getByText(unavailable)).toBeTruthy();
+      expect(screen.getByText('ccAgent.worktreeStorage.retryScanLater')).toBeTruthy();
+      expect(screen.getByText(rescan).closest('button')).toHaveProperty('disabled', false);
+      expect(screen.queryByText('newChat.workspaceCleanup.noSafeItems')).toBeNull();
+      expect(screen.queryByText('newChat.workspaceCleanup.reclaimableLabel')).toBeNull();
+      expect(screen.queryByText(/workspaceCleanup.safeCountLabel/)).toBeNull();
+      expect(screen.queryByTestId('run-direct-cleanup-btn')).toBeNull();
+      expect(screen.queryByTestId('confirm-direct-cleanup-btn')).toBeNull();
+    }
+
+    it('keeps retry available on first open during cooldown and accepts a confirmed empty V3 result', async () => {
+      const read = vi.fn().mockRejectedValueOnce(cooling).mockResolvedValueOnce(empty);
+      const { cleanupIdle } = await openCleanup(read);
+      await screen.findByText(unavailable);
+      expectUnavailable();
+      expect(read).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByText(rescan));
+      await screen.findByText('newChat.workspaceCleanup.noSafeItems');
+      expect(read).toHaveBeenLastCalledWith(expect.objectContaining({
+        baseRepo: '/repo', viewId: read.mock.calls[0][0].viewId, forceRefresh: true,
+      }));
+      expect(screen.queryByText(unavailable)).toBeNull();
+      expect(screen.queryByText('settings.worktreeStorage.overviewIncomplete')).toBeNull();
+      expect(screen.getByTestId('run-direct-cleanup-btn')).toHaveProperty('disabled', true);
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes a partial scan from a refused rescan and recovers without reopening', async () => {
+      const read = vi.fn().mockResolvedValueOnce({
+        ...empty, candidateCount: 2, retryLater: true,
+        items: ['a', 'b'].map(name => ({ ...item, name, path: '/repo/' + name, category: 'protected', unchecked: true })),
+      }).mockRejectedValueOnce(cooling).mockResolvedValueOnce({
+        ...empty, candidateCount: 1, measuredCount: 1, items: [{ ...item, category: 'safe', sizeBytes: 42 }],
+      });
+      const { cleanupIdle } = await openCleanup(read);
+      await screen.findByText('settings.worktreeStorage.overviewIncomplete');
+      expect(screen.getByText(/measurementProgress.*"measured":0,"total":2/)).toBeTruthy();
+      expect(screen.getByText(/protectedSummary.*"count":2/)).toBeTruthy();
+      fireEvent.click(screen.getByText(rescan));
+      await screen.findByText(unavailable);
+      expectUnavailable();
+      fireEvent.click(screen.getByText(rescan));
+      await screen.findByText(item.name);
+      expect(screen.getByTestId('run-direct-cleanup-btn')).toHaveProperty('disabled', false);
+      expect(screen.queryByText(unavailable)).toBeNull();
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
+
+    it('invalidates pending confirmation and selections on a failed refresh, including a missing host result', async () => {
+      const pending = Promise.withResolvers<never>();
+      const read = vi.fn().mockResolvedValueOnce({
+        ...empty, candidateCount: 1, items: [{ ...item, category: 'caution', unpushedCommits: 1 }],
+      }).mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('UNSUPPORTED_CAPABILITY'));
+      const { cleanupIdle, legacy } = await openCleanup(read);
+      fireEvent.click((await screen.findByText(item.name)).closest('label')!);
+      fireEvent.click(screen.getByTestId('run-direct-cleanup-btn'));
+      expect(screen.getByTestId('confirm-direct-cleanup-btn')).toBeTruthy();
+      fireEvent.click(screen.getByText(rescan));
+      expect(screen.queryByTestId('confirm-direct-cleanup-btn')).toBeNull();
+      expect(screen.getByTestId('run-direct-cleanup-btn')).toHaveProperty('disabled', true);
+      await act(async () => pending.reject(cooling));
+      expectUnavailable();
+      expect(screen.queryByText(item.name)).toBeNull();
+      await act(async () => fireEvent.click(screen.getByText(rescan)));
+      expectUnavailable();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(legacy).not.toHaveBeenCalled();
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
+
+    it('ignores a delayed refusal when a different repository has already loaded', async () => {
+      const stale = Promise.withResolvers<never>();
+      const read = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ ...empty, baseRepo: '/other' });
+      const { cleanupIdle, switchRepo } = await openCleanup(read);
+      await screen.findByText('newChat.workspaceCleanup.scanning');
+      switchRepo('/other');
+      await screen.findByText('newChat.workspaceCleanup.noSafeItems');
+      expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ baseRepo: '/other' }));
+      await act(async () => stale.reject(cooling));
+      expect(screen.getByText('newChat.workspaceCleanup.noSafeItems')).toBeTruthy();
+      expect(screen.queryByText(unavailable)).toBeNull();
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
+
+    it('ignores a delayed success after leaving and reopening the direct view', async () => {
+      const stale = Promise.withResolvers<unknown>();
+      const read = vi.fn().mockReturnValueOnce(stale.promise).mockRejectedValueOnce(cooling);
+      const { cleanupIdle } = await openCleanup(read);
+      await screen.findByText('newChat.workspaceCleanup.scanning');
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabAi'));
+      fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabDirect'));
+      await screen.findByText(unavailable);
+      expect(read.mock.calls[1][0].viewId).not.toBe(read.mock.calls[0][0].viewId);
+      await act(async () => stale.resolve({ ...empty, items: [{ ...item, category: 'safe' }] }));
+      expectUnavailable();
+      expect(screen.queryByText(item.name)).toBeNull();
+      expect(cleanupIdle).not.toHaveBeenCalled();
+    });
   });
 
   it('defaults workspace cleanup pane to direct zero-AI batch cleanup when local cleanup IPCs exist', async () => {

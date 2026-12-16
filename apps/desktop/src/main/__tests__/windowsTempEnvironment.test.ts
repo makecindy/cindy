@@ -41,6 +41,78 @@ describe('Windows desktop startup temporary directory', () => {
     expect(setElectronTemp).not.toHaveBeenCalled();
   });
 
+  it.each([{}, { TMP: '' }])(
+    'keeps custom TEMP effective when TMP is missing or empty (%j)',
+    (overrides) => {
+      const env = createEnv({ TEMP: 'D:\\CustomTemp', ...overrides });
+      const original = { ...env };
+      const setElectronTemp = vi.fn();
+      const probe = vi.fn(() => true);
+
+      expect(correctWindowsTempEnvironment(env, 'user', setElectronTemp, probe)).toEqual({
+        temp: 'custom', tmp: 'missing', corrected: false, reason: 'already-configured',
+      });
+      expect(env).toEqual(original);
+      expect(probe).not.toHaveBeenCalled();
+      expect(setElectronTemp).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['  ', '\t '])('redirects whitespace-only TMP to custom TEMP (%j)', (TMP) => {
+    const custom = 'D:\\CustomTemp';
+    const env = createEnv({ TEMP: custom, TMP });
+    const setElectronTemp = vi.fn();
+    const probe = vi.fn(() => true);
+
+    expect(correctWindowsTempEnvironment(env, 'user', setElectronTemp, probe)).toEqual({
+      temp: 'custom', tmp: 'missing', corrected: true, reason: 'blank-tmp',
+    });
+    expect(probe).toHaveBeenCalledExactlyOnceWith(custom);
+    expect(setElectronTemp).toHaveBeenCalledExactlyOnceWith(custom);
+    expect(env).toMatchObject({ TEMP: custom, TMP: custom });
+  });
+
+  it.each(['relative', '%UNRESOLVED%\\Temp'])('does not probe an unusable custom TEMP %s for blank TMP', (TEMP) => {
+    const env = createEnv({ TEMP, TMP: ' ' });
+    const probe = vi.fn(() => true);
+
+    expect(correctWindowsTempEnvironment(env, 'user', vi.fn(), probe)).toMatchObject({
+      corrected: false, reason: 'user-directory-unavailable',
+    });
+    expect(probe).not.toHaveBeenCalled();
+    expect(env).toMatchObject({ TEMP, TMP: ' ' });
+  });
+
+  it('does not redirect blank TMP when custom TEMP is unwritable', () => {
+    const env = createEnv({ TEMP: 'D:\\CustomTemp', TMP: ' ' });
+    const setElectronTemp = vi.fn();
+
+    expect(correctWindowsTempEnvironment(env, 'user', setElectronTemp, () => false)).toMatchObject({
+      corrected: false, reason: 'user-directory-unavailable',
+    });
+    expect(setElectronTemp).not.toHaveBeenCalled();
+    expect(env.TMP).toBe(' ');
+  });
+
+  it('keeps the original variables if Electron rejects the custom path for blank TMP', () => {
+    const env = createEnv({ TEMP: 'D:\\CustomTemp', TMP: '  ' });
+    const original = { ...env };
+    const setElectronTemp = () => { throw new Error('unavailable'); };
+
+    expect(correctWindowsTempEnvironment(env, 'user', setElectronTemp, () => true)).toMatchObject({
+      corrected: false, reason: 'electron-temp-unavailable',
+    });
+    expect(env).toEqual(original);
+  });
+
+  it('retains the identity check when only custom TEMP is set', () => {
+    const env = createEnv({ TEMP: 'D:\\CustomTemp' });
+
+    expect(planWindowsTempCorrection(env, 'unknown', true)).toMatchObject({
+      kind: 'skip', reason: 'identity-unavailable',
+    });
+  });
+
   it('preserves the original custom TEMP when replacing system TMP', () => {
     const env = createEnv({ TEMP: 'D:\\CustomTemp', TMP: '%SystemRoot%\\Temp' });
     const setElectronTemp = vi.fn();

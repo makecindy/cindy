@@ -130,6 +130,39 @@ describe('companion conversation mirror', () => {
     expect(t.imported()[1]!.map(m => m.content[0]!.text)).toEqual(['again']);
   });
 
+  it('replaces NUL in mirrored text and source labels without changing the local rows or skipping later messages', async () => {
+    const forwarded = user('a\0b\0c\\u0000', { agentMeta: JSON.stringify({
+      origin: { kind: 'session', senderSessionId: 's', senderSessionTitle: 'A\0B' },
+    }) });
+    const rows = [forwarded, reply('\0'), user('next')];
+    const original = structuredClone(rows);
+    const t = setup(rows, call => call === 1);
+    await expect(t.mirror.syncBot('bot', 'actor', 'Mia')).rejects.toThrow('UNAVAILABLE');
+    expect(t.state.bot('bot')?.mirror?.id).toBe('');
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    const imports = t.calls.filter(call => call.route.endsWith('/import'));
+    expect(imports).toHaveLength(2);
+    expect(imports[1]!.data).toEqual(imports[0]!.data);
+    expect(t.imported()[1]!.map(m => m.content[0]!.text)).toEqual(['〔来自任务「A\uFFFDB」〕\na\uFFFDb\uFFFDc\\u0000', '\uFFFD', 'next']);
+    expect(t.state.bot('bot')?.mirror?.id).toBe(rows[2]!.id);
+    expect(rows).toEqual(original);
+  });
+
+  it('replaces NUL in uploaded names and fallback placeholders without duplicating the uploaded file', async () => {
+    const message = row('user', { text: 'see\0this', files: [
+      { name: 'a\0.pdf', path: '/tmp/a.pdf' }, { name: 'b\0.pdf', path: '/tmp/b.pdf' },
+    ] });
+    const t = setup([message], undefined, async (_room, _source, [file]) => {
+      if (file!.path === '/tmp/b.pdf') throw new Error('ATTACHMENT_UNAVAILABLE');
+      return [{ type: 'media', mediaId: 'm-1', caption: file!.name }];
+    });
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    expect(t.imported()[0]![0]!.content).toEqual([
+      { type: 'text', text: 'see\uFFFDthis\n[附件: b\uFFFD.pdf]' },
+      { type: 'media', mediaId: 'm-1', caption: 'a\uFFFD.pdf' },
+    ]);
+  });
+
   it('does not mirror failed sampling attempts as replies', async () => {
     const failed = reply('partial answer', { agentMeta: JSON.stringify({ failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'i' } }) });
     const rows = [user('hi'), failed, reply('done')];

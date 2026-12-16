@@ -86,7 +86,7 @@ export async function runCli(argv: string[]): Promise<number> {
       rootDir,
       version,
       port: Number.isFinite(port) ? port : 0,
-      adapter: createDefaultPlatformAdapter({ synthetic }),
+      adapter: createDefaultPlatformAdapter({ synthetic, logsDir: store.paths.logsDir }),
       onRequestRestart: (targetVersion) => {
         process.stderr.write(
           `[cindy-remote-daemon] switching to version ${targetVersion} after idle verification\n`,

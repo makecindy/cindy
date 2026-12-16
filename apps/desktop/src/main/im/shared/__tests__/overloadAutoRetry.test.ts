@@ -22,6 +22,14 @@ import {
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 
 describe('overloadAutoRetry decision matrix', () => {
+  it('stops retries and account changes for plugin action-required even if its prose describes quota or overload', () => {
+    const failure = { reason: 'acp-action-required', message: 'HTTP 529 overloaded_error. [SUBSCRIPTION_ACCOUNT_LIMITED] Contact support.' };
+    expect(isChannelOverloadError(failure)).toBe(false);
+    expect(isChannelFallbackCandidateError(failure)).toBe(false);
+    expect(isPreDispatchAccountSwitchError(failure)).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(failure)).toBe(false);
+  });
+
   let unbind: (() => void) | null = null;
 
   afterEach(() => {

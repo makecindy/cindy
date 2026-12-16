@@ -5,6 +5,21 @@ import {
   type MobileUsageWidgetSnapshot,
 } from '@cindy/maker-shared/device-link-contract';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
+
+export interface UsageWidgetFallbackStoragePort {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
+  getAllKeys(): Promise<readonly string[]>;
+}
+
+const FALLBACK_STORAGE_PREFIX = 'xdt.mobileUsageWidgetStore.v1.';
 
 export type UsageWidgetState =
   | { kind: 'snapshot'; receivedAtMs: number; deviceName: string; snapshot: MobileUsageWidgetSnapshot }
@@ -44,7 +59,86 @@ export function onUsageWidgetBackgroundRefresh(refresh: () => Promise<boolean>):
 }
 
 let currentStore: UsageWidgetStore | null | undefined;
+let fallbackStorage: UsageWidgetFallbackStoragePort | null = null;
+let fallbackHydrateGen = 0;
+let lastRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+let lastRelayGen = getSelfHostedRelayRouteGeneration();
 const listeners = new Set<() => void>();
+
+function parseStoredWidgetStore(raw: string | null): UsageWidgetStore | null {
+  if (!raw) return null;
+  try {
+    const store = JSON.parse(raw) as Partial<UsageWidgetStore> | null;
+    return store?.version === 2 && store.states && Array.isArray(store.computers)
+      ? store as UsageWidgetStore
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function fallbackStorageKey(): string {
+  return `${FALLBACK_STORAGE_PREFIX}${coldStartRelayKey(getActiveSelfHostedRelay())}`;
+}
+
+export function installUsageWidgetFallbackStorage(port: UsageWidgetFallbackStoragePort | null): void {
+  fallbackStorage = port;
+}
+
+export async function hydrateUsageWidgetFallbackStore(): Promise<UsageWidgetStore | null> {
+  if (native !== null || !fallbackStorage) return readUsageWidgetStore();
+  const mine = ++fallbackHydrateGen;
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGen = getSelfHostedRelayRouteGeneration();
+  const key = `${FALLBACK_STORAGE_PREFIX}${relayKey}`;
+  try {
+    const raw = await fallbackStorage.getItem(key);
+    if (
+      mine !== fallbackHydrateGen
+      || coldStartRelayKey(getActiveSelfHostedRelay()) !== relayKey
+      || getSelfHostedRelayRouteGeneration() !== relayGen
+    ) {
+      return null;
+    }
+    const parsed = parseStoredWidgetStore(raw);
+    if (currentStore === undefined || currentStore === null) {
+      publishStore(parsed);
+    }
+    return currentStore ?? parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearPersistedUsageWidgetFallback(): Promise<void> {
+  fallbackHydrateGen += 1;
+  clearUsageWidgetState();
+  if (!fallbackStorage) return;
+  try {
+    const keys = await fallbackStorage.getAllKeys();
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith(FALLBACK_STORAGE_PREFIX))
+        .map((key) => fallbackStorage!.removeItem(key).catch(() => undefined)),
+    );
+  } catch {
+  }
+}
+
+function syncRelayScope(): void {
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGen = getSelfHostedRelayRouteGeneration();
+  if (relayKey === lastRelayKey && relayGen === lastRelayGen) return;
+  lastRelayKey = relayKey;
+  lastRelayGen = relayGen;
+  fallbackHydrateGen += 1;
+  syncWatermark = null;
+  native?.clearSnapshot();
+  publishStore(null);
+  if (native === null && fallbackStorage) {
+    void hydrateUsageWidgetFallbackStore();
+  }
+}
 
 interface AccountSyncWatermark {
   accountId: string;
@@ -74,27 +168,42 @@ export function subscribeUsageWidgetStore(listener: () => void) {
 }
 
 export function writeUsageWidgetStore(store: UsageWidgetStore): boolean {
-  const persisted = native?.writeSnapshot(JSON.stringify(store)) ?? false;
+  syncRelayScope();
+  const serialized = JSON.stringify(store);
+  let persisted = false;
+  if (native !== null) {
+    persisted = native.writeSnapshot(serialized);
+  } else if (fallbackStorage) {
+    fallbackHydrateGen += 1;
+    const key = fallbackStorageKey();
+    void fallbackStorage.setItem(key, serialized).catch(() => undefined);
+    persisted = true;
+  }
   publishStore(store);
   return persisted;
 }
 
 export function readUsageWidgetStore(): UsageWidgetStore | null {
+  syncRelayScope();
   if (currentStore !== undefined) return currentStore;
-  try {
-    const store = JSON.parse(native?.readSnapshot() ?? 'null') as Partial<UsageWidgetStore> | null;
-    currentStore = store?.version === 2 && store.states && Array.isArray(store.computers) ? store as UsageWidgetStore : null;
-  } catch {
-    currentStore = null;
-  }
+  currentStore = parseStoredWidgetStore(native?.readSnapshot() ?? null);
   return currentStore;
 }
 
 export function clearUsageWidgetState(): void {
+  fallbackHydrateGen += 1;
   syncWatermark = null;
   native?.clearSnapshot();
+  if (native === null && fallbackStorage) {
+    const key = fallbackStorageKey();
+    void fallbackStorage.removeItem(key).catch(() => undefined);
+  }
   publishStore(null);
 }
+
+subscribeSelfHostedRelayRoute(() => {
+  syncRelayScope();
+});
 
 export function usageWidgetStoreForAccount(store: UsageWidgetStore | null, userId?: string): UsageWidgetStore | null {
   if (!userId || store?.accountId !== userId) return null;
@@ -342,7 +451,14 @@ export async function refreshUsageWidgets(
   active: () => boolean,
   nowMs: () => number = Date.now,
 ): Promise<boolean> {
-  const isCurrent = () => active() && latest.current.accountGeneration === generation;
+  const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGenAtStart = getSelfHostedRelayRouteGeneration();
+  const isCurrent = () => (
+    active()
+    && latest.current.accountGeneration === generation
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+    && getSelfHostedRelayRouteGeneration() === relayGenAtStart
+  );
   if (!isCurrent()) return false;
   const initialAccountId = latest.current.userId;
   if (!initialAccountId) return false;
@@ -569,7 +685,14 @@ export async function refreshAllUsageWidgetComputers(
   active: () => boolean,
   options?: { concurrency?: number; nowMs?: () => number },
 ): Promise<boolean> {
-  const isCurrent = () => active() && latest.current.accountGeneration === generation;
+  const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGenAtStart = getSelfHostedRelayRouteGeneration();
+  const isCurrent = () => (
+    active()
+    && latest.current.accountGeneration === generation
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+    && getSelfHostedRelayRouteGeneration() === relayGenAtStart
+  );
   if (!isCurrent()) return false;
   const initialAccountId = latest.current.userId;
   if (!initialAccountId) return false;

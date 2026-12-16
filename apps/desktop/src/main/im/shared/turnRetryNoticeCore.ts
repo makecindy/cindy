@@ -1,7 +1,11 @@
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  formatAcpActionRequiredMessage,
+  readAcpActionRequiredDetails,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
@@ -32,7 +36,8 @@ import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { createImText } from './imTextCore.js';
 
-type SignInEngine = Pick<PluginEngineView, 'name' | 'accounts'>;
+type SignInEngine = Pick<PluginEngineView, 'name' | 'accounts'>
+  & Partial<Pick<PluginEngineView, 'providerId' | 'ghostId' | 'harnessBrand'>>;
 
 export interface QuotaFailureNoticeOptions {
   providerLabel?: string | null;
@@ -413,7 +418,20 @@ export function createTurnRetryNotices(
     ].join('\n');
   }
 
+  function actionRequiredNotice(data: unknown, engine?: SignInEngine): string | null {
+    if (!data || typeof data !== 'object' || !('reason' in data) || data.reason !== ACP_ACTION_REQUIRED_REASON) return null;
+    const { message, actionRequired } = data as { message?: unknown; actionRequired?: unknown };
+    const name = engine?.providerId
+      ? pluginEngineHarnessName({ ...engine, providerId: engine.providerId })
+      : engine?.name ?? imText('newChat.pluginEngines.genericName');
+    return typeof message === 'string'
+      ? formatAcpActionRequiredMessage(message, readAcpActionRequiredDetails(actionRequired), getLocale() ?? 'en', name)
+      : null;
+  }
+
   function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions, engine?: SignInEngine): string | null {
+    const actionRequired = actionRequiredNotice(data, engine);
+    if (actionRequired !== null) return actionRequired;
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
       const details = parseOutputLimitDetails((data as { outputLimit?: unknown }).outputLimit);
       const usage = details
@@ -475,5 +493,6 @@ export function createTurnRetryNotices(
     remoteAgentFailureNotice,
     terminalErrorNotice,
     terminalErrorText,
+    actionRequiredNotice,
   };
 }
