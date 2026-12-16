@@ -1,0 +1,948 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GetMessagesArgs, HistoryCursor, HistoryMessage, HistoryPage } from '@cindy/mcps';
+import type { CompanionTranscriptMessage } from '../../../shared/companionCloud.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import * as schema from '../../localDb/schema.js';
+
+const h = vi.hoisted(() => ({
+  sqlite: null as Database.Database | null,
+  client: null as DbClient | null,
+}));
+
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => h.client!,
+  isDbClientNotReadyError: () => false,
+}));
+
+import { fakeApi } from '../../companion-cloud/__tests__/fakes.js';
+import { readCompanionRoomHistory } from '../../companion-cloud/room.js';
+import { getMessagesForHistory } from '../../localDb/chatHistoryReader.js';
+import {
+  buildLocalCloudMessageMatcher,
+  createCompanionCloudHistoryCallbacks,
+  mergeHistoryMessagesWithCloud,
+} from '../companionCloudHistory.js';
+
+function createFixtureDb(): { sqlite: Database.Database; client: DbClient } {
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      working_dir TEXT,
+      agent_kind TEXT NOT NULL DEFAULT 'pi',
+      workspace_kind TEXT NOT NULL DEFAULT 'normal',
+      model TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      source TEXT NOT NULL DEFAULT 'desktop',
+      sdk_session_id TEXT,
+      permission_mode TEXT NOT NULL DEFAULT 'default',
+      plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
+      orca_role TEXT,
+      orca_remote_lead TEXT,
+      parent_session_id TEXT,
+      created_by_session TEXT,
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      user_send_at INTEGER,
+      pinned_at INTEGER,
+      hidden_at INTEGER,
+      cleared_at INTEGER,
+      remote_host_id TEXT,
+      agent_device_id TEXT,
+      terminal_error_at INTEGER
+    );
+    CREATE TABLE messages (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      tool_use_id TEXT,
+      agent_meta TEXT,
+      agent_kind TEXT,
+      created_at INTEGER NOT NULL,
+      rewind_at INTEGER
+    );
+    CREATE TABLE bot_profiles (
+      id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active'
+    );
+    CREATE TABLE bot_session_links (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      route_key TEXT,
+      created_at INTEGER NOT NULL DEFAULT 0,
+      archived_at INTEGER
+    );
+    CREATE TABLE bot_delegations (
+      requesting_bot_id TEXT NOT NULL,
+      child_session_id TEXT,
+      target_bot_id TEXT,
+      created_at INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO bot_profiles (id, display_name, status) VALUES
+      ('bot-a', 'Cindy', 'active'),
+      ('bot-b', 'Vela', 'active'),
+      ('bot-deleted', 'Old', 'deleting');
+    INSERT INTO sessions (id, title, working_dir, agent_kind, source, status) VALUES
+      ('bot-a-main', 'Cindy', '/bots/a', 'pi', 'bot', 'active'),
+      ('bot-a-old', 'Cindy Old', '/bots/a', 'pi', 'bot', 'archived'),
+      ('bot-a-group', 'Team Group', '/bots/a', 'pi', 'bot', 'active'),
+      ('bot-a-delegated-in', 'Delegated In', '/bots/a', 'pi', 'bot', 'archived'),
+      ('bot-b-main', 'Vela', '/bots/b', 'pi', 'bot', 'active'),
+      ('bot-deleted-main', 'Old', '/bots/old', 'pi', 'bot', 'active'),
+      ('child-1', 'Background Task', '/work', 'cc', 'desktop', 'active'),
+      ('ordinary', 'Ordinary Task', '/work', 'cc', 'desktop', 'active');
+    INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at, archived_at) VALUES
+      ('l1', 'bot-a', 'bot-a-main', 'canonical', NULL, 200, NULL),
+      ('l2', 'bot-a', 'bot-a-old', 'history', NULL, 100, 150),
+      ('l3', 'bot-a', 'bot-a-group', 'group', 'group:g1', 210, NULL),
+      ('l4', 'bot-a', 'bot-a-delegated-in', 'history', 'delegation:d1', 120, 130),
+      ('l5', 'bot-b', 'bot-b-main', 'canonical', NULL, 200, NULL),
+      ('l6', 'bot-deleted', 'bot-deleted-main', 'canonical', NULL, 200, NULL);
+    INSERT INTO bot_delegations (requesting_bot_id, child_session_id, target_bot_id, created_at) VALUES
+      ('bot-a', 'child-1', NULL, 220),
+      ('bot-b', 'bot-a-delegated-in', 'bot-a', 120);
+  `);
+  const db = drizzle(sqlite, { schema });
+  const client = {
+    drizzle: db,
+    queryOne: async <T,>(sqlText: string, args: unknown[] = []) => sqlite.prepare(sqlText).get(...args) as T | undefined,
+    query: async <T,>(sqlText: string, args: unknown[] = []) => sqlite.prepare(sqlText).all(...args) as T[],
+  } as unknown as DbClient;
+  return { sqlite, client };
+}
+
+function insertLocalMessage(input: {
+  id: string;
+  sessionId: string;
+  role: 'user' | 'assistant' | 'message_tombstone' | 'tool_use';
+  text: string;
+  createdAt: number;
+  clientId?: string;
+  rewindAt?: number | null;
+}) {
+  const content = input.role === 'user' ? JSON.stringify({ text: input.text }) : JSON.stringify(input.text);
+  h.sqlite!.prepare(
+    `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    input.id,
+    input.clientId ?? `client:${input.id}`,
+    input.sessionId,
+    input.role,
+    content,
+    input.createdAt,
+    input.rewindAt ?? null,
+  );
+}
+
+beforeEach(() => {
+  const fixture = createFixtureDb();
+  h.sqlite = fixture.sqlite;
+  h.client = fixture.client;
+});
+
+afterEach(() => {
+  h.sqlite?.close();
+  h.sqlite = null;
+  h.client = null;
+});
+
+describe('buildLocalCloudMessageMatcher', () => {
+  it('matches cloud-history ids, chat-direct source ids, mirrored timestamps, and removed rows', () => {
+    const matcher = buildLocalCloudMessageMatcher([
+      { role: 'user', createdAt: 1_000, clientId: 'cloud-history:cloud-1' },
+      { role: 'user', createdAt: 2_500, clientId: 'chat-direct:exec-1:cloud-2' },
+      { role: 'assistant', createdAt: 3_000, clientId: 'local-3' },
+      { role: 'user', createdAt: 4_000, clientId: 'local-4', removed: true },
+    ]);
+
+    expect(matcher.has({ id: 'cloud-1', role: 'user', createdAt: 1_000 })).toBe(true);
+    expect(matcher.has({ id: 'cloud-other-same-ms', role: 'user', createdAt: 1_000 })).toBe(false);
+    expect(matcher.has({ id: 'cloud-2', role: 'user', createdAt: 2_000 })).toBe(true);
+    expect(matcher.has({ id: 'cloud-3-part-0', role: 'assistant', createdAt: 3_000 })).toBe(true);
+    expect(matcher.has({ id: 'cloud-3-part-1', role: 'assistant', createdAt: 3_000 })).toBe(true);
+    expect(matcher.has({ id: 'cloud-3-wrong-role', role: 'user', createdAt: 3_000 })).toBe(false);
+    expect(matcher.has({ id: 'cloud-4-user', role: 'user', createdAt: 4_000 })).toBe(true);
+    expect(matcher.has({ id: 'cloud-4-assistant', role: 'assistant', createdAt: 4_000 })).toBe(true);
+    expect(matcher.has({ id: 'cloud-5', role: 'user', createdAt: 5_000 })).toBe(false);
+  });
+});
+
+describe('mergeHistoryMessagesWithCloud', () => {
+  const sessionMeta = { id: 'bot-a-main', workingDir: '/bots/a', agentKind: 'pi', title: 'Cindy' };
+  const localMsg = (id: string, createdAt: number, text = id): HistoryMessage => ({
+    id,
+    sessionId: 'bot-a-main',
+    sessionWorkingDir: '/bots/a',
+    sessionAgentKind: 'pi',
+    sessionTitle: 'Cindy',
+    role: 'assistant',
+    content: text,
+    toolUseId: null,
+    agentMeta: null,
+    createdAt,
+    rewindAt: null,
+  });
+
+  it('holds back cloud items behind localTail when localPage.hasMore is true so truncated local rows are never skipped', () => {
+    const localPage: HistoryPage<HistoryMessage> = {
+      items: [localMsg('l-1000', 1_000), localMsg('l-600', 600)],
+      nextCursor: { createdAt: 600, id: 'l-600' },
+      hasMore: true,
+    };
+    const cloudMessages: CompanionTranscriptMessage[] = [
+      { id: 'c-900', seq: '3', role: 'user', text: 'between', createdAt: 900 },
+      { id: 'c-500', seq: '2', role: 'user', text: 'after tail', createdAt: 500 },
+    ];
+    const merged = mergeHistoryMessagesWithCloud({
+      localPage,
+      cloudMessages,
+      cloudSession: sessionMeta,
+      filter: { fromMs: null, toMs: null, roles: ['user', 'assistant'], cursor: null, limit: 10, order: 'desc' },
+      cloudIncomplete: false,
+      cloudFailed: [],
+    });
+    expect(merged.page.items.map((item) => item.id)).toEqual(['l-1000', 'cloud:c-900', 'l-600']);
+    expect(merged.page.hasMore).toBe(true);
+    expect(merged.page.nextCursor).toEqual({ createdAt: 600, id: 'l-600' });
+  });
+
+  it('keeps attachment-only cloud messages visible with attachment placeholder text', () => {
+    const merged = mergeHistoryMessagesWithCloud({
+      localPage: { items: [], nextCursor: null, hasMore: false },
+      cloudMessages: [
+        { id: 'c-att', seq: '1', role: 'user', text: '', createdAt: 1_000, attachments: [{ mediaId: 'm1', name: 'spec.pdf' }] },
+      ],
+      cloudSession: sessionMeta,
+      filter: { fromMs: null, toMs: null, roles: ['user', 'assistant'], cursor: null, limit: 10, order: 'desc' },
+      cloudIncomplete: false,
+      cloudFailed: [],
+    });
+    expect(merged.page.items).toEqual([
+      expect.objectContaining({ id: 'cloud:c-att', role: 'user', content: { text: '[附件: spec.pdf]' } }),
+    ]);
+  });
+});
+
+describe('createCompanionCloudHistoryCallbacks', () => {
+  const makeHarness = (overrides: {
+    scopeCurrent?: () => boolean;
+    callerBlocked?: (sessionId: string) => boolean;
+    authorizeGroupOwner?: (sessionId: string, botId: string) => Promise<{ assertCurrent: () => void } | null>;
+    searchOwnRoom?: ReturnType<typeof vi.fn>;
+    searchOtherRooms?: ReturnType<typeof vi.fn>;
+    readOwnRoomHistory?: ReturnType<typeof vi.fn>;
+    readLocalMessages?: typeof getMessagesForHistory;
+    runtimeState?: () => 'available' | 'unavailable' | 'disabled';
+  } = {}) => {
+    const searchOwnRoom = overrides.searchOwnRoom ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
+    const searchOtherRooms = overrides.searchOtherRooms ?? vi.fn(async () => ({ hits: [], failed: [], incomplete: false }));
+    const readOwnRoomHistory = overrides.readOwnRoomHistory ?? vi.fn(async () => ({ messages: [], incomplete: false, failed: null, snapshotBefore: '0' }));
+    const runtime = { searchOwnRoom, searchOtherRooms, readOwnRoomHistory };
+    const baseGetMessages = vi.fn(async (args: GetMessagesArgs) => ({
+      ok: true as const,
+      page: await getMessagesForHistory(args),
+    }));
+    const callbacks = createCompanionCloudHistoryCallbacks({
+      getDb: () => h.client,
+      isScopeCurrent: () => (overrides.scopeCurrent ? overrides.scopeCurrent() : true),
+      getRuntime: () => {
+        const state = overrides.runtimeState?.() ?? 'available';
+        return state === 'available' ? runtime : state === 'unavailable' ? 'unavailable' : null;
+      },
+      isCallerBlocked: (id) => overrides.callerBlocked?.(id) ?? false,
+      authorizeGroupOwner: overrides.authorizeGroupOwner,
+      readLocalMessages: overrides.readLocalMessages ?? getMessagesForHistory,
+    });
+    return {
+      callbacks,
+      getMessages: callbacks.wrapGetMessages(baseGetMessages),
+      baseGetMessages,
+      searchOwnRoom,
+      searchOtherRooms,
+      readOwnRoomHistory,
+    };
+  };
+
+  describe('searchCompanionRooms', () => {
+    it('deduplicates all local pagination candidates in a scoped companion search and isolates other companions', async () => {
+      insertLocalMessage({ id: 'loc-1', sessionId: 'bot-a-main', role: 'user', text: 'coffee', createdAt: 1_000, clientId: 'cloud-history:c1' });
+      insertLocalMessage({ id: 'loc-2', sessionId: 'bot-a-main', role: 'user', text: 'coffee mobile', createdAt: 2_400, clientId: 'chat-direct:exec:c2' });
+      insertLocalMessage({ id: 'loc-3', sessionId: 'bot-a-main', role: 'assistant', text: 'coffee reply', createdAt: 3_000, clientId: 'local-3' });
+      insertLocalMessage({ id: 'loc-4', sessionId: 'bot-a-main', role: 'user', text: 'rewound coffee', createdAt: 4_000, rewindAt: 4_500 });
+
+      const searchOwnRoom = vi.fn(async () => ({
+        hits: [
+          { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'c1', role: 'user' as const, text: 'coffee', createdAt: 1_000 },
+          { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'c2', role: 'user' as const, text: 'coffee mobile', createdAt: 2_000 },
+          { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'c3', role: 'assistant' as const, text: 'coffee reply', createdAt: 3_000 },
+          { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'c4', role: 'user' as const, text: 'rewound coffee', createdAt: 4_000 },
+          { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'c5-old-machine', role: 'assistant' as const, text: 'coffee from old mac', createdAt: 500 },
+        ],
+        failed: [],
+        incomplete: false,
+      }));
+      const { callbacks, searchOtherRooms } = makeHarness({ searchOwnRoom });
+
+      const res = await callbacks.searchCompanionRooms({
+        query: 'coffee',
+        localCandidateIds: ['loc-1', 'loc-2', 'loc-3'],
+        callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main', 'child-1'],
+        scopedSessionIds: ['bot-a-main', 'child-1'],
+        scopeUnrestricted: false,
+        roles: ['user', 'assistant'],
+        fromMs: null,
+        toMs: null,
+      });
+
+      expect(searchOwnRoom).toHaveBeenCalledWith('bot-a', 'coffee', { roles: ['user', 'assistant'], fromMs: null, toMs: null });
+      expect(searchOtherRooms).not.toHaveBeenCalled();
+      expect(res).toEqual({
+        hits: [{
+          teammateId: 'bot-a',
+          teammateName: 'Cindy',
+          sessionId: 'bot-a-main',
+          messageId: 'c5-old-machine',
+          role: 'assistant',
+          text: 'coffee from old mac',
+          createdAt: 500,
+        }],
+        failed: [],
+        incomplete: false,
+      });
+
+      const crossBot = await callbacks.searchCompanionRooms({
+        query: 'coffee',
+        localCandidateIds: [],
+        callerSessionId: 'bot-a-main',
+        teammateId: 'bot-b',
+        requestedSessionIds: null,
+        scopedSessionIds: ['bot-a-main'],
+        scopeUnrestricted: false,
+        roles: ['user', 'assistant'],
+        fromMs: null,
+        toMs: null,
+      });
+      expect(crossBot).toBeNull();
+      expect(searchOtherRooms).not.toHaveBeenCalled();
+    });
+
+    it('keeps a cloud search hit imported after the local search returned', async () => {
+      const hit = { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'c1', role: 'assistant' as const, text: 'coffee', createdAt: 1_000 };
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => {
+          insertLocalMessage({
+            id: 'imported-row', clientId: 'cloud-history:c1', sessionId: 'bot-a-main',
+            role: hit.role, text: hit.text, createdAt: hit.createdAt,
+          });
+          return { hits: [hit], failed: [], incomplete: false };
+        }),
+      });
+
+      const result = await callbacks.searchCompanionRooms({
+        query: 'coffee', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['assistant'], fromMs: null, toMs: null,
+      });
+      expect(result?.hits).toEqual([{ ...hit, sessionId: 'bot-a-main' }]);
+    });
+
+    it('does not query either room search for an explicit empty selection with global access', async () => {
+      const { callbacks, searchOwnRoom, searchOtherRooms } = makeHarness();
+      await expect(callbacks.searchCompanionRooms({
+        query: 'coffee', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: [], scopedSessionIds: [], scopeUnrestricted: true,
+        roles: ['user'], fromMs: null, toMs: null,
+      })).resolves.toBeNull();
+      expect(searchOwnRoom).not.toHaveBeenCalled();
+      expect(searchOtherRooms).not.toHaveBeenCalled();
+    });
+
+    it('skips room search when the selection contains only a child, delegated, or archived direct session', async () => {
+      const { callbacks, searchOwnRoom, searchOtherRooms } = makeHarness();
+      for (const requested of [['child-1'], ['bot-a-delegated-in'], ['bot-a-old']]) {
+        const res = await callbacks.searchCompanionRooms({
+          query: 'status',
+          localCandidateIds: [],
+          callerSessionId: 'bot-a-main',
+          requestedSessionIds: requested,
+          scopedSessionIds: requested,
+          scopeUnrestricted: false,
+          roles: ['user', 'assistant'],
+          fromMs: null,
+          toMs: null,
+        });
+        expect(res).toBeNull();
+      }
+      expect(searchOwnRoom).not.toHaveBeenCalled();
+      expect(searchOtherRooms).not.toHaveBeenCalled();
+    });
+
+    it('combines own room and other rooms for a global companion without double-searching itself', async () => {
+      const searchOwnRoom = vi.fn(async () => ({
+        hits: [{ teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'own-1', role: 'user' as const, text: 'own', createdAt: 2_000 }],
+        failed: [],
+        incomplete: false,
+      }));
+      const searchOtherRooms = vi.fn(async () => ({
+        hits: [{ teammateId: 'bot-b', teammateName: 'Vela', messageId: 'other-1', role: 'assistant' as const, text: 'other', createdAt: 3_000 }],
+        failed: [{ teammateId: 'bot-c', teammateName: 'Off', code: 'TIMEOUT' }],
+        incomplete: true,
+      }));
+      const { callbacks } = makeHarness({ searchOwnRoom, searchOtherRooms });
+
+      const res = await callbacks.searchCompanionRooms({
+        query: 'topic',
+        localCandidateIds: [],
+        callerSessionId: 'bot-a-main',
+        requestedSessionIds: null,
+        scopedSessionIds: null,
+        scopeUnrestricted: true,
+        roles: ['user', 'assistant'],
+        fromMs: null,
+        toMs: null,
+      });
+      expect(searchOtherRooms).toHaveBeenCalledWith('topic', {
+        filter: { roles: ['user', 'assistant'], fromMs: null, toMs: null },
+        excludeBotId: 'bot-a',
+      });
+      expect(res?.hits.map((hit) => hit.messageId)).toEqual(['other-1', 'own-1']);
+      expect(res?.hits[1]?.sessionId).toBe('bot-a-main');
+      expect(res?.failed).toEqual([{ teammateId: 'bot-c', teammateName: 'Off', code: 'TIMEOUT' }]);
+      expect(res?.incomplete).toBe(true);
+
+      const narrowedOrdinary = await callbacks.searchCompanionRooms({
+        query: 'topic',
+        localCandidateIds: [],
+        callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['ordinary'],
+        scopedSessionIds: ['ordinary'],
+        scopeUnrestricted: true,
+        roles: ['user', 'assistant'],
+        fromMs: null,
+        toMs: null,
+      });
+      expect(narrowedOrdinary).toBeNull();
+    });
+
+    it('blocks shared guests, unauthorized group turns, inactive companions, and mid-flight account changes', async () => {
+      const { callbacks: blockedCallbacks, searchOwnRoom: blockedOwn } = makeHarness({ callerBlocked: () => true });
+      expect(await blockedCallbacks.searchCompanionRooms({
+        query: 'x', localCandidateIds: [], callerSessionId: 'bot-a-main', requestedSessionIds: null, scopedSessionIds: ['bot-a-main'],
+        scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      })).toBeNull();
+      expect(blockedOwn).not.toHaveBeenCalled();
+
+      const { callbacks: groupDenied, searchOwnRoom: groupOwn } = makeHarness({
+        authorizeGroupOwner: async () => null,
+      });
+      expect(await groupDenied.searchCompanionRooms({
+        query: 'x', localCandidateIds: [], callerSessionId: 'bot-a-group', requestedSessionIds: null, scopedSessionIds: ['bot-a-main', 'bot-a-group'],
+        scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      })).toBeNull();
+      expect(groupOwn).not.toHaveBeenCalled();
+
+      const { callbacks: deletedBot, searchOwnRoom: deletedOwn } = makeHarness();
+      expect(await deletedBot.searchCompanionRooms({
+        query: 'x', localCandidateIds: [], callerSessionId: 'bot-deleted-main', requestedSessionIds: null, scopedSessionIds: ['bot-deleted-main'],
+        scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      })).toBeNull();
+      expect(deletedOwn).not.toHaveBeenCalled();
+
+      let current = true;
+      const { callbacks: switched } = makeHarness({
+        scopeCurrent: () => current,
+        searchOwnRoom: vi.fn(async () => {
+          current = false;
+          return {
+            hits: [{ teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'm1', role: 'user' as const, text: 'x', createdAt: 1_000 }],
+            failed: [],
+            incomplete: false,
+          };
+        }),
+      });
+      expect(await switched.searchCompanionRooms({
+        query: 'x', localCandidateIds: [], callerSessionId: 'bot-a-main', requestedSessionIds: null, scopedSessionIds: ['bot-a-main'],
+        scopeUnrestricted: false, roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      })).toBeNull();
+    });
+  });
+
+  describe('wrapGetMessages', () => {
+    const baseArgs = (overrides: Partial<GetMessagesArgs> = {}): GetMessagesArgs => ({
+      sessionIds: ['bot-a-main'],
+      workdir: null,
+      fromMs: null,
+      toMs: null,
+      agentKind: null,
+      roles: ['user', 'assistant'],
+      includeRewound: false,
+      limit: 50,
+      cursor: null,
+      order: 'desc',
+      callerSessionId: 'bot-a-main',
+      requestedSessionIds: ['bot-a-main'],
+      scopeUnrestricted: false,
+      ...overrides,
+    });
+
+    it.each([
+      { name: 'listed roles', roles: ['user', 'assistant'] },
+      { name: 'empty roles', roles: [] },
+      { name: 'unrestricted roles', roles: null },
+    ] satisfies Array<{ name: string; roles: GetMessagesArgs['roles'] }>)('reads cloud history on a fresh machine with $name', async ({ roles }) => {
+      const readOwnRoomHistory = vi.fn(async () => ({
+        messages: [
+          { id: 'c1', seq: '1', role: 'user' as const, text: 'old q', createdAt: 1_000 },
+          { id: 'c2', seq: '2', role: 'assistant' as const, text: 'old a', createdAt: 2_000 },
+        ],
+        incomplete: false,
+        failed: null,
+        snapshotBefore: '3',
+      }));
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+
+      const res = await getMessages(baseArgs({ order: 'asc', fromMs: 500, roles }));
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.page.items.map((m) => [m.id, m.sessionId, m.role, m.content])).toEqual([
+        ['cloud:c1', 'bot-a-main', 'user', { text: 'old q' }],
+        ['cloud:c2', 'bot-a-main', 'assistant', 'old a'],
+      ]);
+      expect(res.page.hasMore).toBe(false);
+    });
+
+    it.each(['during the cloud read', 'before the local page'] as const)(
+      'returns an imported message once when it arrives %s',
+      async (when) => {
+        const cloud = { id: 'c1', seq: '1', role: 'assistant' as const, text: 'restored', createdAt: 1_000 };
+        const importMessage = () => insertLocalMessage({
+          ...cloud,
+          id: 'local-cuid',
+          clientId: 'cloud-history:c1',
+          sessionId: 'bot-a-main',
+        });
+        const { getMessages } = makeHarness({
+          readOwnRoomHistory: vi.fn(async () => {
+            await Promise.resolve();
+            if (when === 'during the cloud read') importMessage();
+            return { messages: [cloud], incomplete: false, failed: null, snapshotBefore: '2' };
+          }),
+          readLocalMessages: (args, db) => {
+            if (when === 'before the local page') importMessage();
+            return getMessagesForHistory(args, db);
+          },
+        });
+        const result = await getMessages(baseArgs());
+        expect(result).toMatchObject({
+          ok: true,
+          page: { items: [{ id: when === 'during the cloud read' ? 'local-cuid' : 'cloud:c1', content: 'restored' }], hasMore: false },
+        });
+      },
+    );
+
+    it.each(['asc', 'desc'] as const)('keeps %s room sequence when equal-timestamp chunks are imported between pages', async (order) => {
+      const cloud = ['z', 'a', 'm'].map((id, index) => ({
+        id, seq: String(9 + index), role: 'assistant' as const, text: id, createdAt: 1_000,
+      }));
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages: cloud, incomplete: false, failed: null, snapshotBefore: '12' })),
+      });
+      const first = await getMessages(baseArgs({ order, limit: 1 }));
+      const ids = order === 'asc' ? ['z', 'a', 'm'] : ['m', 'a', 'z'];
+      expect(first).toMatchObject({ ok: true, page: { items: [{ content: ids[0] }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+
+      for (const message of cloud) {
+        insertLocalMessage({
+          ...message,
+          id: `${order === 'asc' ? 'a' : 'z'}-local-${message.id}`,
+          clientId: `cloud-history:${message.id}`,
+          sessionId: 'bot-a-main',
+        });
+      }
+      const second = await getMessages(baseArgs({ order, limit: 1, cursor: first.page.nextCursor }));
+      expect(second).toMatchObject({ ok: true, page: { items: [{ content: ids[1] }], hasMore: true } });
+      if (!second.ok) throw new Error('Expected the second page');
+      const third = await getMessages(baseArgs({ order, limit: 1, cursor: second.page.nextCursor }));
+      expect(third).toMatchObject({ ok: true, page: { items: [{ content: ids[2] }], hasMore: false } });
+    });
+
+    it.each(['asc', 'desc'] as const)('keeps a direct receipt on the same side of the %s cursor after delivery', async (order) => {
+      insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'sent', seq: '1', role: 'user', text: 'sent', createdAt: 1_000 }],
+          incomplete: false, failed: null, snapshotBefore: '2',
+        })),
+      });
+      const first = await getMessages(baseArgs({ order, limit: 1 }));
+      expect(first).toMatchObject({
+        ok: true, page: { items: [{ id: order === 'asc' ? 'cloud:sent' : 'anchor' }], hasMore: true },
+      });
+      if (!first.ok) throw new Error('Expected the first page');
+      insertLocalMessage({
+        id: 'receipt', clientId: 'chat-direct:exec:sent', sessionId: 'bot-a-main',
+        role: 'user', text: 'sent', createdAt: 3_000,
+      });
+      const second = await getMessages(baseArgs({ order, limit: 1, cursor: first.page.nextCursor }));
+      expect(second).toMatchObject({
+        ok: true,
+        page: { items: [order === 'asc' ? { id: 'anchor' } : { id: 'receipt', createdAt: 1_000 }], hasMore: false },
+      });
+    });
+
+    it.each(['asc', 'desc'] as const)('keeps an existing receipt in place across a successful %s room refresh', async (order) => {
+      insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
+      insertLocalMessage({
+        id: 'receipt', clientId: 'chat-direct:exec:sent', sessionId: 'bot-a-main',
+        role: 'user', text: 'sent', createdAt: 3_000,
+      });
+      let sourceVisible = false;
+      const { api } = fakeApi(route => sourceVisible && !route.includes('before=0') ? [{
+        id: 'sent', seq: '1', authorId: 'human', createdAt: new Date(1_000).toISOString(),
+        content: [{ type: 'text', text: 'sent' }],
+      }] : []);
+      const readOwnRoomHistory = vi.fn((_botId: string, before?: string) => readCompanionRoomHistory(api, {
+        id: 'actor-a', externalId: 'bot-a', name: 'Cindy', room: async () => 'room-a',
+      }, { before }));
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      const args = baseArgs({ order, limit: 1 });
+      const [firstId, lastId] = order === 'asc' ? ['anchor', 'receipt'] : ['receipt', 'anchor'];
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: firstId }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+
+      sourceVisible = true;
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: lastId }], hasMore: false, nextCursor: null },
+      });
+      await expect(getMessages({ ...args, limit: 2 })).resolves.toMatchObject({
+        ok: true, page: { items: order === 'asc' ? [{ id: 'receipt', createdAt: 1_000 }, { id: 'anchor' }]
+          : [{ id: 'anchor' }, { id: 'receipt', createdAt: 1_000 }], hasMore: false },
+      });
+    });
+
+    it.each(['asc', 'desc'] as const)('keeps the same %s cloud messages across page sizes when showing a projected rewind', async (order) => {
+      insertLocalMessage({
+        id: 'receipt', clientId: 'chat-direct:exec:sent', sessionId: 'bot-a-main',
+        role: 'user', text: 'sent', createdAt: 3_000, rewindAt: 4_000,
+      });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'earlier', seq: '1', role: 'assistant', text: 'earlier', createdAt: 1_000 },
+            { id: 'sent', seq: '2', role: 'user', text: 'sent', createdAt: 1_000 },
+            { id: 'removed', seq: '3', role: 'assistant', text: 'removed', createdAt: 3_000 },
+          ],
+          incomplete: false, failed: null, snapshotBefore: '4',
+        })),
+      });
+      const args = baseArgs({ order, includeRewound: true });
+      const ids = order === 'asc' ? ['cloud:earlier', 'receipt'] : ['receipt', 'cloud:earlier'];
+      const first = await getMessages({ ...args, limit: 1 });
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: ids[0] }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, limit: 1, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: ids[1] }], hasMore: false },
+      });
+      await expect(getMessages(args)).resolves.toMatchObject({
+        ok: true, page: { items: ids.map((id) => ({ id, createdAt: 1_000 })), hasMore: false },
+      });
+      await expect(getMessages({ ...args, includeRewound: false })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: 'cloud:earlier' }], hasMore: false },
+      });
+    });
+
+    it('requires a fresh query when a source in the active room window is removed', async () => {
+      insertLocalMessage({ id: 'anchor', sessionId: 'bot-a-main', role: 'assistant', text: 'anchor', createdAt: 2_000 });
+      const messages = [{ id: 'sent', seq: '1', role: 'user', text: 'sent', createdAt: 1_000 }];
+      const readOwnRoomHistory = vi.fn()
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '2' })
+        .mockResolvedValueOnce({ messages: [], incomplete: false, failed: null, snapshotBefore: '2' });
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      const args = baseArgs({ order: 'desc', limit: 1 });
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: 'anchor' }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: false, errorCode: 'INVALID_ARGS',
+      });
+      expect(readOwnRoomHistory).toHaveBeenLastCalledWith('bot-a', '2');
+    });
+
+    it('rejects an unrestricted scope that expires during caller lookup before invoking the base reader', async () => {
+      let current = true;
+      const { getMessages, baseGetMessages, readOwnRoomHistory } = makeHarness({ scopeCurrent: () => current });
+      const result = getMessages(baseArgs({ sessionIds: null, requestedSessionIds: null, scopeUnrestricted: true, fromMs: 50 }));
+      current = false;
+      await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+      expect(baseGetMessages).not.toHaveBeenCalled();
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it('rejects a group scope that expires while authorizing the caller', async () => {
+      let current = true;
+      const { getMessages, baseGetMessages, readOwnRoomHistory } = makeHarness({
+        scopeCurrent: () => current,
+        authorizeGroupOwner: async () => {
+          current = false;
+          return null;
+        },
+      });
+      await expect(getMessages(baseArgs({ callerSessionId: 'bot-a-group', scopeUnrestricted: true })))
+        .resolves.toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+      expect(baseGetMessages).not.toHaveBeenCalled();
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it.each(['asc', 'desc'] as const)('keeps %s base ordering when group authorization recovers between pages', async (order) => {
+      insertLocalMessage({ id: 'row-first', clientId: 'cloud-history:z', sessionId: 'bot-a-main', role: 'user', text: 'first', createdAt: 1_000 });
+      insertLocalMessage({ id: 'row-second', clientId: 'cloud-history:a', sessionId: 'bot-a-main', role: 'user', text: 'second', createdAt: 1_000 });
+      const authorizeGroupOwner = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ assertCurrent() {} });
+      const { getMessages, readOwnRoomHistory } = makeHarness({ authorizeGroupOwner });
+      const args = baseArgs({ callerSessionId: 'bot-a-group', order, limit: 1 });
+      const [firstId, secondId] = order === 'asc' ? ['row-first', 'row-second'] : ['row-second', 'row-first'];
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: firstId }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: secondId }], hasMore: false, nextCursor: null },
+      });
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+      await getMessages(args);
+      expect(readOwnRoomHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['unavailable', 'disabled'] as const)('reports the %s cloud state consistently in search and reads', async runtimeState => {
+      const { callbacks, getMessages, searchOwnRoom, readOwnRoomHistory } = makeHarness({ runtimeState: () => runtimeState });
+      const search = {
+        query: 'cloud-only', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user', 'assistant'] as Array<'user' | 'assistant'>, fromMs: null, toMs: null,
+      };
+      const result = { ok: true, page: { items: [], hasMore: false, nextCursor: null } };
+      await expect(getMessages(baseArgs())).resolves.toEqual(runtimeState === 'unavailable' ? { ...result, cloudIncomplete: true } : result);
+      await expect(callbacks.searchCompanionRooms(search)).resolves.toEqual(runtimeState === 'unavailable'
+        ? { hits: [], failed: [], incomplete: true } : null);
+      await expect(callbacks.searchCompanionRooms({ ...search, scopedSessionIds: [] })).resolves.toBeNull();
+      expect(searchOwnRoom).not.toHaveBeenCalled();
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it('merges sandwiched local+cloud gaps and same-millisecond ties across multi-page desc and asc pagination without skips or duplicates', async () => {
+      insertLocalMessage({ id: 'l-1', sessionId: 'bot-a-main', role: 'user', text: 'local 1', createdAt: 1_000 });
+      insertLocalMessage({ id: 'l-2', sessionId: 'bot-a-main', role: 'assistant', text: 'local 2', createdAt: 2_000 });
+      insertLocalMessage({ id: 'l-tie', sessionId: 'bot-a-main', role: 'user', text: 'local tie', createdAt: 5_000 });
+      insertLocalMessage({ id: 'l-201', sessionId: 'bot-a-main', role: 'user', text: 'local 201', createdAt: 20_100 });
+      insertLocalMessage({ id: 'l-202', sessionId: 'bot-a-main', role: 'assistant', text: 'local 202', createdAt: 20_200, clientId: 'cloud-history:c202' });
+
+      const readOwnRoomHistory = vi.fn(async () => ({
+        messages: [
+          { id: 'c1-dup', seq: '1', role: 'user' as const, text: 'local 1', createdAt: 1_000 },
+          { id: 'c2-dup', seq: '2', role: 'assistant' as const, text: 'local 2', createdAt: 2_000 },
+          { id: 'c100', seq: '3', role: 'user' as const, text: 'cloud 100', createdAt: 4_000 },
+          { id: 'c-tie', seq: '4', role: 'assistant' as const, text: 'cloud tie', createdAt: 5_000 },
+          { id: 'c102', seq: '5', role: 'assistant' as const, text: 'cloud 102', createdAt: 6_000 },
+          { id: 'c201-dup', seq: '6', role: 'user' as const, text: 'local 201', createdAt: 20_100 },
+          { id: 'c202', seq: '7', role: 'assistant' as const, text: 'local 202', createdAt: 20_200 },
+        ],
+        incomplete: false,
+        failed: null,
+        snapshotBefore: '8',
+      }));
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+
+      const collectAll = async (order: 'desc' | 'asc') => {
+        const all: string[] = [];
+        let cursor: HistoryCursor | null = null;
+        for (let page = 0; page < 10; page += 1) {
+          const res = await getMessages(baseArgs({ order, limit: 2, cursor }));
+          expect(res.ok).toBe(true);
+          if (!res.ok) break;
+          all.push(...res.page.items.map((item) => item.id));
+          if (!res.page.hasMore) break;
+          cursor = res.page.nextCursor;
+          expect(cursor).not.toBeNull();
+        }
+        return all;
+      };
+
+      const descIds = await collectAll('desc');
+      expect(descIds).toEqual(['l-202', 'l-201', 'cloud:c102', 'l-tie', 'cloud:c-tie', 'cloud:c100', 'l-2', 'l-1']);
+
+      const ascIds = await collectAll('asc');
+      expect(ascIds).toEqual(['l-1', 'l-2', 'cloud:c100', 'cloud:c-tie', 'l-tie', 'cloud:c102', 'l-201', 'l-202']);
+    });
+
+    it('degrades gracefully on cloud failure and propagates cloudIncomplete', async () => {
+      insertLocalMessage({ id: 'l-1', sessionId: 'bot-a-main', role: 'user', text: 'local only', createdAt: 1_000 });
+      const { getMessages: failing } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [],
+          incomplete: false,
+          failed: { teammateId: 'bot-a', teammateName: 'Cindy', code: 'TIMEOUT' },
+        })),
+      });
+      const failRes = await failing(baseArgs());
+      expect(failRes.ok).toBe(true);
+      if (failRes.ok) {
+        expect(failRes.page.items.map((m) => m.id)).toEqual(['l-1']);
+        expect(failRes.cloudFailed).toEqual([{ teammateId: 'bot-a', teammateName: 'Cindy', code: 'TIMEOUT' }]);
+      }
+
+      const { getMessages: capped } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'c-old', seq: '1', role: 'assistant' as const, text: 'older', createdAt: 500 }],
+          incomplete: true,
+          failed: null,
+          snapshotBefore: '2',
+        })),
+      });
+      const capRes = await capped(baseArgs());
+      expect(capRes.ok).toBe(true);
+      if (capRes.ok) {
+        expect(capRes.page.items.map((m) => m.id)).toEqual(['l-1', 'cloud:c-old']);
+        expect(capRes.cloudIncomplete).toBe(true);
+      }
+    });
+
+    it.each(['asc', 'desc'] as const)('pauses a %s room cursor during an outage and resumes without skips', async (order) => {
+      const messages = ['z', 'a'].map((id, index) => ({
+        id, seq: String(index + 1), role: 'assistant' as const, text: id, createdAt: 1_000,
+      }));
+      for (const msg of messages) {
+        insertLocalMessage({ ...msg, id: `row-${msg.id}`, clientId: `cloud-history:${msg.id}`, sessionId: 'bot-a-main' });
+      }
+      const failure = { teammateId: 'bot-a', teammateName: 'Cindy', code: 'TIMEOUT' };
+      const readOwnRoomHistory = vi.fn()
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '3' })
+        .mockResolvedValueOnce({ messages: [], incomplete: true, failed: failure })
+        .mockResolvedValueOnce({ messages, incomplete: false, failed: null, snapshotBefore: '3' });
+      let unavailable = false;
+      const { getMessages } = makeHarness({ readOwnRoomHistory, runtimeState: () => unavailable ? 'unavailable' : 'available' });
+      const args = baseArgs({ order, limit: 1 });
+      const [firstId, lastId] = order === 'asc' ? ['row-z', 'row-a'] : ['row-a', 'row-z'];
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: firstId }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      const next = { ...args, cursor: first.page.nextCursor };
+      unavailable = true;
+      await expect(getMessages(next)).resolves.toEqual({
+        ok: true, page: { items: [], hasMore: true, nextCursor: next.cursor }, cloudIncomplete: true,
+      });
+      unavailable = false;
+      await expect(getMessages(next)).resolves.toEqual({
+        ok: true, page: { items: [], hasMore: true, nextCursor: next.cursor },
+        cloudIncomplete: true, cloudFailed: [failure],
+      });
+      await expect(getMessages(next)).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: lastId }], hasMore: false, nextCursor: null },
+      });
+    });
+
+    it('keeps a local fallback cursor local even when the room is available again', async () => {
+      for (const id of ['a', 'z']) {
+        insertLocalMessage({
+          id: `row-${id}`, clientId: `cloud-history:${id}`, sessionId: 'bot-a-main',
+          role: 'assistant', text: id, createdAt: 1_000,
+        });
+      }
+      const readOwnRoomHistory = vi.fn()
+        .mockResolvedValueOnce({ messages: [], incomplete: true, failed: { code: 'TIMEOUT' } })
+        .mockResolvedValue({ messages: [{ id: 'z', seq: '1', role: 'assistant', text: 'z', createdAt: 1_000 }], incomplete: false, failed: null, snapshotBefore: '2' });
+      const { getMessages } = makeHarness({ readOwnRoomHistory });
+      const args = baseArgs({ order: 'asc', limit: 1 });
+      const first = await getMessages(args);
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: 'row-a' }], hasMore: true } });
+      if (!first.ok) throw new Error('Expected the first page');
+      await expect(getMessages({ ...args, cursor: first.page.nextCursor })).resolves.toMatchObject({
+        ok: true, page: { items: [{ id: 'row-z' }], hasMore: false }, cloudIncomplete: true,
+      });
+      expect(readOwnRoomHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a timed query with an explicit empty selection empty for an unrestricted companion', async () => {
+      const { getMessages, readOwnRoomHistory } = makeHarness();
+      await expect(getMessages(baseArgs({
+        sessionIds: [], requestedSessionIds: [], scopeUnrestricted: true, fromMs: 1,
+      }))).resolves.toEqual({
+        ok: true, page: { items: [], hasMore: false, nextCursor: null },
+      });
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('keeps a selected archived direct session local (has active canonical: %s)', async (hasCanonical) => {
+      if (!hasCanonical) h.sqlite!.exec("DELETE FROM bot_session_links WHERE session_id = 'bot-a-main'");
+      insertLocalMessage({ id: 'archived', sessionId: 'bot-a-old', role: 'user', text: 'archived', createdAt: 1_000 });
+      const { getMessages, readOwnRoomHistory } = makeHarness();
+      const result = await getMessages(baseArgs({
+        callerSessionId: hasCanonical ? 'bot-a-main' : 'bot-a-old',
+        sessionIds: ['bot-a-old'], requestedSessionIds: ['bot-a-old'],
+      }));
+      expect(result).toMatchObject({ ok: true, page: { items: [{ id: 'archived', sessionId: 'bot-a-old' }] } });
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+    });
+
+    it('matches delayed direct-room receipts only inside the window while honoring rewinds', async () => {
+      insertLocalMessage({
+        id: 'delayed', sessionId: 'bot-a-main', role: 'user', text: 'delayed', createdAt: 2_400,
+        clientId: 'chat-direct:exec:c1',
+      });
+      insertLocalMessage({
+        id: 'rewound', sessionId: 'bot-a-main', role: 'user', text: 'rewound', createdAt: 2_500,
+        clientId: 'chat-direct:exec:c2', rewindAt: 3_000,
+      });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'c1', seq: '1', role: 'user', text: 'delayed', createdAt: 2_000 },
+            { id: 'c2', seq: '2', role: 'user', text: 'rewound', createdAt: 2_100 },
+          ],
+          incomplete: false,
+          failed: null,
+          snapshotBefore: '3',
+        })),
+      });
+      const beforeDelivery = await getMessages(baseArgs({ fromMs: 2_000, toMs: 2_400 }));
+      expect(beforeDelivery).toMatchObject({ ok: true, page: { items: [{ id: 'cloud:c1' }], hasMore: false } });
+      const afterDelivery = await getMessages(baseArgs({ fromMs: 2_000, toMs: 2_401 }));
+      expect(afterDelivery).toMatchObject({ ok: true, page: { items: [{ id: 'delayed' }], hasMore: false } });
+    });
+
+    it('bypasses cloud for ordinary tasks, remote ids, incompatible filters, child tasks, and blocked callers', async () => {
+      const { getMessages, readOwnRoomHistory, baseGetMessages } = makeHarness();
+
+      await getMessages(baseArgs({ callerSessionId: 'ordinary', sessionIds: ['ordinary'], requestedSessionIds: ['ordinary'], scopeUnrestricted: true }));
+      await getMessages(baseArgs({ sessionIds: ['device-x::bot-a-main'], requestedSessionIds: ['device-x::bot-a-main'] }));
+      await getMessages(baseArgs({ workdir: '/bots/a' }));
+      await getMessages(baseArgs({ agentKind: 'pi' }));
+      await getMessages(baseArgs({ roles: ['tool_use'] }));
+      await getMessages(baseArgs({ sessionIds: ['child-1'], requestedSessionIds: ['child-1'] }));
+      await getMessages(baseArgs({ sessionIds: [], requestedSessionIds: null, scopeUnrestricted: false }));
+
+      expect(readOwnRoomHistory).not.toHaveBeenCalled();
+      expect(baseGetMessages).toHaveBeenCalledTimes(7);
+
+      let current = true;
+      const { getMessages: switched } = makeHarness({
+        scopeCurrent: () => current,
+        readOwnRoomHistory: vi.fn(async () => {
+          current = false;
+          return { messages: [{ id: 'c1', seq: '1', role: 'user' as const, text: 'leak', createdAt: 1_000 }], incomplete: false, failed: null, snapshotBefore: '2' };
+        }),
+      });
+      const switchedRes = await switched(baseArgs());
+      expect(switchedRes).toEqual({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' });
+    });
+  });
+});

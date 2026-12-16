@@ -104,6 +104,7 @@ import {
 } from '@cindy/maker-shared/agent-input-projection';
 import {
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
 } from '@cindy/maker-shared/error-redaction';
@@ -201,6 +202,7 @@ import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/fe
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
@@ -1859,10 +1861,12 @@ function CCAgentSessionContent({
     reconnectHandoff,
     toolLoop,
     outputLimit,
+    actionRequired,
     insertSystemCard,
     updateSystemCardData,
     error,
     usageLimitRecovery,
+    errorSourceProviderId,
     usageLimitWait,
     networkRecoveryWait,
     cancelUsageLimitWait,
@@ -2520,6 +2524,13 @@ function CCAgentSessionContent({
   );
   const { providers: deviceProviders } = useDeviceProviders(catalogDeviceId);
   const providers = catalogDeviceId ? deviceProviders : localProviders;
+  const errorPluginEngines = pluginEngineAgentDeviceId ? agentDevicePluginEngines : pluginEngines;
+  const errorProviderDirectory = useMemo(
+    () => errorPluginEngines?.length
+      ? [...providers, ...errorPluginEngines.map(engine => ({ id: engine.providerId, name: engine.name }))]
+      : providers,
+    [errorPluginEngines, providers],
+  );
   const { availableVendors: localRuntimeVendors } = useAvailableAgents();
   const savedRuntimeRoute = session?.runtimeEffective;
   const silentSwitchProvider = localProviders.find(provider => provider.id === 'xd' && !provider.removed);
@@ -2589,7 +2600,7 @@ function CCAgentSessionContent({
     },
     [navigate, rightSidebarDeviceLinkDeviceId, session?.deviceLinkDeviceName, sessionId, t],
   );
-  const liveErrorSourceProviderId = useLiveErrorSourceProvider(
+  const legacyLiveErrorSourceProviderId = useLiveErrorSourceProvider(
     error,
     sessionId,
     session?.providerId ?? null,
@@ -2745,6 +2756,14 @@ function CCAgentSessionContent({
     () => findErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
   );
+  const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
+    && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
+  const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
+  const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
+    ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
+  const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
+  const liveUsageLimitRecovery = !usageLimitRecovery?.resetAtMs && boundAcpResetAt !== undefined
+    ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt } : usageLimitRecovery;
   const dismissedErrorTailMsg = useMemo(
     () => findDismissedErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
@@ -2995,6 +3014,19 @@ function CCAgentSessionContent({
       },
     };
   }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, isSafetyRefusalOffer, session?.remoteHostId, t, updateSafetyRefusalEpisode]);
+  const claudeSessionOwnerRecovery = useClaudeSessionOwnerRecovery({
+    session,
+    refused: !readOnly && !hideRuntimeControls && !remoteWritesBlocked && !isStreaming && !agentStatus.isRunning
+      && (error
+        ? isClaudeSessionOwnerRefusedError(error, errorReason)
+        : !!errorTailMsg && isClaudeSessionOwnerRefusedError(errorTailText, errorTailMsg.errorReason)),
+    messages,
+    copySupported: canNavigateSession && !botChatIdentity && !isSharedTaskPeer(remoteDeviceId)
+      && realSessionCaps?.fork?.supported !== false,
+    taskDeviceId: remoteDeviceId ?? null,
+    locationName: modelGroupSwitchLocationName,
+    pick: sessionModelPickRef,
+  });
   const modelGroupsInTask = !hideRuntimeControls && !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
   const localTaskModelGroups = useModelGroups(modelGroupsInTask && viewVisible && !modelGroupsTaskDeviceId);
   const deviceTaskModelGroups = useDeviceModelGroups(
@@ -6516,7 +6548,7 @@ function CCAgentSessionContent({
       && (!currentRetryRoute || (currentRetryRoute.model === retained.item.createOpts.model
         && (currentRetryRoute.providerId ?? null) === (retained.item.createOpts.providerId ?? null)));
     const mergeCount = mergeableRunLengths.get(message.clientId) ?? 0;
-    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
+    return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} viewerAccountId={authUser?.id ?? null} index={visibleIndex} count={visiblePendingQueue.length}
       mergeCount={retained ? 0 : mergeCount} onMerge={all => {
         const ids = visiblePendingQueue.slice(visibleIndex + 1 - (all ? mergeCount : 2), visibleIndex + 1).map(item => item.clientId);
         if (sessionId) void makerChatStore.mergeQueueItems(sessionId, ids)
@@ -6610,15 +6642,18 @@ function CCAgentSessionContent({
                   onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleTailSwitchModelAndRetry : undefined}
                   modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                   onChooseComputer={sharedTaskRecovery.askAgain}
-                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : undefined}
+                  modelGroupSwitch={isTailSafetyRefusalCandidate ? modelGroupSwitch : claudeSessionOwnerRecovery.switchBack}
+                  onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
                   errorCreatedAt={errorTailMsg?.createdAt}
+                  usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
+                  actionRequired={errorTailMsg?.actionRequired}
                   onContinue={handleErrorTailContinue}
                   onDismiss={handleErrorTailDismiss}
                   onSilentStopContinue={handleSilentStopContinue}
@@ -6631,6 +6666,7 @@ function CCAgentSessionContent({
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                   errorSourceProviderId={errorTailMsg?.errorProviderId ?? null}
+                  errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], errorTailMsg?.errorProviderId)?.name}
                   onSwitchToClaudeSubscription={
                     canSwitchToClaudeSubscription ? handleSwitchToClaudeSubscription : undefined
                   }
@@ -6695,10 +6731,11 @@ function CCAgentSessionContent({
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
-                errorReason={errorReason}
+                errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
+                actionRequired={actionRequired}
                 isRecoverable={errorIsRecoverable}
                 retryText={errorRetryText}
                 queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
@@ -6711,8 +6748,9 @@ function CCAgentSessionContent({
                 usageLimitWait={usageLimitWait}
                 networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
-                usageLimitRecovery={usageLimitRecovery}
-                modelGroupSwitch={modelGroupSwitch}
+                usageLimitRecovery={liveUsageLimitRecovery}
+                modelGroupSwitch={claudeSessionOwnerRecovery.switchBack ?? modelGroupSwitch}
+                onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                 providerGroupSwitch={providerGroupSwitch}
                 onCancel={handleDismissError}
                 agentKind={session?.agentKind}
@@ -6727,6 +6765,7 @@ function CCAgentSessionContent({
                 }
                 onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                 errorSourceProviderId={liveErrorSourceProviderId}
+                errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], liveErrorSourceProviderId)?.name}
                 silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
                 onForkStripEncrypted={
                   !readOnly && canNavigateSession && !isSharedTaskPeer(remoteDeviceId) ? handleForkStripEncrypted : undefined
@@ -6808,8 +6847,9 @@ function CCAgentSessionContent({
       agentKind={session?.agentKind}
       remoteHostId={session?.remoteHostId ?? null}
       ownerDeviceId={rightSidebarDeviceLinkDeviceId}
+      viewerAccountId={authUser?.id ?? null}
       catalogDeviceId={controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId ?? selfDeviceId}
-      errorProviderDirectory={providers}
+      errorProviderDirectory={errorProviderDirectory}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
       canOpenPluginSettings={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}

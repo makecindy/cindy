@@ -6,6 +6,17 @@ import {
   type SessionCreateAndEnqueuePorts,
 } from '../sessionCreateAndEnqueueCore.js';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:session-create-and-enqueue'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 function baseRequest(overrides: Record<string, unknown> = {}) {
   return {
     id: 'session-atomic-1',
@@ -236,6 +247,40 @@ describe('runSessionCreateAndEnqueue', () => {
     );
   });
 
+  it('keeps failed model group settlement best-effort and records both failed stages together', async () => {
+    warn.mockClear();
+    const dispatchLocal = vi.fn(async (channel: string) => {
+      if (channel === 'model-groups:resolve') {
+        return {
+          outcome: 'routed',
+          decisionId: 'decision',
+          route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+        };
+      }
+      if (channel === 'model-groups:commit') {
+        throw Object.assign(new Error('private commit payload'), { code: 'ECONNRESET' });
+      }
+      if (channel === 'model-groups:bind-session') {
+        throw Object.assign(new Error('private bind payload'), { code: 'PRIVATE_CODE' });
+      }
+      return {};
+    });
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+    });
+
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      modelRoute: { routeId: 'daily', isSourceRoute: false },
+    }), ports)).resolves.toMatchObject({ status: 'accepted', modelRouteApplied: true });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('session create model group settlement failed %j', {
+      commit: 'ECONNRESET', bind: 'UNKNOWN',
+    });
+  });
+
   it('rejects unauthenticated local provider before creating session', async () => {
     const ports = makePorts({
       checkProviderAuth: vi.fn(async () => ({ authenticated: false, message: 'login required' })),
@@ -356,8 +401,11 @@ describe('runSessionCreateAndEnqueue', () => {
       }),
     );
 
+    warn.mockClear();
     const failingDispatch = vi.fn(async (channel: string) => {
-      if (channel === 'worktree:detect-cwd') throw new Error('Worktree directory probe failed');
+      if (channel === 'worktree:detect-cwd') {
+        throw Object.assign(new Error('Worktree directory probe failed'), { code: 'EACCES' });
+      }
       return null;
     });
     const failingPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
@@ -379,6 +427,7 @@ describe('runSessionCreateAndEnqueue', () => {
         failingPorts,
       ),
     ).rejects.toThrow('[WORKTREE_UNAVAILABLE]');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('session create worktree probe failed %j', { code: 'EACCES' });
   });
 
   it('preserves non-acp createOpts.agentKind for ordinary mobile ACP tasks during enqueue', async () => {

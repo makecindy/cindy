@@ -28,6 +28,7 @@ export default {
     'v5-add': { about: 'Entering Team opens the local computer add popover and restores focus on close' },
     'v5-canvas': { about: 'V5 canvas with a single team connector, both device protocols, and the member settings editor' },
     'add-member': { about: 'Add a Worker, a custom role, or a Buddy from the same picker' },
+    'route-effort': { about: 'Show the selected route effort in the draft and the effective effort on an existing Worker' },
     'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
     'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
     'favorites-storage-unavailable': { about: 'A host storage failure does not look like an empty saved-team list' },
@@ -707,6 +708,16 @@ export default {
       assert.equal(members[2].values.selectedRole, 'Build engineer');
       assert.equal(members[3].values.selectedBotKey, 'local:planner');
       await ui.capture('new-role-and-buddy');
+      return;
+    }
+
+    if (ui.case === 'route-effort') {
+      const low = await ui.t('effortLevels.low');
+      const high = await ui.t('effortLevels.high');
+      await local.getByRole('button', { name: await role('reviewer'), exact: true })
+        .getByText(new RegExp(low + '$')).waitFor();
+      await local.locator('[data-existing-team-member]').getByText(new RegExp(high + '$')).waitFor();
+      await ui.capture('route-effort');
       return;
     }
 

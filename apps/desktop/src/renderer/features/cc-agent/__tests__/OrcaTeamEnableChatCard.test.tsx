@@ -61,8 +61,8 @@ function LeadTimeline({ sessionId }: { sessionId: string }) {
 }
 
 beforeEach(async () => {
-  vi.stubEnv('DEV', true);
-  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  vi.stubEnv('DEV', false);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', undefined);
   vi.stubGlobal('electronAPI', { maker: { send }, localDb: { messages: { create: persist } } });
   send.mockClear();
   persist.mockClear();
@@ -76,6 +76,25 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await i18n.changeLanguage('en');
+});
+
+it('hides the team status card and its progress actions in a production build with team mode disabled', async () => {
+  const lead = 'disabled-lead';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    members: [members[0]!],
+    enableFirst: async () => created(lead, 1, false),
+    append: async () => created(lead, 2, false),
+    readActiveTeamState: async () => noTeam,
+    readRoster: async () => activeTeam,
+  }, draft, vi.fn(), { viewId })!;
+  expect(makerChatStore.getSnapshot(lead).messages[0]?.systemCardData).toEqual({ runId: run.id });
+
+  await run.queue.start();
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '0');
+  const { container } = render(<LeadTimeline sessionId={lead} />);
+  expect(container.childElementCount).toBe(0);
 });
 
 it('updates the same local card in the background and retries only a definite failure', async () => {
@@ -143,11 +162,11 @@ it('replaces an unresolved route with the actual model after the final member is
   const member = {
     ...members[0],
     modelLabel: '专家',
-    form: { ...members[0].form, model: 'gpt-5.6-sol', modelGroup: '1dc0967d-1983-4cf4-af5b-580a6795b4bf' },
+    form: { ...members[0].form, model: 'gpt-5.6-sol', modelGroup: '1dc0967d-1983-4cf4-af5b-580a6795b4bf', routeTaskEffort: 'low' },
   };
   const listWorkersByLead = vi.fn(async () => [{
     id: 'worker-1', sessionId: 'worker-session-1',
-    session: { agentKind: 'codex', model: 'byok-openai-codex/gpt-6.2-sol', modelGroupRouteName: '专家' },
+    session: { agentKind: 'codex', model: 'byok-openai-codex/gpt-6.2-sol', modelGroupRouteName: '专家', effort: 'medium' },
   }]);
   Object.assign(window.electronAPI.localDb, { orcaWorkflows: { listWorkersByLead } });
   const run = orcaTeamEnableRuns.start({
@@ -166,7 +185,7 @@ it('replaces an unresolved route with the actual model after the final member is
     await revalidateWorkersProjection(lead);
   });
 
-  expect(screen.getByText('GPT-6.2 Sol')).toBeTruthy();
+  expect(screen.getByText('GPT-6.2 Sol · 中')).toBeTruthy();
   expect(screen.queryByText('专家')).toBeNull();
 });
 

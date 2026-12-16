@@ -1475,7 +1475,8 @@
     "privacyScreen": "Écran de confidentialité pendant la connexion",
     "privacyScreenHint": "Masque l'écran de cet ordinateur pendant la prise en main à distance. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
-    "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible. Si l’ordinateur distant est un Mac, vérifiez sur celui-ci l’autorisation de contrôle de la copie de Cindy en cours d’exécution.",
+    "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
+    "privacyPermissionRequired": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible. Si l’ordinateur distant est un Mac, vérifiez sur celui-ci l’autorisation de contrôle de la copie de Cindy en cours d’exécution.",
     "hostMute": "Couper le son de l'ordinateur contrôlé",
     "hostMuteHint": "Couper le son de l'ordinateur contrôlé pendant la connexion",
     "hostMuteFailed": "Impossible de modifier le son de l'ordinateur contrôlé",
@@ -2577,6 +2578,22 @@
       "deviceUnavailable": "Indisponible"
     },
     "appearance": {
+      "userBubble": {
+        "title": "Couleur de mes bulles",
+        "presets": "Couleur",
+        "default": "Par défaut",
+        "peach": "Premier jet",
+        "yellow": "Point du jour",
+        "sage": "Étincelle",
+        "blue": "Rêverie",
+        "lavender": "Chat de nuit",
+        "red": "Collier rouge",
+        "custom": "Couleur personnalisée",
+        "preview": "Aperçu du message",
+        "sampleUser": "Aide-moi à organiser mes idées du jour.",
+        "sampleAssistant": "Bien sûr, examinons vos idées ensemble.",
+        "hint": "S’adapte aux modes clair et sombre pour que le texte reste lisible. Enregistré uniquement sur cet appareil."
+      },
       "chatLayout": {
         "label": "Disposition du chat",
         "standard": "Standard",
@@ -12355,6 +12372,7 @@
       "cancellingAction": "Annulation du nettoyage…",
       "finalizingAction": "Finalisation…",
       "cancelHint": "Vous pouvez annuler sans risque. Cindy conservera la base de données d'origine et poursuivra le démarrage.",
+      "recoveryHint": "Récupération de la base de données en cours. Vous ne pouvez pas annuler pour le moment.",
       "cancellingHint": "Arrêt du nettoyage. La base de données d'origine ne sera pas modifiée.",
       "finalizingHint": "Remplacement sécurisé de la base de données. Ne fermez pas Cindy."
     },
@@ -14461,6 +14479,10 @@
         "stepUnavailable": "{{name}} est indisponible et ne peut pas réaliser cette étape",
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} n’a pas commencé le traitement dans le délai d’attente. Cette demande est terminée.\nDemandez au propriétaire de l’ami de vérifier que Cindy fonctionne et que son ordinateur est connecté au réseau."
+        },
+        "effortRecovery": {
+          "buddy": "Le modèle de {{name}} ne prend pas en charge l’effort de raisonnement choisi.\nChoisissez un autre modèle ou effort de raisonnement dans les paramètres de l’ami, puis mentionnez-le à nouveau.",
+          "group": "Le modèle de {{name}} ne prend pas en charge l’effort de raisonnement choisi.\nChoisissez un autre modèle ou effort de raisonnement dans les paramètres d’exécution du groupe, puis mentionnez à nouveau l’ami."
         },
         "modelUnavailableRecovery": {
           "assistant": "Si vous avez envoyé la demande, vérifiez dans les paramètres du groupe quel ordinateur vous avez choisi pour l’assistant. Sur cet ordinateur, choisissez un modèle disponible ou un routage intelligent dans Nouvelle tâche, puis réessayez dans un nouveau sujet.",
@@ -17901,6 +17923,7 @@
       "label": "Branche",
       "loading": "Chargement des branches…",
       "loadFailed": "Échec du chargement des branches : cliquez pour réessayer",
+      "empty": "Aucune branche disponible. Cliquez pour actualiser",
       "currentTooltip": "Branche actuelle",
       "sourceTooltip": "Branche source du worktree",
       "searchPlaceholder": "Rechercher des branches",
@@ -19076,6 +19099,7 @@
       "viewBalance": "Voir le solde",
       "pluginEngineSignIn": "Se connecter",
       "pluginLoginRequired": "Vous devez vous connecter à {{pluginName}}. Connectez-vous dans les paramètres du plugin, puis réessayez.",
+      "openNamedPluginSettings": "Ouvrir les paramètres de {{pluginName}}",
       "openPluginSettings": "Ouvrir les paramètres du plugin",
       "viewBalanceTitle": "Ouvrir Facturation pour consulter votre solde et ajouter des fonds",
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette tâche ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
@@ -19135,6 +19159,13 @@
       "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "switchModelAndRetry": "Changer de modèle et réessayer",
       "switchModelAndRetryTitle": "Choisir un autre modèle et réessayer ce tour",
+      "claudeSessionOwnerSwitchBack": "Revenir à {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Revenir à cet ordinateur",
+      "claudeSessionOwnerSwitchBackFailed": "Impossible de revenir à l'ordinateur d'origine. Vérifiez qu'il est en ligne, puis réessayez.",
+      "claudeSessionOwnerContinueInCopy": "Continuer dans une copie avec ce compte",
+      "claudeSessionOwnerCopyConfirmTitle": "Continuer dans une copie avec le compte Claude actuel ?",
+      "claudeSessionOwnerCopyConfirmDescription": "La copie envoie à Claude la conversation jusqu'à ce point avec le compte actuellement connecté. La tâche d'origine est conservée. Les messages non envoyés sont placés dans la zone de saisie de la copie pour que vous puissiez les vérifier et les envoyer.",
+      "claudeSessionOwnerCopyConfirm": "Créer la copie",
       "silentStopContinue": "Continuer",
       "silentStopContinueTitle": "Continuer la tâche en cours",
       "piTransportClosed": "Connexion Pi distante interrompue (canal SSH fermé). La tâche distante est toujours en cours d'exécution : reconnectez-vous pour continuer.",
@@ -20945,7 +20976,8 @@
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
         "teammates": "Tâches des amis",
-        "im": "Tâches IM"
+        "im": "Tâches IM",
+        "emptyProjects": "Projets vides"
       },
       "filterCreatorsNone": "Tout masquer",
       "filterSelectedCreators": "{{count}} sélectionnés",
@@ -24764,6 +24796,7 @@
       "appendMembers_other": "Ajouter {{count}} membres",
       "localComputerDescription": "Local · Cet ordinateur",
       "leadAssignsWork": "Lead attribue toutes les tâches",
+      "unassignedByLead": "Lead attribue du travail aux membres sans tâche",
       "anotherComputerHint": "Choisir où ajouter un membre",
       "onlyThisComputer": "Un seul ordinateur est disponible. Tous les membres s’y exécutent.",
       "emptyTeam": "Aucun membre pour le moment",
@@ -24890,15 +24923,18 @@
       "templateLabel": "Ce que fait le Worker",
       "templates": {
         "developer": {
-          "name": "Développer"
+          "name": "Développer",
+          "example": "Par exemple, mettre en place la connexion"
         },
         "reviewer": {
           "name": "Revue",
-          "task": "Jetez un œil au travail du Lead et faites quelques suggestions."
+          "task": "Jetez un œil au travail du Lead et faites quelques suggestions.",
+          "example": "Par exemple, vérifier que rien n’a été oublié dans ces modifications"
         },
         "tester": {
           "name": "Tester",
-          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire."
+          "task": "Testez le travail effectué jusqu'ici par le Lead et signalez les échecs avec les étapes pour les reproduire.",
+          "example": "Par exemple, ajouter des tests pour la nouvelle fonctionnalité"
         }
       },
       "removePreset": "Retirer {{role}}",
@@ -24962,6 +24998,8 @@
         "error": "Erreur"
       },
       "worker": "Worker",
+      "reorderWorker": "Changer la position de {{name}}",
+      "reorderListHint": "Faites glisser pour réorganiser.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
       "workerCountSummary_other": "{{totalCount}} Workers · {{activeCount}} en cours d'exécution",
@@ -24975,6 +25013,7 @@
       "layoutMenuLabel": "Disposition de la liste des Workers",
       "layoutTabs": "Onglets",
       "layoutDropdown": "Menu déroulant",
+      "reorderHint": "Faites glisser pour réorganiser. L’ordre est mémorisé sur cet ordinateur.",
       "scrollWorkersLeft": "Faire défiler vers les Workers précédents",
       "scrollWorkersRight": "Faire défiler vers d'autres Workers",
       "scrollWorkersLeftEdge": "Vous êtes déjà au premier Worker",
@@ -28022,14 +28061,14 @@
       "title_many": "Ajuster les tâches aux nouveaux réglages ({{count}})",
       "title_one": "Ajuster les tâches aux nouveaux réglages ({{count}})",
       "title_other": "Ajuster les tâches aux nouveaux réglages ({{count}})",
-      "applyDescription": "Une fois les changements appliqués, chaque tâche changera de source à son prochain message. Les caches expirés et les conversations courtes sont prioritaires. Les tâches en cours restent en place.",
+      "applyDescription": "Une fois les changements appliqués, chaque tâche changera de source à son prochain message. Les caches expirés et les conversations courtes sont prioritaires. Les tâches en cours passent en dernier et changent après le tour actuel. Les tâches sur les sources désactivées sont incluses quelle que soit la période.",
       "plannedTarget": "Après application → {{target}}",
       "pendingEntry_many": "Changements en attente : {{count}} · Voir",
       "pendingEntry_one": "Changements en attente : {{count}} · Voir",
       "pendingEntry_other": "Changements en attente : {{count}} · Voir",
-      "otherComputers_other": "Hors {{count}} tâches sur d’autres ordinateurs",
-      "otherComputers_many": "Hors {{count}} tâches sur d’autres ordinateurs",
-      "otherComputers_one": "Hors {{count}} tâche sur un autre ordinateur",
+      "otherComputers_other": "Hors {{count}} tâches créées sur d’autres ordinateurs.",
+      "otherComputers_many": "Hors {{count}} tâches créées sur d’autres ordinateurs.",
+      "otherComputers_one": "Hors {{count}} tâche créée sur un autre ordinateur.",
       "pendingTitle": "Changements de source en attente",
       "pendingDescription_many": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
       "pendingDescription_one": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
@@ -28045,6 +28084,9 @@
       "taskCount_many": "{{count}} tâches",
       "taskCount_one": "{{count}} tâche",
       "taskCount_other": "{{count}} tâches",
+      "unchangedSources_many": "{{count}} autres sources inchangées",
+      "unchangedSources_one": "{{count}} autre source inchangée",
+      "unchangedSources_other": "{{count}} autres sources inchangées",
       "unchanged": "Sans changement : {{count}} ({{reasons}})",
       "older_many": "Tâches plus anciennes laissées en place : {{count}}.",
       "older_one": "Tâches plus anciennes laissées en place : {{count}}.",

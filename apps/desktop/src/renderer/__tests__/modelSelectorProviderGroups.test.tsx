@@ -1253,6 +1253,64 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
   });
 
+  it.each([
+    { name: 'explicit edit without memory', configure: true, remembered: false, optedIn: true },
+    { name: 'explicit edit in another caller', configure: true, remembered: false, optedIn: false },
+    { name: 'catalog default with no memory', configure: false, remembered: false, optedIn: true },
+    { name: 'remembered effort equal to the catalog default', configure: false, remembered: true, optedIn: true },
+  ])('carries the merged row effort choice for $name', async ({ configure, remembered, optedIn }) => {
+    const model = 'gpt-6-luna';
+    providersRef.providers = [...providersRef.DEFAULT_PROVIDERS, {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'api-key' }, routing: { codex: {} },
+      models: { codex: [{ id: model, name: model, contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' }] },
+    }];
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [{ ...parent, strategy: 'order', auto: true, sources: [{ providerId: 'openai' }] }],
+      routes: [{ id: 'src:luna', name: model, strategy: 'order', parent,
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model }] }],
+    };
+    const onAttachSourceModel = vi.fn();
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, onUnifiedSelect,
+      ...(remembered ? {
+        modelMemory: { getEffort: () => 'high', setEffort: vi.fn(), getFast: () => false, setFast: vi.fn() },
+      } : {}),
+      modelGroups: { config, active: null, onSelect: vi.fn(), onAttach: vi.fn(),
+        ...(optedIn ? { onAttachSourceModel } : {}) },
+    });
+    await openDropdown();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'modelGroups.title' })); });
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes('sroute:auto:openai'));
+    expect(row).toBeDefined();
+    if (configure) {
+      const quickConfig = row!.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(quickConfig).not.toBeNull();
+      await act(async () => { fireEvent.click(quickConfig!); });
+      const slider = await screen.findByRole('slider');
+      await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowLeft' }); });
+    } else {
+      await act(async () => { fireEvent.click(row!); });
+    }
+
+    const effort = configure ? 'low' : 'high';
+    const picked = onUnifiedSelect.mock.lastCall?.[0];
+    expect(picked).toMatchObject({ providerId: 'openai', modelId: model, effort });
+    if (optedIn) {
+      expect(onAttachSourceModel).toHaveBeenCalledExactlyOnceWith(
+        { type: 'route', id: 'src:luna' },
+        expect.objectContaining({ effort }),
+      );
+      const attached = onAttachSourceModel.mock.lastCall?.[1];
+      if (configure || remembered) expect(attached).toHaveProperty('effortChosen', true);
+      else expect(attached).not.toHaveProperty('effortChosen');
+    } else {
+      expect(picked).not.toHaveProperty('effortChosen');
+    }
+  });
+
   it.each(['MiniMax-M4', 'byok/MiniMax-M4'])('uses the catalog brand for route model %s', (modelId) => {
     const { container } = render(<SourceRouteModelMark modelId={modelId} />);
     const mark = container.querySelector('[data-route-source-mark]');

@@ -13,7 +13,7 @@ export function clearTokenGrants(file: string, check: () => void = () => {}): vo
   check();
   if (readAtomicFileSync(file) === null) return;
   check();
-  atomicWriteFileSync(file, '{}');
+  atomicWriteFileSync(file, '{}', { beforeWrite: check });
 }
 
 export interface PinnedProfile {

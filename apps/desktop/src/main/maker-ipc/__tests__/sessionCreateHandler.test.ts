@@ -6,6 +6,17 @@ import { registerMakerSessionCreateHandler } from '../sessionCreateHandler';
 import { IpcHarness } from './helpers/ipcHarness';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:session-create'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 function createSessionStub(overrides: Record<string, unknown> = {}) {
   return {
     id: 'session-1',
@@ -258,6 +269,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
   });
 
   it('maps credential mode busy from bootstrap to CREDENTIAL_SWITCH_BUSY', async () => {
+    warn.mockClear();
     const harness = new IpcHarness();
     const deps = createDeps({
       bootstrapSession: vi
@@ -276,6 +288,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
 
     expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
     expect(deps.sendWorkerReadyMessage).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -285,19 +298,24 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     ['[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE] /repo/.claude/settings.json sets ANTHROPIC_BASE_URL', 'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE'],
     ['[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)', 'REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE'],
   ])('maps remote route error %s to %s', async (message, code) => {
+    warn.mockClear();
     const harness = new IpcHarness();
     const deps = createDeps({
-      bootstrapSession: vi.fn().mockRejectedValue(new Error(message)),
+      bootstrapSession: vi.fn().mockRejectedValue(new Error(message, {
+        cause: new Error('private credential diagnostic'),
+      })),
     });
     registerMakerSessionCreateHandler(harness, deps);
 
-    await expect(
-      harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
-        agentKind: 'claude-code',
-        workingDir: 'C:\\repo',
-        model: 'claude-opus-4-6',
-      }),
-    ).rejects.toMatchObject({ code });
+    const result = harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      agentKind: 'claude-code',
+      workingDir: 'C:\\repo',
+      model: 'claude-opus-4-6',
+    });
+    await expect(result).rejects.toMatchObject({ code, message: `[${code}] ${message}` });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    if (code === 'REMOTE_PROVIDER_UPDATING') expect(warn).not.toHaveBeenCalled();
+    else expect(warn).toHaveBeenCalledExactlyOnceWith('session create route admission failed %j', { code });
   });
 
   it('rethrows non-remote errors unchanged', async () => {

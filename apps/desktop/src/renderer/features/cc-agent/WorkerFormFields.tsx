@@ -57,9 +57,10 @@ export interface WorkerMemberFieldProps {
   selectedCompanionKey: string | null;
   selectCompanion: (choice: SelectableCompanion | null) => void;
   wrapCompanionNames?: boolean;
+  companionPending?: boolean;
 }
 
-export function WorkerMemberField({ eligibleCompanions, selectedCompanionKey, selectCompanion, wrapCompanionNames = false }: WorkerMemberFieldProps) {
+export function WorkerMemberField({ eligibleCompanions, selectedCompanionKey, selectCompanion, wrapCompanionNames = false, companionPending }: WorkerMemberFieldProps) {
   const { t } = useTranslation();
   const memberLabelId = useId();
   if (!eligibleCompanions.length && selectedCompanionKey === null) return null;
@@ -130,7 +131,7 @@ export function WorkerMemberField({ eligibleCompanions, selectedCompanionKey, se
           return button;
         })}
       </div>
-      {selectedCompanionKey !== null && !selectedCompanion?.supported && (
+      {selectedCompanionKey !== null && !companionPending && !selectedCompanion?.supported && (
         <p role="status" className="mt-2 text-12 text-[var(--warning-fg)]">{t('orca.teamView.companionUnavailable')}</p>
       )}
       {selectedCompanion && (
@@ -251,6 +252,7 @@ export function WorkerRoleField({
 }
 
 export interface WorkerTaskFieldProps {
+  taskPlaceholder?: string;
   companionLaunchContext: { companionName: string; messageCount: number } | null | undefined;
   companionHasContext: boolean;
   carrySourceContext: boolean;
@@ -263,7 +265,7 @@ export interface WorkerTaskFieldProps {
 }
 
 export function WorkerTaskField({
-  companionLaunchContext, companionHasContext, carrySourceContext, taskInputRef, taskVoice,
+  companionLaunchContext, companionHasContext, carrySourceContext, taskInputRef, taskVoice, taskPlaceholder,
   isSubmitting, submittingVoice, onCarrySourceContextChange, onTaskChange, permission, model, panel = false,
 }: WorkerTaskFieldProps & { permission?: WorkerPermissionFieldProps | null; model?: WorkerModelFieldProps; panel?: boolean }) {
   const { t } = useTranslation();
@@ -274,7 +276,7 @@ export function WorkerTaskField({
       ? 'orca.createWorker.companionGoalPlaceholderWithContext' : 'orca.createWorker.companionGoalPlaceholderNoContext', {
       name: companionLaunchContext.companionName,
     })
-    : t('orca.createWorker.initialTaskPlaceholder');
+    : taskPlaceholder ?? t('orca.createWorker.initialTaskPlaceholder');
   const voiceButton = <VoiceInputButton {...taskVoice.buttonProps} disabled={isSubmitting || submittingVoice} testId="collab-task-voice" />;
   return (
     <>

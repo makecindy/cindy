@@ -602,7 +602,7 @@ async function hasInheritedSparseCheckout(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const config = ['config', '--get', '--bool', '--default', 'false', 'core.sparseCheckout'];
-  const opts = signal ? { signal } : undefined;
+  const opts = { timeoutMs: CHECKOUT_TIMEOUT_MS, ...(signal ? { signal } : {}) };
   const base = await gitExec(config, baseRepo, opts);
   const enabled = base.stdout.trim();
   if (enabled === 'false') return false;
@@ -619,6 +619,7 @@ async function hasInheritedSparseCheckout(
 }
 
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
+const CHECKOUT_TIMEOUT_MS = 120_000;
 
 function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts, skipHook = false) {
   const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
@@ -679,7 +680,7 @@ async function stageCheckout(
     const { stdout } = await gitExec(
       ['ls-tree', '--name-only', 'HEAD', '--', ...STAGE_CHECKOUT_PATHS],
       worktreePath,
-      { onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
+      { timeoutMs: CHECKOUT_TIMEOUT_MS, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
     );
     existingPaths = stdout
       .split(/\r?\n/)
@@ -700,6 +701,7 @@ async function stageCheckout(
     try {
       await withCheckoutQueue(() => checkoutPaths(worktreePath, existingPaths, {
         disableAutoMaintenance: true,
+        timeoutMs: CHECKOUT_TIMEOUT_MS,
         extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
         onSpawn: onCheckoutChildSpawn,
         ...(signal ? { signal } : {}),
@@ -726,6 +728,7 @@ async function stageCheckout(
     worktreePath,
     {
       disableAutoMaintenance: true,
+      timeoutMs: CHECKOUT_TIMEOUT_MS,
       extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
@@ -1875,6 +1878,7 @@ async function createWorktreeInner(
           if (requireCompleteCheckout) {
             const gitOptions: GitExecOpts = {
               disableAutoMaintenance: true,
+              timeoutMs: CHECKOUT_TIMEOUT_MS,
               extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
               signal,
               onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
