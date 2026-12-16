@@ -571,16 +571,16 @@ describe('Codex launch requires its local route', () => {
     expect(f.release).toHaveBeenCalledWith('account-1');
   });
 
-  it('keeps the keyring home and overrides the external catalog for model discovery', async () => {
+  it.each(['file', 'keyring', 'auto'])('keeps the %s home and overrides the external catalog for model discovery', async store => {
     const home = fixtureHome();
     await fs.mkdir(home);
-    await fs.writeFile(path.join(home, 'config.toml'), 'cli_auth_credentials_store = "keyring"\nmodel_catalog_json = "external.json"');
+    await fs.writeFile(path.join(home, 'config.toml'), `cli_auth_credentials_store = "${store}"\nmodel_catalog_json = "external.json"`);
     const f = fixture();
     const catalogPath = '/fixture/bundled.json';
     const extraArgs = ['-c', `model_catalog_json=${JSON.stringify(catalogPath)}`];
-    vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({ catalogPath, extraArgs });
+    vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({ catalogPath, extraArgs, modelCatalog: { models: [] } });
     const spawn = await f.prepare([], {
-      hostPurpose: 'control-plane', credentialMode: 'oauth-bearer', modelDiscoveryOnly: true,
+      hostPurpose: 'control-plane', credentialMode: 'oauth-bearer',
     });
     expect(spawn.extraEnv.CODEX_HOME).toBeUndefined();
     expect(spawn.extraArgs).toEqual(expect.arrayContaining(extraArgs));
@@ -618,29 +618,22 @@ describe('Codex launch requires its local route', () => {
     ].join('\n'));
     const f = fixture();
 
-    const controlPlane = await f.prepare([], {
-      hostPurpose: 'control-plane', credentialMode: 'oauth-bearer', modelDiscoveryOnly: true,
-    });
-    const probeHome = controlPlane.extraEnv.CODEX_HOME;
-    expect(probeHome).toBeTruthy();
-    expect(probeHome).not.toBe(home);
-    expect(await fs.readFile(path.join(probeHome!, 'config.toml'), 'utf8')).not.toContain('model_catalog_json');
-    expect(controlPlane.extraArgs).toContain(`openai_base_url=${JSON.stringify(CODEX_OAUTH_UPSTREAM)}`);
-    await controlPlane.onHostRetired?.();
-    await expect(fs.stat(probeHome!)).rejects.toMatchObject({ code: 'ENOENT' });
-
     const isolatedCatalogArgs = ['-c', 'model_catalog_json="/fixture/cindy-runtime/model-catalogs/clean.json"'];
     vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({
       catalogPath: '/fixture/cindy-runtime/model-catalogs/clean.json',
-      extraArgs: isolatedCatalogArgs,
+      extraArgs: isolatedCatalogArgs, modelCatalog: { models: [] },
     });
     const account = await f.prepare([], { hostPurpose: 'control-plane', credentialMode: 'oauth-bearer' });
     expect(account.extraEnv.CODEX_HOME).toBeUndefined();
     expect(account.extraArgs).toEqual(expect.arrayContaining(isolatedCatalogArgs));
+    expect(account.extraArgs).toContain('openai_base_url="https://chatgpt.com/backend-api/codex"');
+    const rotated = JSON.stringify({ last_refresh: '2026-01-01T00:00:00Z' });
+    await fs.writeFile(path.join(account.extraEnv.CODEX_HOME ?? home, 'auth.json'), rotated);
     await account.onHostRetired?.();
+    expect(await fs.readFile(path.join(home, 'auth.json'), 'utf8')).toBe(rotated);
     vi.mocked(prepareCodexNativeIsolationCatalog).mockResolvedValueOnce({
       catalogPath: '/fixture/cindy-runtime/model-catalogs/clean.json',
-      extraArgs: isolatedCatalogArgs,
+      extraArgs: isolatedCatalogArgs, modelCatalog: { models: [] },
     });
     const taskSpawn = await f.prepare([], { credentialMode: 'oauth-bearer' });
     expect(prepareCodexNativeIsolationCatalog).toHaveBeenCalledWith(expect.objectContaining({ codexHome: home }));

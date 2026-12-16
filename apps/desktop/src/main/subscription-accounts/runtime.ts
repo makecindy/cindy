@@ -139,6 +139,7 @@ import {
   codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
 } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import type { CodexModelCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import { mapCodexAppServerModelsToCatalog, mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
 import type { CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
@@ -2330,8 +2331,7 @@ export async function refreshSubscriptionPoolCodexModels(
         const cursors = new Set<string>();
         let pages = 0;
         let cursor: string | null = null;
-        let isolatedFromExternalConfig = false;
-        let probeModelsCache: unknown = null;
+        let isolatedCatalog: CodexModelCatalog | undefined;
         do {
           if (!isCurrent()) return;
           if (pages >= CODEX_MODEL_MAX_PAGES) throw new Error('Codex model page budget exceeded');
@@ -2341,10 +2341,7 @@ export async function refreshSubscriptionPoolCodexModels(
             { cursor, limit: 100, includeHidden: false },
             isCurrent,
             refreshId,
-            (cache) => {
-              isolatedFromExternalConfig = true;
-              if (cache !== null) probeModelsCache = cache;
-            },
+            (catalog) => { isolatedCatalog = catalog; },
           ) as {
             data: CodexModelListItem[]; nextCursor?: string | null;
           };
@@ -2357,12 +2354,13 @@ export async function refreshSubscriptionPoolCodexModels(
           if (next) cursors.add(next);
           cursor = next;
         } while (cursor !== null);
+        const isolatedFromExternalConfig = isolatedCatalog !== undefined;
         const nativeCache = isolatedFromExternalConfig
-          ? probeModelsCache
+          ? null
           : await readFile(path.join(directory, 'models_cache.json'), 'utf8')
             .then(raw => JSON.parse(raw)).catch(() => null);
         const cached = new Map(
-          filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog(nativeCache)).models.map(model => [model.id, model]),
+          filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog(isolatedCatalog ?? nativeCache)).models.map(model => [model.id, model]),
         );
         if (!isCurrent()) return;
         const filteredReported = filterOfficialOpenAiCodexModels(mapCodexAppServerModelsToCatalog(models));
@@ -2401,7 +2399,8 @@ export async function refreshSubscriptionPoolCodexModels(
         const priorIds = new Set(displayBaseline?.models.map(model => model.id));
         const cachelessContraction = !boundaryChanged && nativeCache === null && reported.size > 0
           && reported.size < priorIds.size && [...reported].every(id => priorIds.has(id));
-        const differsFromDisk = mapped.length > 0 && [...cached.keys()].some(model => !reported.has(model));
+        const differsFromDisk = !isolatedFromExternalConfig && mapped.length > 0
+          && [...cached.keys()].some(model => !reported.has(model));
         const needsConfirmation = !boundaryChanged && differsFromDisk && (restored
           ? restored.models.some(model => cached.has(model.id) && !reported.has(model.id))
           : Number.isFinite(Date.parse(nativeCache?.fetched_at)));

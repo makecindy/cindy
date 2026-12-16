@@ -6361,7 +6361,6 @@ describe('CodexAgent.refreshLocalModels', () => {
       remoteHostId: undefined,
       credentialMode: 'oauth-bearer',
       hostPurpose: 'control-plane',
-      modelDiscoveryOnly: true,
     });
     expect(onCodexLocalModelsListed).toHaveBeenCalledOnce();
     expect(Array.from(
@@ -10219,15 +10218,15 @@ describe('CodexAgent MCP thread context hooks', () => {
       transport.setMockResponse('account/read', { result: {} });
     };
     const deps = createDeps({}, {
-      prepareCodexExtraSpawnConfig: async (_, ctx) => ({
-        extraArgs: [], extraEnv: { CODEX_HOME: ctx.modelDiscoveryOnly ? '/probe' : '/account' },
+      prepareCodexExtraSpawnConfig: async () => ({
+        extraArgs: [], extraEnv: { CODEX_HOME: '/account' },
       }),
     });
     const agent = new CodexAgent(deps);
     try {
       await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
       await expect(agent.readAccountRateLimits()).rejects.toThrow('token_expired');
-      expect(createdStdioOptions.map(options => options.env?.CODEX_HOME)).toEqual(['/probe', '/account']);
+      expect(createdStdioOptions.map(options => options.env?.CODEX_HOME)).toEqual(['/account', '/account']);
       expect(createdTransports[0].lines.some(line => line.includes('account/read'))).toBe(false);
       expect(createdTransports[1].lines.map(line => JSON.parse(line))).toContainEqual(
         expect.objectContaining({ method: 'account/read', params: { refreshToken: true } }),

@@ -2721,7 +2721,6 @@ export class CodexAgent extends BaseAgent {
       localAuthPolicy?: 'isolated' | 'legacy-shared';
       keyOverride?: string;
       hostPurpose?: 'control-plane' | 'review' | 'custom-context';
-      modelDiscoveryOnly?: boolean;
       nativeStorageOnly?: boolean;
       localToolCatalog?: string;
       customContextModel?: string;
@@ -2958,7 +2957,6 @@ assertRouteCurrent();
         opts.customContextProviderId,
         opts.nativeSubscriptionAccount,
         opts.linkedSessions,
-        opts.modelDiscoveryOnly,
       ).finally(() => {
         const current = this.hostPromises.get(key);
         if (current?.promise === promise) this.hostPromises.delete(key);
@@ -3130,7 +3128,6 @@ assertRouteCurrent();
             ? { localAuthPolicy: 'isolated' as const } : {}),
           keyOverride: key,
           hostPurpose: 'control-plane',
-          ...(credentialMode === 'oauth-bearer' ? { modelDiscoveryOnly: true } : {}),
         })
         : (await this.getUtilityHost()).host,
     }), async (host) => {
@@ -3221,7 +3218,6 @@ assertRouteCurrent();
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
     linkedSessions?: boolean,
-    modelDiscoveryOnly = false,
   ): Promise<AppServerHost> {
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
@@ -3344,7 +3340,6 @@ assertRouteCurrent();
                 ? { requestedCredentialMode: credentialMode }
                 : {}),
               ...(hostPurpose ? { hostPurpose } : {}),
-              ...(modelDiscoveryOnly ? { modelDiscoveryOnly } : {}),
               ...(nativeStorageOnly ? { nativeStorageOnly } : {}),
               ...(hostPurpose === 'review' && customContextModel
                 ? { customContextModel, customContextProviderId }

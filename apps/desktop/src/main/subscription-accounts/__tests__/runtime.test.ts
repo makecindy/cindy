@@ -2657,7 +2657,9 @@ describe('owner-only subscription identity', () => {
     let ids = full;
     h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
     h.rpc.mockImplementation(async (_dir, _method, _params, _guard, _refreshId, onIsolatedProbe) => {
-      if (isolated) onIsolatedProbe?.(null);
+      if (isolated) onIsolatedProbe?.({ models: full.map(slug => ({
+        slug, supported_in_api: true, visibility: 'list', context_window: 512_000,
+      })) });
       return { data: ids.map(id => ({ id })), nextCursor: null };
     });
     const saved = () => JSON.parse([...h.savedModelFiles.values()][0]);
@@ -2665,6 +2667,10 @@ describe('owner-only subscription identity', () => {
     await refreshSubscriptionPool('openai');
     await refreshSubscriptionPoolCodexModels();
     expect(saved().isolatedFromExternalConfig).toBe(initial);
+    if (initial) {
+      expect(readSubscriptionPoolCodexModels()?.[0]).toMatchObject({ contextWindow: 512_000, contextWindowVerified: true });
+      expect(h.modelCacheRead).not.toHaveBeenCalledWith(expect.stringContaining('models_cache.json'), 'utf8');
+    }
     ids = full.slice(0, 1);
     await refreshSubscriptionPoolCodexModels(true);
     expect(display()).toEqual(full);
@@ -2720,7 +2726,7 @@ describe('owner-only subscription identity', () => {
     await refreshSubscriptionPool('openai');
     h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
     h.rpc.mockImplementationOnce(async (_dir, _method, _params, _guard, _refreshId, onIsolatedProbe) => {
-      onIsolatedProbe?.(null);
+      onIsolatedProbe?.({ models: [] });
       return {
         data: [
           { id: 'gpt-6.2-sol' },
