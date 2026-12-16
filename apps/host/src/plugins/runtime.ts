@@ -246,11 +246,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       options.publish(channel, payload, ownerStamp);
     }
   };
+  let nextRosterWarningAt = 0;
   const refreshRoster = (admitted: () => void) => {
+    try { admitted(); } catch { return; }
     try {
-      admitted();
       if (canWritePluginProjection()) publish('ghosts:changed', { ghosts: projectGhostRoster(options.manager.list()) });
-    } catch {}
+    } catch {
+      const now = Date.now();
+      if (now < nextRosterWarningAt) return;
+      nextRosterWarningAt = now + 60_000;
+      try { log.warn('plugin roster refresh failed after history write'); } catch {}
+    }
   };
   const findGhost = (id: string) => current() ? options.manager.findInstalledInstance(id)
     ?? findInstalledGhostByInstanceId(options.manager.list(), id) ?? null : null;

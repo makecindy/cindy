@@ -198,7 +198,9 @@ test('a failed addition record keeps the remote install and sends no extra list'
   await fs.writeFile(store, entries);
 });
 
-test('a failed list refresh keeps the recorded update and logs nothing new', async t => {
+const rosterWarning = 'plugin roster refresh failed after history write';
+
+test('a failed list refresh keeps the recorded update and warns without exposing the error', async t => {
   const c = await client(t, { failRosterPublish: true });
   const existing = c.runtime.getGhost(c.cardId);
   const file = await writeArchive(c.profile, 'cmp-card', 'Alpha Card Fixture', '1.0.1');
@@ -209,7 +211,35 @@ test('a failed list refresh keeps the recorded update and logs nothing new', asy
   clock.mock.restore();
   assert.equal(updated.manifest.version, '1.0.1');
   assert.equal(readGhostRecommendationEntries().find(entry => entry.id === c.cardId).updatedAt, UPDATED);
+  assert.deepEqual(c.warnings, [rosterWarning]);
+});
+
+test('roster scan failures warn once per minute without throttling refresh attempts', async t => {
+  const c = await client(t);
+  let now = UPDATED;
+  const clock = t.mock.method(Date, 'now', () => now);
+  const warn = t.mock.method(c.log, 'warn');
+  const scan = t.mock.method(c.manager, 'list', () => { throw new Error('private fixture path'); });
+  c.runtime.refreshRoster(() => {});
+  now += 59_999;
+  c.runtime.refreshRoster(() => {});
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[rosterWarning]]);
+  now += 1;
+  c.runtime.refreshRoster(() => {});
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[rosterWarning], [rosterWarning]]);
+  assert.equal(scan.mock.callCount(), 3);
+  scan.mock.restore();
+  c.runtime.refreshRoster(() => {});
+  clock.mock.restore();
+  assert.equal(c.refreshes.length, 1);
+});
+
+test('a revoked refresh is silent and does not consume the next warning', async t => {
+  const c = await client(t, { failRosterPublish: true });
+  c.runtime.refreshRoster(() => { throw new Error('caller revoked'); });
   assert.deepEqual(c.warnings, []);
+  c.runtime.refreshRoster(() => {});
+  assert.deepEqual(c.warnings, [rosterWarning]);
 });
 
 test('an update whose caller lost access after commit sends no timed list', async t => {
@@ -226,6 +256,7 @@ test('an update whose caller lost access after commit sends no timed list', asyn
   });
   assert.equal(updated.manifest.version, '1.0.1');
   assert.equal(c.refreshes.length, 0);
+  assert.deepEqual(c.warnings, []);
 });
 
 test('a profile hold raised while an update commits sends no timed list', async t => {
