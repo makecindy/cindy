@@ -344,7 +344,7 @@ function RemoteAttachmentBody({
             </Text>
             <Pressable
               accessibilityRole="button"
-              onPress={() => reload()}
+              onPress={() => reload(true)}
               style={styles.retry}
               testID="message.attachmentPreviewRetry"
             >
