@@ -14,10 +14,31 @@ type Launch = (
   options: SpawnOptionsWithoutStdio,
 ) => ChildProcessWithoutNullStreams;
 
-function start(child: ChildProcessWithoutNullStreams, probe: boolean) {
+export type WindowsMuteFailure = (
+  stage: 'launch' | 'handshake' | 'apply' | 'active' | 'restore',
+  code: 'NOT_FOUND' | 'ACCESS_DENIED' | 'START_FAILED' | 'PIPE_ERROR' | 'TIMEOUT'
+    | 'INCOMPATIBLE' | 'INVALID_REPLY' | 'NATIVE_FAILURE' | 'UNEXPECTED_EXIT',
+) => void;
+
+function launchCode(error: unknown) {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+  if (code === 'ENOENT') return 'NOT_FOUND';
+  if (code === 'EACCES' || code === 'EPERM') return 'ACCESS_DENIED';
+  return 'START_FAILED';
+}
+
+function start(child: ChildProcessWithoutNullStreams, probe: boolean, report?: WindowsMuteFailure) {
   let requested = false;
   let probed = false;
   let stopping = false;
+  let muted = false;
+  let reported = false;
+  const record: WindowsMuteFailure = (stage, code) => {
+    if (probe || reported || (stopping && !muted)) return;
+    reported = true;
+    report?.(stage, code);
+  };
+  const stage = () => muted ? (stopping ? 'restore' : 'active') : requested ? 'apply' : 'handshake';
   const closed = new Promise<boolean>((resolve) => {
     child.once('close', (code) => resolve(code === 0));
   });
@@ -31,21 +52,27 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean) {
   }
 
   const ready = new Promise<void>((resolve, reject) => {
-    const fail = (error?: NodeJS.ErrnoException) => {
-      const missing = error?.code === 'ENOENT' || error instanceof WindowsMuteHelperMissing;
+    const fail: WindowsMuteFailure = (phase, code) => {
+      record(phase, code);
+      const missing = code === 'NOT_FOUND' || code === 'INCOMPATIBLE';
       reject(!requested && missing ? new WindowsMuteHelperMissing() : unavailable());
       void stop();
     };
     const timer = setTimeout(() => {
-      fail();
+      fail(stage(), 'TIMEOUT');
       if (!requested) child.kill();
     }, TIMEOUT_MS);
-    child.once('error', fail);
-    child.stdin.on('error', fail);
-    child.stdout.on('error', fail);
+    child.once('error', (error) => fail('launch', launchCode(error)));
+    const pipeError = () => fail(stage(), 'PIPE_ERROR');
+    child.stdin.on('error', pipeError);
+    child.stdout.on('error', pipeError);
+    child.stderr.on('error', pipeError);
     child.stderr.resume();
     child.once('close', (code) => {
       clearTimeout(timer);
+      if (!stopping || code !== 0) {
+        record(stage(), code === 2 ? 'NATIVE_FAILURE' : 'UNEXPECTED_EXIT');
+      }
       if (probed && code === 0) resolve();
       else reject(unavailable());
     });
@@ -53,11 +80,11 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean) {
     child.stdout.on('data', (chunk: Buffer) => {
       if (stopping) return;
       line += chunk.toString('utf8');
-      if (line.length > 32) return fail();
+      if (line.length > 32) return fail(stage(), 'INVALID_REPLY');
       if (!line.includes('\n')) return;
       if (!requested) {
-        if (/^(ready|host-mute-v1)\r?\n$/.test(line)) return fail(new WindowsMuteHelperMissing());
-        if (!/^host-mute-v2\r?\n$/.test(line)) return fail();
+        if (/^(ready|host-mute-v1)\r?\n$/.test(line)) return fail('handshake', 'INCOMPATIBLE');
+        if (!/^host-mute-v2\r?\n$/.test(line)) return fail('handshake', 'INVALID_REPLY');
         if (probe) {
           probed = true;
           void stop();
@@ -68,21 +95,25 @@ function start(child: ChildProcessWithoutNullStreams, probe: boolean) {
         child.stdin.write('M');
         return;
       }
-      if (!/^muted\r?\n$/.test(line)) return fail();
+      if (muted || !/^muted\r?\n$/.test(line)) return fail(stage(), 'INVALID_REPLY');
+      muted = true;
       clearTimeout(timer);
       resolve();
     });
   });
-  return { ready, stop, closed };
+  return { ready, stop, closed, record };
 }
 
-async function waitForRestore(closed: Promise<boolean>) {
+async function waitForRestore(session: ReturnType<typeof start>) {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const success = await Promise.race([
-      closed,
+      session.closed,
       new Promise<false>((resolve) => {
-        timeout = setTimeout(() => resolve(false), TIMEOUT_MS);
+        timeout = setTimeout(() => {
+          session.record('restore', 'TIMEOUT');
+          resolve(false);
+        }, TIMEOUT_MS);
       }),
     ]);
     if (!success) throw unavailable();
@@ -94,19 +125,27 @@ async function waitForRestore(closed: Promise<boolean>) {
 export class WindowsHostMute {
   private probing?: Promise<boolean>;
   private active?: ReturnType<typeof start>;
-  private restoring?: Promise<boolean>;
+  private restoring?: ReturnType<typeof start>;
   private revision = 0;
 
   constructor(
     private readonly binaryPath: () => string | null,
     private readonly launch: Launch = spawn,
+    private readonly report?: WindowsMuteFailure,
   ) {}
 
   private open(probe: boolean) {
-    const binary = this.binaryPath();
-    if (!binary) throw unavailable();
-    const child = this.launch(binary, ['--host-mute'], { detached: true, windowsHide: true });
-    return start(child, probe);
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      const binary = this.binaryPath();
+      if (!binary) throw new WindowsMuteHelperMissing();
+      child = this.launch(binary, ['--host-mute'], { detached: true, windowsHide: true });
+    } catch (error) {
+      const code = error instanceof WindowsMuteHelperMissing ? 'NOT_FOUND' : launchCode(error);
+      if (!probe) this.report?.('launch', code);
+      throw code === 'NOT_FOUND' ? new WindowsMuteHelperMissing() : unavailable();
+    }
+    return start(child, probe, this.report);
   }
 
   async available(): Promise<boolean> {
@@ -127,10 +166,10 @@ export class WindowsHostMute {
     if (!enabled) {
       this.revision++;
       if (this.active) {
-        const closing = this.active.stop();
+        const closing = this.active;
         this.active = undefined;
         this.restoring = closing;
-        void closing.then(() => {
+        void closing.stop().then(() => {
           if (this.restoring === closing) this.restoring = undefined;
         });
       }

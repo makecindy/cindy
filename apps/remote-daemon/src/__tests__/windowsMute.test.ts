@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -5,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RemoteDesktopLease } from '@cindy/device-link';
 import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
 import { WindowsHostMute, WindowsMuteHelperMissing } from '../platform/windowsMute.js';
+import { createWindowsMuteLog } from '../platform/windowsMuteDiagnostics.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
 
 function helper(status = 'host-mute-v2\n', code = 0) {
@@ -25,7 +29,8 @@ function helper(status = 'host-mute-v2\n', code = 0) {
     queueMicrotask(() => child.stdout.write(status));
     return child as unknown as ChildProcessWithoutNullStreams;
   });
-  return { launch, commands, mute: new WindowsHostMute(() => 'input.exe', launch) };
+  const report = vi.fn();
+  return { launch, commands, report, mute: new WindowsHostMute(() => 'input.exe', launch, report) };
 }
 
 describe('Windows standby host mute', () => {
@@ -133,6 +138,121 @@ describe('Windows standby host mute', () => {
     await mute.set(false);
     await Promise.all([stop, enable]);
     expect(commands).toEqual(['M']);
+  });
+
+  it('reports only real launch failures with a bounded diagnostic code', async () => {
+    const report = vi.fn();
+    const failure = Object.assign(new Error('private path'), { code: 'EPERM', cause: 'private id' });
+    const mute = new WindowsHostMute(() => 'input.exe', () => { throw failure; }, report);
+    expect(await mute.available()).toBe(false);
+    expect(report).not.toHaveBeenCalled();
+    await expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    expect(report.mock.calls).toEqual([['launch', 'ACCESS_DENIED']]);
+  });
+
+  it('records just the first error from a broken pipe followed by exit', async () => {
+    const { launch, mute, report } = helper('');
+    const enabled = expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    const child = launch.mock.results[0].value;
+    child.stdout.emit('error', new Error('private reply'));
+    child.stdin.emit('error', new Error('private path'));
+    child.emit('close', 2);
+    await enabled;
+    expect(report.mock.calls).toEqual([['handshake', 'PIPE_ERROR']]);
+  });
+
+  it('suppresses failed probes and cancellation, even with a late pipe error', async () => {
+    const { mute, report, launch } = helper('invalid\n');
+    expect(await mute.available()).toBe(false);
+    const enable = expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    await mute.set(false);
+    launch.mock.results[1].value.stdin.emit('error', new Error('late'));
+    await enable;
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('reports a native failure only once during restoration', async () => {
+    const { mute, report } = helper('host-mute-v2\n', 2);
+    await mute.set(true);
+    const restore = mute.set(false);
+    await expect(restore).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    expect(report.mock.calls).toEqual([['restore', 'NATIVE_FAILURE']]);
+  });
+
+  it.each(['handshake', 'apply', 'restore'])('identifies a timeout during %s', async phase => {
+    vi.useFakeTimers();
+    try {
+      const { mute, launch, report } = helper(phase === 'handshake' ? '' : 'host-mute-v2\n');
+      const enable = mute.set(true);
+      const child = launch.mock.results[0].value;
+      if (phase === 'apply') child.stdin.removeAllListeners('data');
+      if (phase === 'restore') {
+        await enable;
+        child.stdin.removeAllListeners('end');
+      }
+      const pending = expect(phase === 'restore' ? mute.set(false) : enable)
+        .rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      await vi.advanceTimersByTimeAsync(3000);
+      child.emit('close', 2);
+      await pending;
+      expect(report.mock.calls).toEqual([[phase, 'TIMEOUT']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('writes only controlled daemon diagnostics once per failure class per minute', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mute-log-'));
+    try {
+      const adapter = createDefaultPlatformAdapter({
+        platform: 'win32',
+        inputBinaryPath: path.join(root, 'private.exe'),
+        logsDir: root,
+      });
+      const mute = adapter.hostMute!;
+      expect(await mute.available()).toBe(false);
+      expect(await fs.readdir(root)).toEqual([]);
+      for (let i = 0; i < 3; i++) await expect(mute.set(true)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      await vi.waitFor(async () => {
+        expect(await fs.readFile(path.join(root, 'host-mute.log'), 'utf8')).toBe(
+          '{"level":"warn","operation":"hostMute","stage":"launch","code":"NOT_FOUND"}\n',
+        );
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('logs loss of an active helper without treating it as a normal stop', async () => {
+    const { mute, launch, report } = helper();
+    await mute.set(true);
+    launch.mock.results[0].value.emit('close', null);
+    await expect(mute.set(false)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+    expect(report.mock.calls).toEqual([['active', 'UNEXPECTED_EXIT']]);
+  });
+
+  it('rotates bounded logs and resumes reporting after the cooldown', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mute-rotation-'));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1);
+    try {
+      const file = path.join(root, 'host-mute.log');
+      await fs.writeFile(file, 'x'.repeat(65536));
+      const report = createWindowsMuteLog(root);
+      report('launch', 'START_FAILED');
+      report('launch', 'START_FAILED');
+      clock.mockReturnValue(60001);
+      report('launch', 'START_FAILED');
+      clock.mockRestore();
+      await vi.waitFor(async () => {
+        const lines = (await fs.readFile(file, 'utf8')).trim().split('\n');
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toBe(lines[1]);
+        expect((await fs.stat(file + '.1')).size).toBe(65536);
+      });
+    } finally {
+      clock.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('requires control and restores on control loss, stop and revocation', async () => {
