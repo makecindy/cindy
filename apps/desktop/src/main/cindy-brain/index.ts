@@ -11641,6 +11641,13 @@ export function registerGhostIpc(
           } catch {
             log.warn('ghost recommendation install history unavailable');
           }
+          if (isSameGhostMutationOwner(mutationOwner)) {
+            try {
+              broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+            } catch {
+              log.warn('failed to refresh plugin list after local installation');
+            }
+          }
           return ghost;
         }),
       };
