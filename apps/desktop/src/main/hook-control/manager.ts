@@ -3380,7 +3380,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         return;
       }
       const lane = neutralLaneFor(provider);
-      if (lane === null) return;
+      if (lane === null || provider === 'wecom') return;
       const explicitBinding = usesExplicitBinding(provider);
       lane.config.setEnabled(enabled);
       if (!enabled) {
