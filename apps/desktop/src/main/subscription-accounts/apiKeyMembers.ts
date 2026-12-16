@@ -91,8 +91,14 @@ export function apiKeyPoolMembers(providerId?: string): ApiKeyPoolMember[] {
   return Object.values(read().members).filter(member => providerId === undefined || member.providerId === providerId);
 }
 
-export function apiKeySessionAccountNumber(accountId: string, routeNativeCount: number, members: readonly ApiKeyPoolMember[]): number {
-  return routeNativeCount + members.findIndex(member => member.id === accountId) + 1;
+export function poolSessionAccountNumber(
+  providerId: string,
+  accountId: string,
+  native: readonly { id: string }[],
+  apiKeys: readonly ApiKeyPoolMember[],
+): number {
+  const members = poolDispatchOrder(providerId, [...native, ...apiKeys]);
+  return members.findIndex(member => member.id === accountId) + 1;
 }
 
 export function hasApiKeyPoolWithMultipleMembers(): boolean {

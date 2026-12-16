@@ -561,6 +561,7 @@ it.each(['paused', 'active', 'mixed', 'anthropic'])('keeps the saved pool order 
   const membership = await vi.importActual<typeof import('../apiKeyMembers.js')>('../apiKeyMembers.js');
   const order = vi.spyOn(await import('../apiKeyMembers.js'), 'poolDispatchOrder').mockImplementation(membership.poolDispatchOrder);
   try {
+    h.read.mockResolvedValue({ authenticated: true });
     const paused = scenario === 'paused';
     h.pools[providerId] = { strategy: 'order', accounts: [account('default'), { ...account('second'), paused }] };
     if (providerId === 'anthropic') {
@@ -585,6 +586,11 @@ it.each(['paused', 'active', 'mixed', 'anthropic'])('keeps the saved pool order 
       expect((await readSubscriptionPoolUsage(providerId))?.claudeUsage?.fiveHour?.utilization).toBe(12);
     }
     const model = providerId === 'openai' ? 'gpt-6' : 'claude-model';
+    for (const [index, accountId] of accountIds.entries()) {
+      h.bindings.set('task:ordered', { providerId, accountId });
+      expect(await readSubscriptionSessionAccount(providerId, { sessionId: 'ordered' }))
+        .toMatchObject({ state: 'bound', account: { number: index + 1 } });
+    }
     const expectedNative = paused ? 'default' : 'second';
     const native = await acquireSubscriptionAccount(providerId, model, []);
     native?.release();
