@@ -14228,6 +14228,8 @@
         "stop": "Hentikan",
         "stopping": "Menghentikan…",
         "queued": "Menunggu dimulai…",
+        "replyTo": "Balasan untuk {{person}}",
+        "replyingTo": "Membalas {{person}}",
         "stopMine": "Hentikan yang kamu mulai",
         "stopAll": "Hentikan semua",
         "stopAllHint": "Termasuk permintaan orang lain"
@@ -14606,7 +14608,6 @@
         "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
         "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
         "earlierOmitted": "(Pesan sebelumnya tidak ditampilkan)",
-        "actingFor": "{{name}} · untuk {{person}}",
         "checkout": {
           "preparing": "(Cindy) Proyek grup {{repo}} sedang diunduh ke folder ini di komputer ini dan biasanya selesai dalam beberapa menit. Sebelum selesai, folder bisa kosong: jawab langsung jika hanya obrolan atau pertanyaan; kalau butuh kodenya, tunggu sampai berkas proyek muncul di folder ini.",
           "gitMissing": "(Cindy) Proyek grup {{repo}} belum ada di komputer ini: git belum terpasang di sini. {{guide}} Setelah terpasang, @Cindy lagi dan Cindy akan mengunduh proyeknya lalu bekerja di dalamnya.",
@@ -17814,7 +17815,6 @@
     "branchChip": {
       "label": "Branch",
       "loading": "Memuat branch…",
-      "empty": "Tidak ada branch yang tersedia. Klik untuk memuat ulang",
       "loadFailed": "Gagal memuat daftar branch. Klik untuk mencoba lagi",
       "empty": "Tidak ada branch yang tersedia. Klik untuk memuat ulang",
       "currentTooltip": "Branch saat ini",
