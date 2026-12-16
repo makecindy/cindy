@@ -1689,16 +1689,48 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
   });
 
+  const hostImage = () => ({
+    id: 'image', name: 'image.png', ext: '.png', size: 10, category: 'image', mimeType: 'image/png',
+    mediaUrl: 'cindy-media://blobs/' + 'e'.repeat(64) + '.png', addedAt: Date.now(),
+  });
+
+  it.each(['clear', 'setText', 'reconnect'] as const)('withdraws synced attachments with a fallback on %s', async mode => {
+    const sessionKey = 'fallback-files';
+    const text = await seedMissingHandlerDraft(sessionKey);
+    const { bridge, connect, reconnect } = connectableHostBridge();
+    const file = hostImage();
+    const record = { sessionKey, text: '', revision: 3, updatedAt: Date.now(), attachments: [file] };
+    localList.mockResolvedValueOnce({ drafts: [record], revision: 3 });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    expect(activeText.get(sessionKey)).toEqual(text);
+    const synced = activeAttachments.get(sessionKey)!;
+    expect(synced.map(item => item.id)).toEqual([file.id]);
+    const local = mode === 'clear' ? [] : [{ ...droppedImage, id: mode === 'setText' ? file.id : 'local' }];
+    activeAttachments.set(sessionKey, mode === 'setText' ? local : [...synced, ...local]);
+    const clearedAt = Date.now() + 100;
+    if (mode === 'reconnect') {
+      localList.mockResolvedValueOnce({ drafts: [], revision: 4, clearedBySessionKey: { [sessionKey]: clearedAt } });
+      await reconnect(2);
+    } else {
+      localPushCb?.({ sessionKey, op: mode, draft: null, revision: 4, updatedAt: clearedAt, clearedAt },
+        { dataOwnerId: ownerId, ownerGeneration: 1 });
+    }
+    expect(activeText.get(sessionKey)).toBeNull();
+    expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    expect(activeAttachments.get(sessionKey)).toEqual(local);
+    await bridge.syncAttachmentDiff(sessionKey, activeAttachments.get(sessionKey)!);
+    expect(localMutate).not.toHaveBeenCalledWith(expect.objectContaining({
+      op: 'addAttachment', attachment: expect.objectContaining({ mediaUrl: file.mediaUrl }),
+    }), expect.anything());
+  });
+
   it.each(['add', 'remove', 'rich text', 'matching'])('checks Host text independently of attachment timestamps: %s', async mode => {
     const sessionKey = 'local-attachment';
     const text = await seedMissingHandlerDraft(sessionKey);
     const { bridge, connect, reconnect } = connectableHostBridge();
-    const file = {
-      id: 'image', name: 'image.png', ext: '.png', size: 10, category: 'image', mimeType: 'image/png',
-      mediaUrl: 'cindy-media://blobs/' + 'e'.repeat(64) + '.png', addedAt: Date.now(),
-    };
     const record = {
-      sessionKey, revision: 3, updatedAt: Date.now() + 100, attachments: mode === 'remove' ? [] : [file],
+      sessionKey, revision: 3, updatedAt: Date.now() + 100, attachments: mode === 'remove' ? [] : [hostImage()],
       text: mode === 'matching' || mode === 'rich text' ? 'fallback' : 'older Host text',
       ...(mode === 'rich text' ? { richDoc: { ...text, attrs: { align: 'right' } }, richDocText: 'fallback' } : {}),
     };

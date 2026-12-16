@@ -953,22 +953,25 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const current = settledEditorSnapshot(localKey);
     if (!current) return false;
     const key = scopedKey(localKey);
+    const attachments = syncedAttachmentIdsByKey.get(key);
+    const isSynced = (file: AttachedFile) => attachments?.get(file.id) === attachmentSignature(file, 'local');
     const restored = restoredHostFallbacks.get(key);
     if (restored && JSON.stringify(current.text) === JSON.stringify(restored.text)) {
       if (clearedAt !== undefined && clearedAt >= restored.updatedAt) {
         restoredHostFallbacks.delete(key);
-        adapter.applySyncedState(localKey, { op: 'hydrate', text: null });
+        adapter.applySyncedState(localKey, {
+          op: 'hydrate', text: null, attachments: current.attachments.filter(file => !isSynced(file)),
+        });
       }
       return false;
     }
     const synced = syncedTextByHostKey.get(hostRevisionKey(key));
-    const attachments = syncedAttachmentIdsByKey.get(key);
     return Boolean(synced
       && confirmedEdits.get(key) === (localEdits.get(key) ?? 0)
       && !inFlightTextByKey.has(key) && !queuedLocalTextByKey.has(key)
       && !captureLocalComposerDraftStaging(key, current.text)
       && synced.richKey === JSON.stringify(current.text ?? null)
-      && current.attachments.every(file => attachments?.get(file.id) === attachmentSignature(file, 'local'))
+      && current.attachments.every(isSynced)
       && current.attachments.length === (attachments?.size ?? 0));
   }
 
