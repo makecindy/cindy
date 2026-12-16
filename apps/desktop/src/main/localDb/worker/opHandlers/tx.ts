@@ -6,6 +6,8 @@ import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { planMessageDelete } from './messageDeletePlan.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
@@ -1957,40 +1959,109 @@ function botsDeleteProfile(
           .run(status, at, ...projectChanged);
       }
     }
-    if (oldProjectDir && retainedProjectDir && oldProjectDir !== retainedProjectDir) {
+    const oldNormalized = normalizeWorkingDirForStorage(oldProjectDir);
+    const retainedNormalized = normalizeWorkingDirForStorage(retainedProjectDir);
+    const canonicalOldNormalized = (() => {
+      if (!oldProjectDir) return null;
+      try {
+        const home = path.dirname(oldProjectDir);
+        const botsDir = path.dirname(home);
+        const ownerRoot = path.dirname(botsDir);
+        const homeStat = fs.lstatSync(home, { throwIfNoEntry: false });
+        const botsStat = fs.lstatSync(botsDir, { throwIfNoEntry: false });
+        if (homeStat?.isSymbolicLink() || botsStat?.isSymbolicLink()) return null;
+        const realOwnerRoot = fs.realpathSync(ownerRoot);
+        return normalizeWorkingDirForStorage(
+          path.join(realOwnerRoot, path.basename(botsDir), path.basename(home), path.basename(oldProjectDir)),
+        );
+      } catch {
+        return null;
+      }
+    })();
+    const oldPrefixes = [oldNormalized, canonicalOldNormalized].filter(
+      (dir, index, arr): dir is string =>
+        Boolean(dir) &&
+        (!retainedNormalized || !workingDirEquals(dir, retainedNormalized)) &&
+        arr.findIndex((other) => other && workingDirEquals(other, dir)) === index,
+    ).sort((a, b) => b.length - a.length);
+    if (oldPrefixes.length > 0 && retainedNormalized) {
+      const sessionCols = tableColumns(db, 'sessions');
+      const hasProjectDir = sessionCols.has('project_dir');
+      const hasWorktreePath = sessionCols.has('worktree_path');
+      const hasRemoteHostId = sessionCols.has('remote_host_id');
+      const rewriteDir = (value: string | null | undefined): string | null => {
+        const normalized = normalizeWorkingDirForStorage(value);
+        if (normalized === null) return null;
+        for (const prefix of oldPrefixes) {
+          if (workingDirEquals(normalized, prefix)) return retainedNormalized;
+          if (normalized[prefix.length] === '/'
+            && workingDirEquals(normalized.slice(0, prefix.length), prefix)) {
+            return `${retainedNormalized}${normalized.slice(prefix.length)}`;
+          }
+        }
+        return null;
+      };
+      const rewriteWorktreePath = (value: string | null | undefined): string | null => {
+        const next = rewriteDir(value);
+        if (next === null || !value) return next;
+        const usesWindowsBackslash =
+          (/^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')) && value.includes('\\');
+        return usesWindowsBackslash ? next.replace(/\//g, '\\') : next;
+      };
+      const remoteFilter = hasRemoteHostId ? " AND (remote_host_id IS NULL OR remote_host_id = '')" : '';
       const relocatedIds = [...allSessionIds, ...projectSessionIds];
+      const relocatedIdSet = new Set(relocatedIds);
       if (relocatedIds.length > 0) {
         const placeholders = relocatedIds.map(() => '?').join(',');
-        const hasProjectDir = tableColumns(db, 'sessions').has('project_dir');
-        const oldNormalized = normalizeWorkingDirForStorage(oldProjectDir)!;
-        const retainedNormalized = normalizeWorkingDirForStorage(retainedProjectDir)!;
-        const rewriteDir = (value: string | null | undefined): string | null => {
-          const normalized = normalizeWorkingDirForStorage(value);
-          if (normalized === null) return null;
-          if (workingDirEquals(normalized, oldNormalized)) return retainedNormalized;
-          if (normalized[oldNormalized.length] === '/'
-            && workingDirEquals(normalized.slice(0, oldNormalized.length), oldNormalized)) {
-            return `${retainedNormalized}${normalized.slice(oldNormalized.length)}`;
-          }
-          return null;
-        };
+        const selectedCols = [
+          'id',
+          'working_dir',
+          ...(hasProjectDir ? ['project_dir'] : []),
+          ...(hasWorktreePath ? ['worktree_path'] : []),
+        ].join(', ');
         const rows = db.prepare(
-          hasProjectDir
-            ? `SELECT id, working_dir, project_dir FROM sessions WHERE id IN (${placeholders})`
-            : `SELECT id, working_dir FROM sessions WHERE id IN (${placeholders})`,
-        ).all(...relocatedIds) as Array<{ id: string; working_dir: string | null; project_dir?: string | null }>;
+          `SELECT ${selectedCols} FROM sessions WHERE id IN (${placeholders})${remoteFilter}`,
+        ).all(...relocatedIds) as Array<{
+          id: string;
+          working_dir: string | null;
+          project_dir?: string | null;
+          worktree_path?: string | null;
+        }>;
         for (const row of rows) {
           const nextWorkingDir = rewriteDir(row.working_dir);
           const nextProjectDir = hasProjectDir ? rewriteDir(row.project_dir) : null;
-          if (nextWorkingDir !== null && nextProjectDir !== null) {
-            db.prepare('UPDATE sessions SET working_dir = ?, project_dir = ?, updated_at = ? WHERE id = ?')
-              .run(nextWorkingDir, nextProjectDir, at, row.id);
-          } else if (nextWorkingDir !== null) {
-            db.prepare('UPDATE sessions SET working_dir = ?, updated_at = ? WHERE id = ?')
-              .run(nextWorkingDir, at, row.id);
-          } else if (nextProjectDir !== null) {
-            db.prepare('UPDATE sessions SET project_dir = ?, updated_at = ? WHERE id = ?')
-              .run(nextProjectDir, at, row.id);
+          const nextWorktreePath = hasWorktreePath ? rewriteWorktreePath(row.worktree_path) : null;
+          const setClauses: string[] = [];
+          const params: unknown[] = [];
+          if (nextWorkingDir !== null) {
+            setClauses.push('working_dir = ?');
+            params.push(nextWorkingDir);
+          }
+          if (nextProjectDir !== null) {
+            setClauses.push('project_dir = ?');
+            params.push(nextProjectDir);
+          }
+          if (nextWorktreePath !== null) {
+            setClauses.push('worktree_path = ?');
+            params.push(nextWorktreePath);
+          }
+          if (setClauses.length > 0) {
+            setClauses.push('updated_at = ?');
+            params.push(at, row.id);
+            db.prepare(`UPDATE sessions SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
+          }
+        }
+      }
+      if (hasWorktreePath) {
+        const worktreeRows = db.prepare(
+          `SELECT id, worktree_path FROM sessions WHERE status != 'deleted' AND worktree_path IS NOT NULL${remoteFilter}`,
+        ).all() as Array<{ id: string; worktree_path: string }>;
+        for (const row of worktreeRows) {
+          if (relocatedIdSet.has(row.id)) continue;
+          const nextWorktreePath = rewriteWorktreePath(row.worktree_path);
+          if (nextWorktreePath !== null) {
+            db.prepare('UPDATE sessions SET worktree_path = ?, updated_at = ? WHERE id = ?')
+              .run(nextWorktreePath, at, row.id);
           }
         }
       }

@@ -51,7 +51,7 @@ export function createHostCompanionRemoval(ports: {
 
     const finalize = async () => {
       assertCurrent();
-      const { sessionIds, ownedSessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
+      const { sessionIds, ownedSessionIds, projectSessionIds, sessionWorktreePaths } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
       const taskIds = [...new Set([...sessionIds, ...projectSessionIds])];
       let retainedProjectDir: string | null = null;
       await ports.withTaskInputSuspended(taskIds, async () => {
@@ -68,6 +68,7 @@ export function createHostCompanionRemoval(ports: {
               botId,
               displayName: profile.displayName,
               assertCurrent,
+              sessionWorktreePaths,
             });
             retainedProjectDir = promoted.retainedProjectDir;
           } else {

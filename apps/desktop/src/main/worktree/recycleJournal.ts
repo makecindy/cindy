@@ -7,13 +7,23 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { getUserDataDir, getAppDataDir } from '../userDataPath.js';
 
-import { physicalWorktreeKey, worktreeResourceId } from './resourceLock';
-import type { WorktreeRecyclePolicy } from './recyclePolicy';
+import { physicalWorktreeKey, withWorktreeResourceLocks, worktreeResourceId } from './resourceLock';
+import { gitExec, GitExecError } from './gitExec';
+import { recyclePolicy, type WorktreeRecyclePolicy } from './recyclePolicy';
+import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafety';
 import type { WorktreeMeta } from './types';
 import type { WorktreeRecoveryArchive } from './recoveryArchive';
 import { createLogger } from '../logger';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
 import { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
+import {
+  captureOwnerStamp,
+  isStrictlyUnderNormalizedBase,
+  normalizeOldRelocationPrefixes,
+  rewriteRelocatedPath,
+} from './worktreeStoreCore.js';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 
 export { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
 
@@ -447,4 +457,561 @@ export async function listRecycleRecords(): Promise<WorktreeRecycleRecord[]> {
     }
   }
   return records;
+}
+
+function isActiveRecycleRecord(record: WorktreeRecycleRecord): boolean {
+  if (record.phase === 'removed' || record.phase === 'restored') return false;
+  if (record.phase === 'removing' || record.phase === 'restoring') return true;
+  if (record.meta.pendingCommit !== undefined) return false;
+  const state = recyclePolicy(record).state;
+  return state !== 'kept' && state !== 'paused';
+}
+
+async function gitRefExistsAtCommit(
+  baseRepo: string,
+  ref: string,
+  expectedCommit: string,
+): Promise<boolean> {
+  try {
+    const stat = await fs.stat(baseRepo, { bigint: true });
+    if (!stat.isDirectory()) return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+  try {
+    const { stdout } = await gitExec(
+      ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`],
+      baseRepo,
+    );
+    return stdout.trim() === expectedCommit;
+  } catch (error) {
+    if (
+      error instanceof GitExecError &&
+      error.exitCode === 1 &&
+      !error.timedOut &&
+      !error.aborted &&
+      error.stderr.trim() === ''
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function readNonSymlinkDirectoryIdentity(dirPath: string): Promise<string | null> {
+  try {
+    const stat = await fs.lstat(dirPath, { bigint: true });
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    return formatDirectoryIdentity(stat);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+async function resolveRelocatableLockTargets(
+  sourcePath: string,
+  targetPath: string,
+): Promise<string[] | null> {
+  const targets = targetPath === sourcePath ? [sourcePath] : [sourcePath, targetPath];
+  for (const candidate of targets) {
+    try {
+      await physicalWorktreeKey(candidate);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+      throw error;
+    }
+  }
+  return targets;
+}
+
+async function computeKnownWorktreeResourceIds(
+  knownWorktreePaths: readonly string[] | undefined,
+): Promise<Set<string>> {
+  const ids = new Set<string>();
+  if (!knownWorktreePaths?.length) return ids;
+  for (const wtPath of knownWorktreePaths) {
+    if (!wtPath) continue;
+    try {
+      ids.add(worktreeResourceId(await physicalWorktreeKey(wtPath)));
+    } catch {
+    }
+  }
+  return ids;
+}
+
+export async function collectRelocatableRecycleLockPaths(
+  oldPrefixes: readonly string[],
+  nextBaseDir: string,
+  options?: {
+    owner?: DataOwnerPushStamp;
+    root?: string;
+  },
+): Promise<string[]> {
+  const nextNormalizedBase = normalizeWorkingDirForStorage(nextBaseDir);
+  if (!nextNormalizedBase) return [];
+  const dedupedPrefixes = normalizeOldRelocationPrefixes(oldPrefixes, nextNormalizedBase);
+  if (dedupedPrefixes.length === 0) return [];
+
+  const root = options?.root ?? recycleJournalRoot();
+  const owner = options?.owner ?? captureOwnerStamp();
+  const ownerId = owner.dataOwnerId;
+  const directories: Array<{ dir: string; isHistory: boolean; pattern: RegExp }> = [
+    { dir: root, isHistory: false, pattern: /^[a-f0-9]{64}\.json$/ },
+    { dir: path.join(root, 'history'), isHistory: true, pattern: /^([a-f0-9]{64})-([a-f0-9]{64})\.json$/ },
+  ];
+  const paths = new Set<string>();
+  for (const { dir, isHistory, pattern } of directories) {
+    let names: string[];
+    try {
+      names = await fs.readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const name of names) {
+      const match = pattern.exec(name);
+      if (!match) continue;
+      const oldId = isHistory ? match[1]! : name.slice(0, 64);
+      let raw: string;
+      try {
+        raw = await fs.readFile(path.join(dir, name), 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      let candidate: WorktreeRecycleRecord;
+      try {
+        candidate = parseRecord(raw, oldId);
+      } catch {
+        continue;
+      }
+      if (ownerId && candidate.meta.ownerStamp?.dataOwnerId && candidate.meta.ownerStamp.dataOwnerId !== ownerId) {
+        continue;
+      }
+      const nextBaseRepo = rewriteRelocatedPath(candidate.meta.baseRepo, dedupedPrefixes, nextNormalizedBase);
+      const nextPath = rewriteRelocatedPath(candidate.meta.path, dedupedPrefixes, nextNormalizedBase);
+      const nextQuarantinePath =
+        typeof candidate.meta.quarantinePath === 'string'
+          ? rewriteRelocatedPath(candidate.meta.quarantinePath, dedupedPrefixes, nextNormalizedBase)
+          : null;
+      if (nextBaseRepo === null && nextPath === null && nextQuarantinePath === null) continue;
+      paths.add(candidate.meta.path);
+      if (nextPath) paths.add(nextPath);
+    }
+  }
+  return [...paths];
+}
+
+function isSameRecycleMigration(existing: WorktreeRecycleRecord, source: WorktreeRecycleRecord): boolean {
+  return (
+    existing.meta.sessionId === source.meta.sessionId &&
+    existing.generation === source.generation &&
+    (existing.meta.ownerStamp?.dataOwnerId ?? null) === (source.meta.ownerStamp?.dataOwnerId ?? null)
+  );
+}
+
+async function inspectDestinationRecycleRecord(
+  targetFile: string,
+  oldFile: string,
+  newId: string,
+  source: WorktreeRecycleRecord,
+): Promise<'none' | 'same-migration'> {
+  if (targetFile === oldFile) return 'none';
+  let existingRaw: string | null = null;
+  try {
+    existingRaw = await fs.readFile(targetFile, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  if (existingRaw === null) return 'none';
+  let existing: WorktreeRecycleRecord;
+  try {
+    existing = parseRecord(existingRaw, newId);
+  } catch {
+    throw new Error('RETAINED_WORKTREE_JOURNAL_CONFLICT');
+  }
+  if (!isSameRecycleMigration(existing, source)) {
+    throw new Error('RETAINED_WORKTREE_JOURNAL_CONFLICT');
+  }
+  return 'same-migration';
+}
+
+export async function assertRecycleRecordsRelocatable(
+  oldPrefixes: readonly string[],
+  nextBaseDir: string,
+  options?: {
+    owner?: DataOwnerPushStamp;
+    assertCurrent?: () => void;
+    root?: string;
+    knownWorktreePaths?: readonly string[];
+  },
+): Promise<{ verifiedDirectoryIdentities: ReadonlyMap<string, string> }> {
+  const verifiedDirectoryIdentities = new Map<string, string>();
+  const nextNormalizedBase = normalizeWorkingDirForStorage(nextBaseDir);
+  if (!nextNormalizedBase) return { verifiedDirectoryIdentities };
+  const dedupedPrefixes = normalizeOldRelocationPrefixes(oldPrefixes, nextNormalizedBase);
+  if (dedupedPrefixes.length === 0) return { verifiedDirectoryIdentities };
+
+  const root = options?.root ?? recycleJournalRoot();
+  const assertCurrent = options?.assertCurrent;
+  const owner = options?.owner ?? captureOwnerStamp();
+  const ownerId = owner.dataOwnerId;
+  const affectedOldIds = await computeKnownWorktreeResourceIds(options?.knownWorktreePaths);
+
+  const directories: Array<{ dir: string; isHistory: boolean; pattern: RegExp }> = [
+    { dir: root, isHistory: false, pattern: /^[a-f0-9]{64}\.json$/ },
+    { dir: path.join(root, 'history'), isHistory: true, pattern: /^([a-f0-9]{64})-([a-f0-9]{64})\.json$/ },
+  ];
+
+  for (const { dir, isHistory, pattern } of directories) {
+    assertCurrent?.();
+    let names: string[];
+    try {
+      names = await fs.readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const name of names) {
+      const match = pattern.exec(name);
+      if (!match) continue;
+      const oldId = isHistory ? match[1]! : name.slice(0, 64);
+      const historySuffix = isHistory ? match[2]! : null;
+      const oldFile = path.join(dir, name);
+      assertCurrent?.();
+      let raw: string;
+      try {
+        raw = await fs.readFile(oldFile, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      let candidate: WorktreeRecycleRecord;
+      try {
+        candidate = parseRecord(raw, oldId);
+      } catch (parseError) {
+        if (!isHistory && affectedOldIds.has(oldId)) throw parseError;
+        continue;
+      }
+      if (ownerId && candidate.meta.ownerStamp?.dataOwnerId && candidate.meta.ownerStamp.dataOwnerId !== ownerId) {
+        continue;
+      }
+      const nextBaseRepo = rewriteRelocatedPath(candidate.meta.baseRepo, dedupedPrefixes, nextNormalizedBase);
+      const nextPath = rewriteRelocatedPath(candidate.meta.path, dedupedPrefixes, nextNormalizedBase);
+      const nextQuarantinePath =
+        typeof candidate.meta.quarantinePath === 'string'
+          ? rewriteRelocatedPath(candidate.meta.quarantinePath, dedupedPrefixes, nextNormalizedBase)
+          : null;
+      if (nextBaseRepo === null && nextPath === null && nextQuarantinePath === null) continue;
+
+      const targetPath = nextPath ?? candidate.meta.path;
+      const lockTargets = await resolveRelocatableLockTargets(candidate.meta.path, targetPath);
+      if (!lockTargets) {
+        if (isHistory || !isActiveRecycleRecord(candidate)) continue;
+        throw new Error('WORKTREE_RECYCLE_IN_PROGRESS');
+      }
+      await withWorktreeResourceLocks(lockTargets, async () => {
+        assertCurrent?.();
+        let latestRaw: string;
+        try {
+          latestRaw = await fs.readFile(oldFile, 'utf8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+          throw error;
+        }
+        const latest = parseRecord(latestRaw, oldId);
+        if (ownerId && latest.meta.ownerStamp?.dataOwnerId && latest.meta.ownerStamp.dataOwnerId !== ownerId) {
+          return;
+        }
+        const latestBaseRepo = rewriteRelocatedPath(latest.meta.baseRepo, dedupedPrefixes, nextNormalizedBase);
+        const latestPath = rewriteRelocatedPath(latest.meta.path, dedupedPrefixes, nextNormalizedBase);
+        const latestQuarantine =
+          typeof latest.meta.quarantinePath === 'string'
+            ? rewriteRelocatedPath(latest.meta.quarantinePath, dedupedPrefixes, nextNormalizedBase)
+            : null;
+        if (latestBaseRepo === null && latestPath === null && latestQuarantine === null) return;
+        const resolvedNextPath = latestPath ?? latest.meta.path;
+        const newId = worktreeResourceId(await physicalWorktreeKey(resolvedNextPath));
+        if (!isHistory && isActiveRecycleRecord(latest)) {
+          throw new Error('WORKTREE_RECYCLE_IN_PROGRESS');
+        }
+        const targetFile = isHistory
+          ? path.join(dir, `${newId}-${historySuffix}.json`)
+          : path.join(dir, `${newId}.json`);
+        await inspectDestinationRecycleRecord(targetFile, oldFile, newId, latest);
+        if (newId !== oldId && latest.snapshot) {
+          const oldPinPrefix = `refs/cindy/worktree-recovery/${oldId}/`;
+          if (hasRestoredHeadPin(latest) && latest.phase !== 'restored') {
+            await gitRefExistsAtCommit(latest.meta.baseRepo, latest.snapshot.ref, latest.snapshot.commit);
+            if (latest.discardedSnapshot) {
+              await gitRefExistsAtCommit(
+                latest.meta.baseRepo,
+                latest.discardedSnapshot.ref,
+                latest.discardedSnapshot.commit,
+              );
+            }
+          } else if (latest.phase === 'snapshotted' && latest.snapshot.ref.startsWith(oldPinPrefix)) {
+            await gitRefExistsAtCommit(latest.meta.baseRepo, latest.snapshot.ref, latest.snapshot.commit);
+          }
+        }
+        if (!isHistory && typeof latest.directoryIdentity === 'string' && latest.directoryIdentity) {
+          const sourceIdentity = await readNonSymlinkDirectoryIdentity(latest.meta.path);
+          if (
+            sourceIdentity &&
+            (await isSameDirectoryIdentity(latest.directoryIdentity, sourceIdentity, latest.meta.baseRepo))
+          ) {
+            verifiedDirectoryIdentities.set(oldId, latest.directoryIdentity);
+          }
+        }
+      });
+    }
+  }
+  return { verifiedDirectoryIdentities };
+}
+
+export async function relocateRecycleRecords(
+  oldPrefixes: readonly string[],
+  nextBaseDir: string,
+  options?: {
+    owner?: DataOwnerPushStamp;
+    assertCurrent?: () => void;
+    root?: string;
+    knownWorktreePaths?: readonly string[];
+    verifiedCopiedDirectoryIdentities?: ReadonlyMap<string, string>;
+  },
+): Promise<{ updatedCount: number; nestedReposUnderNextBase: string[] }> {
+  const nextNormalizedBase = normalizeWorkingDirForStorage(nextBaseDir);
+  if (!nextNormalizedBase) return { updatedCount: 0, nestedReposUnderNextBase: [] };
+  const dedupedPrefixes = normalizeOldRelocationPrefixes(oldPrefixes, nextNormalizedBase);
+  if (dedupedPrefixes.length === 0) return { updatedCount: 0, nestedReposUnderNextBase: [] };
+
+  const root = options?.root ?? recycleJournalRoot();
+  const assertCurrent = options?.assertCurrent;
+  const owner = options?.owner ?? captureOwnerStamp();
+  const ownerId = owner.dataOwnerId;
+  const affectedOldIds = await computeKnownWorktreeResourceIds(options?.knownWorktreePaths);
+
+  const directories: Array<{ dir: string; isHistory: boolean; pattern: RegExp }> = [
+    { dir: root, isHistory: false, pattern: /^[a-f0-9]{64}\.json$/ },
+    { dir: path.join(root, 'history'), isHistory: true, pattern: /^([a-f0-9]{64})-([a-f0-9]{64})\.json$/ },
+  ];
+
+  let updatedCount = 0;
+  const nestedReposUnderNextBase: string[] = [];
+  const seenNested = new Set<string>();
+  const deferredOldPinCleanups = new Map<string, { baseRepo: string; ref: string; commit: string }>();
+  const deferredOldFileCleanups: Array<{ oldFile: string; oldId: string; lockTargets: string[] }> = [];
+  const recordNested = (baseRepo: string) => {
+    if (!isStrictlyUnderNormalizedBase(baseRepo, nextNormalizedBase)) return;
+    const key = normalizeWorkingDirForStorage(baseRepo) ?? baseRepo;
+    if (seenNested.has(key)) return;
+    seenNested.add(key);
+    nestedReposUnderNextBase.push(baseRepo);
+  };
+
+  for (const { dir, isHistory, pattern } of directories) {
+    assertCurrent?.();
+    let names: string[];
+    try {
+      names = await fs.readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const name of names) {
+      const match = pattern.exec(name);
+      if (!match) continue;
+      const oldId = isHistory ? match[1]! : name.slice(0, 64);
+      const historySuffix = isHistory ? match[2]! : null;
+      const oldFile = path.join(dir, name);
+      assertCurrent?.();
+      let raw: string;
+      try {
+        raw = await fs.readFile(oldFile, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      let candidate: WorktreeRecycleRecord;
+      try {
+        candidate = parseRecord(raw, oldId);
+      } catch (parseError) {
+        if (!isHistory && affectedOldIds.has(oldId)) throw parseError;
+        continue;
+      }
+      if (ownerId && candidate.meta.ownerStamp?.dataOwnerId && candidate.meta.ownerStamp.dataOwnerId !== ownerId) {
+        continue;
+      }
+      const nextBaseRepo = rewriteRelocatedPath(candidate.meta.baseRepo, dedupedPrefixes, nextNormalizedBase);
+      const nextPath = rewriteRelocatedPath(candidate.meta.path, dedupedPrefixes, nextNormalizedBase);
+      const nextQuarantinePath =
+        typeof candidate.meta.quarantinePath === 'string'
+          ? rewriteRelocatedPath(candidate.meta.quarantinePath, dedupedPrefixes, nextNormalizedBase)
+          : null;
+      recordNested(nextBaseRepo ?? candidate.meta.baseRepo);
+      if (nextBaseRepo === null && nextPath === null && nextQuarantinePath === null) continue;
+
+      const targetPath = nextPath ?? candidate.meta.path;
+      const lockTargets = await resolveRelocatableLockTargets(candidate.meta.path, targetPath);
+      if (!lockTargets) {
+        if (isHistory || !isActiveRecycleRecord(candidate)) continue;
+        throw new Error('WORKTREE_RECYCLE_IN_PROGRESS');
+      }
+      await withWorktreeResourceLocks(lockTargets, async () => {
+        assertCurrent?.();
+        let latestRaw: string;
+        try {
+          latestRaw = await fs.readFile(oldFile, 'utf8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+          throw error;
+        }
+        const latest = parseRecord(latestRaw, oldId);
+        if (ownerId && latest.meta.ownerStamp?.dataOwnerId && latest.meta.ownerStamp.dataOwnerId !== ownerId) {
+          return;
+        }
+        const latestBaseRepo = rewriteRelocatedPath(latest.meta.baseRepo, dedupedPrefixes, nextNormalizedBase);
+        const latestPath = rewriteRelocatedPath(latest.meta.path, dedupedPrefixes, nextNormalizedBase);
+        const latestQuarantine =
+          typeof latest.meta.quarantinePath === 'string'
+            ? rewriteRelocatedPath(latest.meta.quarantinePath, dedupedPrefixes, nextNormalizedBase)
+            : null;
+        if (latestBaseRepo === null && latestPath === null && latestQuarantine === null) return;
+        const nextMeta: WorktreeMeta = {
+          ...latest.meta,
+          ...(latestBaseRepo !== null ? { baseRepo: latestBaseRepo } : {}),
+          ...(latestPath !== null ? { path: latestPath } : {}),
+          ...(latestQuarantine !== null ? { quarantinePath: latestQuarantine } : {}),
+        };
+        const newId = worktreeResourceId(await physicalWorktreeKey(nextMeta.path));
+        if (!isHistory && isActiveRecycleRecord(latest)) {
+          throw new Error('WORKTREE_RECYCLE_IN_PROGRESS');
+        }
+        const oldPinPrefix = `refs/cindy/worktree-recovery/${oldId}/`;
+        const hadRestoredHeadPin = newId !== oldId && hasRestoredHeadPin(latest);
+        const hasRelocatableSnapshottedRef =
+          newId !== oldId &&
+          !hadRestoredHeadPin &&
+          latest.phase === 'snapshotted' &&
+          Boolean(latest.snapshot?.ref.startsWith(oldPinPrefix));
+        let nextSnapshot = latest.snapshot;
+        let nextDiscardedSnapshot = latest.discardedSnapshot;
+        let liveOldHeadPinRef: { ref: string; commit: string } | null = null;
+        let survivingOldDiscardedRef: { ref: string; commit: string } | null = null;
+        if (hadRestoredHeadPin && latest.discardedSnapshot && latest.snapshot) {
+          const pinSuffix = latest.discardedSnapshot.ref.slice(oldPinPrefix.length);
+          const nextDiscardedRef = `refs/cindy/worktree-recovery/${newId}/${pinSuffix}`;
+          const nextHeadRef = `${nextDiscardedRef}-head`;
+          nextDiscardedSnapshot = { ...latest.discardedSnapshot, ref: nextDiscardedRef };
+          nextSnapshot = { ...latest.snapshot, ref: nextHeadRef };
+          if (latest.phase !== 'restored') {
+            if (await gitRefExistsAtCommit(nextMeta.baseRepo, latest.snapshot.ref, latest.snapshot.commit)) {
+              liveOldHeadPinRef = { ref: latest.snapshot.ref, commit: latest.snapshot.commit };
+            }
+            if (
+              await gitRefExistsAtCommit(
+                nextMeta.baseRepo,
+                latest.discardedSnapshot.ref,
+                latest.discardedSnapshot.commit,
+              )
+            ) {
+              survivingOldDiscardedRef = {
+                ref: latest.discardedSnapshot.ref,
+                commit: latest.discardedSnapshot.commit,
+              };
+            }
+          }
+        } else if (hasRelocatableSnapshottedRef && latest.snapshot) {
+          const pinSuffix = latest.snapshot.ref.slice(oldPinPrefix.length);
+          const nextSnapshotRef = `refs/cindy/worktree-recovery/${newId}/${pinSuffix}`;
+          nextSnapshot = { ...latest.snapshot, ref: nextSnapshotRef };
+          if (await gitRefExistsAtCommit(nextMeta.baseRepo, latest.snapshot.ref, latest.snapshot.commit)) {
+            liveOldHeadPinRef = { ref: latest.snapshot.ref, commit: latest.snapshot.commit };
+          }
+        }
+        let nextDirectoryIdentity = latest.directoryIdentity;
+        if (
+          !isHistory &&
+          typeof latest.directoryIdentity === 'string' &&
+          options?.verifiedCopiedDirectoryIdentities?.get(oldId) === latest.directoryIdentity
+        ) {
+          const copiedIdentity = await readNonSymlinkDirectoryIdentity(nextMeta.path);
+          if (copiedIdentity) nextDirectoryIdentity = copiedIdentity;
+        }
+        const nextRecord: WorktreeRecycleRecord = {
+          ...latest,
+          id: newId,
+          meta: nextMeta,
+          ...(nextDirectoryIdentity !== undefined ? { directoryIdentity: nextDirectoryIdentity } : {}),
+          ...(nextSnapshot !== undefined ? { snapshot: nextSnapshot } : {}),
+          ...(nextDiscardedSnapshot !== undefined ? { discardedSnapshot: nextDiscardedSnapshot } : {}),
+        };
+        parseRecord(JSON.stringify(nextRecord), newId);
+        const targetFile = isHistory
+          ? path.join(dir, `${newId}-${historySuffix}.json`)
+          : path.join(dir, `${newId}.json`);
+        const destinationState = await inspectDestinationRecycleRecord(targetFile, oldFile, newId, latest);
+        if (survivingOldDiscardedRef) {
+          deferredOldPinCleanups.set(`${nextMeta.baseRepo}\0${survivingOldDiscardedRef.ref}`, {
+            baseRepo: nextMeta.baseRepo,
+            ref: survivingOldDiscardedRef.ref,
+            commit: survivingOldDiscardedRef.commit,
+          });
+        }
+        if (destinationState === 'same-migration') {
+          if (liveOldHeadPinRef) {
+            deferredOldPinCleanups.set(`${nextMeta.baseRepo}\0${liveOldHeadPinRef.ref}`, {
+              baseRepo: nextMeta.baseRepo,
+              ref: liveOldHeadPinRef.ref,
+              commit: liveOldHeadPinRef.commit,
+            });
+          }
+          deferredOldFileCleanups.push({ oldFile, oldId, lockTargets });
+          updatedCount += 1;
+          notifyWorktreeRecycleRecordChanged(newId);
+          return;
+        }
+        if (liveOldHeadPinRef && nextSnapshot) {
+          assertCurrent?.();
+          await gitExec(['update-ref', nextSnapshot.ref, nextSnapshot.commit], nextMeta.baseRepo);
+          deferredOldPinCleanups.set(`${nextMeta.baseRepo}\0${liveOldHeadPinRef.ref}`, {
+            baseRepo: nextMeta.baseRepo,
+            ref: liveOldHeadPinRef.ref,
+            commit: liveOldHeadPinRef.commit,
+          });
+        }
+        await writeRecordFile(targetFile, nextRecord, assertCurrent);
+        if (targetFile !== oldFile) {
+          deferredOldFileCleanups.push({ oldFile, oldId, lockTargets });
+        }
+        updatedCount += 1;
+        notifyWorktreeRecycleRecordChanged(newId);
+      });
+    }
+  }
+
+  for (const cleanup of deferredOldPinCleanups.values()) {
+    assertCurrent?.();
+    if (await gitRefExistsAtCommit(cleanup.baseRepo, cleanup.ref, cleanup.commit)) {
+      assertCurrent?.();
+      await gitExec(['update-ref', '-d', cleanup.ref, cleanup.commit], cleanup.baseRepo);
+    }
+  }
+
+  for (const { oldFile, oldId, lockTargets } of deferredOldFileCleanups) {
+    assertCurrent?.();
+    await withWorktreeResourceLocks(lockTargets, async () => {
+      assertCurrent?.();
+      await fs.unlink(oldFile).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    });
+    notifyWorktreeRecycleRecordChanged(oldId);
+  }
+
+  return { updatedCount, nestedReposUnderNextBase };
 }

@@ -325,7 +325,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         preparationWarnings = prepared.warnings;
       }
 
-      const { sessionIds, ownedSessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+      const { sessionIds, ownedSessionIds, projectSessionIds, projectDir, sessionWorktreePaths } = await readBotDeletionSessions(
         getDbClient().drizzle, ownerRootAtEntry, request.botId,
       );
       const unlinkedProjectSessionIds = projectSessionIds.filter((id) => !sessionIds.includes(id));
@@ -348,6 +348,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
             botId: request.botId,
             displayName: profile.displayName,
             assertCurrent: assertOwnerUnchanged,
+            sessionWorktreePaths,
           });
           retainedProjectDir = promoted.retainedProjectDir;
           if (retainedProjectDir) {
