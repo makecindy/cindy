@@ -5645,13 +5645,19 @@ export default async function cindyBridge(piApi: any) {
         owners.add(nativeId);
       }
     }
-    const statusOwner = (id: string): string | undefined => {
-      if (!statuses) return undefined;
+    const resolveStatusOwner = (id: string): string | undefined => {
       const owners = statusAliasOwners.get(id);
       if (owners) return owners.size === 1 ? [...owners][0] : undefined;
-      if (statuses.has(id)) return id;
-      const candidates = [...statuses.keys()].filter((nativeId) => sharesTruncatedId(nativeId, id));
+      if (statuses!.has(id)) return id;
+      const candidates = [...statuses!.keys()].filter((nativeId) => sharesTruncatedId(nativeId, id));
       return candidates.length === 1 ? candidates[0] : undefined;
+    };
+    const statusOwner = (id: string): string | undefined => {
+      if (!statuses) return undefined;
+      const direct = resolveStatusOwner(id);
+      if (direct !== undefined) return direct;
+      const head = id.slice(0, Math.max(0, id.indexOf('|')));
+      return head && head !== id ? resolveStatusOwner(head) : undefined;
     };
     const resultTotals = new Map<string, number>();
     for (const id of collectResultIds()) {

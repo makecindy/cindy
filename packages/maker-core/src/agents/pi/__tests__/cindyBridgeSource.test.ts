@@ -129,6 +129,25 @@ it('checks alias ownership before exact status keys after compaction (codex P2)'
   expectRejectedToolCallRecovery(wire);
 });
 
+it('keeps a short plain-id success on the Responses wire after a same-id rejection (codex P2)', async () => {
+  const log = 'Validation failed for tool "codemode": first attempt\n\nReceived arguments:\n{}';
+  const ctx = { model: { api: 'openai-responses', provider: 'openai' }, ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_retry', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: log }] } }, ctx);
+  await live.fire('tool_execution_end', { isError: false, toolCallId: 'call_retry', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: log }] } }, ctx);
+  const out = await live.fire('before_provider_request', { payload: { input: [
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+    { type: 'function_call', id: 'fc_item', call_id: 'call_retry', name: 'codemode', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call_retry', output: log },
+  ] } }, ctx);
+  const wire = JSON.stringify(out);
+  expect(wire).toContain('call_retry');
+  expect(wire).toContain('fc_item');
+  expect(wire).not.toContain('The previous');
+});
+
 it('keeps pairing work bounded across a long rejection history (codex P2)', async () => {
   const validation = (index: number) => `Validation failed for tool "codemode": bad ${index}\n\nReceived arguments:\n{}`;
   const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
