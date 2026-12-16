@@ -14480,6 +14480,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} no empezó a procesar dentro del plazo de espera. Esta solicitud ha finalizado.\nPide al propietario del amigo que compruebe que Cindy está funcionando y que su ordenador tiene conexión de red."
         },
+        "effortRecovery": {
+          "buddy": "El modelo de {{name}} no admite la intensidad de razonamiento seleccionada.\nVuelve a elegir el modelo o la intensidad de razonamiento en la configuración del amigo y menciónalo de nuevo.",
+          "group": "El modelo de {{name}} no admite la intensidad de razonamiento seleccionada.\nVuelve a elegir el modelo o la intensidad de razonamiento en Ajustes de ejecución del grupo y menciona al amigo de nuevo."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo.",
           "buddy": "Elige un modelo conectado y disponible en la configuración del amigo y vuelve a enviar tu mensaje.",

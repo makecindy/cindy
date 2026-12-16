@@ -14480,6 +14480,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Esta solicitação foi encerrada.\nPeça ao proprietário do amigo para verificar se a Cindy está funcionando e se o computador está conectado à rede."
         },
+        "effortRecovery": {
+          "buddy": "O modelo de {{name}} não aceita o esforço de raciocínio selecionado.\nEscolha outro modelo ou esforço de raciocínio nas configurações do amigo e mencione o amigo novamente.",
+          "group": "O modelo de {{name}} não aceita o esforço de raciocínio selecionado.\nEscolha outro modelo ou esforço de raciocínio nas configurações de execução do grupo e mencione o amigo novamente."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Se você enviou a solicitação, confira nas configurações do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente em um novo tópico.",
           "buddy": "Escolha um modelo conectado e disponível nas configurações do amigo e envie sua mensagem novamente.",

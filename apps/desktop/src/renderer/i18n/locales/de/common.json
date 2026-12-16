@@ -14356,6 +14356,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.\nBitte den Besitzer des Freundes zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht."
         },
+        "effortRecovery": {
+          "buddy": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle in den Einstellungen des Freundes ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut.",
+          "group": "Das Modell von {{name}} unterstützt die gewählte Denkintensität nicht.\nWähle unter „Laufzeiteinstellungen der Gruppe“ ein anderes Modell oder eine andere Denkintensität und erwähne den Freund erneut."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
           "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",

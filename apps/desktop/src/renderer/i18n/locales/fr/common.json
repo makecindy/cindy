@@ -14480,6 +14480,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} n’a pas commencé le traitement dans le délai d’attente. Cette demande est terminée.\nDemandez au propriétaire de l’ami de vérifier que Cindy fonctionne et que son ordinateur est connecté au réseau."
         },
+        "effortRecovery": {
+          "buddy": "Le modèle de {{name}} ne prend pas en charge l’effort de raisonnement choisi.\nChoisissez un autre modèle ou effort de raisonnement dans les paramètres de l’ami, puis mentionnez-le à nouveau.",
+          "group": "Le modèle de {{name}} ne prend pas en charge l’effort de raisonnement choisi.\nChoisissez un autre modèle ou effort de raisonnement dans les paramètres d’exécution du groupe, puis mentionnez à nouveau l’ami."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Si vous avez envoyé la demande, vérifiez dans les paramètres du groupe quel ordinateur vous avez choisi pour l’assistant. Sur cet ordinateur, choisissez un modèle disponible ou un routage intelligent dans Nouvelle tâche, puis réessayez dans un nouveau sujet.",
           "buddy": "Choisissez un modèle connecté et disponible dans les paramètres de l’ami, puis renvoyez votre message.",
