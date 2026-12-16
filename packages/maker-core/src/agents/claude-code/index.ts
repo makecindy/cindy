@@ -615,7 +615,7 @@ function detectClaudeImageMediaType(data: Buffer): ClaudeImageMediaType | null {
 async function toClaudeImageBlock(
   imagePath: string,
   validateBuffer: (data: Buffer) => Promise<boolean>,
-): Promise<ClaudeSdkContentBlock | null> {
+): Promise<ClaudeSdkContentBlock | null | 'invalid-image'> {
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
     handle = await fs.open(imagePath, 'r');
@@ -633,8 +633,8 @@ async function toClaudeImageBlock(
       || base64EncodedByteLength(data.length) > CLAUDE_INLINE_IMAGE_MAX_ENCODED_BYTES
     ) return null;
     const mediaType = detectClaudeImageMediaType(data);
+    if (!(await validateBuffer(data))) return 'invalid-image';
     if (!mediaType) return null;
-    if (!(await validateBuffer(data))) return null;
     const encodedData = data.toString('base64');
     return {
       type: 'image',
@@ -655,6 +655,7 @@ export async function toClaudeSdkContent(
   content: UserMessage['content'],
   imageResizer: ClaudeInputImageResizer = getDefaultImageResizer(),
   readImagePathsLocally = true,
+  onInvalidImage?: (notice: string) => void,
 ): Promise<string | ClaudeSdkContentBlock[]> {
   if (typeof content === 'string') return content;
 
@@ -666,7 +667,7 @@ export async function toClaudeSdkContent(
 
   const imageBlockPromises = new Map<
     number,
-    Promise<{ block: ClaudeSdkContentBlock | null; finalPath: string }>
+    Promise<{ block: ClaudeSdkContentBlock | null | 'invalid-image'; finalPath: string }>
   >();
   content.forEach((block, idx) => {
     if (block.type === 'image' && readImagePathsLocally) {
@@ -686,7 +687,7 @@ export async function toClaudeSdkContent(
   });
   const resolvedImages = new Map<
     number,
-    { block: ClaudeSdkContentBlock | null; finalPath: string }
+    { block: ClaudeSdkContentBlock | null | 'invalid-image'; finalPath: string }
   >();
   for (const [idx, promise] of imageBlockPromises) {
     resolvedImages.set(idx, await promise);
@@ -699,6 +700,12 @@ export async function toClaudeSdkContent(
       mentionBlock = { path: block.path, kind: block.kind };
     } else if (block.type === 'image') {
       const resolvedImage = resolvedImages.get(idx);
+      if (resolvedImage?.block === 'invalid-image') {
+        const name = JSON.stringify(path.basename(block.path)).replace(/@/g, '\\u0040');
+        onInvalidImage?.(`Image ${name} was omitted because its data is invalid. Send a replacement image if needed. Your text was retained.`);
+        refs.push(`[Image omitted: ${name} failed image validation. Ask the user for a replacement if needed; do not reopen this image.]`);
+        return;
+      }
       if (resolvedImage?.block) return;
       mentionBlock = { path: resolvedImage?.finalPath ?? block.path, kind: 'file' as const };
     } else {
@@ -710,12 +717,14 @@ export async function toClaudeSdkContent(
   });
 
   const prefix = refs.length > 0 ? `${refs.join(' ')} ` : '';
-  const managedImageReferences = formatManagedImageReferences(content);
+  const managedImageReferences = formatManagedImageReferences(
+    content.filter((_block, idx) => resolvedImages.get(idx)?.block !== 'invalid-image'),
+  );
   const textBody = managedImageReferences
     ? [...textParts, managedImageReferences].join('\n')
     : textParts.join('\n');
   const text = `${prefix}${textBody}`.trim();
-  const imageBlocks = [...resolvedImages.values()].flatMap(({ block }) => (block ? [block] : []));
+  const imageBlocks = [...resolvedImages.values()].flatMap(({ block }) => (block && block !== 'invalid-image' ? [block] : []));
   if (imageBlocks.length === 0) return text || prefix.trim();
   return text ? [...imageBlocks, { type: 'text', text }] : imageBlocks;
 }
@@ -6243,10 +6252,12 @@ export class ClaudeCodeAgent extends BaseAgent {
               pinnedSkill,
             );
           }
+          const invalidImageNotices: string[] = [];
           const content = await toClaudeSdkContent(
             withLibraryNativeReadContext(providerContent, mutableLibraryRoot, activeQueryReadonlyDirs),
             undefined,
             !opts.remoteHostId,
+            notice => invalidImageNotices.push(notice),
           );
           if (sendOpts?.signal?.aborted) {
             throw new Error('Claude send cancelled before acceptance');
@@ -6263,6 +6274,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             throw new Error('Claude input queue is closed');
           }
           userInputAccepted = true;
+          for (const message of invalidImageNotices) {
+            eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
+          }
           rollbackUnacceptedFork = undefined;
           if (unacceptedForks.delete(q) && sdkSessionId) {
             durableSdkSessionId = sdkSessionId;
@@ -6319,10 +6333,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
           };
         }
+        const invalidImageNotices: string[] = [];
         const content = await toClaudeSdkContent(
           message.content,
           undefined,
           !opts.remoteHostId,
+          notice => invalidImageNotices.push(notice),
         );
         if (sendOpts?.signal?.aborted) {
           throw new Error('Claude steer cancelled before acceptance');
@@ -6339,6 +6355,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
         if (!accepted) {
           throw new Error('No active Claude turn to steer: input queue is closed');
+        }
+        for (const message of invalidImageNotices) {
+          eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
         }
         lastSteerTurnGeneration = turnState.generation;
         if (sendOpts?.messageUuid) {

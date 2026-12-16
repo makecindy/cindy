@@ -367,7 +367,7 @@ describe('createContextOverflowRollover', () => {
       ),
       listMessages: vi.fn(async () => source),
       findLatestUser: vi.fn(async (): Promise<OverflowSourceMessage | null> => null),
-      findLatestRebuildMeta: vi.fn(async () => null),
+      findLatestRebuildMeta: vi.fn<ContextOverflowRolloverDeps['findLatestRebuildMeta']>(async () => null),
       getLiveSession: vi.fn(
         (): {
           instanceId?: string;
@@ -398,6 +398,78 @@ describe('createContextOverflowRollover', () => {
       log: { info: vi.fn(), warn: vi.fn() },
     };
   }
+
+  it.each(['cc', 'pi', 'acp', 'codex'])('limits invalid-image history recovery to Claude: %s', async agentKind => {
+    const source: OverflowSourceMessage[] = [
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT keep this request' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ];
+    const original = JSON.stringify(source);
+    const deps = makeDeps(source, agentKind);
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s')).toBe(agentKind === 'cc');
+    if (agentKind === 'cc') {
+      expect(deps.commitRebuild).toHaveBeenCalledWith('s', expect.stringContaining('FIRST_TEXT keep this request'),
+        expect.objectContaining({ reason: 'native-session-recovery', expectedSdkSessionId: '/tmp/dead.jsonl' }), expect.any(AbortSignal));
+      expect(deps.setPendingHandoff.mock.calls[0]?.[1]).toContain('[Image recovery]');
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    } else {
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+    }
+    expect(JSON.stringify(source)).toBe(original);
+  });
+
+  it.each([[3, 1, false], [4, 1, true], [3, 3, true]])('compares media errors with durable recovery metadata: %s / %s', async (createdAt, rowid, expected) => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: createdAt as number, rowid: rowid as number, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 3, rowid: 2, reason: 'native-session-recovery' });
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s')).toBe(expected);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+
+  it('does not publish a media handoff if the recovery commit fails', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    deps.commitRebuild.mockRejectedValueOnce(new Error('commit rejected'));
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s')).rejects.toThrow('commit rejected');
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('cancels a media rebuild before commit and does not duplicate an in-flight preparation', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const rollover = createContextOverflowRollover(deps);
+    deps.closeSession.mockImplementationOnce(async () => {
+      expect(await rollover.prepareUnhealthySession('s')).toBe(false);
+      rollover.cancelRecovery('s');
+    });
+    await expect(rollover.prepareUnhealthySession('s')).rejects.toThrow();
+    expect(deps.closeSession).toHaveBeenCalledOnce();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('retains the rejected original request and tool results while excluding the fresh outbound text', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT inspect the image then report' },
+      { clientId: 'tool', role: 'tool_result', createdAt: 2, content: 'COMPLETED_SIDE_EFFECT receipt 123' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+      { clientId: 'fresh', role: 'user', createdAt: 1, content: 'NEW_TEXT continue safely' },
+    ], 'cc');
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', 'fresh')).toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff).toContain('FIRST_TEXT');
+    expect(handoff).toContain('COMPLETED_SIDE_EFFECT');
+    expect(handoff).not.toContain('NEW_TEXT');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['recoverable context overflow', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }, true],
