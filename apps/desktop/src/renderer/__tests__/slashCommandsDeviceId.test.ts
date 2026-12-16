@@ -278,6 +278,34 @@ describe('loadAllCommands deviceId', () => {
     expect(cmds.some((x) => x.name === 'compact')).toBe(false);
     expect(onPiRuntimeStatus).toHaveBeenCalledWith('loaded');
   });
+
+  it('reuses a warm remote slash command cache and bypasses it on forceReload', async () => {
+    const s = stubElectron();
+    const first = await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session' },
+      'dev-1',
+    );
+    const second = await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session' },
+      'dev-1',
+    );
+    expect(first.map((x) => x.name)).toEqual(second.map((x) => x.name));
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-commands')).toHaveLength(1);
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-skills')).toHaveLength(1);
+
+    await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session', forceReload: true },
+      'dev-1',
+    );
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-commands')).toHaveLength(2);
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-skills')).toHaveLength(2);
+  });
 });
 
 it('lists the official Learn Skill only when the connected Host serves its runtime', async () => {

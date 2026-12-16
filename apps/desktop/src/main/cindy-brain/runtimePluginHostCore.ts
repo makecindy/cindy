@@ -3,7 +3,7 @@ import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/data
 import { ghostControlPointActive, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
   type GhostControlPointId, type GhostControlPointResult, type GhostOptimizingFailureAction,
   type GhostRuntimeControlPointResult, type InstalledGhost } from '../../shared/ghost.js';
-import { installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
+import { hasDeliveryNamespace, installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
 import type { PluginModelPickerRoute } from '../../shared/pluginModelPicker.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -338,8 +338,30 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     return { declared };
   }
 
-  const resolveToolApproval: GhostToolApprovalResolver = ({ ghostId, namespace, tool }) => {
-    return toolApproval(findGhostForInstanceId(ghostId, namespace), tool);
+  function isConfirmedPublicRootGhost(ghost: InstalledGhost): boolean {
+    return ghost.approval.state === 'approved'
+      && ghost.namespaceState === 'confirmed'
+      && hasDeliveryNamespace(ghost)
+      && ghost.namespace === null;
+  }
+
+  const resolveToolApproval: GhostToolApprovalResolver = ({
+    ghostId,
+    namespace,
+    tool,
+    requireConfirmedPublicRoot,
+  }) => {
+    const ghost = findGhostForInstanceId(ghostId, namespace);
+    const facts = toolApproval(ghost, tool);
+    if (!facts || !ghost) return null;
+    if (!requireConfirmedPublicRoot) return facts;
+    const confirmedPublicRoot = namespace === null
+      ? isConfirmedPublicRootGhost(ghost)
+      : namespace === undefined
+        ? isConfirmedPublicRootGhost(ghost)
+          && availableGhosts().filter((candidate) => candidate.manifest.id === ghostId).length === 1
+        : false;
+    return { ...facts, confirmedPublicRoot };
   };
   function resolveStartupToolApproval(name: string) {
     const target = findStartupGhostToolTarget(name);

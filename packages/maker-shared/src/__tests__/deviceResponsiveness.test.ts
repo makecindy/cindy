@@ -420,4 +420,27 @@ describe('probeDue(只读探测窗口判定,给 rehydrate 主动探测用)', () 
     h.breaker.settle(DEV, finalProbe, 'responded');
     expect(h.breaker.isOpen(DEV)).toBe(false);
   });
+
+  it('expediteProbe 支持 preserveBackoff 与 minIntervalMs，避免切前台或 presence 抖动反复打断退避窗口', () => {
+    const h = harness();
+    openBreaker(h);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    const firstProbe = acquireProbe(h);
+    h.breaker.settle(DEV, firstProbe, 'timeout');
+
+    h.advance(10_000);
+    expect(h.breaker.expediteProbe(DEV, { preserveBackoff: true, minIntervalMs: 30_000 })).toBe(false);
+    expect(h.breaker.probeDue(DEV)).toBe(false);
+
+    h.advance(20_000);
+    expect(h.breaker.expediteProbe(DEV, { preserveBackoff: true, minIntervalMs: 30_000 })).toBe(true);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+
+    const secondProbe = acquireProbe(h);
+    h.breaker.settle(DEV, secondProbe, 'timeout');
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS * 3);
+    expect(h.breaker.probeDue(DEV)).toBe(false);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    expect(h.breaker.probeDue(DEV)).toBe(true);
+  });
 });

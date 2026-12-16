@@ -30,7 +30,7 @@ import { PluginReadmeSection, usePluginReadme } from './PluginReadmeSection';
 import { PluginDetailDisclosure, PluginRecentUpdates, usePluginTextLines } from './PluginRecentUpdates';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { PluginDetailEnableControl, PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
-import { isOrganizationAdoptedPlugin, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginIdentitySourceOfOrigin, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import type { PluginMarketItem, PluginMarketUpdate } from '../../../shared/pluginMarket';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { GhostLibrarySection } from './GhostLibrarySection';
@@ -79,9 +79,11 @@ import {
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
 import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
   PluginDetailPermissionRow, PluginDetailRecord, PluginDetailRecordRow, PluginDetailSection,
@@ -107,6 +109,7 @@ interface GhostPluginDetailViewProps {
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onShowDetails?: () => void;
   onReviewChanged?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -151,6 +154,7 @@ export function GhostPluginDetailView({
   panelStatus,
   enabledOverride,
   onBack,
+  onShowDetails,
   onReviewChanged,
   backLabel,
   relatedCatalog,
@@ -242,7 +246,9 @@ export function GhostPluginDetailView({
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
   );
-  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest);
+  const membershipKind = useOptionalAuthUser()?.membershipKind;
+  const identitySource = pluginIdentitySourceOfOrigin(presentationOrigin, ghost && !remote ? { ghost, membershipKind } : undefined);
+  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest, identitySource);
   const toolUiDeclared = Boolean(ghost && pluginHasToolUi(ghost.manifest));
   const accountReuseDeclared = ghost?.manifest.network?.secrets?.some(
     secret => !secret.source || secret.source === 'user' || secret.source === 'oauth',
@@ -287,6 +293,7 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
+      onShowDetails={onShowDetails}
       pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
@@ -352,6 +359,7 @@ export function GhostPluginDetailView({
     >
         <PluginDetailHeader
           renderDetails={renderDetails}
+          onReviews={openReviews}
           id={detail.id}
           name={detail.name}
           description={summary}
@@ -709,7 +717,8 @@ export function GhostPluginDetailView({
 
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
-          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
+          {!remote ? <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} /> : null}
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} enabled={enabled} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}

@@ -92,6 +92,7 @@ import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
+import { createMacosHeadlessChromeShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
@@ -124,6 +125,7 @@ export interface HostAgentGraphOptions {
   userDataDir: string;
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
+  readProviderGroupBinding?: Parameters<typeof createHostScheduleAgentStarter>[0]['readProviderGroupBinding'];
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
   sshCodex?: ReturnType<typeof createHostSshCodex>;
@@ -638,6 +640,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
   });
   const startOptions = createHostStartOptions({
+    assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
@@ -692,6 +695,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     { PreToolUse: [{ matcher: 'Read', hooks: [createReadImageHook(LOGGER)] }] },
     createBashConcurrencyHooks(commandConcurrencyGate, LOGGER),
     createDesktopInputShellGuardHooks(() => createPluginRegistry().isEnabled('computer'), LOGGER),
+    createMacosHeadlessChromeShellGuardHooks(LOGGER),
   );
   const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
   const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
@@ -948,6 +952,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     listFallbackPluginEngineSkills: undefined,
     startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
       link: options.deviceLink,
+      readProviderGroupBinding: options.readProviderGroupBinding,
       rgPath: runtimeConfigs.getRipgrepBinaryPath,
       codexPath: codexBinaryPath,
       mcpProviders,

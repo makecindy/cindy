@@ -1,5 +1,5 @@
 import { byokBindingMayDeferNetwork } from '../../shared/ghostInstallConsent.js';
-import { getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
@@ -25,6 +25,8 @@ import {
   type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { countRunningPluginEngineTurns } from './pluginHarnesses.js';
 
@@ -34,6 +36,7 @@ export type GhostInstallConsentPrompt = ((
   request: Omit<GhostInstallConsentRequest, 'requestId'>,
 ) => Promise<boolean>) & {
   uiCapabilityApproval?: boolean;
+  composerPetApproval?: boolean;
   requestOutcome?: (
     request: Omit<GhostInstallConsentRequest, 'requestId'>,
   ) => Promise<GhostInstallConsentOutcome>;
@@ -46,6 +49,7 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
       initiator: GhostInstallConsentInitiator;
       origin: GhostInstallConsentOrigin;
       communityMarket?: GhostInstallConsentRequest['communityMarket'];
+      pluginScope?: GhostInstallConsentRequest['pluginScope'];
       originLabel?: string;
       originSource?: GhostInstallConsentRequest['originSource'];
       originSourceChanged?: GhostInstallConsentRequest['originSourceChanged'];
@@ -62,12 +66,13 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
 type ByokDownloadUpdate = { retainByokDownloadConfirmation?: true };
 
 export type GhostInstallConsentDecision = ByokDownloadUpdate & (
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true }
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
 );
 
 const pendingPromptAborts = new Set<AbortController>();
+const log = createLogger('plugin-install-consent');
 
 function consentBaseline(
   decision: GhostInstallConsentDecision,
@@ -316,12 +321,15 @@ export async function obtainGhostInstallConsent(
         : policy.origin === 'local-file' || policy.origin === 'forge' ? { kind: 'local' }
         : policy.target?.namespace && policy.target.namespace !== 'local' ? { kind: 'organization', namespace: policy.target.namespace }
         : { kind: policy.trust === 'cindy-official' ? 'official' : 'market' },
+      ...((policy.origin === 'market' || policy.origin === 'forge') && policy.pluginScope ? { pluginScope: policy.pluginScope } : {}),
       ...(policy.trust ? { trust: policy.trust } : {}),
       ...(policy.originLabel ? { originLabel: policy.originLabel } : {}),
       ...(policy.origin === 'custom-market' && policy.originSource ? { originSource: policy.originSource } : {}),
       ...((policy.origin === 'custom-market' || policy.origin === 'market') && policy.originSourceChanged
         ? { originSourceChanged: true as const } : {}),
-      ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
+      ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local'
+        && !(policy.origin === 'forge' && policy.pluginScope === 'public')
+        && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
       ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       ...(canDefer ? { allowDeferAfterEngineTurns: true as const } : {}),
       facts: {
@@ -333,7 +341,10 @@ export async function obtainGhostInstallConsent(
     outcome = canDefer && policy.prompt.requestOutcome
       ? await policy.prompt.requestOutcome(requestPayload)
       : await policy.prompt(requestPayload);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError')) {
+      log.warn('plugin install confirmation prompt failed', { code: extractSafeTransportErrorCode(error) });
+    }
     throwIpcError('PRECONDITION_FAILED', '当前无法显示插件安装确认，请稍后重试');
   }
   if (!outcome) {
@@ -347,6 +358,7 @@ export async function obtainGhostInstallConsent(
     mode: 'confirmed',
     ...updateDownloads,
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
+    ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
     ...(deferred
@@ -419,6 +431,14 @@ export function confirmedUiCapability(decision: GhostInstallConsentDecision, ins
   return shown?.some(item => item.key === 'ui:pages') ? decision.uiCapabilityUnsupported !== true : undefined;
 }
 
+function confirmedComposerPet(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest) {
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return composerPetApproval(getPluginHostUi(next));
+  if (decision.mode !== 'confirmed' || decision.uiCapabilityUnsupported || decision.composerPetUnsupported) return;
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  if (shown?.some(item => item.key === 'ui:host:composerPet')) return composerPetApproval(getPluginHostUi(next));
+}
+
 export function verifyGhostPackageApproval(
   decision: GhostInstallConsentDecision,
   receiver: InstalledGhost | null | undefined,
@@ -444,6 +464,7 @@ export function verifyGhostPackageApproval(
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
     approvedByokModelRelay: confirmedByokModelRelay(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
+    approvedComposerPet: confirmedComposerPet(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),

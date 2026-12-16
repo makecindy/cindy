@@ -24,6 +24,7 @@ import { createRemoteReadBridge } from './remoteReadBridge';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
+import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC } from '../shared/providerGroup';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../shared/modelAccess';
@@ -152,6 +153,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onLocaleChanged: (cb: (locale: SupportedLocale) => void): (() => void) =>
     onPayload(RSB_WINDOW_LOCALE_CHANGED_CHANNEL, cb),
   appearanceSettings: appearanceSnapshot,
+  openSettingsNavigation: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab): Promise<{ ok: true; deviceId: string }> =>
+    ipcRenderer.invoke(LOCAL_SETTINGS_NAVIGATE_CHANNEL, tab),
   localThemes: {
     listSync: (): LocalThemesResult => {
       try {
@@ -822,6 +825,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
       status: (): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:thread', input),
+      cachedThread: (input: Record<string, unknown>): Promise<unknown> =>
+        ipcRenderer.invoke('maker:chat-server:thread', { ...input, markRead: false, cacheOnly: true }),
       listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
@@ -903,6 +908,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (sessionId: string, expanded: boolean, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        ipcRenderer.invoke('maker:input:merge', sessionId, clientIds, opts, ...(windowOwner ? [windowOwner] : [])),
       setHold: (sessionId: string, clientId: string | null, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-hold', sessionId, clientId, opts),
       setInteractionLock: (sessionId: string, lockId: string, locked: boolean, opts?: unknown): Promise<unknown> =>

@@ -178,6 +178,38 @@ describe('resolveImSessionDefaults', () => {
     }
   });
 
+  it('hard-stops new IM task creation when the selected smart route is unavailable due to belowReserve', async () => {
+    mocks.listProviders.mockResolvedValue(providers);
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'codex',
+      modelGroup: 'fixture',
+      agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'codex/gpt-5.5', providerId: 'xd', effort: 'high' } },
+    });
+    const unavailable = {
+      outcome: 'unavailable',
+      groupName: 'Fixture',
+      trace: [{
+        agentKind: 'codex', providerId: 'openai', accountId: 'main', model: 'gpt-5.5',
+        modelName: 'GPT-5.5', sourceName: 'Main', state: 'skipped', why: 'belowReserve', reservePercent: 10, quota: null,
+      }],
+    };
+    const bridge = {
+      prepare: vi.fn().mockResolvedValue({ token: 'fixture', unavailable }),
+      resolve: vi.fn().mockResolvedValue(unavailable),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .rejects.toThrow('no available chat model');
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram'))
+        .resolves.toMatchObject({ providerId: 'xd' });
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
   it.each([false, true])('excludes hidden automatic models, including fallback (custom=%s)', async (custom) => {
     mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
     const provider = { ...providers[1], id: custom ? 'custom' : 'openai',

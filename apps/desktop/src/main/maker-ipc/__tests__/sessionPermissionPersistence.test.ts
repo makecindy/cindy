@@ -1,3 +1,7 @@
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { writeBotProfileFolder } from '../botProfileFolder.js';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
@@ -21,6 +25,8 @@ vi.mock('../../localDb/client/current.js', () => ({
   }),
 }));
 
+import { createBotPermissionSync } from '../botPermissionSyncCore.js';
+import { withSessionPermissionChange } from '../sessionPermissionChange.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from '../botPermissionSync.js';
 import { persistPermissionModeWithoutRuntime, profilePermissionForSessionMode } from '../sessionPermissionPersistence.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
@@ -103,6 +109,30 @@ describe('permission persistence without a live runtime', () => {
   });
 
   afterEach(() => { sqlite.close(); h.owner = null; });
+
+  it('preserves lane grants and the database when queued permission repair loses admission', async () => {
+    const release = deferred(), snapshotRead = deferred();
+    const queued = withSessionPermissionChange('lane', () => release.promise);
+    sqlite.exec("INSERT INTO sessions (id, permission_mode, updated_at) VALUES ('lane','auto',1)");
+    const reconcile = vi.fn(() => {
+      sqlite.prepare("UPDATE sessions SET permission_mode='ask' WHERE id='lane'").run();
+      return { mode: 'ask', changed: true };
+    });
+    let valid = true;
+    const sync = createBotPermissionSync({ getMakerIfReady: () => null, broadcastSessionPatched: h.patched }, { guard() {
+      if (!valid) throw Error('lease retired');
+    }, reconcile });
+    h.owner = { client: { query() { snapshotRead.resolve(); return Promise.resolve([{ sessionId: 'lane' }]); } } };
+    const repair = sync.syncBotLinkedLanePermissions('chat');
+    await snapshotRead.promise;
+    valid = false;
+    release.resolve();
+    await queued;
+    await expect(repair).rejects.toThrow('lease retired');
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(h.forget).not.toHaveBeenCalled();
+    expect(sqlite.prepare("SELECT permission_mode FROM sessions WHERE id='lane'").pluck().get()).toBe('auto');
+  });
 
   it.each(['temporary Auto', 'untracked Auto', 'permission revision changed'] as const)(
     'dispatches a DingTalk guest only with current permission authority (%s)', async mode => {
@@ -717,4 +747,17 @@ describe('permission persistence without a live runtime', () => {
     expect(sqlite.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(2);
   });
 
+});
+
+
+it('revoking a profile write leaves every profile slot and its parent absent', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cindy-profile-guard-'));
+  try {
+    const deny = () => { throw new Error('lease revoked'); };
+    for (const patch of [{ identitySource: 'identity' }, { userContextSource: 'context' },
+      { systemPromptOverride: 'prompt' }, { config: { example: true } }]) {
+      await expect(writeBotProfileFolder(root, 'buddy', patch, deny)).rejects.toThrow('lease revoked');
+      expect(await readdir(root)).toEqual([]);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

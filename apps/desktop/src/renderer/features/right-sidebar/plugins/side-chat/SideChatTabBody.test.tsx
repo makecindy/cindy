@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ navigate: vi.fn(), invoke: vi.fn(), subscribe:
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: (props: { sessionIdProp: string; sessionSnapshotProp: unknown; draftKeyProp?: string; awaitingSessionCreation?: boolean; creationFailed?: boolean }) => <div data-testid="editor">{JSON.stringify(props)}</div> }));
-vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host' } }));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: () => undefined, remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, getDeviceName: () => 'Host' } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useWindowVisible: () => true, useDocumentVisible: () => true }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() } }));
@@ -15,11 +15,18 @@ vi.mock('@/lib/composerDraftStore', () => ({ clearDraft: mocks.clearDraft, disca
 vi.mock('@/lib/sessionService', () => ({ setStatus: mocks.status }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => mocks.detached }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true, isDataOwnerPushCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true, isDataOwnerPushCurrent: () => true, subscribeDataOwnerGeneration: () => () => {} }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
 vi.mock('../../lib/mergeSidebarWindowBack', () => ({ mergeSidebarWindowBack: mocks.merge }));
 vi.mock('../../store', () => ({ closeTab: mocks.closeTab }));
 import type { Session } from '@/lib/ccAgent.types';
+import {
+  addSessionAttention,
+  clearSessionAttention,
+  getSessionAttentionKind,
+  isManualUnreadHeld,
+  markSessionUnread,
+} from '@/lib/sessionAttentionStore';
 import { SideChatTabBody } from './SideChatTabBody';
 import {
   __resetPendingSideChatsForTest,
@@ -291,5 +298,26 @@ describe('side chat panel lifecycle', () => {
     expect(mocks.clearDraft).toHaveBeenCalledWith(draftKey);
     expect(mocks.discardDraft).not.toHaveBeenCalled();
     expect(getPendingSideChat('tab')).toBeUndefined();
+  });
+
+  it('passively clears unread promoted side-chat attention when visible and holds manual unread until hidden', async () => {
+    addSessionAttention('child', 'done');
+    expect(getSessionAttentionKind('child')).toBe('done');
+    const view = render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(getSessionAttentionKind('child')).toBeUndefined();
+
+    act(() => {
+      markSessionUnread('child');
+    });
+    expect(getSessionAttentionKind('child')).toBe('done');
+    expect(isManualUnreadHeld('child')).toBe(true);
+
+    view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active={false} />);
+    expect(isManualUnreadHeld('child')).toBe(false);
+    expect(getSessionAttentionKind('child')).toBe('done');
+
+    view.rerender(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(getSessionAttentionKind('child')).toBeUndefined();
+    clearSessionAttention('child', { intent: 'explicit' });
   });
 });

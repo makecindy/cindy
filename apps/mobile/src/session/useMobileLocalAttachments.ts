@@ -55,6 +55,7 @@ export interface UseMobileLocalAttachmentsOptions {
   ) => void;
   onError: (message: string | null, context?: { uploadLocalId?: string }) => void;
   onPicked?: () => void;
+  onPickerSettled?: () => void;
 }
 
 const PASTE_PLACEHOLDER_TIMEOUT_MS = 60_000;
@@ -383,6 +384,11 @@ export function useMobileLocalAttachments(
     return claimed;
   };
 
+  const endPick = () => {
+    pickerBusyRef.current = false;
+    if (!disposedRef.current && isAttachmentScopeActive()) optionsRef.current.onPickerSettled?.();
+  };
+
   const addImages = async (source: 'library' | 'camera'): Promise<void> => {
     const begun = beginPick();
     if (!begun) return;
@@ -463,7 +469,7 @@ export function useMobileLocalAttachments(
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 
@@ -487,9 +493,21 @@ export function useMobileLocalAttachments(
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
-      const size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
+      let size = typeof asset.size === 'number' && Number.isFinite(asset.size) && asset.size > 0
         ? asset.size
         : 0;
+      try {
+        const FileSystem = await import('expo-file-system/legacy');
+        const info = await FileSystem.getInfoAsync(uri);
+        if (!info.exists || info.isDirectory) {
+          optionsRef.current.onError(t('composer.upload.noFileRead'));
+          return;
+        }
+        if (typeof info.size === 'number' && Number.isFinite(info.size) && info.size > 0) {
+          size = info.size;
+        }
+      } catch {
+      }
       if (!isAttachmentScopeActive()) return;
       if (getRemainingSlots() <= 0) {
         optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
@@ -508,7 +526,7 @@ export function useMobileLocalAttachments(
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
-      pickerBusyRef.current = false;
+      endPick();
     }
   };
 

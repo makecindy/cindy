@@ -28,7 +28,7 @@ export function useInboxUnread(
   priority: MainListPriorityContext,
   isTeammateTask: (session: Session) => boolean,
 ) {
-  const remoteRevision = useRemoteSessionActivityRevision();
+  const remoteRevision = useRemoteSessionActivityRevision('phase');
   const now = useTaskSnoozeClock(sessions);
   const hasUnread = useMemo(() => {
     const starting = getStartingSessionIds();

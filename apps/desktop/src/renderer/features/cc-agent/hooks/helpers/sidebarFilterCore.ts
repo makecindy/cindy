@@ -19,6 +19,7 @@ import {
   type SidebarSettingsSnapshot,
 } from '../../../../../shared/sidebarSettings';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { isPinnedProjectEntryId } from '../../lib/pinnedSidebarOrder';
 import { isFirstRunOfFreshInstall } from '../../lib/sidebarInstallVintage';
 
 const log = createLogger('SidebarFilterCore');
@@ -94,6 +95,7 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+  'cc-agent.sidebar.filter.hideEmptyProjects',
 ] as const;
 
 let sidebarFilterChangeVersion = 0;
@@ -165,32 +167,31 @@ export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks
   return 'all';
 }
 
-const CREATORS_STORAGE_VERSION = 2;
+const CREATORS_STORAGE_VERSION = 3;
 
 function parseCreatorKeys(value: unknown): FilterCreators {
-  if (!Array.isArray(value)) return 'none';
+  if (!Array.isArray(value)) return 'all';
   const keys = [...new Set(value.filter((key): key is string => typeof key === 'string' && key.length > 0))];
-  return keys.length ? keys : 'none';
+  return keys.length ? keys : 'all';
 }
 
 export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterCreators {
   const raw = readSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId);
-  if (!raw) return 'none';
+  if (!raw) return 'all';
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (
-      parsed
-      && typeof parsed === 'object'
-      && !Array.isArray(parsed)
-      && (parsed as { version?: unknown }).version === CREATORS_STORAGE_VERSION
-    ) {
-      const value = (parsed as { value?: unknown }).value;
-      if (value === 'all' || value === 'none') return value;
-      return parseCreatorKeys(value);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as { version?: unknown; value?: unknown };
+      if (record.version === CREATORS_STORAGE_VERSION) {
+        if (record.value === 'all' || record.value === 'none') return record.value;
+        return parseCreatorKeys(record.value);
+      }
+      if (record.value === 'all' || record.value === 'none') return 'all';
+      return parseCreatorKeys(record.value);
     }
-    if (parsed === 'none' || parsed === 'all') return 'none';
+    if (parsed === 'none' || parsed === 'all') return 'all';
     return parseCreatorKeys(parsed);
-  } catch { return 'none'; }
+  } catch { return 'all'; }
 }
 
 export function persistCreators(value: FilterCreators, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
@@ -554,6 +555,23 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+export const HIDE_EMPTY_PROJECTS_KEY = 'cc-agent.sidebar.filter.hideEmptyProjects';
+
+export function loadHideEmptyProjects(mode: TaskListMode = 'tasks'): boolean {
+  try { return safeStorage()?.getItem(sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, mode)) === 'true'; } catch { return false; }
+}
+
+export function persistHideEmptyProjects(hide: boolean, mode: TaskListMode = 'tasks'): void {
+  const key = sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, mode);
+  try {
+    if (hide) safeStorage()?.setItem(key, 'true');
+    else safeStorage()?.removeItem(key);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist empty-projects hide filter:', err);
+  }
+}
+
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -568,18 +586,30 @@ export function sidebarNarrowFilterCount(filter: {
     + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
 }
 
-export function sidebarHideCount(filter: {
+type ProjectRowScope = {
+  groupBy?: FilterGroupBy;
+  manualPinnedOrder?: readonly string[];
+};
+
+export function canHideEmptyProjects(filter: ProjectRowScope, mode: TaskListMode): boolean {
+  return mode === 'inbox' || filter.groupBy !== 'flat' || !!filter.manualPinnedOrder?.some(isPinnedProjectEntryId);
+}
+
+export function sidebarHideCount(filter: ProjectRowScope & {
   creators?: FilterCreators;
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
-}): number {
+  hideEmptyProjects?: boolean;
+}, mode: TaskListMode = 'tasks'): number {
   return (filter.hideAutomations ? 1 : 0)
     + (filter.hideIm ? 1 : 0)
-    + (filter.hideTaskCreated ? 1 : 0);
+    + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.hideEmptyProjects && canHideEmptyProjects(filter, mode) ? 1 : 0)
+    + (filter.creators === 'none' ? 1 : 0);
 }
 
-export function sidebarContentFilterCount(filter: {
+export function sidebarContentFilterCount(filter: ProjectRowScope & {
   projects: FilterProjects;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
@@ -588,8 +618,9 @@ export function sidebarContentFilterCount(filter: {
   hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
-}): number {
-  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
+  hideEmptyProjects?: boolean;
+}, mode: TaskListMode = 'tasks'): number {
+  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter, mode);
 }
 
 export function loadGroupDevice(): boolean {

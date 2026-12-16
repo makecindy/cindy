@@ -330,7 +330,18 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
     const found: number[] = [];
     const needle = query.toLocaleLowerCase();
     for (let page = 1; needle && page <= pdfDoc.numPages; page++) {
-      const content = await (await pdfDoc.getPage(page)).getTextContent();
+      let content: Awaited<ReturnType<pdfjs.PDFPageProxy['getTextContent']>>;
+      try {
+        const pdfPage = await pdfDoc.getPage(page);
+        if (generation !== searchGeneration.current) return;
+        content = await pdfPage.getTextContent();
+      } catch (err) {
+        if (generation === searchGeneration.current) {
+          setMatches(null);
+          log.warn('pdf search page read failed', { page, error: String(err) });
+        }
+        return;
+      }
       if (generation !== searchGeneration.current) return;
       if (
         content.items
@@ -411,7 +422,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
   useEffect(() => {
     let cancelled = false;
     let loadingTask: ReturnType<typeof pdfjs.getDocument> | null = null;
-    let loadedPdf: pdfjs.PDFDocumentProxy | null = null;
     const nextDocumentVersion = documentVersionRef.current + 1;
     documentVersionRef.current = nextDocumentVersion;
     setDocumentVersion(nextDocumentVersion);
@@ -452,11 +462,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
           }
         };
         const pdf = await loadingTask.promise;
-        loadedPdf = pdf;
-        if (cancelled) {
-          await pdf.destroy();
-          return;
-        }
+        if (cancelled) return;
         const first = await pdf.getPage(1);
         if (cancelled) return;
         const viewport = first.getViewport({ scale: 1 });
@@ -478,7 +484,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       searchGeneration.current++;
       passwordReply.current = null;
       void loadingTask?.destroy();
-      void loadedPdf?.destroy();
     };
   }, [workdir, relPath, size, mtimeMs, retry]);
 
@@ -535,7 +540,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
     setPdfDoc(null);
     setPageCount(0);
     setVisiblePages(new Set());
-    void pdfDoc.destroy();
+    void pdfDoc.loadingTask.destroy();
   }, [pdfDoc, state.kind]);
 
   if (state.kind === 'error') {
@@ -566,11 +571,18 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
             setCurrentPage(pageCount);
             return;
           }
-          const edge = root.getBoundingClientRect().top;
-          const page = Array.from(
-            pagesHostRef.current?.querySelectorAll<HTMLElement>('[data-pdf-page]') ?? [],
-          ).find((element) => element.getBoundingClientRect().bottom > edge + 24);
-          if (page) setCurrentPage(Number(page.dataset.pdfPage));
+          const pages = pagesHostRef.current?.children;
+          if (!pages || !pageCount) return;
+          const edge = root.getBoundingClientRect().top + 24;
+          const count = Math.min(pageCount, pages.length);
+          let low = 0;
+          let high = count;
+          while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (pages[mid].getBoundingClientRect().bottom > edge) high = mid;
+            else low = mid + 1;
+          }
+          if (low < count) setCurrentPage(low + 1);
         }}
         className="relative min-h-0 w-full flex-1 overflow-auto bg-[var(--surface)]"
         style={{ scrollbarGutter: 'stable', overflowAnchor: 'none' }}

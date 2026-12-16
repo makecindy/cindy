@@ -90,6 +90,7 @@ describe('installed Plugin Connection audience resolver', () => {
       ...resolverOptions(),
     });
     expect(resolver.resolve('plugin-a', identity)).toEqual({
+      kind: 'organization',
       membershipId: 'membership-1',
       audience: 'org-example:plugin-a',
       pluginSlug: 'plugin-a',
@@ -277,6 +278,7 @@ describe('installed Plugin Connection audience resolver', () => {
       readInstallNamespace: () => 'org-example',
     });
     expect(resolver.resolve('acme-tool', identity)).toEqual({
+      kind: 'organization',
       membershipId: 'membership-1',
       audience: 'org-example:acme-tool',
       pluginSlug: 'acme-tool',
@@ -345,6 +347,7 @@ describe('installed Plugin Connection audience resolver', () => {
           : null,
     });
     expect(resolver.resolve('_ns__org-example__helper', identity)).toEqual({
+      kind: 'organization',
       membershipId: 'membership-1',
       audience: 'org-example:helper',
       pluginSlug: 'helper',
@@ -373,6 +376,7 @@ describe('installed Plugin Connection audience resolver', () => {
       },
     };
     const allowed = {
+      kind: 'organization',
       membershipId: 'membership-1',
       audience: 'org-example:mivo-canvas',
       pluginSlug: 'mivo-canvas',
@@ -686,6 +690,7 @@ describe('installed Plugin Connection audience resolver', () => {
       readInstallNamespace: () => 'org-example',
     });
     expect(resolver.resolve('_ns__org-example__plugin-a', identity)).toEqual({
+      kind: 'organization',
       membershipId: 'membership-1',
       audience: 'org-example:plugin-a',
       pluginSlug: 'plugin-a',
@@ -714,6 +719,7 @@ describe('installed Plugin Connection audience resolver', () => {
       isPendingLegacyNamespace: () => true,
     });
     expect(resolver.resolve('xd-mivo-canvas', xdIdentity)).toEqual({
+      kind: 'organization',
       membershipId: 'membership-1',
       audience: 'xd:xd-mivo-canvas',
       pluginSlug: 'xd-mivo-canvas',

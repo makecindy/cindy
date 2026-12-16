@@ -23,9 +23,14 @@ type Check = () => void;
 type RecordData = Record<string, unknown>;
 type RoomRoot = { botId: string; rootSessionId: string };
 type RestoreIdentity = { workingDir: string | null; remoteHostId: string | null; workspaceKind: 'dialogue' | 'project' };
-type HistoryTool = 'list_sessions' | 'list_teammates' | 'search_chat_history';
+type HistoryTool = 'list_sessions' | 'list_teammates' | 'search_chat_history' | 'list_tasks';
+
+type MessageWrite = Check & {
+  commitMedia?(db: Database.Database, row: typeof messages.$inferSelect): void;
+};
 
 export interface AccountRecordPorts {
+  withMessageWrite?(id: string, content: unknown, check: Check, run: (guard: MessageWrite) => Promise<unknown>): Promise<unknown>;
   assertTopicWriter(botId: string, remote: boolean): Promise<void>;
   ensureTopic(root: RoomRoot & { rootClientId: string }, guard: Check): Promise<unknown>;
   listTopics(root: RoomRoot, guardSettlement: Check): Promise<unknown>;
@@ -45,6 +50,7 @@ export interface AccountRecordPorts {
   }): Promise<unknown>;
   projectMembers(request: ProjectArchiveRequest, remote: boolean): Promise<(ProjectArchiveMember & ProjectArchiveGuard)[]>;
   busy(id: string): boolean;
+  withRestoreLock?(id: string, expected: RestoreIdentity, run: () => Promise<unknown>): Promise<unknown>;
   beforeRestore(id: string, guard: Check): Promise<void>;
   restoreArchived(id: string, expected: RestoreIdentity, guard: Check): Promise<unknown | null>;
   afterRestore(row: unknown, guardDelivery: Check, beforeDerivedWrite: Check): Promise<void>;
@@ -61,7 +67,13 @@ function accountTransaction<T>(db: Database.Database, guard: Check, work: () => 
   }).immediate();
 }
 
-export function editAccountMessage(db: Database.Database, sessionId: string, clientId: string, serialized: string, guard: Check) {
+export function assertAccountMessageContentAvailable(serialized: string): void {
+  if (/\bcindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]+/.test(serialized))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Attachment reference updates require a guarded media publisher');
+}
+
+export function editAccountMessage(db: Database.Database, sessionId: string, clientId: string, serialized: string, guard: MessageWrite) {
+  if (!guard.commitMedia) assertAccountMessageContentAvailable(serialized);
   return accountTransaction(db, guard, () => {
     const store = drizzle(db);
     const key = and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId));
@@ -72,6 +84,7 @@ export function editAccountMessage(db: Database.Database, sessionId: string, cli
     tx(db, { name: 'message.updateContent', args: { sessionId, clientId, content: serialized } });
     const row = store.select().from(messages).where(key).get();
     if (!row) throwIpcError('NOT_FOUND', 'Message unavailable');
+    guard.commitMedia?.(db, row);
     return row;
   });
 }
@@ -189,7 +202,7 @@ export function createAccountRecordActions() {
         return delivered(async () => {
           const { tool, args: rawArgs } = requireObject(raw);
           const args = requireObject(rawArgs, 'args');
-          if ((tool !== 'list_sessions' && tool !== 'search_chat_history' && tool !== 'list_teammates') ||
+          if ((tool !== 'list_sessions' && tool !== 'search_chat_history' && tool !== 'list_teammates' && tool !== 'list_tasks') ||
               (args.device !== undefined && args.device !== 'local')) throwIpcError('INVALID_PARAMS', 'Invalid history query');
           const result = await ports.queryVisibleHistory(tool, { ...args, remoteVisibleOnly: true });
           scope.read();
@@ -204,7 +217,10 @@ export function createAccountRecordActions() {
       editMessage(id: string, clientId: string, content: unknown) {
         return delivered(async () => {
           scope.write();
-          const row = await ports.editMessage(requireString(id, 'sessionId'), requireString(clientId, 'clientId'), content, scope.write);
+          const session = requireString(id, 'sessionId');
+          const client = requireString(clientId, 'clientId');
+          const run = (guard: MessageWrite) => ports.editMessage(session, client, content, guard);
+          const row = ports.withMessageWrite ? await ports.withMessageWrite(session, content, scope.write, run) : await run(scope.write);
           scope.read();
           return ports.afterMessageEdit(row, scope.read, scope.write);
         });
@@ -263,13 +279,16 @@ export function createAccountRecordActions() {
               (expected.workingDir !== null && typeof expected.workingDir !== 'string') ||
               (expected.remoteHostId !== null && typeof expected.remoteHostId !== 'string'))
             throwIpcError('INVALID_PARAMS', 'Invalid restore identity');
-          scope.write();
-          await ports.beforeRestore(id, scope.write);
-          scope.write();
-          const row = await ports.restoreArchived(id, expected, scope.write);
-          scope.read();
-          if (row !== null) await ports.afterRestore(row, scope.read, scope.write);
-          return row;
+          const restore = async () => {
+            scope.write();
+            await ports.beforeRestore(id, scope.write);
+            scope.write();
+            const row = await ports.restoreArchived(id, expected, scope.write);
+            scope.read();
+            if (row !== null) await ports.afterRestore(row, scope.read, scope.write);
+            return row;
+          };
+          return ports.withRestoreLock ? ports.withRestoreLock(id, expected, restore) : restore();
         }));
       },
     };

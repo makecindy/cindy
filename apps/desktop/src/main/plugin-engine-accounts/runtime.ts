@@ -1,8 +1,10 @@
+import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
+import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -83,6 +85,7 @@ import {
 } from './paths.js';
 import {
   DEFAULT_PLUGIN_ENGINE_ACCOUNT,
+  deletePluginEngineBindings,
   effectivePluginEnginePool,
   hasPluginEngineAccountBinding,
   readPluginEngineBinding,
@@ -516,23 +519,48 @@ export async function bindSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,
   accountId: string,
-  options?: { replace?: boolean },
+  options: TaskAccountBindingOptions = {},
 ): Promise<boolean> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return false;
-  const pool = effectivePluginEnginePool(ref.engineKey);
-  if (!providerAccounts(pool, ref.suffix).some((account) => account.id === accountId)) return false;
+  const hasAccount = () => providerAccounts(effectivePluginEnginePool(ref.engineKey), ref.suffix)
+    .some(account => account.id === accountId);
+  if (!hasAccount()) return false;
   const key = `task:${sessionId}`;
   const existing = readPluginEngineBinding(ref.engineKey, key);
-  if (existing && !options?.replace) return existing.accountId === accountId;
-  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId);
+  if (existing && !options.replace) return existing.accountId === accountId;
+  const native = options.sdkSessionId ? readPluginEngineBinding(ref.engineKey, `native:${options.sdkSessionId}`) : undefined;
+  const prepare = needsAccountRecovery(accountId, existing?.accountId, native?.accountId) && options.prepareChange;
+  if (prepare && (!await prepare() || !hasAccount())) return false;
+  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId, options);
   return true;
 }
 
-export function readSessionBoundPluginEngineAccount(sessionId: string, providerId: string): string | undefined {
+export function readSessionBoundPluginEngineAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return undefined;
+  if (nativeSessionId) {
+    const nativeBound = readPluginEngineBinding(ref.engineKey, `native:${nativeSessionId}`)?.accountId;
+    if (nativeBound) return nativeBound;
+    if (pluginEngineHasAccountPool(ref.engineKey)) return 'default';
+  }
   return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
+}
+
+export async function clearSessionPluginEngineAccount(
+  sessionId: string,
+  providerId: string,
+): Promise<boolean> {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return false;
+  const key = `task:${sessionId}`;
+  if (!readPluginEngineBinding(ref.engineKey, key)) return false;
+  await deletePluginEngineBindings(ref.engineKey, [key]);
+  return true;
 }
 
 function dirOf(ref: { ghostId: string; harnessId: string }, accountId: string): string | undefined {
@@ -685,12 +713,14 @@ async function readUsage(
   const planAtRequest = state.status.get(key)?.capacityPlan;
   const read = (async () => {
     let timedOut = false;
+    let failed = false;
     let usage: GhostHarnessUsage | null = null;
     let probeResult: GhostHarnessUsage | null | undefined;
     let probeStartedAtMs = 0;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
+        onWorkerFailure: () => { failed = true; },
         onTimeout: () => { timedOut = true; },
         onPreview: value => {
           if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
@@ -706,6 +736,7 @@ async function readUsage(
         },
       });
     } catch {
+      failed = true;
       usage = cached?.usage ?? null;
     }
     const probedAt = Date.now();
@@ -729,11 +760,12 @@ async function readUsage(
     if (blocksUsage(state.status.get(key))) {
       usage = null;
       timedOut = false;
+      failed = false;
     }
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
-    state.usage.set(key, { usage, at: readAt, timedOut });
-    if (usage && state.status.get(key)?.capacityPlan === planAtRequest
+    state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
+    if (!failed && usage && state.status.get(key)?.capacityPlan === planAtRequest
       && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
       observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
     }
@@ -749,7 +781,10 @@ async function readUsage(
 }
 
 export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number) {
-  const windows = (usage?.windows ?? []).filter(window => !window.models || (!!model && window.models.includes(model)));
+  const allWindows = usage?.windows ?? [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
+  const windows = allWindows.filter(window => !window.models
+    || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
   const live = windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   const full = live.filter(window => window.remainingPercent <= 0);
   const timed = live.filter(window => window.windowMinutes !== undefined).map(window => ({
@@ -825,7 +860,9 @@ function reconcileCoolingWithUsage(
   const scopes = currentCooling(state.cooling.get(key), now);
   const entries = Object.entries(scopes);
   if (!entries.length) return;
-  const liveWindows = (usage.windows ?? []).filter(window => window.resetsAt === undefined || window.resetsAt > now);
+  const allWindows = usage.windows ?? [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
+  const liveWindows = allWindows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   if (!liveWindows.length) return;
   const recorded = state.coolingRecordedAt.get(key);
   const cleared: string[] = [];
@@ -836,10 +873,13 @@ function reconcileCoolingWithUsage(
     let matching: typeof liveWindows;
     if (scope.startsWith('model:')) {
       const modelId = scope.slice('model:'.length);
-      matching = liveWindows.filter(window => !window.models || window.models.includes(modelId));
+      matching = liveWindows.filter(window => pluginWindowScopeAppliesToModel(window, { id: modelId }, hasResolvedModelScopes));
     } else if (scope.startsWith('claude:')) {
       const family = scope.slice('claude:'.length);
-      matching = liveWindows.filter(window => !window.models || window.models.some(m => claudeModelFamily(m) === family));
+      matching = liveWindows.filter(window => !window.models
+        || (hasResolvedModelScopes || window.models.length > 0
+          ? window.models.some(m => claudeModelFamily(m) === family)
+          : pluginWindowScopeAppliesToModel(window, { id: `claude-${family}` }, false)));
     } else {
       continue;
     }

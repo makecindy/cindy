@@ -27,13 +27,13 @@ import {
   setPrRefsChangedListener,
 } from '../../git-context/prRefsStore';
 
-const h = vi.hoisted(() => ({ client: null as unknown, owner: null as CurrentDbClientSnapshot | null, changed: vi.fn() }));
+const h = vi.hoisted(() => ({ client: null as unknown, owner: null as CurrentDbClientSnapshot | null, changed: vi.fn(), warn: vi.fn() }));
 vi.mock('../client/current', () => ({
   getDbClient: () => h.client,
   getCurrentDbClientSnapshot: () => h.owner,
   getCurrentDbClientUserId: () => 'test',
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: h.warn, info: vi.fn() }) }));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
 h.client = { drizzle: db };
@@ -824,4 +824,66 @@ describe('native tree navigation PR projection', () => {
       expect(() => assertSessionTreeOwner(owner)).toThrow('account changed');
     },
   );
+
+  it('logs unexpected guarded PR ref recompute failures without warning on expected write revocation', async () => {
+    await seedA();
+    const b = branch('b', 222);
+    const client = h.client as {
+      tx(name: string, args: unknown, transfer?: unknown[], preSend?: () => void): Promise<unknown>;
+      exec?: (sql: string, params?: unknown[], preSend?: () => void) => Promise<{ changes: number; lastInsertRowid: number }>;
+    };
+    const originalTx = client.tx.bind(client);
+    client.tx = async (name, args, _transfer, preSend) => {
+      preSend?.();
+      return originalTx(name, args);
+    };
+    client.exec = async (_sql, _params, preSend) => {
+      preSend?.();
+      throw new Error('pr refs write failed');
+    };
+    h.warn.mockClear();
+    const committed = await navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => b,
+      () => {},
+    );
+    expect(committed.result.draftText).toBe('preserved draft');
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenCalledWith('recompute pr refs failed', {
+      sessionId: 's',
+      err: 'pr refs write failed',
+    });
+
+    h.warn.mockClear();
+    const degraded = await navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => branch('c', 333),
+      ((committedFlag = false, derivedWrite = false) => {
+        if (committedFlag && derivedWrite) throw new Error('writer held');
+      }) as (committed?: boolean) => void,
+    );
+    expect(degraded.result.draftText).toBe('preserved draft');
+    expect(h.warn).not.toHaveBeenCalled();
+
+    h.warn.mockClear();
+    let deliveryRevoked = false;
+    client.exec = async (_sql, _params, preSend) => {
+      preSend?.();
+      deliveryRevoked = true;
+      throw new Error('pr refs write failed after revoke');
+    };
+    await expect(navigateAndRehydrateSessionTree(
+      's',
+      h.owner!,
+      async () => branch('d', 444),
+      ((committedFlag = false, derivedWrite = false) => {
+        if (committedFlag && !derivedWrite && deliveryRevoked) {
+          throw new Error('delivery revoked');
+        }
+      }) as (committed?: boolean) => void,
+    )).rejects.toThrow('delivery revoked');
+    expect(h.warn).not.toHaveBeenCalled();
+  });
 });

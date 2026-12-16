@@ -137,10 +137,30 @@
       "recheckA11y": "アップデートを再確認",
       "checkFailed": "アップデートを確認できませんでした。",
       "listBadgeA11y": "{{name}} の Cindy を {{version}} に更新",
+      "noAvailableNow": "現在のチャネルにインストール可能なアップデートはありません",
+      "verifiedAt": "確認日時 {{time}}",
+      "checkAgain": "アップデートを確認",
+      "unsupported": "このコンピューターはリモートでのアップデート確認に対応していません。",
+      "legacyChannel": "このコンピューターでは現在のチャネルの最新バージョンを確認できませんでした。",
+      "downloadedTitle": "バージョン {{version}} をダウンロード済み",
+      "computerOffline": "コンピューターがオフラインです。再接続後に再度確認してください。",
+      "restartUnverified": "再起動後のバージョンを確認できませんでした。コンピューターの再接続後に再度確認してください。",
+      "installUnverified": "インストール完了を確認できませんでした。対象コンピューターで権限確認や手動インストールが必要か確認してください。",
+      "idleInstall": "アイドル時に更新をインストール",
+      "windowStart": "開始時刻",
+      "anyTime": "アイドル時はいつでも",
+      "windowDuration": "継続時間",
+      "windowHours_one": "{{count}} 時間",
+      "windowHours_other": "{{count}} 時間",
+      "desktopTimeZone": "コンピューターのタイムゾーン: {{zone}}",
+      "savingPolicy": "保存してコンピューターで確認中…",
+      "policyUnverified": "設定の保存を確認できませんでした。コンピューターを確認して再試行してください。",
       "confirm": {
         "title": "「{{name}}」の Cindy を更新しますか？",
         "description": "Cindy を {{from}} から {{to}} に更新し、対象のパソコンで再起動します。リモート接続は一時的に切断されます。",
         "busyWarning": "このデバイスではタスクまたはバックグラウンド処理が実行中です。再開条件を満たす会話タスクは更新後の再起動で自動的に再開されますが、バックグラウンドコマンドや進行中の生成は停止されます。",
+        "interruptionHint": "再起動により作業が中断される場合があります。バックグラウンドコマンドや進行中の生成は停止することがあります。",
+        "localPermissionHint": "システムから権限を求められた場合は、対象コンピューター上で確認が必要です。",
         "linuxPermissionHint": "Linux の管理対象インストールでは、対象パソコンでシステムパスワードの入力が必要な場合があります。",
         "windowsPermissionHint": "保護されたフォルダーにインストールされている場合、対象パソコンで権限の確認が必要な場合があります。",
         "action": "今すぐ更新"
@@ -222,6 +242,19 @@
         "handheld": "ハンドヘルド"
       },
       "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "このコンピューターで Agent-Net を有効化",
+      "enableDescription": "「{{name}}」は旧 Device Link を使用中です。Agent-Net を有効にすると高速で暗号化された接続になります。",
+      "enableManualDescription": "「{{name}}」は旧 Device Link を使用中です。コンピューターで「設定 → リモート接続」から Agent-Net を有効にしてください。",
+      "updateTitle": "Agent-Net のため Cindy を更新",
+      "updateDescription": "「{{name}}」は古いバージョンで旧 Device Link を使用中です。Cindy を更新して Agent-Net を有効にしてください。",
+      "openSettings": "コンピューターで Agent-Net 設定を開く",
+      "openSettingsShort": "開く",
+      "opening": "開いています…",
+      "openedOnComputer": "「{{name}}」でリモート接続設定を開きました。",
+      "openFailed": "設定を開けませんでした。コンピューターで「設定 → リモート接続」を開いてください。",
+      "dismiss": "閉じる"
     }
   },
   "common": {
@@ -281,9 +314,12 @@
         "never": "オンラインになったことがありません",
         "unknown": "最終オンライン時刻は不明です",
         "justNow": "たった今オンライン",
-        "minutesAgo": "{{count}} 分前にオンライン",
-        "hoursAgo": "{{count}} 時間前にオンライン",
-        "daysAgo": "{{count}} 日前にオンライン",
+        "minutesAgo_one": "{{count}} 分前にオンライン",
+        "minutesAgo_other": "{{count}} 分前にオンライン",
+        "hoursAgo_one": "{{count}} 時間前にオンライン",
+        "hoursAgo_other": "{{count}} 時間前にオンライン",
+        "daysAgo_one": "{{count}} 日前にオンライン",
+        "daysAgo_other": "{{count}} 日前にオンライン",
         "onDate": "最終オンライン {{date}}"
       }
     },
@@ -1046,7 +1082,11 @@
     "mrCount_one": "MR {{count}} 件",
     "prMrCount_one": "PR {{count}} 件",
     "mrCount_other": "MR {{count}} 件",
-    "prMrCount_other": "PR {{count}} 件"
+    "prMrCount_other": "PR {{count}} 件",
+    "pin": "上部に固定",
+    "unpin": "固定を解除",
+    "pinned": "固定済み",
+    "pinFailed": "仲間の固定を変更できませんでした。"
   },
   "companionProfile": {
     "avatar": "アバター",
@@ -1132,7 +1172,10 @@
       "discord": "Discord"
     },
     "voice": "音声通話",
-    "wallpaper": "壁紙"
+    "wallpaper": "壁紙",
+    "keepLocalProject": "ローカルプロジェクトと自動化を残す",
+    "deleteDescriptionPurge": "{{name}} を削除すると、グループチャットや外部 IM 連携が解除され、ローカルフォルダ、自動化、チャット履歴、worktree も完全に削除されます。この操作は取り消せません。",
+    "deleteDescriptionKeepProject": "{{name}} を削除し、グループチャットや外部 IM 連携を解除しますが、ローカルプロジェクトフォルダ、ファイル、自動化は通常のプロジェクトとして残ります。"
   },
   "companionImport": {
     "title": "仲間をインポート",
@@ -1269,7 +1312,12 @@
     "switchConflict": "{{name}} のメインのパソコンはすでに変更されているため、移しませんでした",
     "homeOutdated": "メインのパソコン「{{device}}」の Cindy が古いバージョンです。更新するか、そのパソコンで変更してください",
     "homeUnreachable": "「{{device}}」に接続できません。オンラインで、「同一アカウントのデバイスによる操作を許可」がオンになっている必要があります",
-    "sendUnreachable": "メッセージがメインのパソコン「{{device}}」に届いていません。オフラインの可能性があります。別のパソコンで続けられます。"
+    "sendUnreachable": "メッセージがメインのパソコン「{{device}}」に届いていません。オフラインの可能性があります。別のパソコンで続けられます。",
+    "deleteAction": "仲間を削除",
+    "deleteTitle": "「{{name}}」を削除しますか？",
+    "deleteConfirm": "仲間を削除",
+    "deleteDescriptionPurge": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、自動化、チャット履歴、worktree をバックグラウンドで自動削除します。",
+    "deleteDescriptionKeepProject": "{{name}} を直ちに削除し、グループチャットや外部 IM 連携を解除します。元のパソコンが次にオンラインになった際、ローカルフォルダ、ファイル、自動化を通常のプロジェクトとして自動的に残します。"
   },
   "sessionImport": {
     "entry": "ほかのツールからインポート",

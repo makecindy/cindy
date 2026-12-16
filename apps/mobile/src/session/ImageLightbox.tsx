@@ -1,4 +1,5 @@
 import { useNavigation } from 'expo-router';
+import { NativePreviewModal } from './NativePreviewModal';
 import { Image } from 'expo-image';
 import { memo, useCallback,
   useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -42,12 +43,12 @@ import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
 import { VideoDownloadButton } from '@/session/VideoDownloadButton';
+import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import {
   PreviewHeader,
   PreviewFooter,
   PreviewIconButton,
   PREVIEW_FOOTER_ROW_HEIGHT,
-  PREVIEW_HEADER_HEIGHT,
 } from "./PreviewChrome";
 import { previewSourceName } from "@cindy/maker-shared/attachment-preview";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
@@ -171,9 +172,9 @@ export const ImageLightbox = memo(function ImageLightbox({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const chromeTop = insets.top + PREVIEW_HEADER_HEIGHT;
-  const chromeBottom = insets.bottom + PREVIEW_FOOTER_ROW_HEIGHT;
+  const chrome = usePreviewChromeFrame();
+  const chromeTop = chrome.documentContentTop;
+  const chromeBottom = chrome.bottom + PREVIEW_FOOTER_ROW_HEIGHT;
   const [zoomCommand, setZoomCommand] = useState<{
     id: number;
     action: "fit" | "actual";
@@ -393,7 +394,14 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [isAnnotating, prewarmAnnotation]);
 
   const imageErrorRetryUsedRef = useRef<Set<string>>(new Set());
-  const resolvingImagesRef = useRef(new Set<string>());
+  const resolvingImagesRef = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const requests = resolvingImagesRef.current;
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, []);
   const resolveMapRef = useRef(resolveMap);
   resolveMapRef.current = resolveMap;
   const listRef = useRef<FlatList<MobileMessageGalleryImage>>(null);
@@ -422,24 +430,29 @@ export const ImageLightbox = memo(function ImageLightbox({
       }
       return;
     }
-    if (!forceRefresh && current && current.status !== 'error') return;
-    resolvingImagesRef.current.add(key);
+    if (!forceRefresh && current?.status === 'ready') return;
+    const request = new AbortController();
+    resolvingImagesRef.current.set(key, request);
     setResolveMap((prev) => {
       return { ...prev, [key]: { status: 'loading', media: prev[key]?.media,
         sourceUnavailable: prev[key]?.sourceUnavailable } };
     });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable },
-      { front, forceRefresh },
+      { front, forceRefresh, signal: request.signal },
     )
       .then((resolved) => {
+        if (request.signal.aborted) return;
         setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: resolved } }));
       })
       .catch((error: unknown) => {
+        if (request.signal.aborted) return;
         setResolveMap((prev) => ({ ...prev, [key]: { status: 'error', error, media: prev[key]?.media,
           sourceUnavailable: prev[key]?.sourceUnavailable } }));
       })
-      .finally(() => resolvingImagesRef.current.delete(key));
+      .finally(() => {
+        if (resolvingImagesRef.current.get(key) === request) resolvingImagesRef.current.delete(key);
+      });
     if (!forceRefresh && !resolveOpaqueSource) {
       void onResolveRemoteMedia(
         { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: true },
@@ -708,7 +721,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [navigation]);
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="fade"
       onRequestClose={handleRequestClose}
       statusBarTranslucent
@@ -979,7 +992,7 @@ export const ImageLightbox = memo(function ImageLightbox({
         </PreviewFooter>
         ) : null}
       </GestureHandlerRootView>
-    </Modal>
+    </NativePreviewModal>
   );
 });
 

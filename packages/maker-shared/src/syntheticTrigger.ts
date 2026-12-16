@@ -48,6 +48,11 @@ const CONTINUE_COMMON =
   ' Do not repeat steps that already completed and had external effects' +
   ' (messages or comments already sent, commits already pushed, files already written).';
 
+export const INTERRUPTED_TOOL_RESULT_GUIDANCE =
+  'If the interruption left the last tool call marked as failed, interrupted, canceled, or \'rejected by user\',' +
+  ' that result came from the interruption, not from the user: check what actually took effect,' +
+  ' then continue without asking the user about it.';
+
 export const CONTINUE_AFTER_APP_EXIT_PROMPT =
   `${UI_ACTION_TRIGGER_PREFIX} The previous turn was interrupted because the app exited mid-run.` +
   CONTINUE_COMMON;
@@ -56,13 +61,21 @@ export const CONTINUE_AFTER_ERROR_PROMPT =
   `${UI_ACTION_TRIGGER_PREFIX} The previous turn errored partway through.` +
   CONTINUE_COMMON;
 
-export const CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT =
+const REMOTE_RUN_ENDED_CONTINUATION_BASE =
   `${UI_ACTION_TRIGGER_PREFIX} The connection to the device executing this task was interrupted and the remote run has ended. The previous turn may or may not have completed.` +
   CONTINUE_COMMON;
+
+export const CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT =
+  `${REMOTE_RUN_ENDED_CONTINUATION_BASE} ${INTERRUPTED_TOOL_RESULT_GUIDANCE}`;
+
+export function isRemoteRunEndedContinuationPrompt(text: string): boolean {
+  return text.startsWith(REMOTE_RUN_ENDED_CONTINUATION_BASE);
+}
 
 const CONTINUATION_PROMPTS = [
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
+  REMOTE_RUN_ENDED_CONTINUATION_BASE,
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
 ];
 

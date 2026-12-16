@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -6,6 +6,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import {
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
@@ -28,6 +29,8 @@ export function ModelCompactionSettings({
 }) {
   const { t } = useTranslation();
   const key = 'settings.providers.models.advanced.compaction';
+  const hintId = useId();
+  const label = t(`${key}.sliderAria`);
   const setting = useSettingDefinition(providersSettings.modelCompaction);
   const [draft, setDraft] = useState<number | null>(null);
   const pending = useRef<{
@@ -104,11 +107,14 @@ export function ModelCompactionSettings({
           {policy.isCustomized ? t('settings.defaults.customizedBadge') : t(`${key}.defaultBadge`)}
         </span>
       </summary>
-      <p className="mt-2 text-12 leading-relaxed text-[var(--text-secondary)]">
-        {t(`${key}.hint`)}
-      </p>
-      <div className="mt-2 flex items-center gap-[14px]">
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <div className="mt-2 flex items-center gap-3">
+        <TrackbarRow
+          label={label}
+          description={t(`${key}.hint`)}
+          descriptionId={hintId}
+          value={`${value}%`}
+          scale={[`${MIN_MODEL_COMPACTION_PCT}%`, `${MAX_MODEL_COMPACTION_PCT}%`]}
+        >
           <Slider
             {...setting.controlProps}
             value={[value]}
@@ -133,16 +139,10 @@ export function ModelCompactionSettings({
               const pct = next[0];
               if (typeof pct === 'number') commit(pct);
             }}
-            aria-label={t(`${key}.sliderAria`)}
+            aria-label={label}
+            aria-describedby={hintId}
           />
-          <div className="flex items-center justify-between text-11 leading-none text-[var(--text-tertiary)]">
-            <span>{MIN_MODEL_COMPACTION_PCT}%</span>
-            <span>{MAX_MODEL_COMPACTION_PCT}%</span>
-          </div>
-        </div>
-        <span className="w-[52px] shrink-0 text-center text-13 font-medium leading-none tabular-nums text-[var(--text-primary)]">
-          {value}%
-        </span>
+        </TrackbarRow>
         <DefaultOverrideControls
           isCustomized={policy.isCustomized}
           disabled={disabled}

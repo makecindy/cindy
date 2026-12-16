@@ -1,6 +1,7 @@
 import path from 'node:path';
 // eslint-disable-next-line no-restricted-imports -- speaker-gate inference is CPU-isolated and never touches the database.
 import { Worker } from 'node:worker_threads';
+import { trackMemoryWorker } from '../../process-monitor/worker-memory.js';
 
 import {
   SPEAKER_GATE_VAD_FRAME,
@@ -129,6 +130,7 @@ export class SpeakerEngineHost {
   private ensureWorker(): Worker {
     if (this.worker) return this.worker;
     const worker = new Worker(this.workerPath);
+    trackMemoryWorker('speaker', worker, () => ({ speakerRpcInFlight: this.pending.size }));
     worker.on('message', (response: SpeakerWorkerResponse) => {
       if (this.worker !== worker) return;
       const pending = this.pending.get(response.id);

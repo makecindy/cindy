@@ -310,6 +310,24 @@ describe('codexEnvironment', () => {
 
     registerCodexMcpThreadContext('thread-1', {
       agentKind: 'codex',
+      sessionInstanceId: 'instance-old',
+      workingDir: '/project',
+      vendorOptions: { [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: [] },
+    }, { refreshDisabledPolicy: true });
+
+    expect(register).toHaveBeenLastCalledWith(
+      'thread-1',
+      expect.objectContaining({
+        mcpCallerKind: 'descendant',
+        mcpCallerAttested: true,
+        vendorOptions: expect.objectContaining({
+          [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: [],
+        }),
+      }),
+    );
+
+    registerCodexMcpThreadContext('thread-1', {
+      agentKind: 'codex',
       sessionInstanceId: 'instance-new',
       workingDir: '/project',
       vendorOptions: { [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: [] },

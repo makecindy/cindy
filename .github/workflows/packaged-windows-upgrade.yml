@@ -1,0 +1,51 @@
+name: Windows packaged upgrade evidence
+on:
+  workflow_dispatch:
+    inputs:
+      previous_commit:
+        description: Previous package commit (40 hex digits)
+        required: true
+        type: string
+      previous_sha256:
+        description: Previous signed package SHA-256
+        required: true
+        type: string
+      next_commit:
+        description: Candidate package commit (40 hex digits)
+        required: true
+        type: string
+      next_sha256:
+        description: Candidate signed package SHA-256
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Record prerequisites for each round
+        shell: pwsh
+        env:
+          OLD_COMMIT: ${{ inputs.previous_commit }}
+          OLD_HASH: ${{ inputs.previous_sha256 }}
+          NEW_COMMIT: ${{ inputs.next_commit }}
+          NEW_HASH: ${{ inputs.next_sha256 }}
+        run: |
+          node --experimental-strip-types scripts/packaged-attach/upgrade/windows-driver.ts evidence "$env:OLD_COMMIT" "$env:OLD_HASH" "$env:NEW_COMMIT" "$env:NEW_HASH"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-upgrade-receipt
+          path: evidence/receipt.json
+          if-no-files-found: error

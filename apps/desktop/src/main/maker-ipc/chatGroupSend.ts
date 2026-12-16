@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { botGroupMentionAudience, splitBotGroupRelaySteps } from '@cindy/maker-shared/botGroupMentions';
+import { chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import { buildBotGroupQuoteCard, canPostNewBotGroupTopic, normalizeBotGroupTopicTitle, readBotGroupThreadShareCard, type BotGroupAttachment, type BotGroupFailure,
   type BotGroupMention, type BotGroupQuoteView } from '../../shared/botGroupChat.js';
 import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from './botGroupChatService.js';
 import { quoteAttachments, type ServerPlan } from './chatExecutionCore.js';
 import { chatSendJournal, type CommitChatSendReceipt } from './chatSendJournal.js';
-import { ChatResponseError, chatErrorDiagnostic, chatGroupFailure } from './chatServerErrors.js';
+import { ChatResponseError, chatErrorDiagnostic, chatGroupFailure, isSlowmodeLimitedError } from './chatServerErrors.js';
 import { bodyText, chatId as id, type ChatRequest, type Member, type Snapshot } from './chatServerGroupCore.js';
 import type { createChatMediaCore } from './chatServerMediaCore.js';
 
@@ -182,11 +183,12 @@ export function createChatGroupSend(ports: {
     if (answer) await api(`/conversations/${roomId}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}` });
   }
   function writtenPlanSteps(s: Snapshot, text: string, picked: string[]): PlanStepDraft[] | null {
-    const bots = s.members.filter(m => isCompanion(m) && m.state === 'joined');
+    const roster = s.room.assistant === false ? s.members.filter(m => m.kind !== 'bot' || isCompanion(m)) : s.members;
+    const bots = roster.filter(m => isCompanion(m) && m.state === 'joined');
     const written = splitBotGroupRelaySteps(text, { allLabels: [],
-      members: s.members.filter(m => m.kind === 'bot' && m.state === 'joined')
-        .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname,
-          aliases: [publicMemberName(m, s.members)] })) });
+      members: roster.filter(m => m.kind === 'bot' && m.state === 'joined')
+        .map(m => ({ botId: m.id, name: memberName(m, roster), displayName: m.name, nickname: m.nickname,
+          aliases: [publicMemberName(m, roster), chatGroupQualifiedMemberName(m, roster)] })) });
     if (written && !picked.every(target => written.some(step => step.botId === target || localBot(step.botId)?.id === target))) return null;
     const assignable = (botId: string) => bots.some(m => m.id === botId && (m.ownerActorId === ports.self() || m.guestAccess !== 'none')
       && (!localBot(m.id) || localBot(m.id)?.status === 'active'));
@@ -319,7 +321,7 @@ export function createChatGroupSend(ports: {
     } catch (error) {
       if (prepared?.ok) await prepared.discard();
       if (posting && error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408) postedQuotes.delete(quoteKey);
-      if (posting && error instanceof ChatResponseError && error.status === 429)
+      if (posting && error instanceof ChatResponseError && error.status === 429 && !isSlowmodeLimitedError(error))
         throw new MessagePostRateLimited(error.message, error.status, error.retryAt);
       throw error;
     }

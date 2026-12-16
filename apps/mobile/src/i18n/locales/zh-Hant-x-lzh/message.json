@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "言談之錄悉承",
     "handoffCoverageCondensed": "舊訊已約，原錄猶存",
     "handoffContentTitle": "交接之文",
+    "resumedComplete": "舊談已續，間錄已補",
+    "resumedCondensed": "舊談已續，間錄從簡",
+    "workLogSize": "事錄 · {{total}} 項",
     "sessionResumedPill": "已續原差事",
     "handoffContentDesc": "交接之文——轉換時遣予新引擎之上下文摘要（不入言談錄，唯示於此）",
     "handoffContentDescEnglishSource": "交接之文——轉換時遣予新引擎之上下文摘要，原文為英文（不入言談錄，唯示於此）",
@@ -756,8 +759,8 @@
       "summaryWithProvider": "Cindy 已如實發君之請，然 {{provider}} 內置之安策阻此答。非 Cindy 所審，亦非本機插件所截。",
       "cause1": "所問之辭、附件或前文觸及供方安全審查之規。",
       "cause2": "模型方撰答之際，觸輸出安濾而中輟。",
-      "action1": "原辭再試多復見阻，宜先易辭或去觸規之段再發。",
-      "action2": "若前文已觸禁，可另起新事以續，或更用他型。"
+      "action1": "點「易模型復試」換他模型續行（原模型多復見阻），或改辭再發。",
+      "action2": "若用自動切換之智慧路由，遇安策相阻將自易他模型復試，並存前文正錄。"
     },
     "overload": {
       "title": "何以示供方繁忙",

@@ -25,17 +25,18 @@ export function isHiddenPendingQueueClientId(clientId: unknown): boolean {
 }
 
 export interface SessionQueueBlock {
-  code: 'NOT_FOUND';
+  code: 'NOT_FOUND' | 'STARTUP_FAILED';
   queuedMessageId: string;
   nextAction: 'list_session_queue';
 }
 
 export function visibleSessionQueueBlock(value: unknown): SessionQueueBlock | undefined {
-  if (!value || typeof value !== 'object' || !('code' in value) || value.code !== 'NOT_FOUND'
+  if (!value || typeof value !== 'object' || !('code' in value)
+    || (value.code !== 'NOT_FOUND' && value.code !== 'STARTUP_FAILED')
     || !('nextAction' in value) || value.nextAction !== 'list_session_queue' || !('queuedMessageId' in value)) return;
   const id = sanitizeSourceMessageClientId(value.queuedMessageId);
   if (!id || id !== value.queuedMessageId || isHiddenPendingQueueClientId(id)) return;
-  return { code: 'NOT_FOUND', queuedMessageId: id, nextAction: 'list_session_queue' };
+  return { code: value.code, queuedMessageId: id, nextAction: 'list_session_queue' };
 }
 
 export function mapVisibleQueueTargetIndex(
@@ -259,7 +260,13 @@ export function buildQueueRowPresentation(input: {
       moveDown: queueRowAction(baseDisabledReason, moveDownTarget, presentationText(localizer, 'message.queuePresentation.row.last', '已经是队列最后一条。')),
       steer: queueRowAction(baseDisabledReason ?? executionPausedSteerReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
       edit: queueRowAction(baseDisabledReason ?? syntheticEditReason ?? autoSentReason ?? orcaEditReason),
-      remove: queueRowAction(baseDisabledReason),
+      remove: queueRowAction(queueRowBaseDisabledReason({
+        busy: input.busy === true,
+        editLocked: false,
+        interactionLocked,
+        readOnlyReason: input.readOnlyReason,
+        steering,
+      }, localizer)),
     },
     editLocked,
     hint: queueRowHint({

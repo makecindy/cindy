@@ -34,7 +34,7 @@ export function parseDriverArgs(argv: string[], env: NodeJS.ProcessEnv = process
 }
 type Args = ReturnType<typeof parseDriverArgs>;
 
-async function control(runDir: string, input: Record<string, string | undefined>): Promise<any> {
+export async function control(runDir: string, input: Record<string, string | undefined>): Promise<any> {
   const driver = await readJsonFile<{ controlUrl: string; controlToken: string; deadline?: number }>(path.join(runDir, 'driver.json'))
     .catch(() => fail('usage', `No running driver in ${runDir}`));
   return new Promise((resolve, reject) => {

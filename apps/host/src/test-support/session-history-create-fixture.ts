@@ -126,7 +126,7 @@ async function desktopForkBoundary(root: string, scenario: string) {
       throw new Error('End of receipt fixture');
     },
     listSideChats: unsupported,
-    forkSessionStripEncrypted: unsupported,
+    forkSessionStripEncrypted: branches.forkSessionStripEncrypted,
   };
   const moduleFor = (exports: string) => ({
     url: 'data:text/javascript,' + encodeURIComponent('const edges = globalThis[Symbol.for("cindy.test.desktopHistoryEdges")]; export const {' + exports + '} = edges;'),
@@ -184,4 +184,51 @@ if (process.argv[2] === 'desktop-fork-boundary') {
     process.send!(result);
     process.disconnect?.();
   });
+}
+
+export async function stripForkNativeFixture(root: string, boundary: (phase: 'dispatch' | 'created' | 'closed') => void) {
+  const { CodexAgent } = await import('@cindy/maker-core');
+  const { createConsoleLogger } = await import('../../../../packages/maker-core/src/interfaces/logger.js');
+  const home = path.join(root, 'codex');
+  const dir = path.join(home, 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  const source = path.join(dir, 'rollout-source-native.jsonl');
+  const child = path.join(dir, 'rollout-child-native.jsonl');
+  function history(id: string) {
+    return [JSON.stringify({ type: 'session_meta', payload: { id } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'reasoning', encrypted_content: 'fixture-secret' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: 'question' } })].join('\n') + '\n';
+  }
+  fs.writeFileSync(source, history('source-native'));
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected native fixture call'); };
+  const logger = createConsoleLogger('strip-fixture');
+  const agent = new CodexAgent({ binaryPath: process.execPath, logger, runtimeConfig: {}, auth: {
+    getAuthEnv: unexpected, triggerLogin: unexpected, logout: unexpected, getState: unexpected,
+  } });
+  let sends = 0;
+  const endpoint = {
+    ensureStarted: async () => ({ userAgent: 'test/0.150.0', codexHome: home }),
+    async request(method: string, _: unknown, options: { beforeDispatch(): void }) {
+      if (method !== 'thread/fork') throw new Error('Unexpected Codex request');
+      boundary('dispatch');
+      options.beforeDispatch();
+      sends++;
+      fs.writeFileSync(child, history('child-native'), { flag: 'wx' });
+      boundary('created');
+      return { thread: { id: 'child-native', path: child } };
+    },
+    async unsubscribeThread() {},
+  };
+  Object.assign(agent, {
+    codexHome: home,
+    getHost: async () => endpoint,
+    acquireHostOperation: async (getHost: () => Promise<unknown>) => { await getHost(); return { host: endpoint, release() {} }; },
+    retireHostKey: async () => { boundary('closed'); },
+  });
+  const branches = createForkOrchestration({
+    resolveHandoffWindow: async () => null,
+    sharedTask: { authorizeHistory: unexpected, authorizeExecutor: unexpected, release: unexpected, invoke: unexpected },
+    getMaker: () => ({ forkSdkSession: (_, opts) => agent.forkSdkSession(opts) }),
+  });
+  return { dir, child, source, branches, sends: () => sends, close: () => agent.dispose() };
 }

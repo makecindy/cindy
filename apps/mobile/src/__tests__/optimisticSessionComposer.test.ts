@@ -112,7 +112,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(bridge).toContain('isCreationHeld: isDurableOutboxCreationHeld');
     expect(bridge).toContain('readSession: (record) => maker(record).getSession(record.item.sessionId)');
     expect(bridge).toContain('const session = prefetchedSession ?? await readSessionOnce(r)');
-    expect(bridge).toContain('if (!session?.workingDir)');
+    expect(bridge).toContain("if (!session?.workingDir && r.creation?.draft.workspaceKind !== 'dialogue')");
     expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState])');
   });
 
@@ -254,10 +254,16 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('separates the interrupted metadata fence from the full read-ack sync gate', () => {
     const source = readSource(SCREEN);
+    const metadataReadStart = source.indexOf('const fetchSessionMetadata = () => {');
+    const metadataReadEnd = source.indexOf('const storedMessagesAtStart =', metadataReadStart);
+    expect(metadataReadStart).toBeGreaterThan(-1);
+    expect(metadataReadEnd).toBeGreaterThan(metadataReadStart);
+    const metadataRead = source.slice(metadataReadStart, metadataReadEnd);
 
     expect(source).toContain('const [sessionMetadataSyncedKey, setSessionMetadataSyncedKey]');
-    expect(source).toContain('const fetchSessionMetadata = () => runConnectionScopedSessionMetadataRead(');
-    expect(source).toContain('setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);');
+    expect(metadataRead).toContain('const modelReadFence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);');
+    expect(metadataRead).toContain('return runConnectionScopedSessionMetadataRead(');
+    expect(metadataRead).toContain('setSessionMetadataSyncedKey(`${sessionId}:${readAckEpochAtStart}`);');
     expect(source).toContain(
       'sessionMetadataSyncedForConnection: sessionMetadataSyncedKey === `${sessionId}:${connectionEpoch}`',
     );

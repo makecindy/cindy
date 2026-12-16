@@ -6,6 +6,7 @@ import {
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   ORCA_REMOTE_WORKER_VERSION,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
 } from '@cindy/device-link';
 
 import {
@@ -26,8 +27,8 @@ const request = {
   lead: { leadSessionId: 'lead-1', leadTitle: '整理产品访谈报告', workerLabel: '转写' },
 };
 
-const { archiveLog } = vi.hoisted(() => ({ archiveLog: vi.fn() }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: archiveLog }) }));
+const { archiveLog, debugLog } = vi.hoisted(() => ({ archiveLog: vi.fn(), debugLog: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: archiveLog, debug: debugLog }) }));
 
 function setup(
   options: {
@@ -170,7 +171,12 @@ describe('orca remote worker host', () => {
     expect(deps.withSessionLock).toHaveBeenCalledWith('w_remote_1', expect.any(Function));
   });
 
-  it.each(['pi', 'acp'] as const)('admits and replays a routed %s Worker without resolving twice', async (agentKind) => {
+  it.each([
+    { agentKind: 'pi' as const, routeTaskEffort: 'medium', expected: 'medium' },
+    { agentKind: 'pi' as const, routeTaskEffort: 'future-tier', expected: 'high' },
+    { agentKind: 'pi' as const, routeTaskEffort: null, expected: undefined },
+    { agentKind: 'acp' as const, routeTaskEffort: undefined, expected: 'high' },
+  ])('admits and replays a routed $agentKind Worker once with requested effort $routeTaskEffort', async ({ agentKind, routeTaskEffort, expected }) => {
     const { deps, sessions } = setup();
     const row = { id: request.sessionId, agentKind, model: 'worker-model',
       providerId: agentKind === 'acp' ? 'acp-plugin:fixture:engine' : 'worker-provider',
@@ -205,9 +211,12 @@ describe('orca remote worker host', () => {
     });
 
     expect(host.caps()).toMatchObject({ modelGroup: true });
-    const first = await host.open({ ...request, modelGroup: 'coding', effort: 'high' });
+    const first = await host.open({ ...request, modelGroup: 'coding', effort: 'high', lead: { ...request.lead, routeTaskEffort } });
     expect(first).toMatchObject({ agentKind, model: row.model, providerId: row.providerId, agentDeviceId: null, effort: 'low' });
-    expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'high', taskEffort: true } }));
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('coding', {
+      keptModelName: '',
+      ...(expected ? { context: { effort: expected, taskEffort: true } } : {}),
+    });
     expect(admit).toHaveBeenCalledTimes(agentKind === 'acp' ? 1 : 0);
     expect(bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ id: row.id }), expect.any(Function), 'group-receipt');
     await expect(host.open({ ...request, modelGroup: 'coding' })).resolves.toEqual(first);
@@ -465,6 +474,20 @@ describe('orca remote worker host', () => {
     await expect(foreign.release({ sessionId: 'w_remote_1' })).rejects.toThrow(/NOT_FOUND/);
   });
 
+  it('advertises and forwards snapshot parameters only when the catalog supports them', async () => {
+    const { deps } = setup();
+    const readModels = vi.fn(async () => ({ agentDeviceId: null, codex: [] }));
+    const legacy = createOrcaRemoteWorkerHost({ ...deps, readModels });
+    const request = { agentDeviceId: null, snapshotOnly: true, omitLocations: true };
+    expect(legacy.caps().modelCatalogSnapshot).toBeUndefined();
+    await expect(legacy.models(request)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+    expect(readModels).not.toHaveBeenCalled();
+    const host = createOrcaRemoteWorkerHost({ ...deps, readModels, supportsModelCatalogSnapshot: true });
+    expect(host.caps().modelCatalogSnapshot).toBe(true);
+    await host.models(request);
+    expect(readModels).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
   it('registers the three device-link channels', async () => {
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
     const { host } = setup();
@@ -627,4 +650,14 @@ describe('orca remote worker host', () => {
     );
     expect(broadcastSessionCreated).not.toHaveBeenCalled();
   });
+});
+
+it('keeps the worktree request outside the legacy receiver before session writes', () => {
+  const { host, deps } = setup();
+  const registry = new Map();
+  registerOrcaRemoteWorkerHandlers({ handle: (channel, handler) => { registry.set(channel, handler); } }, host);
+  expect(host.caps()).not.toHaveProperty('ownedWorktree');
+  expect(registry.has(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL)).toBe(false);
+  expect(deps.openSession).not.toHaveBeenCalled();
+  expect(deps.writeRemoteLead).not.toHaveBeenCalled();
 });

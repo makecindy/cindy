@@ -83,10 +83,24 @@ export function createSentImageRetainer(device: string) {
   };
 }
 
-export function remoteMediaPersistentCache(device: string, url: string) {
+export function remoteMediaPersistentCache(device: string, url: string, guard?: () => void) {
   if (!isImmutableRemoteMedia(url)) return null;
   return persistentImageCache([device, url], url.startsWith('cindy-media://')
-    ? url.split('/').pop()!.split('.')[0] : undefined);
+    ? url.split('/').pop()!.split('.')[0] : undefined, guard);
+}
+
+export function remoteMediaPreviewPersistentCache(
+  device: string,
+  url: string,
+  preview: { maxWidth: number; format: 'webp' },
+  guard?: () => void,
+) {
+  if (!isImmutableRemoteMedia(url)) return null;
+  return persistentImageCache(
+    ['preview', preview.format, String(preview.maxWidth), device, url],
+    undefined,
+    guard,
+  );
 }
 
 export function chatMediaPersistentCache(endpoint: string, roomId: string, mediaId: string, assertValid: () => void) {

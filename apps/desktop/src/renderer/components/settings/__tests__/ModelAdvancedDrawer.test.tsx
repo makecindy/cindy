@@ -633,7 +633,7 @@ describe('model advanced editor', () => {
     expect(screen.getByText('1,048,576')).toBeTruthy();
     expect(screen.getByText(/modalities\.video/)).toBeTruthy();
     expect(screen.queryByText('settings.providers.models.advanced.lifecycle.alpha')).toBeNull();
-    expect(mocks.priceProps.mock.lastCall?.[0].manualPriceOnly('codex')).toBe(true);
+    expect(mocks.priceProps.mock.lastCall?.[0].subscriptionPricing('codex')).toBe(true);
   });
 
   it.each([
@@ -701,35 +701,50 @@ describe('model advanced editor', () => {
     expect(screen.queryByText('settings.providers.models.subscription')).toBeNull();
   });
 
-  it('leaves Kimi Code quote fields empty unless an estimate was explicitly saved', async () => {
+  it('shows official API reference estimate with reminder on Kimi Code and leaves unpriced models empty', async () => {
     mocks.realPricing = true;
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
     const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
-      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
+      codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [
+        { id: 'k3.1-pro', name: 'K3.1 Pro' },
+        { id: 'kimi-for-coding', name: 'Kimi K2.8 Preview' },
+      ] },
     } }), connected: true } as ProviderView;
     const previous = window.electronAPI;
-    const quote = { currency: 'USD', inputPerMtok: 1, outputPerMtok: 4 };
-    const read = vi.fn(async () => ({ editable: true, reference: quote, effective: quote, override: null,
-      conflict: false, allowedCurrencies: ['USD'], registryUpdatedAt: null }));
+    const quote = { currency: 'USD', inputPerMtok: 2, outputPerMtok: 10, source: 'subscription-reference' };
+    const read = vi.fn(async ({ modelId }: { modelId: string }) => modelId === 'k3.1-pro'
+      ? { editable: true, reference: quote, effective: quote, override: null,
+          conflict: false, allowedCurrencies: ['USD', 'CNY'], registryUpdatedAt: '2026-12-11T00:00:00Z' }
+      : { editable: true, reference: null, effective: null, override: null,
+          conflict: false, allowedCurrencies: ['USD', 'CNY'], registryUpdatedAt: '2026-12-11T00:00:00Z' });
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { getModelPriceOverride: read } } });
     try {
-      render(drawer(source.models.codex![0], 'high', ['high'], source));
+      const rendered = render(drawer(source.models.codex![0], 'high', ['high'], source));
       const input = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
-      await waitFor(() => expect(input.disabled).toBe(false));
-      expect(read).toHaveBeenCalled();
-      expect(input.value).toBe('');
+      const output = screen.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
+      await waitFor(() => expect(input.value).toBe('2'));
+      expect(output.value).toBe('10');
+      expect(screen.getByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeTruthy();
+
+      rendered.rerender(drawer(source.models.codex![1], 'high', ['high'], source));
+      const nextInput = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
+      const nextOutput = screen.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
+      await waitFor(() => expect(nextInput.disabled).toBe(false));
+      expect(nextInput.value).toBe('');
+      expect(nextOutput.value).toBe('');
       expect(screen.getByText('settings.providers.models.subscription')).toBeTruthy();
+      expect(screen.queryByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeNull();
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
-  it.each(['USD', 'CNY'] as const)('updates a saved sparse %s Kimi Code estimate without revealing the inherited API value', async (currency) => {
+  it.each(['USD', 'CNY'] as const)('updates a saved %s Kimi Code estimate while showing the official API estimate context', async (currency) => {
     mocks.realPricing = true;
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
     const source = { ...buildUserProvider({ id: 'kimi-plan', name: 'Kimi', runtimes: {
       codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: [{ id: 'k3.1-pro', name: 'K3.1 Pro' }] },
     } }), connected: true } as ProviderView;
     const previous = window.electronAPI;
-    const reference = { currency, inputPerMtok: 1, outputPerMtok: 4 };
+    const reference = { currency, inputPerMtok: 1, outputPerMtok: 4, source: 'subscription-reference' };
     const estimate = (output: number) => ({ editable: true, reference, effective: { ...reference, outputPerMtok: output },
       override: { outputPerMtok: output }, conflict: false, allowedCurrencies: ['USD', 'CNY'], registryUpdatedAt: null });
     const write = vi.fn(async () => estimate(6));
@@ -741,14 +756,52 @@ describe('model advanced editor', () => {
       const input = screen.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
       const output = screen.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
       await waitFor(() => expect(output.value).toBe('5'));
-      expect(input.value).toBe('');
+      expect(input.value).toBe('1');
+      expect(screen.getByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeTruthy();
       fireEvent.change(output, { target: { value: '6' } });
       fireEvent.blur(output);
       await waitFor(() => expect(write).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
         currency, inputPerMtok: 1, outputPerMtok: 6,
       })));
-      expect(input.value).toBe('');
+      expect(input.value).toBe('1');
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+  });
+
+  it('shows subscriptionEstimateHint in read-only reference pricing for built-in subscription providers', () => {
+    const subscriptionProvider: ProviderView = {
+      ...provider,
+      id: 'anthropic',
+      source: 'builtin',
+      access: { kind: 'subscription', product: 'Claude.ai' },
+      agents: ['claude-code'],
+      models: { 'claude-code': [model] },
+    };
+    render(
+      <ModelAdvancedDrawer
+        provider={subscriptionProvider}
+        row={{ id: model.id, name: model.name, avail: ['claude-code'], byAgent: { 'claude-code': model } }}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => ({
+          kind: 'priced',
+          current: {
+            providerId: 'anthropic',
+            modelId: model.id,
+            currency: 'USD',
+            source: 'subscription-reference',
+            approximate: false,
+            inputPerMtok: 3,
+            outputPerMtok: 15,
+          },
+        })}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired
+      />,
+    );
+    expect(screen.getByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeTruthy();
+    expect(screen.getByText('$3')).toBeTruthy();
+    expect(screen.getByText('$15')).toBeTruthy();
   });
 
   it('lets a legacy api/route-only preset choice return to automatic', async () => {
@@ -1304,14 +1357,41 @@ describe('model advanced editor', () => {
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'high');
   });
 
-  it('shows one selected depth when another harness needs a supported-level mapping', () => {
+  it('shows actual engine differences even when one choice maps to both levels', () => {
     render(drawer(model, 'low', ['low']));
-    expect(screen.queryByText('settings.providers.models.advanced.effortMixed')).toBeNull();
+    expect(screen.getByText('settings.providers.models.advanced.effortMixed')).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'effortLevels.high' }).getAttribute('aria-checked'))
       .toBe('true');
     fireEvent.click(screen.getByRole('radio', { name: 'effortLevels.high' }));
     expect(setProviderModelEffort).toHaveBeenCalledWith('codex', 'openai', 'gpt-6', 'high');
     expect(setProviderModelEffort).toHaveBeenCalledWith('claude-code', 'openai', 'chatgpt/gpt-6', 'low');
+  });
+
+  it('offers manual reasoning only for an unknown custom model and saves all displayed engine aliases', async () => {
+    const previous = window.electronAPI;
+    const setModelReasoningOverride = vi.fn(async () => ({ ok: true }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { setModelReasoningOverride } } });
+    try {
+      const custom = { ...provider, source: 'user' as const, id: 'custom' };
+      const local = { ...model, efforts: [], defaultEffort: null, userModelConfig: { id: model.id, name: model.name } };
+      const view = render(drawer(local, null, [], custom));
+      const label = 'newChat.modelSelector.effortLabel';
+      fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+      const options = await screen.findAllByRole('option');
+      expect(options).toHaveLength(4);
+      fireEvent.click(options[1]);
+      await waitFor(() => expect(setModelReasoningOverride).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'custom', relatedTargets: [expect.objectContaining({ providerId: 'custom' })] }),
+        'low-medium-high', { dataOwnerId: 'owner', ownerGeneration: 1 },
+      ));
+      view.rerender(drawer({ ...local, supportsReasoning: false }, null, [], custom));
+      expect(screen.queryByRole('combobox', { name: label })).toBeNull();
+      view.rerender(drawer({ ...local, efforts: ['low', 'high'] }, 'low', ['low', 'high'], custom));
+      fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+      expect(await screen.findAllByRole('option')).toHaveLength(2);
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
   });
 
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {

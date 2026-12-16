@@ -220,6 +220,15 @@ describe('applyTeammateTemplate', () => {
       expect(own).toContain('````markdown\n# Hand-off\n\n- Design reviews go straight to the owner.\n````');
     });
 
+    it('removes the old dispatch default from recovered standard text without changing personal model rules', async () => {
+      const v9 = await fs.readFile(new URL('./fixtures/hand-off-v9.md', import.meta.url), 'utf8');
+      await setUp(v9 + '- Keep the engine and model for translations.\n', false);
+      await upgrade(TEAMMATE_TEMPLATE_VERSION, teammateTemplateFiles('Mimi')[skill]!);
+      const text = await read();
+      expect(text).not.toContain('Keep the engine and model unless');
+      expect(text).toContain('Keep the engine and model for translations.');
+    });
+
     it('gives a teammate on template 9 the scheduled-work standard and keeps its own rules', async () => {
       const v9 = await fs.readFile(new URL('./fixtures/hand-off-v9.md', import.meta.url), 'utf8');
       const installed = `${v9}- Always copy Bob on summaries.\n`;
@@ -231,6 +240,7 @@ describe('applyTeammateTemplate', () => {
       await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION,
         { [skill]: teammateTemplateFiles('Mimi')[skill]! }, async (_relative, hash) => hash === sha(v9) ? v9 : null)).resolves.toBe(true);
       const text = await read();
+      expect(text).not.toContain('Keep the engine and model');
       expect(text).toContain('## Scheduled work');
       expect(text).toContain('`bindToCurrentSession=true`');
       expect(text.match(/Always copy Bob on summaries\./g)).toHaveLength(1);

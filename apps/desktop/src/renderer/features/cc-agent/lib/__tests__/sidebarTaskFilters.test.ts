@@ -5,11 +5,13 @@ import {
   DIALOGUE_FILTER_KEY,
   getSidebarFilterChangeSnapshot,
   loadGroupIm,
+  loadHideEmptyProjects,
   loadHideIm,
   loadHideTaskCreated,
   persistCreators,
   persistGroupIm,
   persistHideAutomations,
+  persistHideEmptyProjects,
   persistHideIm,
   persistHideTaskCreated,
   persistLastActivity,
@@ -159,17 +161,17 @@ describe('hideTaskCreated persistence and filter count', () => {
     expect(loadHideTaskCreated('tasks')).toBe(false);
     expect(loadHideTaskCreated('inbox')).toBe(true);
 
-    const defaultHiddenOnly = {
+    const defaultVisible = {
       projects: 'all' as const,
       vendor: 'all' as const,
       lastActivity: 'all' as const,
-      creators: 'none' as const,
+      creators: 'all' as const,
       hideAutomations: false,
       hideTaskCreated: false,
     };
-    expect(sidebarNarrowFilterCount(defaultHiddenOnly)).toBe(0);
-    expect(sidebarHideCount(defaultHiddenOnly)).toBe(0);
-    expect(sidebarContentFilterCount(defaultHiddenOnly)).toBe(0);
+    expect(sidebarNarrowFilterCount(defaultVisible)).toBe(0);
+    expect(sidebarHideCount(defaultVisible)).toBe(0);
+    expect(sidebarContentFilterCount(defaultVisible)).toBe(0);
 
     const hideOnly = {
       projects: 'all' as const,
@@ -180,8 +182,8 @@ describe('hideTaskCreated persistence and filter count', () => {
       hideTaskCreated: true,
     };
     expect(sidebarNarrowFilterCount(hideOnly)).toBe(0);
-    expect(sidebarHideCount(hideOnly)).toBe(2);
-    expect(sidebarContentFilterCount(hideOnly)).toBe(2);
+    expect(sidebarHideCount(hideOnly)).toBe(3);
+    expect(sidebarContentFilterCount(hideOnly)).toBe(3);
 
     const combined = {
       ...hideOnly,
@@ -584,6 +586,46 @@ describe('isSessionHiddenBySidebarRules', () => {
       },
     });
     expect(isSessionHiddenBySidebarRules(session, ctx)).toBe(false);
+  });
+
+  it('persists hideEmptyProjects default-off and counts it under hide without inflating narrow filters', () => {
+    const store = new Map<string, string>();
+    const originalStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    try {
+      const before = getSidebarFilterChangeSnapshot();
+      expect(loadHideEmptyProjects()).toBe(false);
+      persistHideEmptyProjects(true);
+      expect(loadHideEmptyProjects()).toBe(true);
+      expect(getSidebarFilterChangeSnapshot()).toBe(before + 1);
+      persistHideEmptyProjects(false);
+      expect(loadHideEmptyProjects()).toBe(false);
+      const filter = {
+        projects: 'all' as const,
+        vendor: 'all' as const,
+        lastActivity: 'all' as const,
+        creators: 'all' as const,
+        hideAutomations: false,
+        hideEmptyProjects: true,
+      };
+      expect(sidebarNarrowFilterCount(filter)).toBe(0);
+      expect(sidebarHideCount(filter)).toBe(1);
+      expect(sidebarContentFilterCount(filter)).toBe(1);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat' })).toBe(0);
+      expect(sidebarContentFilterCount({ ...filter, groupBy: 'flat' })).toBe(0);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat', manualPinnedOrder: ['task-id'] })).toBe(0);
+      expect(sidebarHideCount({ ...filter, groupBy: 'flat', manualPinnedOrder: ['project:local:/repo'] })).toBe(1);
+      expect(sidebarContentFilterCount({ ...filter, groupBy: 'flat' }, 'inbox')).toBe(1);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
+    }
   });
 
 });

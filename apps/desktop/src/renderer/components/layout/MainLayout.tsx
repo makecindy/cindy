@@ -3,7 +3,7 @@ import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
-import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
+import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
@@ -12,10 +12,9 @@ import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
-import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
 import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
@@ -50,19 +49,18 @@ import {
 } from '@/layout/collapsePrefs';
 import { BuiltinPanelBridgeProvider } from '@/panels/BuiltinPanelBridge';
 import { WindowControls } from '@/components/title-bar/WindowControls';
-import { UpdateNoticeDialog } from '@/components/UpdateNoticeDialog';
 import { FeishuConflictDialogHost } from '@/components/feishuBot/FeishuConflictDialogHost';
 import { LegalTermsUpdateGate } from '@/components/auth/LegalTermsUpdateGate';
 import { useLegalTermsGateBlocking } from '@/components/auth/legalTermsGateState';
-import { StartupRecoveryDialogs } from '@/components/log-support/StartupRecoveryDialogs';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
-import { SessionShareImportWizard } from '@/components/settings/SessionShareImportWizard';
 import {
   DeviceConnectionIndicator,
   NewDeviceArrivalNotice,
 } from '@/features/remote-device/DeviceConnectionIndicator';
-import { DeviceStatusModal } from '@/features/remote-device/DeviceStatusModal';
-import { openDeviceStatusModal } from '@/features/remote-device/deviceStatusModalStore';
+import {
+  openDeviceStatusModal,
+  useDeviceStatusModalState,
+} from '@/features/remote-device/deviceStatusModalStore';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
 import {
@@ -87,11 +85,7 @@ import {
   subscribeDesktopShortcutCommand,
 } from '@/lib/desktopShortcutCommands';
 import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
-import {
-  CommandPaletteDialog,
-  type CommandPaletteMode,
-} from '@/components/shortcuts/CommandPaletteDialog';
-import { ShortcutCheatSheetDialog } from '@/components/shortcuts/ShortcutCheatSheetDialog';
+import type { CommandPaletteMode } from '@/components/shortcuts/CommandPaletteDialog';
 import { useTaskListModeSwitch } from '@/features/cc-agent/sidebar/TaskInboxIntro';
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
@@ -196,7 +190,8 @@ import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNe
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { CompanionShortcutBindings } from '@/features/bots/CompanionShortcutBindings';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
-import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { getCompanionCloudSnapshot, useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { cloudRemoteBots } from '@/features/bots/companionCloudPresentation';
 import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
 import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
@@ -214,6 +209,67 @@ import {
   resolveAgentIslandVisibleSessionsFromPath,
   resolveAgentIslandVisibleSessionIdFromPath,
 } from '@/lib/agentIslandVisibleSessionRoute';
+
+const FirstRunGuide = lazy(() =>
+  import('@/features/first-run-guide/FirstRunGuide').then((module) => ({
+    default: module.FirstRunGuide,
+  })),
+);
+const JoinSharedTaskDialog = lazy(() =>
+  import('@/features/device-link/JoinSharedTaskDialog').then((module) => ({
+    default: module.JoinSharedTaskDialog,
+  })),
+);
+const UpdateNoticeDialog = lazy(() =>
+  import('@/components/UpdateNoticeDialog').then((module) => ({
+    default: module.UpdateNoticeDialog,
+  })),
+);
+const StartupRecoveryDialogs = lazy(() =>
+  import('@/components/log-support/StartupRecoveryDialogs').then((module) => ({
+    default: module.StartupRecoveryDialogs,
+  })),
+);
+const SessionShareImportWizard = lazy(() =>
+  import('@/components/settings/SessionShareImportWizard').then((module) => ({
+    default: module.SessionShareImportWizard,
+  })),
+);
+const DeviceStatusModal = lazy(() =>
+  import('@/features/remote-device/DeviceStatusModal').then((module) => ({
+    default: module.DeviceStatusModal,
+  })),
+);
+const CommandPaletteDialog = lazy(() =>
+  import('@/components/shortcuts/CommandPaletteDialog').then((module) => ({
+    default: module.CommandPaletteDialog,
+  })),
+);
+const ShortcutCheatSheetDialog = lazy(() =>
+  import('@/components/shortcuts/ShortcutCheatSheetDialog').then((module) => ({
+    default: module.ShortcutCheatSheetDialog,
+  })),
+);
+
+function FirstRunGuideHost() {
+  const { open } = useFirstRunGuide();
+  if (!open || isSecondaryWindow()) return null;
+  return (
+    <Suspense fallback={null}>
+      <FirstRunGuide />
+    </Suspense>
+  );
+}
+
+function DeviceStatusModalHost() {
+  const { open } = useDeviceStatusModalState();
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <DeviceStatusModal />
+    </Suspense>
+  );
+}
 
 const SIDEBAR_RAIL_KEY = 'sidebar-rail';
 
@@ -702,7 +758,7 @@ export function MainLayout() {
       const route = deviceId === 'local'
         ? Promise.resolve(standardSessionRoute(sessionId))
         : deviceId
-        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId)?.route
+        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
         : resolveSessionRoute(sessionId, remoteSession);
       void route.then((target) => {
@@ -740,7 +796,7 @@ export function MainLayout() {
     },
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
     readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
-      ?? remoteBotRouteForSession(readRemoteBots(), sessionId),
+      ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId, true),
     resolveBotRoute: (sessionId) => resolveBotRouteForSessionEntry(sessionId, {
       readProfiles: getBotProfiles,
       loadProfiles: ensureBotProfilesLoaded,
@@ -2086,7 +2142,7 @@ export function MainLayout() {
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
       <CompanionShortcutBindings />
-      <FirstRunGuide />
+      <FirstRunGuideHost />
       {!isSecondaryWindow() && <PrimaryWindowAgentIslandRemoteSync />}
       {!isSecondaryWindow() && <PrimaryWindowStartupToasts />}
       {!isSecondaryWindow() && (
@@ -2353,49 +2409,71 @@ export function MainLayout() {
       />
       <VoiceCallFloatingSlot />
       {releaseNotes && (
-        <UpdateNoticeDialog
-          open={noticeOpen && !legalTermsGateBlocking}
-          mode={noticeMode}
-          releaseNotes={releaseNotes}
-          allVersions={noticeAllVersions}
-          loadVersion={noticeLoadVersion}
-          onDismiss={dismissNotice}
-        />
+        <Suspense fallback={null}>
+          <UpdateNoticeDialog
+            open={noticeOpen && !legalTermsGateBlocking}
+            mode={noticeMode}
+            releaseNotes={releaseNotes}
+            allVersions={noticeAllVersions}
+            loadVersion={noticeLoadVersion}
+            onDismiss={dismissNotice}
+          />
+        </Suspense>
       )}
       {!isSecondaryWindow() && (
-        <StartupRecoveryDialogs suspended={Boolean(releaseNotes && noticeOpen) || legalTermsGateBlocking} />
+        <Suspense fallback={null}>
+          <StartupRecoveryDialogs suspended={Boolean(releaseNotes && noticeOpen) || legalTermsGateBlocking} />
+        </Suspense>
       )}
       <FeishuConflictDialogHost />
       <ProviderShareGlobalHost manualOnly={isSecondaryWindow()} />
       <RelayShareGlobalHost manualOnly={isSecondaryWindow()} />
       {!isSecondaryWindow() && <ChatInviteHost />}
       {isSecondaryWindow() ? <RemoteVoiceCallSurface /> : <GlobalVoiceCallHost />}
-      {sharedTaskInvitation && !legalTermsGateBlocking && <JoinSharedTaskDialog key={sharedTaskInvitation.id} open initialInvitation={sharedTaskInvitation.link}
-        onOpenChange={(open) => { if (!open) setSharedTaskInvitation(null); }} />}
+      {sharedTaskInvitation && !legalTermsGateBlocking && (
+        <Suspense fallback={null}>
+          <JoinSharedTaskDialog
+            key={sharedTaskInvitation.id}
+            open
+            initialInvitation={sharedTaskInvitation.link}
+            onOpenChange={(open) => { if (!open) setSharedTaskInvitation(null); }}
+          />
+        </Suspense>
+      )}
       <GlobalDropImportListener onOpenShareImport={openShareImport} />
       {shareImportRequest && !legalTermsGateBlocking && (
-        <SessionShareImportWizard
-          key={shareImportRequest.id}
-          open
-          initialFilePath={shareImportRequest.filePath}
-          onOpenChange={handleShareImportOpenChange}
-        />
+        <Suspense fallback={null}>
+          <SessionShareImportWizard
+            key={shareImportRequest.id}
+            open
+            initialFilePath={shareImportRequest.filePath}
+            onOpenChange={handleShareImportOpenChange}
+          />
+        </Suspense>
       )}
       <BrowserWebviewPool />
-      <DeviceStatusModal />
+      <DeviceStatusModalHost />
       <NewDeviceArrivalNotice sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode} />
       <DeviceIdentityConflictNotice />
       <LegalTermsUpdateGate />
-      <CommandPaletteDialog
-        open={commandPaletteState.open && !legalTermsGateBlocking}
-        mode={commandPaletteState.mode}
-        activeSessionId={taskRightSidebarSessionId}
-        onClose={() => setCommandPaletteState((prev) => ({ ...prev, open: false }))}
-      />
-      <ShortcutCheatSheetDialog
-        open={shortcutCheatSheetOpen && !legalTermsGateBlocking}
-        onClose={() => setShortcutCheatSheetOpen(false)}
-      />
+      {commandPaletteState.open && !legalTermsGateBlocking && (
+        <Suspense fallback={null}>
+          <CommandPaletteDialog
+            open
+            mode={commandPaletteState.mode}
+            activeSessionId={taskRightSidebarSessionId}
+            onClose={() => setCommandPaletteState((prev) => ({ ...prev, open: false }))}
+          />
+        </Suspense>
+      )}
+      {shortcutCheatSheetOpen && !legalTermsGateBlocking && (
+        <Suspense fallback={null}>
+          <ShortcutCheatSheetDialog
+            open
+            onClose={() => setShortcutCheatSheetOpen(false)}
+          />
+        </Suspense>
+      )}
       {taskInboxIntro}
     </FeatureSidebarSlotProvider>
   );

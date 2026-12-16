@@ -13,6 +13,7 @@ export interface SchedulableMember {
   urgency?: number | null;
   fiveHourTight?: boolean;
   fiveHourLeft?: number | null;
+  minWindowLeft?: number | null;
   quotaSpent?: boolean;
   headroom?: number | null;
   cost?: number | null;

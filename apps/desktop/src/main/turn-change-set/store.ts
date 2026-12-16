@@ -1,5 +1,8 @@
+import { bindHistoryRoot, digestHistoryBytes } from './workspaceHistoryWriteCore.js';
+import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore.js';
 import { createId } from '@paralleldrive/cuid2';
-import { createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
+import { applyPatch, createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -22,7 +25,7 @@ import type {
 import { TURN_CHANGE_SET_MAX_DIFF_BYTES } from '../../shared/turnChangeSet.js';
 import type { FileDiff } from '../../shared/gitReviewWire.js';
 import { parseGitDiffs } from '../git-review/diffParser.js';
-import { GitRunError, runGit } from '../git-review/gitRunner.js';
+import { GitRunError, runGit, withGitReviewDispatchCheck, checkGitReviewDispatch } from '../git-review/gitRunner.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { userDataPath } from '../userDataPath.js';
 import { createLogger } from '../logger.js';
@@ -48,6 +51,7 @@ const MAX_SESSION_DETAIL_BYTES = 32 * 1024 * 1024;
 const MAX_STORED_SESSION_DIRS = 32;
 const INDEX_FILE = 'index.json';
 const ACTION_STATE_FILE = 'action-state.json';
+const DETAIL_INTENT_SUFFIX = '.intent';
 
 interface CapturedFile {
   absolutePath: string;
@@ -371,13 +375,15 @@ function parsePersisted(raw: string): PersistedTurnChangeSetV1 | null {
 
 async function readActionState(sessionId: string): Promise<TurnChangeActionStateV1> {
   try {
-    const raw = await fs.readFile(path.join(sessionDir(sessionId), ACTION_STATE_FILE), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<TurnChangeActionStateV1>;
-    if (parsed.version !== 1 || !parsed.states || typeof parsed.states !== 'object') {
-      return { version: 1, states: {} };
+    const base = userDataPath();
+    const raw = bindHistoryRoot(base).read(path.relative(base, path.join(sessionDir(sessionId), ACTION_STATE_FILE)));
+    if (!raw) return { version: 1, states: {} };
+    const parsed = JSON.parse(raw.toString('utf8')) as Partial<TurnChangeActionStateV1>;
+    if (parsed.version !== 1 || !parsed.states || typeof parsed.states !== 'object' || Array.isArray(parsed.states)) {
+      throw new Error('Invalid stored workspace states');
     }
-    const states: TurnChangeActionStateV1['states'] = {};
-    for (const [id, entry] of Object.entries(parsed.states).slice(-MAX_LIST_ROWS)) {
+    const states: TurnChangeActionStateV1['states'] = Object.create(null);
+    for (const [id, entry] of Object.entries(parsed.states)) {
       if (
         !id
         || id.length > 256
@@ -385,7 +391,7 @@ async function readActionState(sessionId: string): Promise<TurnChangeActionState
         || typeof entry !== 'object'
         || !WORKSPACE_STATES.has(entry.workspaceState)
         || !isFiniteNonNegative(entry.updatedAt)
-      ) continue;
+      ) throw new Error('Invalid stored workspace state');
       states[id] = {
         workspaceState: entry.workspaceState,
         updatedAt: entry.updatedAt,
@@ -394,7 +400,7 @@ async function readActionState(sessionId: string): Promise<TurnChangeActionState
     return { version: 1, states };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn('turn change-set action state read failed', { sessionId, error });
+      throw error;
     }
     return { version: 1, states: {} };
   }
@@ -411,11 +417,13 @@ async function persistWorkspaceState(
   sessionId: string,
   id: string,
   workspaceState: TurnChangeWorkspaceState,
+  check: () => void,
 ): Promise<void> {
   await enqueueStorageWrite(async () => {
     const current = await readActionState(sessionId);
     current.states[id] = { workspaceState, updatedAt: Date.now() };
-    writeActionStateFile(sessionId, current);
+    const base = userDataPath();
+    bindHistoryRoot(base).publish(path.relative(base, path.join(sessionDir(sessionId), ACTION_STATE_FILE)), current, check);
   });
 }
 
@@ -682,17 +690,17 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
   await enqueueStorageWrite(async () => {
     const dir = sessionDir(value.sessionId);
     await fs.mkdir(dir, { recursive: true });
+    const base = userDataPath();
+    const records = bindHistoryRoot(base);
+    records.pin(path.relative(base, dir));
     const detailContents = `${JSON.stringify(value)}\n`;
     const currentDetailBytes = byteLength(detailContents);
     if (currentDetailBytes > MAX_DETAIL_STORAGE_BYTES) {
       throw new Error('Turn change-set detail exceeds storage limit');
     }
-    const currentDetailPath = detailPath(value.sessionId, value.id);
-    await fs.writeFile(currentDetailPath, detailContents, {
-      encoding: 'utf8',
-      mode: 0o600,
-      flag: 'wx',
-    });
+    const currentDetail = path.relative(base, detailPath(value.sessionId, value.id));
+    if (records.read(currentDetail) !== null) throw new Error('Turn change-set detail already exists');
+    records.publishText(currentDetail, detailContents, () => {});
     let indexPublished = false;
     try {
       const previous = await readIndexState(value.sessionId);
@@ -714,25 +722,30 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
       const nextDetailBytes = Object.fromEntries(
         next.map((entry) => [entry.id, detailBytes[entry.id] ?? 0]),
       );
-      atomicWriteFileSync(
-        path.join(dir, INDEX_FILE),
+      records.publishText(
+        path.relative(base, path.join(dir, INDEX_FILE)),
         `${JSON.stringify({ version: 3, entries: next, detailBytes: nextDetailBytes } satisfies TurnChangeIndexV3)}\n`,
+        () => {},
       );
       indexPublished = true;
-      const storedFiles = await fs.readdir(dir).catch(() => []);
-      await Promise.all(storedFiles.map((name) => {
-        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) {
-          return Promise.resolve();
-        }
-        const id = name.slice(0, -'.json'.length);
-        return retainedIds.has(id)
-          ? Promise.resolve()
-          : fs.rm(path.join(dir, name), { force: true });
-      }));
+      for (const entry of combined) {
+        if (retainedIds.has(entry.id)) continue;
+        const detail = path.relative(base, detailPath(value.sessionId, entry.id));
+        records.remove(detail);
+        records.remove(detail + DETAIL_INTENT_SUFFIX);
+      }
+      const indexedIds = new Set(combined.map((entry) => entry.id));
+      for (const name of await fs.readdir(dir).catch(() => [])) {
+        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) continue;
+        if (indexedIds.has(name.slice(0, -'.json'.length))) continue;
+        records.remove(path.relative(base, path.join(dir, name)));
+      }
       await pruneActionState(value.sessionId, retainedIds);
       await pruneStoredSessionDirs(value.sessionId);
     } catch (error) {
-      if (!indexPublished) await fs.rm(currentDetailPath, { force: true }).catch(() => undefined);
+      if (!indexPublished) {
+        try { records.remove(currentDetail); } catch {}
+      }
       throw error;
     }
   });
@@ -1354,7 +1367,10 @@ export function applyTurnChangeSetAction(
   action: TurnChangeAction,
   ownerScope = broadcastTap.captureDataOwnerBroadcastScope(),
   assertCanApply?: () => Promise<void>,
+  assertHistoryWrite?: () => void,
 ): Promise<TurnChangeActionResult> {
+  assertHistoryWrite?.();
+  const runOriginalContext = AsyncLocalStorage.snapshot();
   const releaseSessionDir = retainSessionDir(sessionId);
   const operation = (async () => {
     try {
@@ -1362,6 +1378,7 @@ export function applyTurnChangeSetAction(
       return await enqueueSessionWrite(sessionId, async () => {
         assertOwnerScopeCurrent(ownerScope);
         const workingDir = await loadLocalSessionWorkspace(sessionId);
+        const workspace = bindHistoryRoot(workingDir);
         return enqueueWorkspaceAction(workingDir, async () => {
           assertOwnerScopeCurrent(ownerScope);
           if (pendingBySession.has(sessionId)) {
@@ -1374,11 +1391,11 @@ export function applyTurnChangeSetAction(
           }
           const expectedState: TurnChangeWorkspaceState = action === 'undo' ? 'applied' : 'undone';
           const nextState: TurnChangeWorkspaceState = action === 'undo' ? 'undone' : 'applied';
-          if (currentSummary.workspaceState !== expectedState) {
-            throw new TurnChangeSetActionError('wrong-state', 'The recorded patch state has changed.');
-          }
-
-          const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
+          const base = userDataPath();
+          const records = bindHistoryRoot(base);
+          const detail = path.relative(base, detailPath(sessionId, id));
+          const raw = records.read(detail);
+          const value = raw && parsePersisted(raw.toString('utf8'));
           if (!value || value.id !== id || value.sessionId !== sessionId) {
             throw new TurnChangeSetActionError('not-found', 'The recorded turn change set was not found.');
           }
@@ -1392,32 +1409,67 @@ export function applyTurnChangeSetAction(
           await validatePatchTargets(value);
 
           const revert = action === 'undo';
-          const canApply = await canApplyRecordedPatch(value, revert);
-          assertOwnerScopeCurrent(ownerScope);
-          if (!canApply) {
-            const targetAlreadyApplied = await canApplyRecordedPatch(value, !revert);
-            assertOwnerScopeCurrent(ownerScope);
-            if (!targetAlreadyApplied) {
-              throw new TurnChangeSetActionError(
-                'conflict',
-                'The workspace no longer matches the recorded patch.',
-              );
-            }
-            await assertCanApply?.();
-            assertOwnerScopeCurrent(ownerScope);
-            await persistWorkspaceState(sessionId, id, nextState);
-            const summary = toSummary(value, nextState);
-            broadcastUpdated({ sessionId, summary }, ownerScope);
-            return { action, changed: false, summary };
+          for (const file of value.files) {
+            workspace.read(file.path);
+            if (file.oldPath && file.oldPath !== file.path) workspace.read(file.oldPath);
           }
-
+          const check = () => {
+            assertHistoryWrite?.();
+            assertOwnerScopeCurrent(ownerScope);
+            const latest = records.read(detail);
+            if (!latest?.equals(raw!)) throw new TurnChangeSetActionError('conflict', 'Recorded patch changed');
+          };
+          const record = detail + DETAIL_INTENT_SUFFIX;
+          if (currentSummary.workspaceState !== expectedState) {
+            const pending = records.read(record);
+            const intent = pending && JSON.parse(pending.toString('utf8'));
+            if (!intent || intent.completed !== false || intent.direction !== action)
+              throw new TurnChangeSetActionError('wrong-state', 'The recorded patch state has changed.');
+          }
+          const canApply = await canApplyRecordedPatch(value, revert);
+          const reverseOnly = !canApply && await canApplyRecordedPatch(value, !revert);
+          if (!canApply && !reverseOnly && !records.read(record))
+            throw new TurnChangeSetActionError('conflict', 'The workspace no longer matches the recorded patch.');
           await assertCanApply?.();
-          assertOwnerScopeCurrent(ownerScope);
-          await applyRecordedPatch(value, revert);
-          await persistWorkspaceState(sessionId, id, nextState);
+          const changed = await applyHistoryPatch({
+            records, workspace, record, detailDigest: digestHistoryBytes(raw!), direction: action, assertCurrent: check,
+            prepare() {
+              const changes: HistoryPathChange[] = [];
+              const backwards = reverseOnly ? !revert : revert;
+              for (const diff of parseDiffs(value.id, value.unifiedDiff)) {
+                const src = backwards ? diff.path : diff.oldPath ?? diff.path;
+                const dst = backwards ? diff.oldPath ?? diff.path : diff.path;
+                const bytes = workspace.read(src);
+                const patches = parsePatch(diff.rawPatch);
+                const remove = diff.status === (backwards ? 'added' : 'deleted');
+                const add = diff.status === (backwards ? 'deleted' : 'added');
+                if ((add && bytes) || (!add && !bytes) || (src !== dst && workspace.read(dst)))
+                  throw new TurnChangeSetActionError('conflict', 'Workspace file changed');
+                let result = bytes?.toString('utf8') ?? '';
+                if (patches[0]?.hunks.length) {
+                  const next = applyPatch(result, backwards ? reversePatch(patches)[0]! : patches[0]!);
+                  if (next === false) throw new TurnChangeSetActionError('conflict', 'Workspace content changed');
+                  result = next;
+                }
+                const before = bytes ? digestHistoryBytes(bytes) : null;
+                const after = remove ? null : digestHistoryBytes(result);
+                if (src !== dst) changes.push({ path: src, before, after: null }, { path: dst, before: null, after });
+                else changes.push({ path: src, before, after });
+              }
+              return reverseOnly ? changes.map(c => ({ ...c, before: c.after, after: c.before })) : changes;
+            },
+            apply: beforeSend => withGitReviewDispatchCheck((cwd, args) => {
+              runOriginalContext(checkGitReviewDispatch, cwd, args);
+              beforeSend();
+            }, () => applyRecordedPatch(value, revert)),
+            publish: async beforeRename => {
+              await assertCanApply?.();
+              await persistWorkspaceState(sessionId, id, nextState, beforeRename);
+            },
+          });
           const summary = toSummary(value, nextState);
           broadcastUpdated({ sessionId, summary }, ownerScope);
-          return { action, changed: true, summary };
+          return { action, changed, summary };
         });
       });
     } finally {

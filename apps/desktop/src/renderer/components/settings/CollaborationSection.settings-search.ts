@@ -1,6 +1,15 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
 export const collaborationSettings = defineSettings({
+  remoteWorkerModel: {
+    id: 'settings.collaboration.remoteWorkerModel',
+    fallbackTargetId: 'settings-collaboration',
+    tab: 'general',
+    targetId: 'settings-search-settings-collaboration-remoteWorkerModel',
+    titleKey: 'settings.collaboration.remoteWorkerModel',
+    sectionKey: 'settings.sections.collaboration',
+    descriptionKey: 'settings.collaboration.remoteWorkerModelHint',
+  },
   workerSoftLimit: {
     id: 'settings.collaboration.workerSoftLimit',
     fallbackTargetId: 'settings-collaboration',

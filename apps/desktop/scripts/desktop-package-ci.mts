@@ -11,7 +11,7 @@ import {
 } from './ci/package-lib.mjs';
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
 
-export const DESKTOP_PACKAGE_TARGETS = ['linux-x64', 'darwin-arm64', 'win32-x64'] as const;
+export const DESKTOP_PACKAGE_TARGETS = ['linux-x64', 'darwin-arm64', 'win32-x64', 'win32-arm64'] as const;
 export const DESKTOP_PACKAGE_INDEX = 'desktop-package-index.json';
 const REGIONS = ['cn', 'global'];
 const SIGNING: Record<string, Record<string, unknown>> = {

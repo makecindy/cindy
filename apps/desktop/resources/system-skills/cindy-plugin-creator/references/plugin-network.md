@@ -141,7 +141,7 @@ PAT。支持宿主管理连接入口时还返回可选的 `hostManagedSetup:true
 此来源的注入形态固定为 `api.github.com` 的
 `Authorization: Bearer {value}`,不允许 exchange,也不要放进 `setup.requires`。
 
-**Cindy 企业身份断言(source:"oidc-token",可选)**:适用于接入 Cindy Connection
+**Cindy 企业身份断言(source:"oidc-token",可选)**:公共插件见 4.7.4。适用于接入 Cindy Connection
 Auth 的企业服务。主机只在当前登录账号属于组织 Membership，且满足以下任一安装基座时
 按需向 auth-server 换取短时 Connection JWT：①当前组织的 Plugin Market organization
 安装记录(source 必须是服务端 `market`)，且 namespace 属于当前组织、已批准整包 sha256 与记录一致；②企业作者
@@ -553,3 +553,174 @@ Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,�
 会忽略它、退回授权码 + loopback 流程,依赖设备码的插件应把 `minCindyVersion` 设到支持它的版本;
 与 `tokenBroker` / `brokerBounce` 互斥;服务端插件市场同步支持前,声明本字段的插件只适合本地
 `.cindy` 安装。
+
+## 4.7.4 公共插件使用 Cindy 身份(oidc-token)
+
+**公共插件使用 Cindy 身份(source:"oidc-token",试点期仅官方插件)**:公共插件也可以声明
+`source:"oidc-token"`,让自己的后端知道"这是哪位 Cindy 用户"。注入形态、精确域名规则和上面的企业身份
+完全相同(固定 `Authorization: Bearer {value}`、`inject.hosts` 为非空精确域名、无 `url`/`exchange`/`oauth`/`input`)。
+签哪种令牌由安装来源决定:作者不能选择,插件代码也读不到令牌。
+
+- **谁能用**:从官方 Cindy 插件市场以公共范围安装、且仍在架上的插件。个人身份下自动提供,不需要单独授权。
+  企业身份下,只有企业管理员把该插件添加给成员(成员在添加范围内)时才提供:
+  企业添加即授权,企业没添加的插件在企业身份下不签发。个人私有插件、手动导入、本地分享和自定义市场的插件不签发。
+- **用户看到什么**:安装确认和插件详情里的 Cindy 身份权限行不列接收域名;这些域名作为插件的网络权限("访问网络地址")
+  单独展示。更新时新增的接收域名若已在 `network.hosts` 里,不会触发新的用户确认;若同时新增了网络域名,
+  则和任何网络域名变化一样需要用户确认。
+- **试点期发布规则**(仅针对声明了 oidc-token 的公共插件,首期只对官方插件开放):
+  - 不得同时声明 `source:"login-email"`。
+  - `inject.hosts` 不得是共享托管子域,即任何人都能注册子域的域名,例如 `*.vercel.app`、`*.github.io`,
+    以及国内的 `*.aliyuncs.com`、`*.myqcloud.com`、`*.gitee.io`。
+- **客户端版本**:旧版 Cindy 不支持公共插件使用 Cindy 身份,装上也拿不到令牌。按 §2 的规则把 `minCindyVersion`
+  设为首个包含这项能力的实际发行版本(或你开发测试所用的版本),不要猜版本号。
+- **首期只有插件专属 ID**:令牌只含插件专属的固定 ID,不含邮箱、手机号、姓名等联系方式,也不含是哪家企业、组织、
+  角色等信息。`ctx` 标明当前是个人身份(`personal`)还是企业身份(`org`),与 Cindy 其它令牌同名同值;企业身份下的
+  令牌与个人身份下的字段相同,只是 `ctx` 为 `org`、`sub` 不同。需要邮箱等信息的申请流程是后续能力,首期没有对应字段。
+- **签发方(issuer)**:国际区 `https://auth.cindy.app/api/auth/plugin-identity`,国内区
+  `https://auth.cindy.com.cn/api/auth/plugin-identity`。发现文档在 `<issuer>/.well-known/openid-configuration`,
+  公钥集在 `<issuer>/.well-known/jwks.json`。这套签名密钥与 Cindy 其它令牌的密钥相互独立,不要用其它 JWKS 验它。
+- **令牌内容**:
+  - header:`{ "alg": "RS256", "kid": "...", "typ": "plugin-identity+jwt" }`。
+  - payload:`iss`(上面的签发方)、`aud`(`cindy:public:<插件id>`)、`typ`(`plugin-identity`)、
+    `ctx`(`personal` 或 `org`)、`sub`(插件专属用户 ID,目前以 `pid1_` 开头,格式以后可能变化)、
+    `rel`(规范化的版本 release id)、`iat`、`exp`(签发后 10 分钟)、`jti`。
+  - 同一个用户在不同插件下的 `sub` 不同;个人身份和每个企业身份各有各的 `sub`。
+  - `sub` 不随换设备、重装插件、插件更新或令牌重签而变。会变的情况:用户注销 Cindy 账号后重新注册;成员被移出企业后
+    又被重新加入(企业身份下的 `sub` 会换新);国际区与国内区是两个签发方,同一个人的 `sub` 不同。用户注销时,
+    Cindy 目前不会通知你的后端。
+- **后端验签要求**(插件作者自己的服务必须全部做到):
+  1. 按(签发方, aud)**成对**配置。只配你确实拥有的插件 id 在对应区域的组合,不要接受任意 aud,也不要跳过 aud 校验。
+  2. 只允许 RS256,用该签发方 JWKS 里按 `kid` 取到的公钥验签,拒绝 `none` 和 HS 系列。公钥集最多缓存 5 分钟,
+     遇到不认识的 `kid` 时重新拉取:密钥紧急轮换时旧公钥会立即移出公钥集,缓存越久,泄露的旧密钥被认得越久。
+     很多库的默认缓存更长(jose 10 分钟、keyfunc 1 小时),下面的示例都显式设为 5 分钟。
+  3. 核对 header 的 `typ` 为 `plugin-identity+jwt`,payload 的 `typ` 为 `plugin-identity`。
+  4. 核对 `iss`、`aud`、`exp`、`iat`(`iat` 不得在未来,允许少量时钟偏差)。`sub` 只要求是非空字符串,
+     不要检查它的格式或前缀。
+  5. 用户主键用(`iss`, `sub`),不要只用 `sub`。国际区与国内区是两个签发方,同一用户的 `sub` 不同。
+  6. 默认拒收 `aud` 以 `cindy:dev:` 开头的调试令牌,只在你自己的开发环境里单独配置放行。
+  7. 可以用 `rel` 只放行你认可的版本;不需要时不要依赖它。
+  8. 想在企业身份下提供不同功能时看 `ctx`。它不说明是哪家企业;宿主上下文里的组织 ID 未签名,不能用来授权。
+  9. 令牌只证明"这是哪位 Cindy 用户",**不能**证明请求来自你的插件代码。任何 Cindy 用户都能为任意已上架的插件换到
+     令牌,不需要安装它;任何拿到令牌的人在 10 分钟内都能向你的后端出示它。所以不要只因 `aud` 对得上就授予权限,
+     不要用它授权高风险写操作,需要更强保证时加你自己的请求签名或二次确认。也不要把这个签发方配置成云厂商
+     (如 AWS、阿里云、腾讯云)或 Vault 的 OIDC 身份联合信任,否则任何 Cindy 用户都能拿到对应的云权限。
+  10. 不要把令牌写入日志,也不要转发给第三方。
+- **令牌代表谁**:令牌代表运行插件的那台电脑上当前登录的 Cindy 账号,不一定是发起操作的人。例如在群聊里,
+  别人可以让这台电脑上的 Cindy 调用你的插件,你的后端看到的仍是这台电脑的账号。
+- **更换接收域名**:Cindy 只向"用户已装版本"和"当前版本"都声明过的域名签发。换域名请分两步:先发一个同时声明新旧
+  域名的版本;等用户都更新后,再发一个去掉旧域名的版本。一次直接换掉的话,还没更新的用户会一直拿不到令牌
+  (新域名不在原 `network.hosts` 里时,用户自己装的插件会因新增网络域名暂停自动更新,等用户确认)。
+- **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并手输插件 id 确认后,个人身份会签发调试令牌:
+  `aud` 为 `cindy:dev:<插件id>`,`sub` 以 `pdev1_` 开头,`ctx` 恒为 `personal`,不带 `rel`,同样只有插件专属 ID,不含联系方式或企业信息。
+  确认只对这一次安装的包、清单和接收域名有效:重新安装、更新或改了接收域名都要再次确认。取消或跳过确认时副本照常安装,
+  只是不签发调试令牌;企业身份下不签发调试令牌。
+  已存在的插件 id 只签给其个人身份作者或贡献授权持有人。生产后端默认拒收这种令牌。
+
+Node(`jose`):
+
+```js
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+const ISSUER = "https://auth.cindy.app/api/auth/plugin-identity";
+const AUDIENCE = "cindy:public:your-plugin-id";
+// 公钥集最多缓存 5 分钟(jose 默认 10 分钟)
+const jwks = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`), { cacheMaxAge: 5 * 60 * 1000 });
+
+export async function verifyCindyIdentity(token) {
+  const { payload, protectedHeader } = await jwtVerify(token, jwks, {
+    issuer: ISSUER,
+    audience: AUDIENCE,
+    algorithms: ["RS256"],
+    clockTolerance: 30,
+    requiredClaims: ["sub", "iat", "exp", "jti", "rel", "ctx"],
+  });
+  if (protectedHeader.typ !== "plugin-identity+jwt") throw new Error("bad header typ");
+  if (payload.typ !== "plugin-identity") throw new Error("bad payload typ");
+  if (typeof payload.sub !== "string" || payload.sub.length === 0) throw new Error("bad sub");
+  if (payload.ctx !== "personal" && payload.ctx !== "org") throw new Error("bad ctx");
+  return { userKey: `${payload.iss}|${payload.sub}`, release: payload.rel, ctx: payload.ctx };
+}
+```
+
+Python(`PyJWT[crypto]`):
+
+```python
+import jwt
+from jwt import PyJWKClient
+
+ISSUER = "https://auth.cindy.app/api/auth/plugin-identity"
+AUDIENCE = "cindy:public:your-plugin-id"
+jwks = PyJWKClient(f"{ISSUER}/.well-known/jwks.json", lifespan=300)  # 公钥集最多缓存 5 分钟
+
+def verify_cindy_identity(token: str) -> dict:
+    header = jwt.get_unverified_header(token)
+    if header.get("typ") != "plugin-identity+jwt":
+        raise ValueError("bad header typ")
+    key = jwks.get_signing_key_from_jwt(token).key
+    payload = jwt.decode(
+        token, key, algorithms=["RS256"], issuer=ISSUER, audience=AUDIENCE, leeway=30,
+        options={"require": ["sub", "iat", "exp", "jti", "rel", "ctx"]},
+    )
+    if payload.get("typ") != "plugin-identity":
+        raise ValueError("bad payload typ")
+    if not isinstance(payload.get("sub"), str) or not payload["sub"]:
+        raise ValueError("bad sub")
+    if payload.get("ctx") not in ("personal", "org"):
+        raise ValueError("bad ctx")
+    return {"user_key": f'{payload["iss"]}|{payload["sub"]}', "release": payload["rel"], "ctx": payload["ctx"]}
+```
+
+Go(`github.com/golang-jwt/jwt/v5` + `github.com/MicahParks/keyfunc/v3`):
+
+```go
+package identity
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/MicahParks/keyfunc/v3"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+const (
+	issuer   = "https://auth.cindy.app/api/auth/plugin-identity"
+	audience = "cindy:public:your-plugin-id"
+)
+
+// 公钥集每 5 分钟刷新一次(keyfunc 默认 1 小时)
+var jwks, _ = keyfunc.NewDefaultOverrideCtx(context.Background(),
+	[]string{issuer + "/.well-known/jwks.json"},
+	keyfunc.Override{RefreshInterval: 5 * time.Minute})
+
+func Verify(token string) (userKey, release, kind string, err error) {
+	claims := jwt.MapClaims{}
+	parsed, err := jwt.ParseWithClaims(token, claims, jwks.Keyfunc,
+		jwt.WithValidMethods([]string{"RS256"}),
+		jwt.WithIssuer(issuer),
+		jwt.WithAudience(audience),
+		jwt.WithIssuedAt(),
+		jwt.WithExpirationRequired(),
+		jwt.WithLeeway(30*time.Second),
+	)
+	if err != nil {
+		return "", "", "", err
+	}
+	if parsed.Header["typ"] != "plugin-identity+jwt" || claims["typ"] != "plugin-identity" {
+		return "", "", "", errors.New("bad typ")
+	}
+	sub, _ := claims["sub"].(string)
+	if sub == "" {
+		return "", "", "", errors.New("bad sub")
+	}
+	kind, _ = claims["ctx"].(string)
+	if kind != "personal" && kind != "org" {
+		return "", "", "", errors.New("bad ctx")
+	}
+	release, _ = claims["rel"].(string)
+	return issuer + "|" + sub, release, kind, nil
+}
+```
+
+示例里的插件 id 是占位符,换成你自己的;国内区把签发方换成 `https://auth.cindy.com.cn/api/auth/plugin-identity`,并分别配置。

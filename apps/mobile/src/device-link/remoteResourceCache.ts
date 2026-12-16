@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { resolveRemoteText } from '@cindy/device-link';
 import { deviceDisplayName, knownMobileDeviceName } from './deviceName';
-import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
+import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type ChatRowPreviewDescriptor, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
 
 const PREFIX = 'cindy.remoteResources.v1.';
 const LEGACY_FAILURE_READ_PREFIX = 'cindy.groupFailureReads.v1.';
@@ -61,7 +61,7 @@ function normalizeCloudHome(raw: unknown): CachedCloudHome | null {
     && (actor.avatar === null || typeof actor.avatar === 'string'));
   return {
     supported: home.supported,
-    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.externalId === id)) } : {}),
+    ...(Array.isArray(home.cindyIds) ? { cindyIds: home.cindyIds.filter(id => typeof id === 'string' && actors.some(actor => actor.retired !== true && actor.externalId === id)) } : {}),
     actors,
     deviceNames: home.deviceNames.flatMap(pair => {
       if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(part => typeof part === 'string')) return [];
@@ -103,6 +103,33 @@ function normalizeCollectionRows(collectionId: string, rawRows: unknown): Hosted
   return out;
 }
 
+function normalizeChatPreview(raw: unknown): ChatRowPreviewDescriptor | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Partial<ChatRowPreviewDescriptor>;
+  if (value.kind === 'threadShare') {
+    if (typeof value.own !== 'boolean' || typeof value.name !== 'string') return undefined;
+    return { kind: 'threadShare', own: value.own, name: value.name.slice(0, 512) };
+  }
+  if (value.kind === 'message') {
+    if (
+      (value.speaker !== 'system' && value.speaker !== 'self' && value.speaker !== 'other' && value.speaker !== 'direct')
+      || typeof value.name !== 'string'
+      || typeof value.text !== 'string'
+      || typeof value.isTask !== 'boolean'
+    ) {
+      return undefined;
+    }
+    return {
+      kind: 'message',
+      speaker: value.speaker,
+      name: value.name.slice(0, 512),
+      text: value.text.slice(0, 512),
+      isTask: value.isTask,
+    };
+  }
+  return undefined;
+}
+
 function normalizeChatRoster(raw: unknown): ChatRoster | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const roster = raw as Partial<ChatRoster>;
@@ -120,7 +147,9 @@ function normalizeChatRoster(raw: unknown): ChatRoster | null {
         ...(typeof member.avatarUrl === 'string' && member.avatarUrl.startsWith('https://') ? { avatarUrl: member.avatarUrl.slice(0, 8192) } : {}),
         avatarColor: typeof member.avatarColor === 'string' ? member.avatarColor.slice(0, 64) : '' }];
     }) : undefined;
+    const chatPreview = normalizeChatPreview(row.chatPreview);
     return [{ key: `chat:${item.ref.id}`, host: { deviceId: '', deviceName: '' }, item, groupMembers,
+      ...(chatPreview ? { chatPreview } : {}),
       ...(row.chatUnread && Number.isInteger(row.chatUnread.count) && row.chatUnread.count >= 0
         && typeof row.chatUnread.mentioned === 'boolean' && Number.isInteger(row.chatUnread.threadCount)
         && row.chatUnread.threadCount >= 0 && row.chatUnread.threadCount <= row.chatUnread.count
@@ -249,6 +278,9 @@ function estimateRowChars(row: HostedRemoteCollectionItem): number {
   if (cached !== undefined) return cached;
   let estimate = 240 + (row.item.display.avatar?.value.length ?? 0);
   if (typeof row.item.display.preview === 'string') estimate += row.item.display.preview.length;
+  if (row.chatPreview) {
+    estimate += 64 + row.chatPreview.name.length + (row.chatPreview.kind === 'message' ? row.chatPreview.text.length : 0);
+  }
   if (row.groupMembers) {
     for (const member of row.groupMembers) {
       estimate += 80 + member.avatar.length + (member.avatarUrl?.length ?? 0) + member.name.length;
@@ -578,7 +610,12 @@ export function cachedTaskFollowers(userId: string, deviceId: string, sessionId:
       for (const { rel, target } of row.item.links) {
         if (rel !== 'following' || target.kind !== 'session') continue;
         const key = JSON.stringify([row.host.deviceId, target.sessionId]);
-        byTask.set(key, [...(byTask.get(key) ?? []), row]);
+        let list = byTask.get(key);
+        if (!list) {
+          list = [];
+          byTask.set(key, list);
+        }
+        list.push(row);
       }
     }
     const name = (row: HostedRemoteCollectionItem) => resolveRemoteText(row.item.display.title);

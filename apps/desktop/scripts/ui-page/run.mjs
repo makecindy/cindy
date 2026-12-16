@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -63,19 +63,88 @@ async function writeBundle(dir, bundle) {
   }
 }
 
-function browserPath(explicit) {
+function findCachedPlaywrightHeadlessShellMac({
+  env = process.env,
+  homedir = os.homedir(),
+  arch = process.arch,
+  exists = existsSync,
+  readdir = readdirSync,
+} = {}) {
+  const configured = env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+  const cacheDirs = [];
+  const seen = new Set();
+  for (const dir of [
+    configured && configured !== '0' ? configured : null,
+    path.join(homedir, 'Library', 'Caches', 'ms-playwright'),
+  ]) {
+    if (dir && !seen.has(dir)) {
+      seen.add(dir);
+      cacheDirs.push(dir);
+    }
+  }
+  const archDirs =
+    arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac']
+      : ['chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac'];
+  for (const cacheDir of cacheDirs) {
+    let entries;
+    try {
+      entries = readdir(cacheDir);
+    } catch {
+      continue;
+    }
+    const shells = entries
+      .map((name) => {
+        const match = /^chromium_headless_shell-(\d+)$/.exec(name);
+        return match ? { name, revision: Number.parseInt(match[1], 10) } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.revision - a.revision);
+    for (const entry of shells) {
+      for (const archDir of archDirs) {
+        const candidate = path.join(cacheDir, entry.name, archDir, 'chrome-headless-shell');
+        if (exists(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+export function browserPath(
+  explicit,
+  {
+    headless = true,
+    platform = process.platform,
+    env = process.env,
+    homedir = os.homedir(),
+    arch = process.arch,
+    exists = existsSync,
+    readdir = readdirSync,
+    playwrightExecutablePath = () => chromium.executablePath(),
+  } = {},
+) {
   if (explicit) return explicit;
-  const installed = chromium.executablePath();
-  if (existsSync(installed)) return installed;
+  const installed = playwrightExecutablePath();
+  if (installed && exists(installed)) return installed;
+  if (platform === 'darwin' && headless) {
+    const headlessShell = findCachedPlaywrightHeadlessShellMac({
+      env,
+      homedir,
+      arch,
+      exists,
+      readdir,
+    });
+    if (headlessShell) return headlessShell;
+  }
   const candidates =
-    process.platform === 'darwin'
+    platform === 'darwin'
       ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-      : process.platform === 'win32'
-        ? [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
+      : platform === 'win32'
+        ? [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA]
             .filter(Boolean)
             .map((base) => path.join(base, 'Google/Chrome/Application/chrome.exe'))
         : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
-  const found = candidates.find((p) => existsSync(p));
+  const found = candidates.find((p) => exists(p));
   if (!found)
     throw new Error(
       '未找到浏览器。运行 pnpm --filter desktop exec playwright-core install chromium，或传 --browser <可执行文件路径>。',
@@ -226,6 +295,7 @@ export function overviewHtml(rows) {
 }
 
 const KEEP_RUNS = 20;
+const KEEP_PREVIEW_RELOADS = 5;
 const OVERVIEW_ROWS = 6;
 const HIDE_CONTROLS = '[data-ui-page-control]{visibility:hidden!important}';
 
@@ -243,6 +313,24 @@ async function pruneEvidence(outputRoot, current) {
     .sort((a, b) => b.time - a.time)
     .slice(KEEP_RUNS - 1);
   await Promise.all(stale.map((run) => rm(run.dir, { recursive: true, force: true })));
+}
+
+export function createPreviewCapture(page, evidence) {
+  const recent = [];
+  let warned = false;
+  return async (reload) => {
+    const file = path.join(evidence, `reload-${reload}.png`);
+    await writeFile(file, await page.screenshot(), { flag: 'wx' });
+    recent.push(file);
+    if (recent.length <= KEEP_PREVIEW_RELOADS) return;
+    try {
+      await unlink(recent.shift());
+    } catch (error) {
+      if (error.code === 'ENOENT' || warned) return;
+      warned = true;
+      console.warn(`旧预览截图清理失败（${error.code}），本次预览可能保留超过 ${KEEP_PREVIEW_RELOADS} 张重载截图。`);
+    }
+  };
 }
 
 const SCRATCH_PREFIX = 'cindy-ui-check-';
@@ -454,7 +542,7 @@ export async function runPlan(plan, options, externalSignal) {
           chrome: process.versions.chrome,
         }));
       } else {
-        const executablePath = browserPath(options.browser);
+        const executablePath = browserPath(options.browser, { headless: options.mode !== 'preview' });
         browser = await chromium.launch({
           executablePath,
           headless: options.mode !== 'preview',
@@ -526,6 +614,7 @@ export async function runPlan(plan, options, externalSignal) {
         theme: variant.theme,
         locale: variant.locale,
         platform: variant.platform,
+        platformExplicit: options.platformExplicit,
         viewport: variant.viewport,
         data: definition.cases[variant.case]?.data ?? {},
         storage: definition.cases[variant.case]?.storage,
@@ -566,8 +655,7 @@ export async function runPlan(plan, options, externalSignal) {
       const definition = item.definition;
       const timeout = definition.cases[variant.case]?.timeout ?? options.timeout;
       if (process.env.CINDY_UI_PROGRESS) process.stderr.write(`UI_VARIANT ${variant.id} ${role}\n`);
-      const dir = path.join(variant.id, role === 'before' ? 'before' : '');
-      await mkdir(path.join(evidence, dir), { recursive: true });
+      let dir;
       const result = {
         id: variant.id,
         role,
@@ -608,6 +696,10 @@ export async function runPlan(plan, options, externalSignal) {
       const capture = async (name, captureOptions = {}, { audit = true, failure = false } = {}) => {
         if ((timedOut || interrupted) && !failure)
           throw new Error(`variant stopped before capture ${name}`);
+        if (!dir) {
+          dir = path.join(result.id, role === 'before' ? 'before' : '');
+          await mkdir(path.join(evidence, dir), { recursive: true });
+        }
         const file = path.join(dir, `${name}.png`);
         const target = captureOptions.locator ?? opened.page;
         await target.screenshot({
@@ -673,15 +765,28 @@ export async function runPlan(plan, options, externalSignal) {
           result.timings.readyMs = Math.round(performance.now() - started);
           const { page } = opened;
           if (definition.adhoc && options.cases === 'all' && !item.expanded) {
-            item.expanded = true;
-            const cases = await page.evaluate(() => window.__uiPage.cases ?? null);
+            const { cases, mountedCase } = await page.evaluate(() => {
+              const { cases, ctx } = window.__uiPage;
+              return { cases, mountedCase: ctx.case };
+            });
             if (cases?.length) {
               definition.cases = Object.fromEntries(cases.map((name) => [name, { about: name }]));
-              const all = variantsFor(definition, { ...options, cases: 'all' });
-              Object.assign(variant, all[0]);
+              const all = variantsFor(definition, options);
+              const index = item.variants.indexOf(variant);
+              const sameCase = all.filter((entry) => entry.case === mountedCase);
+              const mounted = sameCase[index];
+              assert.ok(mounted, `Undeclared mounted case: ${mountedCase}`);
+              const otherCases = all.filter((entry) => entry.case !== mountedCase);
+              Object.assign(variant, mounted);
               Object.assign(result, { id: variant.id, case: variant.case, about: variant.case });
-              item.variants.splice(0, item.variants.length, variant, ...all.slice(1));
+              item.variants.splice(
+                index + 1,
+                item.variants.length - index - 1,
+                ...sameCase.slice(index + 1),
+                ...otherCases,
+              );
             }
+            item.expanded = true;
           }
           await capture('initial');
           if (options.mode === 'check') {
@@ -797,6 +902,7 @@ export async function runPlan(plan, options, externalSignal) {
       console.log(
         `UI_PREVIEW_READY ${evidence}\n关闭窗口或按 Ctrl+C 结束；源文件变化会重新编译并重置场景。`,
       );
+      const captureReload = createPreviewCapture(opened.page, evidence);
       let reloads = 0;
       while (!controller.signal.aborted && !opened.page.isClosed()) {
         await delay(750, undefined, { signal: controller.signal }).catch(() => {});
@@ -830,7 +936,7 @@ export async function runPlan(plan, options, externalSignal) {
           await opened.page.reload();
           await opened.page.waitForFunction(() => window.__uiPage?.ready);
           reloads++;
-          await opened.page.screenshot({ path: path.join(evidence, `reload-${reloads}.png`) });
+          await captureReload(reloads);
           console.log('UI_PREVIEW_RELOADED');
         } catch (error) {
           console.error(`预览更新失败：${error.message}。修正文件后会再次尝试。`);
@@ -850,7 +956,7 @@ export async function runPlan(plan, options, externalSignal) {
           const after = await measure('variantsMs', () => runVariant(item, variant, 'after'));
           rows.push({
             title: `${variant.page} · ${variant.case}`,
-            subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}`,
+            subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}${options.platforms.length > 1 ? ' · ' + variant.platform : ''}`,
             status: after.status,
             warnings: after.warnings.length,
             compare: Boolean(before),

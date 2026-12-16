@@ -140,7 +140,7 @@ vi.mock('../transport.js', async (importOriginal) => {
             if (rejectedPrompt) return;
             if (loseNextPrompt) return endOutput();
             output({ type: 'agent_start' });
-            if (restored && cmd.message === 'No extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.\\n\\nContinue') {
+            if (restored && cmd.message === 'Full access is now disabled. Follow the current task permissions.\\n\\nNo extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.\\n\\nContinue') {
               output({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
                 content: [{ type: 'text', text: restored }] } });
               output({ type: 'agent_settled' });
@@ -277,7 +277,11 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
 
   it('pushes the personalized turn-start status before pi emits any event', async () => {
     const { events } = await start(false, {}, {}, 'tool_use', { userName: '我是来买贵司股票的' });
-    const statuses = events.filter(event => event.type === 'status');
+    const statuses = await vi.waitFor(() => {
+      const seen = events.filter(event => event.type === 'status');
+      expect(seen.at(-1)).toMatchObject({ source: 'pi', data: { isRunning: true, status: 'Running bash…' } });
+      return seen;
+    });
     expect(statuses[0]).toMatchObject({
       source: 'pi',
       data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') },
@@ -383,7 +387,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
     ] }));
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
-      type: 'status', data: expect.objectContaining({ status: 'Compacting context…' }),
+      type: 'status', data: expect.objectContaining({ status: 'Compacting...' }),
     })));
     expect(events).toContainEqual(expect.objectContaining({
       type: 'text', data: expect.objectContaining({ text: 'Build finished.', isFinal: true }),

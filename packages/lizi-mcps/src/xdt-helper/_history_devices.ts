@@ -18,6 +18,7 @@ export interface HistoryDevice {
 }
 export interface HistoryRemoteDeps {
   captureAccess(): () => void;
+  getLocalDeviceId?(): string | null;
   listDevices(): Promise<HistoryDevice[]>;
   query(
     deviceId: string,
@@ -176,6 +177,10 @@ export async function queryHistoryDevices(
   deps: HistoryDeviceToolDeps,
   tool: HistoryQueryTool,
   args: Record<string, unknown> & { device: string },
+  options?: {
+    prepareRemoteArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
+    projectGroup?: (group: Record<string, unknown>) => Record<string, unknown>;
+  },
 ): Promise<XdtHelperToolResult> {
   const assertCurrent = deps.history.remote?.captureAccess() ?? (() => {});
   const scope = await resolveHistoryScope(
@@ -267,13 +272,14 @@ export async function queryHistoryDevices(
                   await deps.history.remote!.query(
                     device.deviceId,
                     tool,
-                    queryArgs,
+                    options?.prepareRemoteArgs?.(queryArgs) ?? queryArgs,
                   ),
                   device.deviceId,
                   deps.history.sessionUrl,
                 );
             assertCurrent();
-            return { ...result, ...device };
+            const group = { ...result, ...device };
+            return options?.projectGroup?.(group) ?? group;
           } catch {
             return { ...device, ok: false, errorCode: "REMOTE_UNAVAILABLE" };
           }

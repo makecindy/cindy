@@ -168,18 +168,22 @@ export function renderAuthorizedKeys(
   return next === snapshot.content ? null : next;
 }
 
-export async function writeAuthorizedKeys(snapshot: AuthorizedKeysSnapshot, next: string): Promise<void> {
+export async function writeAuthorizedKeys(snapshot: AuthorizedKeysSnapshot, next: string, assertCurrent?: () => void): Promise<void> {
   const { target } = snapshot;
+  assertCurrent?.();
   await fs.mkdir(target.sshDir, { recursive: true, mode: 0o700 });
-  await withCrossProcessLock(`${target.filePath}.cindy.lock`, { label: 'ssh-authorized-keys', waitMs: 12_000 }, async (lock) => {
+  await withCrossProcessLock(`${target.filePath}.cindy.lock`, { label: 'ssh-authorized-keys', waitMs: 12_000, beforeAttempt: assertCurrent }, async (lock) => {
     if (!lock.held) throw new AuthorizedKeysError('CONFLICT', 'authorized keys file is busy in another process');
     const temp = path.join(target.sshDir, `.${path.basename(target.filePath)}.cindy-${process.pid}-${randomBytes(6).toString('hex')}`);
     try {
+      assertCurrent?.();
       await fs.writeFile(temp, Buffer.from(next, 'latin1'), { flag: 'wx', mode: 0o600 });
+      assertCurrent?.();
       await fs.chmod(temp, 0o600);
       if (await readExact(target.filePath) !== snapshot.content) {
         throw new AuthorizedKeysError('CONFLICT', 'authorized keys file changed while Cindy was updating it');
       }
+      assertCurrent?.();
       await fs.rename(temp, target.filePath);
     } catch (error) {
       await fs.unlink(temp).catch(() => undefined);
@@ -188,7 +192,7 @@ export async function writeAuthorizedKeys(snapshot: AuthorizedKeysSnapshot, next
   });
 }
 
-export async function removeHeldCloudGuestFile(homeDir: string): Promise<boolean> {
+export async function removeHeldCloudGuestFile(homeDir: string, assertCurrent?: () => void): Promise<boolean> {
   const held = authorizedKeysTarget(homeDir, 'cloud-guest').filePath + CLOUD_GUEST_HELD_SUFFIX;
   let content: string | null;
   try {
@@ -198,6 +202,7 @@ export async function removeHeldCloudGuestFile(homeDir: string): Promise<boolean
     throw error;
   }
   if (content === null || text(segments(content)[0] ?? '') !== CLOUD_GUEST_FILE_MARKER) return false;
+  assertCurrent?.();
   await fs.unlink(held);
   return true;
 }
