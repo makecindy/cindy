@@ -16704,6 +16704,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           id: targetSessionId,
           agentKind: targetAgentKind,
           workingDir: meta.workDir,
+          workspaceKind: meta.workspaceKind,
+          projectDir: meta.projectDir,
           model: meta.model,
           ...(storedEffort ? { effort: storedEffort as CreateOpts['effort'] } : {}),
           ...(targetAgentKind === 'acp'
