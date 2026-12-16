@@ -365,8 +365,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
           ? resolveBoundLocalAccountId(sessionId, { agentKind, providerId, agentDeviceId, accountId }, current, ports.readTaskAccount)
           : accountId;
         const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId: boundAccountId });
+        const currentAccountId = agentKind === 'acp' && current?.agentKind === 'acp' && current.providerId === providerId
+          ? current.accountId ?? (!current.agentDeviceId && !current.remoteHostId
+              ? ports.readTaskAccount(sessionId, providerId, current.sdkSessionId)
+              : undefined)
+          : undefined;
         const cancelDeferred = current?.status === 'active' && current.model === model &&
-          isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId }) && ports.cancelDeferredRouteChoice;
+          isSameAcpModelRoute({ ...current, accountId: currentAccountId }, {
+            agentKind, providerId, agentDeviceId, accountId: boundAccountId,
+          }) && ports.cancelDeferredRouteChoice;
         const record = confirm || cancelDeferred ? await ports.readSessionModelChoice?.(sessionId) : null;
         assertCurrent();
         const pending = confirm ? ports.readPendingSessionTarget?.(sessionId) : undefined;

@@ -935,6 +935,32 @@ describe('model group session bindings', () => {
     expect(pinLocalSource).toHaveBeenCalledExactlyOnceWith(sessionId, { providerId: route.providerId });
   });
 
+  it('does not cancel a deferred ACP route when the same ACP engine targets another account', async () => {
+    const sessionId = 'deferred-account-change';
+    const providerId = 'acp-plugin:test:engine';
+    const selection = { type: 'route' as const, id: 'next' };
+    const current = { status: 'active', agentKind: 'acp', providerId, model: 'B' };
+    const target = { agentKind: 'acp' as const, providerId, model: 'B', accountId: 'account-B' };
+    const cancelDeferredRouteChoice = vi.fn(async () => true);
+    const markPendingModelGroupPick = vi.fn();
+    const readTaskAccount = vi.fn(() => 'account-A');
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true,
+      deviceLinkOrigin: () => 'owner',
+      readTaskAccount,
+      runtime: () => { throw new Error('Unexpected runtime lookup'); },
+      readSessionTarget: async () => current,
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice,
+      markPendingModelGroupPick,
+    });
+
+    expect(await handlers.bindSession({ sessionId, selection, route: target })).toBeUndefined();
+    expect(readTaskAccount).toHaveBeenCalledExactlyOnceWith(sessionId, providerId, undefined);
+    expect(cancelDeferredRouteChoice).not.toHaveBeenCalled();
+    expect(markPendingModelGroupPick).toHaveBeenCalledExactlyOnceWith(sessionId, modelGroupCandidateKey(target));
+  });
+
   it('reconciles a late bind against an active native account while letting pre-create binds replace stale pins', async () => {
     const providerId = 'acp-plugin:test:engine';
     const baseRoute = { agentKind: 'acp' as const, providerId, model: 'B', accountId: 'acct-b' };

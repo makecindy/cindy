@@ -21,8 +21,8 @@ afterEach(() => {
   coordinator.__resetAgentSwitchCoordinatorForTests();
 });
 
-function setup(device: string | null) {
-  const binding = { selection, currentAccountId: 'first', routeName: 'Group', autoSwitch: true };
+function setup(device: string | null, currentAccountId: string | undefined = 'first', targetAccountId: string | undefined = 'first') {
+  const binding = { selection, currentAccountId, routeName: 'Group', autoSwitch: true };
   const bind = vi.fn(async (request: ModelGroupBindSessionRequest): Promise<unknown> => ({
     deferred: false, sessionId: request.sessionId, selection: request.selection, pickedKey: modelGroupCandidateKey(request.route!),
   }));
@@ -43,13 +43,19 @@ function setup(device: string | null) {
   } });
   const resolve = async () => ({
     outcome: 'routed', decisionId: 'choice', supportsDeferredSessionSelection: true, groupName: 'New',
-    modelName: 'B', sourceName: 'Example', route: { ...session, model: 'B', accountId: 'first' },
+    modelName: 'B', sourceName: 'Example', route: { ...session, model: 'B', ...(targetAccountId ? { accountId: targetAccountId } : {}) },
   });
   const ctx = {
-    ...owner, ...coordinator, ...local, ...remote, isSameAcpModelRoute, sessionId: 'target', session,
+    ...owner, ...coordinator, ...local, ...remote, isSameAcpModelRoute, sessionId: 'target',
+    session: {
+      ...session,
+      modelGroupBinding: { currentAccountId },
+      modelGroupCurrentBinding: { currentAccountId },
+    },
     modelGroupsTaskDeviceId: device, modelGroupsConfig: null, sessionNavigationVersionRef: { current: 1 },
     resolveDeviceModelGroup: resolve, resolveModelGroup: resolve, setDetachedBindingKey: vi.fn(),
     noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn() }, t: (key: string) => key,
+    stageSessionModelGroup: vi.fn(async () => ({ staged: true })),
     isPluginEngineEffort: () => false, sessionManagedKey: 'original', clearStagedSafetyRefusalModelSwitch: vi.fn(),
     pluginEngineSwitchSelectRef: { current: vi.fn(async () => true) },
   };
@@ -58,6 +64,18 @@ function setup(device: string | null) {
     ctx, binding, bind, read, unbind, commit, recheck,
   };
 }
+
+it.each([
+  { name: 'different accounts', current: 'account-A', target: 'account-B', staged: true },
+  { name: 'same account', current: 'account-A', target: 'account-A', staged: false },
+  { name: 'both accounts unset', current: undefined, target: undefined, staged: false },
+])('routes same-engine ACP selection correctly for $name', async ({ current, target, staged }) => {
+  const { ctx, pick, bind } = setup(null, current, target);
+  expect(await pick(selection)).toBe(true);
+  expect(ctx.stageSessionModelGroup).toHaveBeenCalledTimes(Number(staged));
+  expect(ctx.pluginEngineSwitchSelectRef.current).toHaveBeenCalledTimes(Number(!staged));
+  expect(bind).toHaveBeenCalledTimes(Number(!staged));
+});
 
 for (const device of [null, 'remote']) {
   it.each(['ok', 'rejected', 'deferred', 'stale', 'account', 'effort', 'absent', 'offline',
