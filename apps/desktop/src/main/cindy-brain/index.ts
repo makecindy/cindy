@@ -3123,7 +3123,14 @@ export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
     dispatcherSingleton,
     nodeRuntimeBrokerSingleton,
     runtimePluginHost,
-    [networkSlotSingleton, pluginDownloads, errandSlotSingleton, getDesktopHostTerminalService(false)],
+    [
+      networkSlotSingleton,
+      fsSlotSingleton,
+      pluginDownloads,
+      errandSlotSingleton,
+      cindySlotSingleton,
+      getDesktopHostTerminalService(false),
+    ],
   );
 }
 
@@ -6758,6 +6765,8 @@ export function getGhostCindySlot(): GhostCindySlot {
   if (!cindySlotSingleton) {
     cindySlotSingleton = new GhostCindySlot({
       getGhost: findGhostForInstanceId,
+      isSharedGuestCall: (ghostId, callId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       getOwnerScopeKey: () => activeOwnerScopeKey(),
       isOwnerBoundaryPending: () => isGhostBoundaryPending(),
       dispatchMediaRequest: createPluginMediaRequester({
@@ -7758,6 +7767,8 @@ export function getGhostFsSlot(): GhostFsSlot {
       ownerKey: () => JSON.stringify(getActiveDataOwnerPushStamp()),
       resolvePickedDirectory: getGhostPickedDirectory,
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId),
+      isSharedGuestCall: (id, callId) =>
+        isPluginHostToolSharedGuestCaller(id, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       watchDirectory: async (root, changed, failed) => {
         const { watcherHostClient } = await import('../watcher-host/index.js');
         if (watcherHostClient.isDegraded) throw new Error('FILE_WATCH_UNAVAILABLE');

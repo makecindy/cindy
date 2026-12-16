@@ -48,6 +48,7 @@ import { createRuntimePluginInputHooks } from '../../maker-ipc/runtimePluginTask
 import { isSharedGuestTurnActive, markSharedGuestSteer, wasSharedGuestTurn, withSharedGuestInput, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
 import { GhostErrandSlot } from '../errandSlot.js';
+import { GhostFsSlot } from '../fsSlot.js';
 import { GhostNetworkSlot } from '../networkSlot.js';
 import { HostTerminalService } from '../../terminal/hostTerminalService.js';
 import { createTerminalToolExecutor } from '../../terminal/terminalToolAccess.js';
@@ -2404,6 +2405,216 @@ it('retains shared-guest isolation for host-managed terminal jobs from start thr
     expect(posted).toHaveLength(3);
   } finally {
     terminalService.disposeScoped();
+  }
+});
+
+it('retains shared-guest isolation for picked-directory watchers until unwatch or disposal', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000099';
+  const SELF_ID = '10000000-0000-4000-8000-000000000099';
+  const f = fixture();
+  f.ghost.manifest.agent!.hostTools = ['files', 'groups-read', 'groups-write'];
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+
+  const pickedRoot = await realpath(tempDir('cindy-picked-watch-'));
+  const pickedSubdir = join(pickedRoot, 'owner-dir');
+  await mkdir(pickedSubdir, { recursive: true });
+  const statRoot = await (await import('node:fs/promises')).lstat(pickedRoot, { bigint: true });
+  const pickedDir = { path: pickedRoot, dev: statRoot.dev.toString(), ino: statRoot.ino.toString() };
+  const watcherHandlers: Array<(event: { path: string; type: 'create' | 'update' | 'delete' }) => void> = [];
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+
+  let fsSlot!: GhostFsSlot;
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    null,
+    null,
+    [{ hasPendingSharedGuestWorkFor: id => fsSlot.hasPendingSharedGuestWorkFor(id) }],
+  )!;
+  fsSlot = new GhostFsSlot({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    ownerKey: () => 'owner-1',
+    resolvePickedDirectory: (id, ref) => (id === 'dashboard' && ref === 'dir-1' ? pickedDir : null),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    watchDirectory: async (_root, changed) => {
+      watcherHandlers.push(changed);
+      return async () => undefined;
+    },
+    dataRootDir: () => pickedRoot,
+    callInfo: () => null,
+    inFlightCallInfo: () => null,
+    getSessionSnapshot: async () => null,
+    requestWriteConfirm: async () => ({ decision: 'deny' }) as never,
+    writeSaveDeposit: async () => null,
+  });
+
+  const room = {
+    id: ROOM_ID,
+    name: 'Ops',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group',
+    state: 'joined',
+    archived: false,
+    response_mode: 'mentioned',
+    speaking_mode: 'auto',
+    updated_at: '2026-12-16T05:05:00Z',
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(body.content);
+      return { id: `30000000-0000-4000-8000-0000000005${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const server = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...server.hostTools, close: () => server.close() };
+    },
+  };
+  const sendGroup = (text: string) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool: 'send_group_message',
+    args: { group_id: ROOM_ID, text },
+  }, () => true, ports);
+
+  try {
+    const guestCall = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-fs-watch',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+    const watchRes = await fsSlot.handleFsRequest('dashboard', {
+      type: 'fs-request',
+      root: 'picked',
+      directoryRef: 'dir-1',
+      op: 'watch',
+    }) as { ok: boolean; watchId?: string };
+    expect(watchRes.ok).toBe(true);
+    const guestWatchId = watchRes.watchId!;
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { watchId: guestWatchId } });
+    await expect(guestCall).resolves.toMatchObject({ ok: true });
+
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(fsSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+
+    watcherHandlers[0]!({ path: 'changed.txt', type: 'update' });
+    const changesRes = await fsSlot.handleFsRequest('dashboard', {
+      type: 'fs-request',
+      root: 'picked',
+      directoryRef: 'dir-1',
+      op: 'changes',
+      watchId: guestWatchId,
+      cursor: 0,
+    }) as { ok: boolean; events?: Array<{ path: string }> };
+    expect(changesRes.ok).toBe(true);
+    expect(changesRes.events?.[0]?.path).toBe('changed.txt');
+    expect(code(await sendGroup('from surviving guest picked watcher'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(0);
+
+    await fsSlot.handleFsRequest('dashboard', {
+      type: 'fs-request',
+      root: 'picked',
+      directoryRef: 'dir-1',
+      op: 'unwatch',
+      watchId: guestWatchId,
+    });
+    expect(fsSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner after guest unwatch'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(1);
+
+    const ownerWatchRes = await fsSlot.handleFsRequest('dashboard', {
+      type: 'fs-request',
+      root: 'picked',
+      directoryRef: 'dir-1',
+      op: 'watch',
+      path: 'owner-dir',
+    }) as { ok: boolean; watchId?: string };
+    expect(ownerWatchRes.ok).toBe(true);
+    const ownerWatchId = ownerWatchRes.watchId!;
+    expect(fsSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner during owner picked watch'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+
+    const reuseWatchGuest = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-fs-watch-reuse',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    await fsSlot.handleFsRequest('dashboard', {
+      type: 'fs-request',
+      root: 'picked',
+      directoryRef: 'dir-1',
+      op: 'changes',
+      watchId: ownerWatchId,
+      cursor: 0,
+    });
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { ok: true } });
+    await expect(reuseWatchGuest).resolves.toMatchObject({ ok: true });
+    expect(fsSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('while guest-reused picked watcher live'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(2);
+    fsSlot.disposePlugin('dashboard');
+    expect(fsSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner after watcher disposal'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+  } finally {
+    fsSlot.disposeAll();
   }
 });
 

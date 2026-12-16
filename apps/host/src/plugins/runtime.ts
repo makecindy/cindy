@@ -396,6 +396,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const fsSlot = new GhostFsSlot({ beginOperation: id => retirement.begin(id), getGhost, dataRootDir: () => root('ghost-fs'),
     ownerKey: () => owner, resolvePickedDirectory: getGhostPickedDirectory,
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
     callInfo: id => current() ? cards.callInfoOf(id) : null,
     inFlightCallInfo: id => current() ? cards.inFlightCallInfoOf(id) : null,
     getSessionSnapshot: async (id, instance) => current() ? resolveGhostFsSessionSnapshot(options.getSession, id, instance) : null,
@@ -824,7 +826,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     dispatcher,
     node,
     taskPlugins,
-    [network, download, ...(options.backgroundGuestWork ?? [])],
+    [network, fsSlot, download, ...(options.backgroundGuestWork ?? [])],
   )!;
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),

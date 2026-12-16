@@ -158,6 +158,7 @@ export interface CindySlotDeps {
   >;
   resolveOneshotModel?(modelId: string): { providerId: string; agentKind: AgentKind; model: string } | null;
   getPendingCallSignal?(ghostId: string, callId: string): AbortSignal | null;
+  isSharedGuestCall?(ghostId: string, callId?: string): boolean;
   holdPipeCall?(ghostId: string, callId: string, budgetMs: number): void;
   releasePipeCall?(ghostId: string, callId: string): void;
   claimPipeCall?(
@@ -247,6 +248,8 @@ interface CindyAsyncJob {
   verb: string;
   startedAt: number;
   status: 'running' | 'done' | 'failed';
+  ownerScopeKey?: string;
+  sharedGuest?: boolean;
   result?: {
     url: string;
     hash: string;
@@ -573,7 +576,9 @@ export class GhostCindySlot {
     if (p.callId !== undefined && (typeof p.callId !== 'string' || p.callId.length === 0 || p.callId.length > MAX_CALL_ID_LEN)) {
       return { ok: false, message: 'callId 不合法(1–128 字符的字符串,或不传)' };
     }
-    const callId = (p.callId as string | undefined) ?? 'unattributed';
+    const rawCallId = typeof p.callId === 'string' && p.callId.length > 0 ? p.callId : undefined;
+    const callId = rawCallId ?? 'unattributed';
+    const sharedGuest = this.deps.isSharedGuestCall?.(ghostId, rawCallId) === true;
 
     if (p.aspectRatio !== undefined) {
       if (info.category !== 'image') {
@@ -911,7 +916,14 @@ export class GhostCindySlot {
         }
         this.evictSettledJobs(ghostId);
         const jobId = randomUUID();
-        const job: CindyAsyncJob = { ghostId, verb: info.verb, startedAt: Date.now(), status: 'running' };
+        const job: CindyAsyncJob = {
+          ghostId,
+          verb: info.verb,
+          startedAt: Date.now(),
+          status: 'running',
+          ownerScopeKey,
+          ...(sharedGuest ? { sharedGuest: true } : {}),
+        };
         this.jobs.set(jobId, job);
         backgrounded = true;
         void runExec()
@@ -993,6 +1005,22 @@ export class GhostCindySlot {
       if (job.ghostId === ghostId && job.status === 'running') return true;
     }
     return (this.inflight.get(ghostId) ?? 0) > 0 || (this.mediaOps.get(ghostId) ?? 0) > 0;
+  }
+
+  hasPendingSharedGuestWorkFor(ghostId: string): boolean {
+    if (this.deps.isOwnerBoundaryPending()) return false;
+    const ownerScopeKey = this.deps.getOwnerScopeKey();
+    for (const job of this.jobs.values()) {
+      if (
+        job.ghostId === ghostId
+        && job.status === 'running'
+        && job.sharedGuest === true
+        && job.ownerScopeKey === ownerScopeKey
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private evictSettledJobs(ghostId: string): void {

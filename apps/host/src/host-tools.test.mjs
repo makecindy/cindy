@@ -34,6 +34,7 @@ import { composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHos
 import { GhostPipeDispatcher } from '../../desktop/src/main/cindy-brain/pipeDispatcher.ts';
 import { GhostNodeRuntimeBroker } from '../../desktop/src/main/cindy-brain/nodeRuntimeBroker.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
+import { GhostFsSlot } from '../../desktop/src/main/cindy-brain/fsSlot.ts';
 import { GhostSubscriptionGateway } from '../../desktop/src/main/cindy-brain/subscriptionGateway.ts';
 import { HostTerminalService } from '../../desktop/src/main/terminal/hostTerminalService.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
@@ -790,7 +791,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         approvedControlPoints: ['will-tool-call'],
         manifest: {
           ...ghost.manifest,
-          agent: { hostTools: ['terminal', 'groups-read', 'groups-write'] },
+          agent: { hostTools: ['files', 'terminal', 'groups-read', 'groups-write'] },
           tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
           network: { hosts: ['api.example.test'] },
           node: { entry: 'node/worker.cjs', entries: ['node/child.cjs'], protocol: 'json-rpc-stdio', lifecycle: 'resident', childSpawn: true },
@@ -864,15 +865,33 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         },
       });
       const hostTerminalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-terminal-guest-'));
+      const hostPickedReal = await fs.realpath(hostTerminalDir);
+      const hostPickedStat = await fs.lstat(hostPickedReal, { bigint: true });
+      const hostPickedDir = { path: hostPickedReal, dev: hostPickedStat.dev.toString(), ino: hostPickedStat.ino.toString() };
+      let hostFsSlot;
       const composedLookup = composePendingGhostCallLookup(
         dispatcher,
         { hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id) },
         hookGateway,
         [
           { hasPendingSharedGuestWorkFor: id => hostNetwork.hasPendingSharedGuestWorkFor(id) },
+          { hasPendingSharedGuestWorkFor: id => hostFsSlot.hasPendingSharedGuestWorkFor(id) },
           hostTerminal,
         ],
       );
+      hostFsSlot = new GhostFsSlot({
+        getGhost: id => (id === 'tavern' ? nodeGhost : null),
+        ownerKey: () => 'owner',
+        resolvePickedDirectory: (id, ref) => (id === 'tavern' && ref === 'host-dir-1' ? hostPickedDir : null),
+        isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
+        watchDirectory: async () => async () => undefined,
+        dataRootDir: () => hostPickedReal,
+        callInfo: () => null,
+        inFlightCallInfo: () => null,
+        getSessionSnapshot: async () => null,
+        requestWriteConfirm: async () => ({ decision: 'deny' }),
+        writeSaveDeposit: async () => null,
+      });
       hostNetwork = new GhostNetworkSlot({
         getGhost: id => (id === 'tavern' ? nodeGhost : null),
         isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
@@ -1311,7 +1330,40 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(hostTerminal.hasPendingSharedGuestWorkFor('tavern'), false);
         assert.equal(body(await callFromWorker('host-terminal-after-exit', 'after host guest terminal exit')).ok, true);
         assert.equal(writes.length, 13);
+
+        const fsWatchParent = dispatcher.callGhostTool({
+          ghostId: 'tavern',
+          tool: 'page_action',
+          args: {},
+          sessionId: 'host-page-fs-watch',
+          sharedGuest: true,
+        });
+        await Promise.resolve();
+        const hostWatch = await hostFsSlot.handleFsRequest('tavern', {
+          type: 'fs-request',
+          root: 'picked',
+          directoryRef: 'host-dir-1',
+          op: 'watch',
+        });
+        assert.equal(hostWatch.ok, true);
+        dispatcher.handleToolResult('tavern', { callId: liveCallIds[9], ok: true, result: { watchId: hostWatch.watchId } });
+        await fsWatchParent;
+        assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(hostFsSlot.hasPendingSharedGuestWorkFor('tavern'), true);
+        assert.equal(body(await callFromWorker('host-watch-denied', 'while host guest watcher live')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 13);
+        assert.equal((await hostFsSlot.handleFsRequest('tavern', {
+          type: 'fs-request',
+          root: 'picked',
+          directoryRef: 'host-dir-1',
+          op: 'unwatch',
+          watchId: hostWatch.watchId,
+        })).ok, true);
+        assert.equal(hostFsSlot.hasPendingSharedGuestWorkFor('tavern'), false);
+        assert.equal(body(await callFromWorker('host-watch-after-unwatch', 'after host guest unwatch')).ok, true);
+        assert.equal(writes.length, 14);
       } finally {
+        hostFsSlot.disposeAll();
         await hostNetwork.disposeAll();
         nodeBroker.destroyAll();
         composedService.close();
