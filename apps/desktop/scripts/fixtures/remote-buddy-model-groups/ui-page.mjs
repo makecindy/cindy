@@ -35,8 +35,8 @@ export default {
       assert.equal(await controls.getByText('A-only Original Route', { exact: true }).count(), 0);
       await ui.capture('b-summary-bound-route');
       await page.getByRole('button', { name: await ui.t('bots.model.openSettings') }).click();
-      const destination = await page.getByTestId('fixture-root').getAttribute('data-location');
-      assert.equal(destination, '/settings?tab=model-groups&section=buddies&buddyDevice=fixture-b');
+      const destination = '/settings?tab=model-groups&section=buddies&buddyDevice=fixture-b';
+      await page.getByTestId('fixture-root').and(page.locator(`[data-location="${destination}"]`)).waitFor();
       return;
     }
     const settings = page.getByTestId('remote-buddy-models');
