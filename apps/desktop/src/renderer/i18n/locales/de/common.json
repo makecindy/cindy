@@ -17756,6 +17756,7 @@
     "branchChip": {
       "label": "Branch",
       "loading": "Branches werden geladen…",
+      "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "loadFailed": "Branches konnten nicht geladen werden — zum Wiederholen klicken",
       "currentTooltip": "Aktueller Branch",
       "sourceTooltip": "Quellbranch des Worktrees",

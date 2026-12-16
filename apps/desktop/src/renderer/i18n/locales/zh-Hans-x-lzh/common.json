@@ -17670,6 +17670,7 @@
     "branchChip": {
       "label": "分支",
       "loading": "方载分支…",
+      "empty": "暂无可选分支，点此重载",
       "loadFailed": "分支录加载未成，点此再试",
       "currentTooltip": "今之分支",
       "sourceTooltip": "worktree 源分支",

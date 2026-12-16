@@ -17670,6 +17670,7 @@
     "branchChip": {
       "label": "ブランチ",
       "loading": "ブランチを読み込み中…",
+      "empty": "選択できるブランチがありません。クリックして更新",
       "loadFailed": "ブランチの読み込みに失敗しました。クリックして再試行",
       "currentTooltip": "現在のブランチ",
       "sourceTooltip": "worktree のソースブランチ",

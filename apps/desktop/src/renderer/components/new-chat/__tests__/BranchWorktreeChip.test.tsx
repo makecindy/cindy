@@ -688,6 +688,32 @@ it('keeps remote refresh available while worktree is off and disables capsule du
   expect(branchButton().getAttribute('aria-disabled')).toBe('true');
   await act(async () => resolve({ status: { ...checkoutStatus, current: 'feature' } }));
 });
+it('distinguishes a successful empty branch list from a failed refresh and recovers after the first commit', async () => {
+  const checkout = setupCheckout(true, { current: '', head: '' });
+  vi.mocked(window.electronAPI.worktreeDetectCwd).mockResolvedValue({
+    isGitRepo: true,
+    gitInstalled: true,
+    isInsideWorktree: false,
+    repoRoot: '/repo',
+    supportsCheckout: true,
+  });
+  const list = vi.mocked(window.electronAPI.worktreeListBranches).mockResolvedValue({ current: '', branches: [] });
+  render(<CheckoutRow defaultEnabled remembered="" />);
+  await waitFor(() => expect(list).toHaveBeenCalled());
+  await openPopover();
+  const refresh = await screen.findByRole('button', { name: 'newChat.branchChip.empty' });
+  expect(screen.queryByText('newChat.branchChip.loadFailed')).toBeNull();
+  list.mockRejectedValue(new Error('offline'));
+  fireEvent.click(refresh);
+  const retry = await screen.findByRole('button', { name: 'newChat.branchChip.loadFailed' });
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+  list.mockResolvedValue({ current: 'main', branches: ['main'] });
+  fireEvent.click(retry);
+  await screen.findByRole('option', { name: 'main' });
+  expect(screen.queryByText('newChat.branchChip.loadFailed')).toBeNull();
+  expect(checkout.mock.calls.every(([request]) => request.action === 'status')).toBe(true);
+});
+
 it('lazy-loads branches on menu open and does not refetch them on focus', async () => {
   const checkout = setupCheckout();
   const listBranches = vi.mocked(window.electronAPI.worktreeListBranches);

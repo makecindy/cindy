@@ -17754,6 +17754,7 @@
     "branchChip": {
       "label": "Branch",
       "loading": "Loading branches…",
+      "empty": "No branches available. Click to refresh",
       "loadFailed": "Failed to load branches — click to retry",
       "currentTooltip": "Current branch",
       "sourceTooltip": "Worktree source branch",
