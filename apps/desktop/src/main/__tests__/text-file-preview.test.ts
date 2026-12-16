@@ -148,8 +148,20 @@ describe('readTextFilePreview fd & capability guards', () => {
     expect('transferRequired' in hostRes).toBe(false);
   });
 
-  it('refuses a preview when the checked file is replaced by a symlink before open', async () => {
-    if (process.platform === 'win32') return;
+  it('refuses a preview when the checked file is replaced by a symlink before open', async ({ skip }) => {
+    const probeDir = makeTmpDir();
+    const probeTarget = path.join(probeDir, 'target.txt');
+    fs.writeFileSync(probeTarget, 'probe');
+    try {
+      fs.symlinkSync(probeTarget, path.join(probeDir, 'link.txt'), 'file');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+        skip();
+        return;
+      }
+      throw error;
+    }
     const dir = makeTmpDir();
     const outsideDir = makeTmpDir();
     const file = path.join(dir, 'swapped.txt');
