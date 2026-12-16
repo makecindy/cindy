@@ -2101,7 +2101,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
         resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id ?? null,
+          .find(session => session.requestSessionId === sdkSessionId)?.id
+          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
       });
       await claudeProxy.ready();
     }

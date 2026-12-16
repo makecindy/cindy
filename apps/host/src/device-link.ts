@@ -3177,6 +3177,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const confirmation = await revoke(deviceId);
       return { ...this.state(), ...(confirmation && { pending: true }) };
     },
+    resolveRemoteAgentClaudeSessionId(sdkSessionId: string): string | null {
+      if (closed) return null;
+      return remoteAgentHost?.resolveClaudeSessionId(sdkSessionId) ?? null;
+    },
     async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
       assertCurrent();
       if (action.startsWith('ssh-access-') && action !== 'ssh-access-status') refuseHostSettingWrite();

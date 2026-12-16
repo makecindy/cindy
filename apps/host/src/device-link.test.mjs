@@ -4674,13 +4674,20 @@ test('Host runs built-in engines for a same-account computer only on providers o
     listAvailableAgents: () => ['claude-code'],
     startHostedAgentSession: async (kind, options) => {
       starts.push({ kind, options });
+      const end = Promise.withResolvers();
       return {
         id: options.sessionId,
+        agentKind: kind,
+        requestSessionId: `claude-sdk-${options.sessionId}`,
         model: options.model,
         onEvent: () => () => {},
+        events: () => ({ async *[Symbol.asyncIterator]() { await end.promise; } }),
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        setInteractionResolver() {},
         send: async () => {},
+        steer: async () => {},
         abort: async () => {},
-        close: async () => {},
+        close: async () => { end.resolve(); },
       };
     },
     forkSdkSession: async () => { throw new Error('unused'); },
@@ -4763,6 +4770,12 @@ test('Host runs built-in engines for a same-account computer only on providers o
   assert.equal(starts[0].options.model, 'model-a');
   assert.ok(starts[0].options.deviceHosted, 'hosted session must carry the controller workspace bridge');
   assert.equal(starts[0].options.deviceHosted.guest, undefined);
+
+  const hostSessionId = starts[0].options.sessionId;
+  await waitFor(() => host.resolveRemoteAgentClaudeSessionId(`claude-sdk-${hostSessionId}`) === hostSessionId);
+  assert.equal(host.resolveRemoteAgentClaudeSessionId('claude-sdk-unknown'), null);
+  await host.stop();
+  assert.equal(host.resolveRemoteAgentClaudeSessionId(`claude-sdk-${hostSessionId}`), null);
 });
 
 test('Host syncs online peer WOL profile on connect and persists it to profileDir registry', async t => {
