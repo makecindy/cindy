@@ -100,7 +100,11 @@
     "removeTitle": "移除标题",
     "managersOnlyTopicNotice": "当前仅群主和管理员可发起新话题，你可以打开已有话题参与讨论。",
     "newTopic": "新建话题",
-    "closeNewTopic": "收起发帖框"
+    "closeNewTopic": "收起发帖框",
+    "slowmodeActive": "慢速模式：每 {{duration}} 1 条",
+    "slowmodeTopicActive": "慢速模式：每 {{duration}} 可发 1 个新话题",
+    "slowmodeCooldown": "慢速模式 · 还需 {{duration}} 可发言",
+    "slowmodeTopicCooldown": "慢速模式 · 还需 {{duration}} 可发新话题"
   },
   "timeline": {
     "newMessages_one": "{{count}} 条新消息",
@@ -389,7 +393,18 @@
     "topicPostPermission": "谁可以发起新话题",
     "topicPostPermissionAll": "所有成员",
     "topicPostPermissionManagers": "仅群主和管理员",
-    "replyModeTopicAllNote": "话题模式下，自动回复仅对群首页新话题生效；话题内回复需 @ 提及或引用对应伙伴。"
+    "replyModeTopicAllNote": "话题模式下，自动回复仅对群首页新话题生效；话题内回复需 @ 提及或引用对应伙伴。",
+    "slowmodeSection": "慢速模式",
+    "slowmodeOff": "关闭",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分钟",
+    "slowmodeHours": "{{count}} 小时",
+    "messageSlowmode": "发言间隔",
+    "messageSlowmodeHint": "限制普通成员连续发言的最小间隔；群主、管理员与伙伴不受限制。",
+    "topicPostSlowmode": "发新话题间隔",
+    "topicPostSlowmodeHint": "限制普通成员发新话题与话题内回复的最小间隔；群主、管理员与伙伴不受限制。",
+    "topicReplySlowmode": "话题内回复间隔",
+    "topicReplySlowmodeHint": "限制普通成员在话题内连续回复的最小间隔；群主、管理员与伙伴不受限制。"
   },
   "errors": {
     "memberLimit": "一个群需要 2–6 位伙伴",
@@ -423,7 +438,10 @@
     "topicPostForbidden": "当前仅群主和管理员可以发起新话题。",
     "threadShareForbidden": "话题模式下不支持将话题回复同步到群首页。",
     "topicRootDeleted": "原话题已删除，无法继续回复。",
-    "messageDeleteForbidden": "你没有权限删除这条消息。"
+    "messageDeleteForbidden": "你没有权限删除这条消息。",
+    "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
+    "topicLocked": "该话题已锁定，无法继续回复。",
+    "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -554,7 +572,14 @@
     "deleteMessageBody": "删除后将无法恢复，群内所有成员都将不再看到这条消息。",
     "deleteTopicTitle": "删除这个话题？",
     "deleteTopicMessage": "原话题将被删除且无法恢复，已有回复将保留为只读记录。",
-    "deleteMessageConfirm": "删除"
+    "deleteMessageConfirm": "删除",
+    "lockTopic": "锁定话题",
+    "unlockTopic": "解锁话题",
+    "lockTopicFailed": "更新话题锁定状态失败。",
+    "chatModeSwitchedToTopic": "从这里开始使用话题模式",
+    "chatModeSwitchedToStandard": "从这里恢复普通对话",
+    "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
+    "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
   },
   "mask": {
     "toolAccess": "工具权限",
@@ -820,6 +845,8 @@
   "topicCard": {
     "replyTopic": "回复话题",
     "expand": "展开",
-    "collapse": "收起"
+    "collapse": "收起",
+    "lockedBadge": "已锁定",
+    "viewTopic": "查看话题"
   }
 }

@@ -1367,21 +1367,23 @@ describe("IM source card", () => {
     expect(html).toContain("#general");
   });
 
-  it("keeps the plugin label on a relayed WeChat card and hides the plugin reference material", () => {
+  it("shows the plugin label, sender and chat on a generic relay card while hiding reference material", () => {
     const text = "发布时间定了吗？";
     const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
-      + "[渠道说明] 回复会发回微信群。\n[/Plugin-provided reference material]";
+      + "[渠道说明] 回复会发回原群。\n[/Plugin-provided reference material]";
     const html = render([
       msg("relay", { text: stored, images: [], files: [], pastedTextRanges: [{ start: text.length + 2, end: stored.length, display: "附带资料" }] }, {
-        sourcePlugin: { pluginId: "cindy-wechat-groups", name: "微信群里的 Cindy",
-          relay: { platform: "wechat", chatType: "group", chatName: "产品群", sender: { id: "wxid_a", name: "Chris", isOwner: false } } },
+        sourcePlugin: { pluginId: "acme-chat", name: "Acme Chat",
+          relay: { platform: "relay-provided-label", chatType: "group", chatName: "产品群", sender: { id: "sender-a", name: "Chris", isOwner: false } } },
       }),
     ]);
-    expect(html).toContain("Cindy · 来自 微信");
-    expect(html).toContain("由插件「微信群里的 Cindy」发送");
+    expect(html).toContain("Chris · Acme Chat");
+    expect(html).toContain("产品群");
+    expect(html).toContain("由插件「Acme Chat」发送");
     expect(html).toContain(text);
     expect(html).not.toContain("渠道说明");
     expect(html).not.toContain("附带资料");
+    expect(html).not.toContain("relay-provided-label");
     expect(html).toContain("message.agentBubble");
   });
 });
@@ -1713,7 +1715,7 @@ describe("queued message text while an ask card blocks the composer", () => {
   const longQueuedText = '排队长正文'.repeat(700);
   function mountQueuedBody(
     text: string,
-    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean } = {},
+    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean; onOpenSessionLink?: (url: string) => void } = {},
   ) {
     pendingBubbleHarness.longMessage = options.longMessage === true;
     pendingBubbleHarness.sentInlineText = options.atoms ? text : null;
@@ -1733,9 +1735,22 @@ describe("queued message text while an ask card blocks the composer", () => {
     const host = document.createElement('div');
     const root = createRoot(host);
     act(() => root.render(<MessageRenderer items={[pendingItem as any]}
-      pendingSend={pendingSend} companion={options.companion === true} />));
+      pendingSend={pendingSend} companion={options.companion === true} onOpenSessionLink={options.onOpenSessionLink} />));
     return { host, unmount: () => act(() => root.unmount()) };
   }
+
+  it('opens the original task link from expanded queued text', () => {
+    const onOpenSessionLink = vi.fn();
+    const url = 'cindy://session/example?device=remote';
+    const h = mountQueuedBody(`查看[排查任务](${url})后继续`, { onOpenSessionLink });
+    try {
+      const link = [...h.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
+        !span.childElementCount && span.textContent?.includes('排查任务'));
+      expect(link).toBeDefined();
+      act(() => link!.click());
+      expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(url);
+    } finally { h.unmount(); }
+  });
 
   it.each(['plain', 'atoms'])('keeps expanded long %s queued text readable without a giant native view', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, atoms: kind === 'atoms' });

@@ -1,4 +1,4 @@
-import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
+import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -105,7 +105,7 @@ export function createHostCompanionStart(ports: {
     const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
     const check = () => {
       if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
-        || (!groupAccess && (!isHostFeishuCompanionLane(row) || !ports.authority(botId))))
+        || (!groupAccess && (!isHostRunnableCompanionLane(row) || !ports.authority(botId))))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
       groupAccess?.();
     };

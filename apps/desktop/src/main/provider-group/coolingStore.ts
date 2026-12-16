@@ -90,8 +90,9 @@ function mergeCooling(
   return merged;
 }
 
-export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
-  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey)).then(() => undefined).catch((error: unknown) => {
+export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> {
+  return store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable }).then(() => undefined).catch((error: unknown) => {
+    if (assertWritable) throw error;
     log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }
@@ -112,12 +113,34 @@ function updateAccountCooling(edit: (current: ProviderGroupPersistedCooling) => 
   return accountWrites;
 }
 
-export function clearSubscriptionAccountCooling(providerId: string, accountId: string): Promise<void> {
-  return updateAccountCooling(current => {
-    const next = { ...current, [providerId]: { ...current[providerId] } };
-    delete next[providerId][accountId];
-    return next;
-  });
+function clearAccountScopes(
+  current: ProviderGroupPersistedCooling,
+  bucketKey: string,
+  accountId: string,
+  scopes?: readonly string[],
+): ProviderGroupPersistedCooling {
+  const members = current[bucketKey];
+  if (!members || !(accountId in members)) return current;
+  const nextMembers = { ...members };
+  if (!scopes) {
+    delete nextMembers[accountId];
+  } else {
+    const existing = currentCooling(members[accountId], Date.now());
+    for (const scope of scopes) delete existing[scope];
+    if (Object.keys(existing).length > 0) nextMembers[accountId] = existing;
+    else delete nextMembers[accountId];
+  }
+  const next = { ...current, [bucketKey]: nextMembers };
+  if (Object.keys(nextMembers).length === 0) delete next[bucketKey];
+  return next;
+}
+
+export function clearSubscriptionAccountCooling(
+  providerId: string,
+  accountId: string,
+  scopes?: readonly string[],
+): Promise<void> {
+  return updateAccountCooling(current => clearAccountScopes(current, providerId, accountId, scopes));
 }
 
 export function readPluginEngineAccountCooling(): ProviderGroupPersistedCooling {
@@ -147,22 +170,7 @@ export function clearPluginEngineAccountCooling(
   accountId: string,
   scopes?: readonly string[],
 ): Promise<void> {
-  return updatePluginEngineCooling(current => {
-    const members = current[engineKey];
-    if (!members || !(accountId in members)) return current;
-    const nextMembers = { ...members };
-    if (!scopes) {
-      delete nextMembers[accountId];
-    } else {
-      const existing = currentCooling(members[accountId], Date.now());
-      for (const scope of scopes) delete existing[scope];
-      if (Object.keys(existing).length > 0) nextMembers[accountId] = existing;
-      else delete nextMembers[accountId];
-    }
-    const next = { ...current, [engineKey]: nextMembers };
-    if (Object.keys(nextMembers).length === 0) delete next[engineKey];
-    return next;
-  });
+  return updatePluginEngineCooling(current => clearAccountScopes(current, engineKey, accountId, scopes));
 }
 
 export const __testing = { normalize, mergeCooling };

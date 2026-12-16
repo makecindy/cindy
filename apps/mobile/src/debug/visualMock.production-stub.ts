@@ -52,6 +52,10 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
   return unavailable();
 }
 
+export function subscribeVisualPeerReconnect(_listener: () => void): () => void {
+  return () => {};
+}
+
 export function getVisualMockAgentNetPreferences(): { enabled: boolean; onlyEncrypted: boolean } {
   return DEFAULT_AGENT_NET_PREFERENCES;
 }

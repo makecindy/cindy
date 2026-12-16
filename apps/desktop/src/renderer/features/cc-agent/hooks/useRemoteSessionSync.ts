@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
+import { localDeviceControl, useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
 import { createLogger } from '@/lib/logger';
 import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -252,6 +253,7 @@ export function useRemoteSessionSync(
   sessionId: string | undefined,
   deviceId: string | undefined,
 ): RemoteSessionSync {
+  const controlEpoch = useLocalControlEpoch(deviceId);
   const engineRef = useRef<RemoteSyncEngine | null>(null);
   const [suspectStall, setSuspectStall] = useState(false);
   const [content, setContent] = useState({ sessionId, deviceId, state: 'syncing' as RemoteContentRecoveryState });
@@ -272,13 +274,25 @@ export function useRemoteSessionSync(
       return;
     }
     setContent({ sessionId, deviceId, state: 'syncing' });
+    if (controlEpoch === null) return;
+    const control = localDeviceControl();
     let relayAvailable: boolean | undefined;
     let peerAvailable = remoteProjectsStore.getDeviceIds().includes(deviceId);
     let peerResponsive: boolean | undefined;
-    const canRead = () => relayAvailable !== false && peerAvailable && peerResponsive !== false;
+    const canRead = () => control.epoch(deviceId) === controlEpoch && relayAvailable !== false && peerAvailable && peerResponsive !== false;
     const subscription = createRemoteSessionSubscription(deviceId, sessionId);
+    let disposed = false;
+    const subscribe = async () => {
+      try {
+        await subscription.subscribe();
+      } catch (error) {
+        if (!disposed) control.denied(deviceId, controlEpoch, error);
+        throw error;
+      }
+    };
     const recovery = createRemoteContentRecovery({
-      subscribe: () => subscription.subscribe(),
+      canRead,
+      subscribe,
       reconcile: () => makerChatStore.reconcileRemoteMessages(sessionId, { freshHistory: true }),
       changed: (state) => setContent({ sessionId, deviceId, state }),
       completed: (elapsedMs) => {
@@ -293,7 +307,7 @@ export function useRemoteSessionSync(
         canRead,
         subscribe: () => {
           if (!recovery.isReady()) { recovery.request(canRead()); return; }
-          return subscription.subscribe()
+          return subscribe()
             .catch((err) => log.warn('device-link subscribe(session) failed', err));
         },
         unsubscribe: () => subscription.release(),
@@ -376,6 +390,7 @@ export function useRemoteSessionSync(
     window.addEventListener('focus', onFocus);
 
     return () => {
+      disposed = true;
       recovery.dispose();
       offDevices();
       offStatus();
@@ -387,7 +402,7 @@ export function useRemoteSessionSync(
       engine.dispose();
       engineRef.current = null;
     };
-  }, [sessionId, deviceId]);
+  }, [sessionId, deviceId, controlEpoch]);
 
   const contentState = content.sessionId === sessionId && content.deviceId === deviceId ? content.state : 'syncing';
   return { resync, suspectStall, forceFinalize, contentState };

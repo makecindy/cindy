@@ -183,6 +183,7 @@ export class DesktopViewerController {
   private opening = false;
   private epoch = 0;
   private resuming = false;
+  private pendingDisplayId: string | null = null;
   private retryAt = 0;
   private retryDelay = 1000;
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -413,6 +414,7 @@ export class DesktopViewerController {
     this.scope = scope;
     this.videoRoute.restart();
     this.resuming = scope.resume === true;
+    this.pendingDisplayId = null;
     this.retryDelay = 1000;
     this.publish({
       target: scope.target,
@@ -526,6 +528,8 @@ export class DesktopViewerController {
         isCurrent: () => this.epoch === epoch && !this.disposed && this.scope.active,
         onCapabilities: (caps) => {
           this.publish({ caps });
+          if (this.pendingDisplayId && !caps.displays.some((d) => d.id === this.pendingDisplayId))
+            throw new Error('DESKTOP_DISPLAY_MISSING');
           if (caps.platform === 'darwin' && !this.scope.target?.screen && !this.scope.target?.handoff && !this.credentialSettings)
             this.credentialSettings = this.credential('settings');
         },
@@ -534,6 +538,8 @@ export class DesktopViewerController {
         },
       });
       if (epoch !== this.epoch) return;
+      if (this.pendingDisplayId && lease.display.id !== this.pendingDisplayId)
+        throw new Error('DESKTOP_DISPLAY_MISSING');
       if (skipResolution) this.rememberedLease = lease.lease;
       this.publish({
         caps,
@@ -606,6 +612,7 @@ export class DesktopViewerController {
       .catch(() => {});
     const blocked =
       remoteDesktopFailureKey(code) ??
+      (this.pendingDisplayId && code === 'DESKTOP_DISPLAY_MISSING' ? 'disconnected' : null) ??
       (/DESKTOP_(VIEW_ONLY|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/.test(code)
         ? 'controlUnavailable'
         : null);
@@ -811,6 +818,7 @@ export class DesktopViewerController {
     this.cancel(true);
     this.videoRoute.restart();
     this.resuming = false;
+    this.pendingDisplayId = displayId;
     this.publish({ displayId });
     void this.connect();
   }
@@ -1516,7 +1524,7 @@ export class DesktopViewerController {
         )
           return;
         if (
-          (this.media.waitingForDisplay || this.state.controlPending) &&
+          (!this.state.controlling || this.media.waitingForDisplay || this.state.controlPending) &&
           !message.events.every((event) => event.kind === 'release')
         ) {
           this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
@@ -1630,6 +1638,7 @@ export class DesktopViewerController {
   private present(status: string): void {
     if (status === 'live') this.mediaChanging = false;
     this.retryDelay = 1000;
+    this.pendingDisplayId = null;
     this.publish({ ready: true, status });
     if (
       !this.unlockAttempted &&

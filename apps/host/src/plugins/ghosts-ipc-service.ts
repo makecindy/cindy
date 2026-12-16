@@ -51,6 +51,10 @@ import {
 } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { buildGhostRecommendationSnapshot } from '../../../desktop/src/main/cindy-brain/ghostRecommendationSnapshot.js';
 import {
+  readGhostComposerOrderHints,
+  readMarketGhostUpdatedAtById,
+} from '../../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
+import {
   consumeGhostRecommendationPriority,
   readGhostRecommendationEntries,
 } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
@@ -263,11 +267,13 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
   function buildRecommendationsSnapshot(runtime: PluginRuntime): HomePluginRecommendationsSnapshot {
     try {
+      const ghosts = runtime.availableGhostsReadOnly();
       return buildGhostRecommendationSnapshot(
         deps.getOwnerId(),
-        runtime.availableGhostsReadOnly(),
+        ghosts,
         readGhostRecommendationEntries(),
         loadGhostRecentIds(),
+        readMarketGhostUpdatedAtById(ghosts, runtime.root('plugin-market', 'ledger.v1.json')),
       );
     } catch {
       log.warn('ghost recommendation snapshot unavailable');
@@ -379,7 +385,12 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       typeof workingDir === 'string' && workingDir.trim().length > 0
         ? listDisabledGhostIdsForWorkdir(workingDir)
         : [];
-    return projectGhostComposerEntries(runtime.availableGhostsReadOnly(), disabled);
+    const ghosts = runtime.availableGhostsReadOnly();
+    return projectGhostComposerEntries(
+      ghosts,
+      disabled,
+      readGhostComposerOrderHints(ghosts, runtime.root('plugin-market', 'ledger.v1.json')),
+    );
   }
 
   function assertMutationStillValid(runtime: PluginRuntime, owner: HostIpcOwnerStamp): void {

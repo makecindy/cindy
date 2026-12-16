@@ -28,6 +28,7 @@ const m = vi.hoisted(() => {
   return {
     deferred, plan, plans, providers, Provider, owner: 'owner-a', boundary: false, muted: false,
     offlineEnabled: false, offlineReady: false,
+    localEngine: null as null | { warm: ReturnType<typeof vi.fn>; transcribe: ReturnType<typeof vi.fn> },
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
@@ -94,7 +95,13 @@ vi.mock('../VoiceInputDataStore.js', () => ({ registerVoiceInputDataStoreIpc: vi
 vi.mock('../speaker/index.js', () => ({ registerVoiceSpeakerFilterIpc: vi.fn(), getSpeakerFilterService: () => ({ createGate: () => undefined }) }));
 vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
-  getLocalAsrService: () => ({ supported: true, isReady: () => m.offlineReady, cancelDownload: m.cancelOfflineDownload, releaseEngine: m.releaseOfflineEngine }),
+  getLocalAsrService: () => ({
+    supported: true,
+    isReady: () => m.offlineReady,
+    cancelDownload: m.cancelOfflineDownload,
+    releaseEngine: m.releaseOfflineEngine,
+    ...(m.localEngine ? { getEngine: () => m.localEngine } : {}),
+  }),
 }));
 vi.mock('../../windowsTaskbarNative.js', () => ({
   getSystemOutputMuted: async () => m.muted,
@@ -160,6 +167,7 @@ beforeEach(() => {
   m.boundary = false;
   m.offlineEnabled = false;
   m.offlineReady = false;
+  m.localEngine = null;
   m.cancelOfflineDownload.mockClear();
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
@@ -222,6 +230,31 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect((await starting).ok).toBe(true);
     expect(m.providers).toHaveLength(1);
   });
+  it('runs ready local SenseVoice in parallel with a claimed prewarmed cloud chain', async () => {
+    m.offlineEnabled = true;
+    m.offlineReady = true;
+    m.localEngine = {
+      warm: vi.fn(async () => {}),
+      transcribe: vi.fn(async () => '本地实时兜底文本'),
+    };
+    const warmup = plan();
+    warmup.disposed.resolve();
+    await prewarmVoiceInputProvider({ pressTriggered: true, refinementEnabled: false });
+    await warmup.started.promise;
+    expect(m.providers[0]?.candidates?.map((candidate) => candidate.kind)).toEqual([
+      'litellm-volcengine-sauc-asr',
+    ]);
+
+    const event = windowEvent();
+    const result = await start(event);
+    expect(result.ok).toBe(true);
+    expect(m.providers).toHaveLength(1);
+    expect(m.localEngine.warm).toHaveBeenCalledOnce();
+
+    warmup.connect.resolve();
+    await invoke('cancel', event);
+    expect(m.providers[0]?.dispose).toHaveBeenCalledOnce();
+  });
   it.each([false, true])('dispatches refinement after delayed flush only when not cancelled (%s)', async cancelled => {
     const refine = vi.spyOn(DictationRefiner.prototype, 'refine').mockResolvedValue({
       accepted: false, sourceSegmentIds: [], basedOnText: 'spoken', elapsedMs: 0,
@@ -258,6 +291,27 @@ describe('registered main dictation lifecycle (#6656)', () => {
     event.sender.once.mock.calls.find(([name]) => name === 'destroyed')![1]();
     await vi.waitFor(() => expect(m.muted).toBe(false));
     expect(m.providers.at(-1)!.dispose).toHaveBeenCalledOnce();
+  });
+  it('returns the original fallback error without duplicate IPC warnings', async () => {
+    const event = windowEvent();
+    const failure = new Error('SYSTEM_AUDIO_UNAVAILABLE', {
+      cause: Object.assign(new Error('private path'), { code: 'ERR_DLOPEN_FAILED' }),
+    });
+    m.setMuted.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    for (const recordingId of ['load-a', 'load-b']) {
+      expect(await invoke('mute-system-audio', event, { recordingId }))
+        .toEqual({ ok: false, error: 'SYSTEM_AUDIO_UNAVAILABLE' });
+    }
+    expect(m.logWarn.mock.calls).toEqual([
+      ['Windows host mute failed', { operation: 'hostMute', stage: 'fallback_load', code: 'DLOPEN_FAILED' }],
+    ]);
+  });
+  it('does not log the detailed Windows helper failure a second time at the IPC boundary', async () => {
+    const { WindowsMuteError } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+    m.restore.mockRejectedValueOnce(new WindowsMuteError());
+    const result = await invoke('restore-system-audio', windowEvent(), { recordingId: 'restore-fault' });
+    expect(result).toEqual({ ok: false, error: 'DESKTOP_HOST_MUTE_UNAVAILABLE' });
+    expect(m.logWarn).not.toHaveBeenCalledWith('system audio restore failed', expect.anything());
   });
   it('reports failed scoped restoration and retains the lease for retry', async () => {
     const event = windowEvent();

@@ -7,6 +7,28 @@ import type { Session } from '@/lib/ccAgent.types';
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('refreshes only the matching local task on undo and reapply from this owner generation', () => {
+  const onTurnChangeSetUpdated = vi.fn((_callback: (value: unknown, stamp: unknown) => void) => vi.fn());
+  vi.stubGlobal('window', { electronAPI: { maker: { onTurnChangeSetUpdated } } });
+  setDataOwnerGeneration('owner', 7);
+  const current = vi.fn(), other = vi.fn();
+  const off = subscribeTurnChangeSetUpdated('task', current);
+  const offOther = subscribeTurnChangeSetUpdated('other', other);
+  const stamp = { dataOwnerId: 'owner', ownerGeneration: 7 };
+  const undone = { sessionId: 'task', summary: { sessionId: 'task', id: 'set', workspaceState: 'undone' } };
+  const applied = { ...undone, summary: { ...undone.summary, workspaceState: 'applied' } };
+  for (const [push] of onTurnChangeSetUpdated.mock.calls) {
+    push(undone, { ...stamp, dataOwnerId: 'other' });
+    push(undone, { ...stamp, ownerGeneration: 6 });
+    push(undone, stamp);
+    push(applied, stamp);
+  }
+  expect(current.mock.calls).toEqual([[undone], [applied]]);
+  expect(other).not.toHaveBeenCalled();
+  off();
+  offOther();
+});
+
 it('filters summary pushes by device, task and owner', () => {
   const onRemotePush = vi.fn((_callback: (value: unknown, stamp: unknown) => void) => vi.fn());
   const onTurnChangeSetUpdated = vi.fn();

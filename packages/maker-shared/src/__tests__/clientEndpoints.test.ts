@@ -23,6 +23,7 @@ const VALID_MANIFEST = {
   xHookWsUrl: 'wss://x-hook.example.com',
   feishuHookWsUrl: 'wss://feishu-hook.example.com',
   discordHookWsUrl: 'wss://telegram-hook.example.com/discord',
+  wecomHookWsUrl: 'wss://feishu-hook.example.com/wecom',
   slackHookWsUrl: 'wss://slack-hook.example.com',
   webhookApiBaseUrl: 'https://webhook.example.com',
   websiteUrl: 'https://www.example.com',
@@ -98,6 +99,23 @@ describe('parseClientEndpointManifest(字段可按 region 缺省)', () => {
     expect(parseClientEndpointManifest(JSON.stringify({
       ...VALID_MANIFEST, cloudInstanceApiBaseUrl: value,
     }))).toEqual({ ok: false, reason: `${reason}:cloudInstanceApiBaseUrl` });
+  });
+
+  it('不含企业微信组织机器人地址的旧清单照常解析，入口地址为空', () => {
+    const { wecomHookWsUrl: _unused, ...legacy } = VALID_MANIFEST;
+    expect(parseClientEndpointManifest(JSON.stringify(legacy))).toMatchObject({
+      ok: true, endpoints: { wecomHookWsUrl: '', feishuHookWsUrl: 'wss://feishu-hook.example.com' },
+    });
+  });
+
+  it.each([
+    ['https://feishu-hook.example.com/wecom', 'invalid-protocol'],
+    ['ws://feishu-hook.example.com/wecom', 'invalid-protocol'],
+    ['wss://user:pass@feishu-hook.example.com/wecom', 'credentials-in-url'],
+  ])('企业微信组织机器人地址只接受 wss：%s', (value, reason) => {
+    expect(parseClientEndpointManifest(JSON.stringify({
+      ...VALID_MANIFEST, wecomHookWsUrl: value,
+    }))).toEqual({ ok: false, reason: `${reason}:wecomHookWsUrl` });
   });
 
   it('忽略旧跨区字段，区域路由不依赖远端清单', () => {
