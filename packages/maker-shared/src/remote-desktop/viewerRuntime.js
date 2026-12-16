@@ -890,14 +890,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     portraitWidth = width;
     render();
   }
-  function render() {
+  function render(resendViewport = false) {
     const r = layout();
+    const previous = shown;
     shown = {
       ...r,
       stageWidth: stage.clientWidth,
       cursorBounds: cursorViewport(0),
     };
-    if (config.nativeMedia && epoch)
+    if (
+      config.nativeMedia && epoch &&
+      (resendViewport || !previous || previous.x !== r.x || previous.y !== r.y ||
+        previous.width !== r.width || previous.height !== r.height)
+    )
       post({
         type: "nativeViewport",
         fillHeight: false,
@@ -1061,6 +1066,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let dcFlushTimer = null;
   let lastDcFlush = -Infinity;
   const DIRECT_INPUT_COALESCE_MS = 4;
+  let nativeFlushScheduled = false;
   function isUnorderedMoveBatch(events) {
     return (
       events.length > 0 &&
@@ -1080,7 +1086,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     );
   }
   function scheduleDirectFlush(immediate) {
-    if (!directChannelReady() || sending || hostPaste || inputGateUntil) return;
+    if (sending || hostPaste || inputGateUntil) return;
+    if (nativeVideoActive) {
+      if (nativeFlushScheduled) return;
+      nativeFlushScheduled = true;
+      Promise.resolve().then(() => {
+        nativeFlushScheduled = false;
+        if (nativeVideoActive && epoch && control) flush();
+      });
+      return;
+    }
+    if (!directChannelReady()) return;
     const now = performance.now();
     const wait = immediate
       ? 0
@@ -2791,6 +2807,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       case "resume":
         resetStats();
+        if (config.nativeMedia && epoch) render(true);
         if (video.srcObject) video.play().catch(() => {});
         break;
       case "releaseInput":
@@ -3052,15 +3069,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         video.muted = !message.audio;
         trickleIce = message.trickleIce === true;
         retries = 0;
-        render();
+        render(true);
         if (!config.nativeMedia) connect();
         break;
       case "nativeVideo":
         if (!config.nativeMedia || message.epoch !== epoch) break;
         nativeVideoActive = message.active === true;
         image.style.visibility = nativeVideoActive ? "hidden" : "";
-        clipNetworkStatus();
-        paintBackground();
+        render(true);
         break;
       case "nativeCursor":
         if (config.nativeMedia && message.epoch === epoch)
@@ -3217,8 +3233,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         flush();
         break;
       case "ack":
-        if (message.epoch === epoch && message.sequence === seq)
+        if (sending && message.epoch === epoch && message.sequence === seq) {
           sending = false;
+          if (nativeVideoActive && control) flush();
+        }
         break;
       case "stop":
         image.onload = null;

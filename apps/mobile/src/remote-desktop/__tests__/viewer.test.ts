@@ -308,6 +308,120 @@ describe("display change with a kept stream", () => {
 });
 
 describe("native media overlay", () => {
+  function liveTouchViewer() {
+    const v = viewer(false, true, true);
+    v.send({ type: "init", epoch: "native", width: 1920, height: 1080 });
+    v.send({ type: "mode", mode: "touch" });
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "nativeVideo", epoch: "native", active: true });
+    v.messages.length = 0;
+    return v;
+  }
+
+  it("sends a live tap and its focus hint together before the input timer", async () => {
+    const v = liveTouchViewer();
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointerup", 1, 100, 300);
+    await Promise.resolve();
+    const batches = () => v.messages.filter((m) => m.type === "input");
+    expect(batches()).toMatchObject([{
+      epoch: "native",
+      fieldTap: true,
+      events: [
+        { kind: "button", down: true, x: 0.25, y: 0.5 },
+        { kind: "button", down: false, x: 0.25, y: 0.5 },
+      ],
+    }]);
+    v.ack();
+    v.flush();
+    expect(batches()).toHaveLength(1);
+  });
+
+  it("keeps a drag start ordered and sends the latest movement and release on matching ACK", async () => {
+    const v = liveTouchViewer();
+    const batches = () => v.messages.filter((m) => m.type === "input");
+    v.pointer("pointerdown", 1, 100, 300);
+    v.frame(65);
+    v.pointer("pointermove", 1, 140, 300);
+    await Promise.resolve();
+    expect(batches()).toMatchObject([{ events: [
+      { kind: "button", down: true, x: 0.25 },
+      { kind: "move", x: 0.35 },
+    ] }]);
+    const { sequence } = batches()[0];
+    v.pointer("pointermove", 1, 160, 300);
+    v.pointer("pointermove", 1, 180, 300);
+    v.pointer("pointerup", 1, 200, 300);
+    v.send({ type: "ack", epoch: "previous", sequence });
+    v.send({ type: "ack", epoch: "native", sequence: sequence - 1 });
+    await Promise.resolve();
+    expect(batches()).toHaveLength(1);
+    v.ack();
+    expect(batches().at(1)).toMatchObject({
+      sequence: sequence + 1,
+      events: [{ kind: "move", x: 0.45 }, { kind: "button", down: false, x: 0.5 }],
+    });
+    v.ack();
+    v.flush();
+    expect(batches()).toHaveLength(2);
+  });
+
+  it("sends the initial scroll aim and two-finger delta as one native batch", async () => {
+    const v = liveTouchViewer();
+    v.pointer("pointerdown", 1, 100, 250);
+    v.pointer("pointerdown", 2, 200, 250);
+    v.pointer("pointermove", 1, 100, 230);
+    v.pointer("pointermove", 2, 200, 230);
+    v.frame();
+    await Promise.resolve();
+    expect(v.messages.filter((m) => m.type === "input")).toMatchObject([{ events: [
+      { kind: "move", x: 0.375 },
+      { kind: "scroll", dx: 0, dy: 20 },
+    ] }]);
+  });
+
+  it("leaves screenshot input on the fallback timer and cancels a stopped native batch", async () => {
+    const v = liveTouchViewer();
+    const tap = () => {
+      v.pointer("pointerdown", 1, 100, 300);
+      v.pointer("pointerup", 1, 100, 300);
+    };
+    const batches = () => v.messages.filter((m) => m.type === "input");
+    tap();
+    v.send({ type: "nativeVideo", epoch: "native", active: false });
+    await Promise.resolve();
+    expect(batches()).toHaveLength(0);
+    v.flush();
+    expect(batches()).toHaveLength(1);
+    v.ack();
+    v.send({ type: "nativeVideo", epoch: "native", active: true });
+    tap();
+    v.send({ type: "stop" });
+    await Promise.resolve();
+    v.flush();
+    expect(batches()).toHaveLength(1);
+  });
+
+  it("skips unchanged native viewports during drag and resends geometry on resize and reconnect", () => {
+    const v = liveTouchViewer();
+    const viewports = () => v.messages.filter((m) => m.type === "nativeViewport");
+    v.pointer("pointerdown", 1, 100, 300);
+    v.frame(65);
+    for (let x = 110; x <= 250; x += 2) v.pointer("pointermove", 1, x, 300);
+    v.pointer("pointerup", 1, 250, 300);
+    expect(viewports()).toHaveLength(0);
+    v.elements.stage.clientWidth = 320;
+    v.resize();
+    expect(viewports()).toMatchObject([{ epoch: "native", width: 320, height: 180 }]);
+    v.send({ type: "stop" });
+    v.send({ type: "init", epoch: "again", width: 1920, height: 1080 });
+    expect(viewports().at(-1)).toMatchObject({ epoch: "again", width: 320, height: 180 });
+    v.messages.length = 0;
+    v.send({ type: "nativeVideo", epoch: "again", active: true });
+    v.send({ type: "resume" });
+    expect(viewports()).toHaveLength(2);
+  });
+
   it("leaves RTC negotiation to native and shares the exact input geometry", () => {
     const v = viewer(true, true, true);
     v.send({ type: "init", epoch: "native", width: 1920, height: 1080 });
