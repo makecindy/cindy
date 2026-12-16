@@ -556,7 +556,7 @@ function reconcileClaudePromptEstimates(
   cumulative: ModelUsageDeltaEntry | undefined,
   segments: TurnUsageSegment[],
 ): ModelUsageDeltaEntry | undefined {
-  if (!cumulative || !segments.some(segment => segment[CLAUDE_SUBAGENT_PROMPT_ESTIMATE])) return cumulative;
+  if (!cumulative || !segments.some(segment => segment[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]?.requestCoverageConfirmed)) return cumulative;
   if (segments.some(segment => !segment.complete || segment.requestBoundaryUnknown || segment.ambiguousPriceVariant)) return cumulative;
   const final = sumTurnUsageSegments(segments);
   if (cumulative.outputTokensDelta !== final.outputTokens) return cumulative;

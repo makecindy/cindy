@@ -204,6 +204,7 @@ export class ClaudeSubagentUsageBridge {
   private readonly segmentsByOwner = new Map<string, {
     taskId: string;
     registered: boolean;
+    requestCount: number;
     lastRequestAt: number;
     segments: BillingReceipt[];
   }>();
@@ -276,7 +277,10 @@ export class ClaudeSubagentUsageBridge {
     if (sdkSessionId && agentId) {
       const owner = JSON.stringify([sdkSessionId, agentId]);
       const current = this.segmentsByOwner.get(owner);
-      if (current) current.lastRequestAt = Date.now();
+      if (current) {
+        current.lastRequestAt = Date.now();
+        current.requestCount += 1;
+      }
       segments = current?.segments;
       if (!segments) {
         if (this.segmentsByOwner.size >= MAX_TRACKED_TASKS) {
@@ -292,7 +296,9 @@ export class ClaudeSubagentUsageBridge {
         }
         if (this.segmentsByOwner.size < MAX_TRACKED_TASKS) {
           segments = [];
-          this.segmentsByOwner.set(owner, { taskId, segments, registered: Boolean(selected), lastRequestAt: Date.now() });
+          this.segmentsByOwner.set(owner, {
+            taskId, segments, registered: Boolean(selected), requestCount: 1, lastRequestAt: Date.now(),
+          });
         }
       }
     }
@@ -346,9 +352,12 @@ export class ClaudeSubagentUsageBridge {
     const totalTokens = task ? task.latestInputTokens + task.cumulativeOutputTokens : 0;
     if (sdkSessionId) {
       const owner = JSON.stringify([sdkSessionId, taskId]);
-      const segments = this.segmentsByOwner.get(owner)?.segments;
+      const entry = this.segmentsByOwner.get(owner);
       this.segmentsByOwner.delete(owner);
-      if (segments?.length) return { totalTokens, billing: { sdkSessionId, segments: segments.slice() } };
+      if (entry?.segments.length) {
+        const { requestCount, segments } = entry;
+        return { totalTokens, billing: { sdkSessionId, requestCount, segments: segments.slice() } };
+      }
     }
     return totalTokens > 0 ? { totalTokens } : undefined;
   }

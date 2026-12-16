@@ -84,6 +84,7 @@ export const MODEL_REQUEST_SOURCE = Symbol('cindy.model-request-source');
 export const MODEL_SUBAGENT_USAGE = Symbol('cindy.model-subagent-usage');
 export const CLAUDE_SUBAGENT_PROMPT_ESTIMATE = Symbol('cindy.claude-subagent-prompt-estimate');
 export interface ClaudeSubagentPromptEstimate {
+  requestCoverageConfirmed?: true;
   inputTokens: number;
   cacheReadTokens: number;
   cacheCreateTokens: number;
