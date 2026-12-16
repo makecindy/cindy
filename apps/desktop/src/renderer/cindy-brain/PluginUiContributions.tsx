@@ -758,12 +758,13 @@ export function PluginUiSidebarSections({ entries, sessionId, upperRef }: {
     {entries.map(entry => {
       const storageKey = sidebarOwnerStorageKey(`sidebar.pluginSection.v2:${entry.instanceId}:${entry.contribution.id}`, dataOwnerId);
       return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId}
-        availableHeight={available} limit={limit} />;
+        availableHeight={available} limit={limit} viewportRef={list} />;
     })}
   </div>;
 }
-function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight, limit }: {
+function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight, limit, viewportRef }: {
   entry: PluginUiEntry; sessionId: string | null; storageKey: string; availableHeight: number; limit: number;
+  viewportRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(() => {
@@ -790,7 +791,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight,
   const available = !!view && (view.scope !== 'task' || sessionId && !getStickySessionDeviceId(sessionId));
   const title = state?.title ?? entry.contribution.title;
   const size = useSidebarSectionSize('height.' + storageKey, availableHeight, limit,
-    !!(visible && available && expanded && state?.visible !== false), title);
+    !!(visible && available && expanded && state?.visible !== false), title, viewportRef);
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">
     {size.handle}

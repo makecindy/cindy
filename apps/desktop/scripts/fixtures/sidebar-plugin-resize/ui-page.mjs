@@ -6,7 +6,7 @@ export default {
   real: 'Sidebar flex layout and PluginUiSidebarSections handle and measured proportional sizing',
   notCovered: 'McpAppCard controller/sandbox rendering and native material; covered by unit tests',
   stubs: {
-    'src/renderer/cindy-brain/PluginUiView': `export const PluginUiView = ({ sidebarHeight }) => <div data-plugin-page style={{ height: sidebarHeight ?? 132, overflowY: 'auto', padding: 12 }}><div style={{ height: 600 }}>Fixture plugin content</div></div>;`,
+    'src/renderer/cindy-brain/PluginUiView': `export const PluginUiView = ({ sidebarHeight }) => <div data-plugin-page style={{ height: sidebarHeight ?? (window.__uiPage.ctx.case === 'clipped' ? 420 : 132), overflowY: 'auto', padding: 12 }}><div style={{ height: 600 }}>Fixture plugin content</div></div>;`,
     'src/renderer/cindy-brain/pluginUiControls': 'export const usePluginUiControl = () => undefined; export const usePluginUiControlStates = () => new Map();',
     'src/renderer/components/sidebar/SidebarTopNav': 'export const SidebarTopNav = () => null;',
     'src/renderer/components/sidebar/UpdateBanner': 'export const UpdateBanner = () => null;',
@@ -15,11 +15,44 @@ export default {
     'src/renderer/components/sidebar/UserInfoSection': 'export const UserInfoSection = () => null;',
     'src/renderer/features/cc-agent/sidebar/conversationSearchContext': 'export const ConversationSearchProvider = ({ children }) => children;',
   },
-  cases: { default: { about: 'Drag and keyboard resize of an expanded plugin sidebar section' } },
+  cases: {
+    default: { about: 'Drag and keyboard resize of an expanded plugin sidebar section' },
+    clipped: { about: 'First resize starts at the visible height of a clipped auto-sized section', viewport: { width: 900, height: 600 } },
+  },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page]');
+    await pageEl.waitFor();
+    if (ui.case === 'clipped') {
+      const handle = await separator.boundingBox();
+      const box = await pageEl.boundingBox();
+      assert.equal(Math.round(box.height), 420);
+      const viewportBottom = await separator.evaluate(el => {
+        const viewport = el.parentElement.parentElement;
+        return viewport.getBoundingClientRect().bottom - parseFloat(getComputedStyle(viewport).paddingBottom);
+      });
+      const visible = Math.round(viewportBottom - box.y);
+      assert.ok(visible < box.height && visible > 88);
+      const x = handle.x + handle.width / 2;
+      const y = handle.y + handle.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 8);
+      await page.mouse.up();
+      const shrunk = visible - 8;
+      const expectHeight = (height) => page.waitForFunction(expected =>
+        Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - expected) < 1, height);
+      await expectHeight(shrunk);
+      assert.ok(Math.abs((await separator.boundingBox()).y - handle.y - 8) < 2);
+      await separator.focus();
+      await page.keyboard.press('Enter');
+      await expectHeight(420);
+      await page.keyboard.press('ArrowDown');
+      await expectHeight(shrunk);
+      await ui.capture('clipped-resize');
+      return;
+    }
     const box = await pageEl.boundingBox();
     assert.equal(Math.round(box.height), 132);
     const handle = await separator.boundingBox();

@@ -31,7 +31,17 @@ const readRatio = (key: string) => readSavedRatio(localStorage, key);
 
 const SECTION_CHROME = 32 + 12 + 8;
 
-export function useSidebarSectionSize(key: string, available: number, limit: number, active: boolean, label: string) {
+function visibleBodyHeight(element: HTMLElement, viewport?: HTMLElement | null) {
+  if (!viewport) return element.clientHeight;
+  const bounds = element.getBoundingClientRect();
+  const top = viewport.getBoundingClientRect().top + viewport.clientTop;
+  const bottomPadding = parseFloat(getComputedStyle(viewport).paddingBottom) || 0;
+  const bottom = top + viewport.clientHeight - bottomPadding;
+  return Math.max(0, Math.min(bounds.bottom, bottom) - Math.max(bounds.top, top));
+}
+
+export function useSidebarSectionSize(key: string, available: number, limit: number, active: boolean, label: string,
+  viewportRef?: RefObject<HTMLDivElement | null>) {
   const [ratio, setRatio] = useState(() => readRatio(key));
   const latestKey = useRef(key);
   latestKey.current = key;
@@ -49,7 +59,9 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const minimum = Math.min(80, maximum);
   const clamp = (value: number) => Math.max(minimum, Math.min(maximum, Math.round(value)));
   const height = available ? preview ?? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
-  const current = height ?? Math.max(minimum, Math.min(measured, maximum));
+  const current = height ?? clamp(measured);
+  const autoHeight = height === undefined;
+  const resizeStart = () => height ?? clamp(body.current ? visibleBodyHeight(body.current, viewportRef?.current) : measured);
   useLayoutEffect(() => {
     if (!active) {
       drag.current = null;
@@ -57,14 +69,19 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       return;
     }
     const element = body.current;
-    if (!element || height !== undefined) return;
-    const measure = () => setMeasured(element.clientHeight);
+    if (!element || !autoHeight) return;
+    const viewport = viewportRef?.current;
+    const measure = () => setMeasured(visibleBodyHeight(element, viewport));
     measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [active, height === undefined, key]);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(element);
+    if (viewport) observer?.observe(viewport);
+    viewport?.addEventListener('scroll', measure, { passive: true });
+    return () => {
+      observer?.disconnect();
+      viewport?.removeEventListener('scroll', measure);
+    };
+  }, [active, autoHeight, key, viewportRef]);
 
   function commit(pixels?: number) {
     if (!available) return;
@@ -89,8 +106,8 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       onKeyDown={event => {
         if (event.key === 'Escape' && drag.current) cancel();
         else if (drag.current) return;
-        else if (event.key === 'ArrowUp') commit(current + 8);
-        else if (event.key === 'ArrowDown') commit(current - 8);
+        else if (event.key === 'ArrowUp') commit(resizeStart() + 8);
+        else if (event.key === 'ArrowDown') commit(resizeStart() - 8);
         else if (event.key === 'Home') commit(minimum);
         else if (event.key === 'End') commit(maximum);
         else if (event.key === 'Enter') commit();
@@ -101,7 +118,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       onPointerDown={event => {
         if (event.button !== 0 || drag.current) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { pointer: event.pointerId, start: event.clientY, height: current };
+        drag.current = { pointer: event.pointerId, start: event.clientY, height: resizeStart() };
       }}
       onPointerMove={event => {
         const origin = drag.current;
