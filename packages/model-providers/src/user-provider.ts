@@ -470,6 +470,15 @@ export function buildUserProvider(
         return [base.id, ...base.aliases].map(id => ({ id, protocol, metadata: base.defaults }));
       }),
     );
+    const followsCodingPlanRoute = (model: ProviderRuntimeModelConfig) =>
+      (!model.api || model.api === 'anthropic-messages') &&
+      (!model.route || (model.route.wireProtocol === 'anthropic-messages' && !model.route.requestPath &&
+        withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl)));
+    const codingPlanModels = followsPreset && agent === 'claude-code' && !rt.requestPath &&
+      (preset?.id === 'zhipu-coding-plan-cn' || preset?.id === 'zai-coding-plan-global')
+      ? presetRuntime.models.filter(model => model.id.endsWith('[1m]') && followsCodingPlanRoute(model))
+          .map(model => model.id.slice(0, -4))
+      : [];
     const presetGenerationModels = followsPreset ? [...new Set(rt.models.flatMap(model =>
       previousModelGenerations(model.id, presetRuntime.models, candidate => candidate.id),
     ))] : [];
@@ -578,15 +587,23 @@ export function buildUserProvider(
             withoutTrailingSlashes(candidate.route?.baseUrl ?? resolvedBaseUrl) !== withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl) ||
             (candidate.route?.requestPath ?? rt.requestPath) !== (m.route?.requestPath ?? rt.requestPath)) continue;
         const candidateRow = providerModelRecord(candidate.id, candidate.route?.baseUrl ?? resolvedBaseUrl, candidateProtocol);
+        const candidateFollowsConnectionRoute = !candidate.api && !candidate.piApi && !candidate.route;
         generationCandidates.push({ id: candidate.id, metadata: mergeModelMetadata(
-          ...registrySources.map(source => resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
+          ...registrySources.map(source => candidateFollowsConnectionRoute
+            || resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
             ? findBaseModel(source, candidate.id)?.defaults : undefined),
           candidateRow ? providerModelMetadata(candidateRow) : undefined,
           candidate.discoveredMetadata,
           runtimeUserModelMetadata(candidate),
         ) });
       }
+      const baseId = m.id.endsWith('[1m]') ? m.id.slice(0, -4) : m.id;
+      const codingPlanDefaults = codingPlanModels.includes(baseId) && protocol === 'anthropic-messages' && followsCodingPlanRoute(m)
+        ? [...previousModelGenerations(baseId, codingPlanModels, id => id), baseId].map(id =>
+            generationCapabilities(findBaseModel(interfaceRegistry, id)?.defaults))
+        : [];
       const generationDefaults = mergeModelMetadata(
+        ...codingPlanDefaults,
         ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
           .map(candidate => generationCapabilities(candidate.metadata)),
         presetDefaults || catalogDefaults || (imported && !imported.inheritedFrom)

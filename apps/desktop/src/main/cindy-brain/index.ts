@@ -1,6 +1,9 @@
+import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
+import { clearPluginImPairingCandidates } from '../im/shared/pluginImPairingCandidates.js';
+import { relocatePluginImBindings, revokeUninstalledPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
@@ -233,8 +236,8 @@ function pluginDocument(sender: WebContents) {
     generation = { value: 0 };
     documentGenerations.set(sender, generation);
     const document = generation;
-    sender.on('render-process-gone', () => { document.value++; });
-    sender.on('did-start-navigation', (details, _url, same, main) => {
+    onWebContentsEvent(sender, 'render-process-gone', () => { document.value++; });
+    onWebContentsEvent(sender, 'did-start-navigation', (details, _url, same, main) => {
       if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? same)) document.value++;
     });
   }
@@ -334,11 +337,14 @@ function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost |
 
 const inFlightHostToolCalls = new Map<string, number>();
 let hostToolPollGuardSingleton: PluginHostToolPollGuard | null = null;
+function isPluginPollForegroundActive(pluginId: string): boolean {
+  return errandSlotSingleton?.hasActiveUserGesture(pluginId) === true ||
+    getGhostPipeDispatcher().hasPendingAgentCallsFor(pluginId);
+}
+
 function getHostToolPollGuard(): PluginHostToolPollGuard {
   return (hostToolPollGuardSingleton ??= new PluginHostToolPollGuard({
-    isForegroundActive: (pluginId) =>
-      errandSlotSingleton?.hasActiveUserGesture(pluginId) === true ||
-      hasPendingGhostCalls(pluginId),
+    isForegroundActive: isPluginPollForegroundActive,
     warn: (message, meta) => log.warn(message, meta),
   }));
 }
@@ -1654,12 +1660,12 @@ function trackHandoffWindow(sender: WebContents) {
   if (handoffWindows.has(sender)) return;
   handoffWindows.add(sender);
   const revoke = () => handoffFolders.revoke(sender);
-  sender.once('destroyed', revoke);
-  sender.on('render-process-gone', revoke);
-  sender.on('did-start-navigation', (details, _url, inPlace, mainFrame) => {
+  onceWebContentsEvent(sender, 'destroyed', revoke);
+  onWebContentsEvent(sender, 'render-process-gone', revoke);
+  onWebContentsEvent(sender, 'did-start-navigation', (details, _url, inPlace, mainFrame) => {
     if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? inPlace)) revoke();
   });
-  sender.on('did-navigate', revoke);
+  onWebContentsEvent(sender, 'did-navigate', revoke);
 }
 
 function libraryStorageKeyFor(id: string): string | null {
@@ -1826,6 +1832,7 @@ export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
     fsSlotSingleton?.disposeAll();
     await networkSlotSingleton?.disposeAll();
     resetNodeRuntimeBrokerForAccountBoundary();
+    liveScreenHostSingleton?.clearAll();
     pluginDeviceSync.reset();
     pluginLiveScreenViews.endAll();
     await getGhostLibrarySlot().disposeAll();
@@ -2123,6 +2130,12 @@ async function relocateIdleGhostUserData(
     await relocateGhostUserDataResources(fromPart, toPart, {
       userDataPath: ownerScopedUserDataPath,
       assertCurrent,
+      imBindings: (from, to) => {
+        const restore = isValidGhostSourceStateArchiveId(from);
+        const pluginId = restore ? to : from;
+        clearPluginImPairingCandidates(pluginId);
+        return relocatePluginImBindings(pluginId, restore ? from : to, restore, assertCurrent);
+      },
       tasks: (from, to) => {
         if (!pluginTaskRelocator) throw new Error('Plugin task storage is not ready for source archival');
         return pluginTaskRelocator(from, to);
@@ -2583,7 +2596,11 @@ export function getGhostManager(): GhostManager {
           assertCurrent();
           await relocateGhostAccountReuseReferences(fromPart, null);
           assertCurrent();
-          if (context.cleanupPrivateState) return await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          const complete = !context.cleanupPrivateState || await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          assertCurrent();
+          await revokeUninstalledPluginImBindings(fromPart, assertCurrent);
+          clearPluginImPairingCandidates(fromPart);
+          return complete;
         } finally { releaseMutation(); }
       },
       isTrustedBundledSource,
@@ -2850,14 +2867,19 @@ const pluginRetirement = new PluginRetirement({
   },
 });
 
-function disposePluginRuntimeHostServices(id: string): void {
+function disposePluginRuntimeHostServices(
+  id: string,
+  options?: { preserveLiveScreenListBackoff?: boolean },
+): void {
   getGhostGrantConfirmBridge()?.invalidate(id);
   getGhostConfirmDialogBridge()?.invalidate(id);
   getGhostFormDialogBridge()?.invalidate(id);
   mobilePluginPages?.invalidateConfirmations(id);
   networkSlotSingleton?.disposeGhost(id);
   fsSlotSingleton?.disposePlugin(id);
-  liveScreenHostSingleton?.clearPlugin(id);
+  liveScreenHostSingleton?.clearPlugin(id, {
+    preserveListBackoff: options?.preserveLiveScreenListBackoff,
+  });
   getDesktopHostTerminalService(false)?.disposePlugin(id);
   disposePluginHostTools(id);
 }
@@ -2904,7 +2926,9 @@ export function getGhostRuntime(): GhostRuntime {
         }
         getGhostPipeDispatcher().onRuntimeState(storagePart, state);
         if (state !== 'running') {
-          if (state !== 'starting') disposePluginRuntimeHostServices(storagePart);
+          if (state !== 'starting') {
+            disposePluginRuntimeHostServices(storagePart, { preserveLiveScreenListBackoff: true });
+          }
           modelPickerSingleton?.cancel(storagePart);
           pluginInvocations.invalidate(storagePart);
           invocationRuntimeGenerations.set(storagePart, (invocationRuntimeGenerations.get(storagePart) ?? 0) + 1);
@@ -3135,6 +3159,7 @@ export function noteGhostInteractiveActivity(ghostId: string, at = Date.now()): 
   noteGhostRuntimeActivity(ghostId, at);
   const prev = ghostLastInteractiveActivityAt.get(ghostId) ?? 0;
   if (at >= prev) ghostLastInteractiveActivityAt.set(ghostId, at);
+  liveScreenHostSingleton?.resetListBackoff(ghostId);
 }
 
 export function noteGhostAutonomousActivity(ghostId: string, at = Date.now()): void {
@@ -3443,7 +3468,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       authenticatedFetch: (ghostId, request, authorization, assertCurrent, signal) =>
         getGhostNetworkSlot().handleAuthenticatedNodeFetch(ghostId, request, authorization, assertCurrent, signal),
       hostToolRequest: requestPluginHostToolCall,
-      onStopped: disposePluginRuntimeHostServices,
+      onStopped: (id) => disposePluginRuntimeHostServices(id),
       networkRequest: (id, request) => request.op === 'fetch'
         ? getGhostNetworkSlot().handleFetchRequest(id, request)
         : getGhostNetworkSlot().handleNetworkRequest(id, request),
@@ -3483,7 +3508,7 @@ let liveScreenHostSingleton: LiveScreenHost | null = null;
 export function getLiveScreenHost(): LiveScreenHost {
   liveScreenHostSingleton ??= new LiveScreenHost({
     plugins: availableGhosts,
-    request: (instanceId, method, params, timeoutMs) =>
+    request: (instanceId, method, params, timeoutMs, options) =>
       getGhostNodeRuntimeBroker().handleRequest(
         instanceId,
         {
@@ -3492,9 +3517,10 @@ export function getLiveScreenHost(): LiveScreenHost {
           params,
           timeoutMs,
         },
-        { recordActivity: method !== 'liveScreen.list' },
+        options,
       ),
     locale: () => (currentGhostAppContext().context.locale === 'zh-CN' ? 'zh-CN' : 'en'),
+    warn: (message, meta) => log.warn(message, meta),
   });
   return liveScreenHostSingleton;
 }
@@ -4371,7 +4397,7 @@ function recordGhostWindowSessionFocus(sender: WebContents, input: unknown): str
     ghostSessionFocusByWebContents.set(sender.id, sessionId);
     if (!ghostSessionFocusTrackedWebContents.has(sender.id)) {
       ghostSessionFocusTrackedWebContents.add(sender.id);
-      sender.once('destroyed', () => {
+      onceWebContentsEvent(sender, 'destroyed', () => {
         ghostSessionFocusByWebContents.delete(sender.id);
         ghostSessionFocusTrackedWebContents.delete(sender.id);
       });
@@ -4960,9 +4986,9 @@ function trackInstallConsentRequester(contents: WebContents): void {
   trackedInstallConsentRequesters.add(contents);
   const requesterId = contents.id;
   const cancelPending = (): void => installConsentWindowBridge.cancelRequester(requesterId);
-  contents.once('destroyed', cancelPending);
-  contents.on('render-process-gone', cancelPending);
-  contents.on('did-start-navigation', (_event, _url, isSameDocument, isMainFrame) => {
+  onceWebContentsEvent(contents, 'destroyed', cancelPending);
+  onWebContentsEvent(contents, 'render-process-gone', cancelPending);
+  onWebContentsEvent(contents, 'did-start-navigation', (_event, _url, isSameDocument, isMainFrame) => {
     if (isMainFrame && !isSameDocument) cancelPending();
   });
 }
@@ -5100,14 +5126,11 @@ function ensureGhostConfirmDialogBridge(): GhostConfirmDialogBridge {
             const onNavigate = (_event: unknown, _url: string, isSameDocument: boolean, isMainFrame: boolean) => {
               if (isMainFrame && !isSameDocument) callback();
             };
-            contents.once('destroyed', onGone);
-            contents.on('render-process-gone', onGone);
-            contents.on('did-start-navigation', onNavigate);
-            return () => {
-              contents.off('destroyed', onGone);
-              contents.off('render-process-gone', onGone);
-              contents.off('did-start-navigation', onNavigate);
-            };
+            return subscribeWebContentsEvents(contents,
+              ['destroyed', onGone, 'once'],
+              ['render-process-gone', onGone],
+              ['did-start-navigation', onNavigate],
+            );
           },
         };
       },
@@ -5155,15 +5178,11 @@ export function getGhostFormSlot(): GhostFormSlot {
               const onNavigate = (_event: unknown, _url: string, isSameDocument: boolean, isMainFrame: boolean) => {
                 if (isMainFrame && !isSameDocument) callback();
               };
-              contents.once('destroyed', onGone);
-              contents.on('render-process-gone', onGone);
-              contents.on('did-start-navigation', onNavigate);
-              return () => {
-                if (contents.isDestroyed()) return;
-                contents.removeListener('destroyed', onGone);
-                contents.removeListener('render-process-gone', onGone);
-                contents.removeListener('did-start-navigation', onNavigate);
-              };
+              return subscribeWebContentsEvents(contents,
+                ['destroyed', onGone, 'once'],
+                ['render-process-gone', onGone],
+                ['did-start-navigation', onNavigate],
+              );
             },
           };
         },
@@ -5213,14 +5232,11 @@ export function getGhostModelPicker(): GhostModelPicker {
           const navigation = (_event: unknown, _url: string, sameDocument: boolean, mainFrame: boolean) => {
             if (mainFrame && !sameDocument) cancel();
           };
-          contents.once('destroyed', cancel);
-          contents.once('render-process-gone', cancel);
-          contents.on('did-start-navigation', navigation);
-          cleanup = () => {
-            contents.removeListener('destroyed', cancel);
-            contents.removeListener('render-process-gone', cancel);
-            contents.removeListener('did-start-navigation', navigation);
-          };
+          cleanup = subscribeWebContentsEvents(contents,
+            ['destroyed', cancel, 'once'],
+            ['render-process-gone', cancel, 'once'],
+            ['did-start-navigation', navigation],
+          );
           issuePluginReply(contents, 'picker', request.requestId, ghostId, 90_000);
           sendGhostContentsPush(contents, 'ghosts:model-picker:request', request, ownerStamp);
           return true;
@@ -9444,6 +9460,7 @@ async function uninstallGhostAndCleanupLocked(
         getBotAuthorizationService()?.invalidatePlugin(storagePart);
         releaseSync = pluginDeviceSync.beginMutation(storagePart);
         releaseAdmission = pluginRetirement.holdAdmission(storagePart);
+        clearPluginImPairingCandidates(storagePart);
         runtime.stop(storagePart);
         await pluginRetirement.retire(storagePart);
         await stopPluginAppInstance(storagePart);
@@ -9631,6 +9648,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       },
       stop: async storagePart => {
         pluginDownloads.revokeConfirmations(storagePart);
+        clearPluginImPairingCandidates(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);

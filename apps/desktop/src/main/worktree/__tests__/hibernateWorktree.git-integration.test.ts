@@ -43,7 +43,7 @@ import {
   type HibernateFsOps,
 } from '../hibernateWorktreeCore';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../recycleJournal';
-import { recycleManagedWorktree } from '../managedRecycle';
+import { createScopedDesktopRecycler, recycleManagedWorktree } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { restoreWorktreeFromPlan } from '../restoreMutation';
 import { configureWorktreeSparseProfile, requireWorktreeSparseProfile } from '../sparseProfiles';
@@ -155,6 +155,23 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   if (root) await fs.rm(root, { recursive: true, force: true });
 });
+
+it('saves staged, unstaged and untracked changes through the guarded Desktop recycler before removing the tree', async () => {
+  const { meta, worktreePath, sessionId } = await createWorktreeFixture('remote-worker');
+  await fs.writeFile(path.join(worktreePath, 'README.md'), 'staged');
+  git(worktreePath, 'add', 'README.md');
+  await fs.writeFile(path.join(worktreePath, 'README.md'), 'unstaged');
+  await fs.writeFile(path.join(worktreePath, 'local.txt'), 'untracked');
+  const check = () => {};
+  const recycler = createScopedDesktopRecycler(check);
+  expect(await gitOps.withWorktreeGitAdmission(check, () =>
+    recycler.recycleManagedWorktree(meta, { canRemove: async () => true }))).toBe(true);
+  await expect(fs.lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  await runRestore(sessionId, worktreePath);
+  expect(git(worktreePath, 'show', ':README.md')).toBe('staged');
+  expect(await fs.readFile(path.join(worktreePath, 'README.md'), 'utf8')).toBe('unstaged');
+  expect(await fs.readFile(path.join(worktreePath, 'local.txt'), 'utf8')).toBe('untracked');
+}, 30_000);
 
 describe('hibernateWorktreeCore real-Git integration', () => {
   it('restores a recycled sparse worktree without expanding its scope or losing out-of-cone edits', async () => {

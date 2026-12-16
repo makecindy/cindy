@@ -10,6 +10,7 @@ import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createRegionalClientGate } from '../../../desktop/src/main/im/regionalClientHandoff.js';
+import { createRegionalOwnership } from '../../../desktop/src/main/im/regionalOwnershipCore.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -678,4 +679,109 @@ test('regionalIm close rejection or sync offer throw still lets teardown close w
   assert.equal(f2.state.offerClosed, 1);
   assert.equal(f2.assembly.endpoint(), undefined);
   assert.throws(() => f2.opened.db.prepare('SELECT 1').get());
+});
+
+test('premature resumeAfterHold after a failed hold drain warns without replacing the original owner and later pause or close releases the lease', async t => {
+  const f = await createAssemblyFixture(t);
+  f.setOffer(f.makeOffer());
+  f.assembly.start(f.startup);
+  const client = await f.connect();
+  f.gate.enable({
+    identity: { ...f.owner, dataOwnerId: f.owner.dataOwnerId!, profile: f.profile, realm: 'global', instance: 'desktop' },
+    lifetime: f.occupancy.admission!,
+    control: {
+      peerInstance: f.instanceId,
+      connectionId: client.connectionId,
+      assertCurrent: f.assertWritable,
+      assertConnectionCurrent: f.assertWritable,
+    },
+    imStarted: () => true,
+    proxy: { authorize: unused, cancelAuthorization: unused, chooseDirectory: unused },
+    personal: (['wechat', 'wecom', 'dingtalk'] as const).map(platform => ({
+      platform,
+      identity: () => platform,
+      async start() { f.state.live++; },
+      async close() { f.state.live--; },
+    })),
+    async quiesce() { f.assertWritable(); },
+    serialize: fn => fn(),
+  });
+  await f.gate.reclaim('boot', 0);
+  assert.equal((await f.gate.handover('move', 1)).phase, 'drained');
+  await client.request('take');
+  await client.request('active');
+  await f.assembly.whenTeammatesReady();
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  f.state.held = true;
+  f.state.generation++;
+  f.state.refuseStop = true;
+  assert.equal(await f.assembly.mayReleaseHold(), false);
+  assert.equal(f.state.stopped, 0);
+  await assert.rejects(() => f.gate.reclaim('dual-during-failed-hold', 2));
+
+  f.state.held = false;
+  f.assembly.resumeAfterHold();
+  assert.equal(f.warnings.filter(w => w === 'Regional IM resume skipped').length, 1);
+  await assert.rejects(() => client.request('take', 'premature', 3));
+  await assert.rejects(() => f.gate.reclaim('dual-after-premature-resume', 2), /Regional IM lease is occupied/);
+
+  f.state.refuseStop = false;
+  assert.equal(await f.assembly.mayReleaseHold(), true);
+  assert.equal(f.state.stopped, 1);
+  f.assembly.resumeAfterHold();
+  await assert.rejects(() => client.request('take', 'resume', 2));
+  assert.equal((await client.request('take', 'resume', 3)).phase, 'take');
+  assert.equal((await client.request('active', 'resume', 3)).phase, 'active');
+  await f.assembly.whenTeammatesReady();
+  assert.equal(f.state.starts, 2);
+  await assert.rejects(() => f.gate.reclaim('dual-while-recovered', 3), /Regional IM lease is occupied/);
+
+  f.state.held = true;
+  f.state.generation++;
+  f.state.refuseStop = true;
+  assert.equal(await f.assembly.mayReleaseHold(), false);
+  f.state.held = false;
+  f.assembly.resumeAfterHold();
+  assert.equal(f.warnings.filter(w => w === 'Regional IM resume skipped').length, 2);
+  await assert.rejects(() => f.gate.reclaim('dual-before-final-close', 3), /Regional IM lease is occupied/);
+
+  f.state.refuseStop = false;
+  await f.assembly.close();
+  assert.equal(f.assembly.endpoint(), undefined);
+  assert.equal(f.state.stopped, 2);
+
+  const replacement = createRegionalOwnership('host',
+    { ...f.owner, dataOwnerId: f.owner.dataOwnerId!, profile: f.profile, realm: 'global', instance: f.instanceId },
+    { assertCurrent: f.assertWritable },
+    {
+      preflight: f.assertWritable,
+      assertDrained() {},
+      assertActive() {},
+      assertRecovery(last) {
+        assert.equal(last?.phase, 'active');
+        assert.equal(last?.epoch, 3);
+        assert.equal(last?.target, f.instanceId);
+      },
+    });
+  const control = {
+    peerInstance: 'desktop',
+    connectionId: client.connectionId,
+    assertCurrent: f.assertWritable,
+    assertConnectionCurrent: f.assertWritable,
+  };
+  try {
+    const recovered = replacement.recover(control, 'reclaim-after-final-close', 3);
+    assert.equal(recovered.receipt.phase, 'take');
+    assert.equal(recovered.receipt.epoch, 4);
+    assert.equal(replacement.active(control, 'reclaim-after-final-close', 4).phase, 'active');
+    await assert.rejects(() => f.gate.reclaim('dual-with-replacement', 4), /Regional IM lease is occupied/);
+  } finally {
+    replacement.releaseRetired();
+  }
+  assert.deepEqual(unhandled, []);
 });

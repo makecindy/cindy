@@ -21,12 +21,11 @@ import {
 } from '@/features/model-groups/providerAccountPools';
 import {
   buildRelationGraph,
+  createRelationGraphTraversal,
   decisionCandidate,
   mapEdgeKey,
   nodeId,
   reachableCredits,
-  relatedGraph,
-  scopedAccountLeft,
   useRelationGraphData,
   type CandidateNames,
   type LiveSourceQuota,
@@ -443,13 +442,13 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
 
   const anyFolded = [...foldOf.values()].some((item) => item.collapsed);
   const withAccounts = accounts.length > 0;
-  const related = useMemo(() => (hovered ? relatedGraph(hovered, edges) : null), [hovered, edges]);
-  const scoped = useMemo(() => {
-    if (!hovered) return null;
+  const traversal = useMemo(() => {
     const nodes = new Map<string, MapNode>();
     for (const node of [...groups.flatMap((group) => [...group.routes, ...group.sources]), ...accounts]) nodes.set(node.id, node);
-    return scopedAccountLeft(hovered, edges, nodes);
-  }, [hovered, edges, groups, accounts]);
+    return createRelationGraphTraversal(edges, nodes);
+  }, [edges, groups, accounts]);
+  const related = useMemo(() => (hovered ? traversal.related(hovered) : null), [hovered, traversal]);
+  const scoped = useMemo(() => (hovered ? traversal.accountLeft(hovered) : null), [hovered, traversal]);
   const edgeEnabled = (edge: MapEdge) => !edge.off && !edge.unavailable && enabledNodes.has(edge.from);
   const paths = edges
     .map((edge) => {

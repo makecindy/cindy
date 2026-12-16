@@ -1,6 +1,7 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
@@ -129,6 +130,7 @@ export function localizeAgentError(
 ): string | null {
   const companionGuidance = companionModelRequiredGuidance(message);
   if (companionGuidance) return companionGuidance;
+  if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});

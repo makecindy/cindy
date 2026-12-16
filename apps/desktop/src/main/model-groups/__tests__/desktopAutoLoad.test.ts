@@ -6,7 +6,7 @@ import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
 import type { ProviderShareInsights, ProviderShareQuotaAccount } from '../../../shared/providerShareInsights.js';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts.js';
-import { pluginEngineSource } from '../../menubar/collect.js';
+import { pluginEngineSource, subscriptionPoolRoutingAccounts } from '../../menubar/collect.js';
 import { SharedQuotaReader, sharedSubscription } from '../../menubar/sharedSubscriptions.js';
 import type { MenubarSubscriptionInput, QuotaRoutingSnapshot } from '../../menubar/snapshot.js';
 import type { LocalPluginEngineAccountSource } from '../../plugin-engine-accounts/runtime.js';
@@ -297,6 +297,49 @@ it('goes on with credits that the local Codex usage shows once every source is o
 
   setQuota([spent(sources[0], 86_400_000, 0), spent(sources[1], 3_600_000, 0)]);
   expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
+});
+
+it.each([
+  { balance: '250', allowCredits: true as const, localUsed: 100, remote: true },
+  { balance: '250', allowCredits: undefined, localUsed: 100, remote: false },
+  { balance: '0', allowCredits: true as const, localUsed: 100, remote: false },
+  { balance: null, allowCredits: true as const, localUsed: 100, remote: false },
+  { balance: '250', allowCredits: true as const, localUsed: 30, remote: false },
+])('routes an exhausted own remote pool according to its balance and opt-in ($balance, $allowCredits, local used $localUsed%)', async ({ balance, allowCredits, localUsed, remote }) => {
+  const now = Date.now();
+  const agentDeviceId = 'mac-mini';
+  const provider = {
+    id: 'openai', name: 'Remote OpenAI', source: 'builtin', connected: true,
+    auth: { method: 'oauth', native: 'codex' }, subscriptionAccountPool: 'openai',
+    agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt-6', name: 'GPT-6' }] },
+  } as unknown as ProviderView;
+  host.locations = [{ agentDeviceId }];
+  host.remoteViews.set(agentDeviceId, [provider]);
+  host.route = { ...route, strategy: 'order', candidates: [
+    { agentKind: 'codex', providerId: provider.id, model: 'gpt-6', agentDeviceId, allowCredits },
+    route.candidates[0]!,
+  ] };
+  const accounts = subscriptionPoolRoutingAccounts(provider, {
+    providerId: provider.id, kind: 'openai', configured: true, strategy: 'order', accounts: [{
+      id: 'remote', directory: '', status: 'limited', running: 0, paused: false, weight: 1, limit: 4,
+      usage: { codex: { buckets: { codex: {
+        limitId: 'codex', limitName: null, updatedAt: now, primary: {
+          usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1_000),
+        }, secondary: null,
+      } }, credits: balance === null ? null : { hasCredits: true, unlimited: false, balance } } },
+    }],
+  }, now);
+  host.quotaRouting = { subscriptions: [{
+    kind: 'subscription', id: sources[0], providerId: sources[0], family: 'codex',
+    brand: 'Local OpenAI', logoSvg: '', account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
+    windows: [{ kind: 'session', label: null, usedPercent: localUsed, resetsAtMs: now + 7_200_000, windowMinutes: 300 }],
+    updatedAtMs: now,
+  }], pools: [{ providerId: provider.id, deviceId: agentDeviceId, accounts }] };
+  const result = await resolver.resolve({ selection: { type: 'route', id: route.id } });
+  expect(result).toMatchObject(remote
+    ? { outcome: 'routed', why: 'creditsFallback', route: { providerId: provider.id, agentDeviceId } }
+    : { outcome: 'routed', route: { providerId: sources[0] }, trace: [expect.objectContaining({ state: 'skipped', why: 'limited' }), expect.anything()] });
 });
 
 it.each([

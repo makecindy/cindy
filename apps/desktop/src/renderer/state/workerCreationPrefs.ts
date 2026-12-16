@@ -721,13 +721,15 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
   }));
 }
 
-export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
+export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): boolean {
   try {
     const migrated = migrateStoredScopes(prefs);
-    if (!migrated) return;
+    if (!migrated) return false;
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated.prefs));
     window.dispatchEvent(new Event(CHANGE_EVENT));
+    return true;
   } catch {
+    return false;
   }
 }
 

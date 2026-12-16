@@ -144,6 +144,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreInterruptedContinuationScope
 import { AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_SOURCE_CONTENT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { GIT_SETTLEMENT_SEQUENCES } from '../../../desktop/src/main/maker-ipc/__tests__/gitBaselineSettlementSequences.ts';
+import { pendingTurnEndSnapshot } from '../../../desktop/src/main/git-snapshot/turnEndSnapshot.ts';
 import { GitSnapshotCoordinator } from '../../../desktop/src/main/git-snapshot/gitSnapshotCoordinator.ts';
 import { createHash } from 'node:crypto';
 import { createHostGeneratedImages } from './generated-images.ts';
@@ -767,7 +768,8 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   await enqueue(h, 'scheduled-task', { clientId: 'user', text: 'user input' });
   const bridge = h.queue.schedulerQueue();
   let accepted = 0;
-  const request = scheduledInput({ onAccepted: modes => {
+  const queued = [];
+  const request = scheduledInput({ onQueuedPermissions: modes => queued.push(modes), onAccepted: modes => {
     assert.deepEqual(modes, { permissionMode: 'ask', planMode: false }); accepted++;
   } });
   const result = await bridge.enqueuePrompt(request);
@@ -775,6 +777,7 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.equal(bridge.hasQueuedPrompt('scheduled-task', 'schedule'), true);
   assert.equal(bridge.hasPendingInput('scheduled-task'), true);
   assert.deepEqual(await bridge.enqueuePrompt(request), { duplicate: true });
+  assert.deepEqual(queued, [{ permissionMode: 'ask', planMode: false }]);
   assert.equal(accepted, 0);
   h.maker.getSession('scheduled-task').emit({ type: 'done' });
   await waitFor(() => h.maker.getSession('scheduled-task').sent.length === 2);
@@ -872,6 +875,85 @@ test('removing a scheduled queue row notifies the runner once and never starts t
   assert.equal(h.maker.getSession('scheduled-task').sent.length, 1);
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
 });
+
+for (const models of [['primary', 'pi-a'], ['primary', 'pi-a', 'pi-b']]) {
+  test(`scheduled model group re-prepares the original Host input across ${models.join(' → ')}`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const prepared = [];
+    let accepted = 0;
+    let switched = 0;
+    let engine = 'codex';
+    const h = createHarness({
+      readSession: async id => ({ id, status: 'active', agentKind: engine, model: models[switched],
+        workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
+      readModelGroupAutoSwitchMode: async () => 'enabled',
+      maybeApplySessionRuntimeFallback: async () => {
+        switched++;
+        engine = 'pi';
+        return { session: null, outcome: 'switched' };
+      },
+    });
+    t.after(() => h.queue.dispose());
+    const create = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async opts => {
+      if (engine === 'codex') {
+        const rpc = new AppServerResponseError('thread/start', { code: -32000, message: 'model_not_found: unavailable' });
+        throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+      }
+      if (switched < models.length - 1) throw new AgentStartupStoppedError(new Error('Pi startup failed: model unavailable'));
+      return create(opts);
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      onPreparing: async () => { prepared.push([engine, models[switched]]); },
+      onAccepted: () => { accepted++; },
+    }));
+    await waitFor(() => {
+      const projection = h.queue.projection('scheduled-task');
+      return accepted === 1 || (projection?.error && !projection.autoResumePending);
+    });
+    assert.equal(switched, models.length - 1);
+    assert.deepEqual(prepared, models.map((model, i) => [i === 0 ? 'codex' : 'pi', model]));
+    assert.equal(accepted, 1);
+    assert.deepEqual(h.maker.getSession('scheduled-task').sent, ['scheduled input']);
+    assert.equal(h.persisted.filter(row => row.clientId === result.clientId && row.role === 'user').length, 1);
+    assert.equal(h.maker.getSession('scheduled-task').agentKind, 'pi');
+    assert.equal(bridge.modelFallbackAllowed('scheduled-task', { clientId: result.clientId, origin: scheduledInput().origin }), false);
+  });
+}
+
+for (const explicitModelRoute of [false, true]) {
+  test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const h = createHarness({ readSession: async id => ({ id, status: 'active', agentKind: 'codex',
+      model: 'primary', workingDir: os.tmpdir(), permissionMode: 'ask' }) });
+    t.after(() => h.queue.dispose());
+    const code = explicitModelRoute ? 'model_not_found' : 'not_found';
+    const message = `unexpected status 404 Not Found: {"error":{"code":"${code}"}}, request id: fixture`;
+    let attempts = 0;
+    const failures = [];
+    h.maker.createSession = async () => {
+      attempts++;
+      const rpc = new AppServerResponseError('thread/resume', { code: -32000, message });
+      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      explicitModelRoute,
+      onAccepted: () => assert.fail('startup rejection reached acceptance'),
+      onPersistedFailure: (reason, recovering) => failures.push({ reason, recovering }),
+    }));
+    await waitFor(() => failures.length > 0);
+    assert.equal(attempts, 1);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].reason.includes(message));
+    assert.equal(failures[0].recovering, false);
+    assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+    assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
+  });
+}
 
 test('scheduler preparation failure reaches the runner before any model or user-row write', async t => {
   t = lifoCleanup(t);
@@ -3618,8 +3700,8 @@ test('a failed turn in one task leaves the next turn of another task in the same
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
   const snapshotEnded = Promise.withResolvers();
   const onTurnEnd = snapshot.onTurnEnd.bind(snapshot);
-  snapshot.onTurnEnd = id => {
-    const completion = onTurnEnd(id);
+  snapshot.onTurnEnd = (...args) => {
+    const completion = onTurnEnd(...args);
     completion.then(snapshotEnded.resolve, snapshotEnded.reject);
     return completion;
   };
@@ -3638,7 +3720,13 @@ test('a failed turn in one task leaves the next turn of another task in the same
   writeFileSync(path.join(repo, 'a.txt'), 'two\n');
   const b = h.maker.getSession('repo-task-b');
   b.emit({ type: 'done', data: {}, sessionTurnGeneration: b.generation });
+  const pending = pendingTurnEndSnapshot(b, b.generation);
+  assert.ok(pending);
+  assert.equal(pendingTurnEndSnapshot(b, b.generation + 1), undefined);
+  assert.equal(pendingTurnEndSnapshot(a, a.generation), undefined);
+  await pending;
   await snapshotEnded.promise;
+  assert.equal(pendingTurnEndSnapshot(b, b.generation), undefined);
   const labels = (await listShadowSavepoints(repo, 'repo-task-b')).entries.map(entry => entry.label);
   assert.deepEqual(labels, ['改动 a.txt', '本轮开始时的工作区基线']);
 });

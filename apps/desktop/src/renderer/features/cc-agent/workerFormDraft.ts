@@ -1,3 +1,4 @@
+import type { WorkerModelMemoryEdit } from './workerModelMemory';
 import type { PluginEngineSelection, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -62,6 +63,7 @@ export interface WorkerDraftValues {
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
   modelSettingsEdited?: true;
+  pendingModelMemoryEdits?: readonly WorkerModelMemoryEdit[];
   modelSelectionChosen: boolean;
   restoredModelSelection: boolean;
 }
@@ -321,6 +323,16 @@ export function resolveWorkerDraftRole(
   return companion
     ? (companion.name.trim().slice(0, 32) || 'teammate')
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
+}
+
+export function clearRemovedWorkerRole(
+  draft: WorkerDraftValues,
+  role: string,
+  builtinRoleName: (role: string) => string,
+): WorkerDraftValues {
+  if (draft.selectedRole === role) return { ...draft, selectedRole: null, customRole: '' };
+  if (resolveCustomWorkerRole(draft.customRole, builtinRoleName) === role) return { ...draft, customRole: '' };
+  return draft;
 }
 
 export function isAbsoluteRemoteDir(value: string): boolean {
