@@ -395,7 +395,10 @@ export interface AcpActionRequiredDetails {
 
 export function sanitizeAcpActionRequiredText(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const plainText = value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '').trim();
+  const plainText = value
+    .replace(/\p{Bidi_Control}/gu, '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
   return Array.from(redactSensitiveText(plainText)).slice(0, 300).join('').trimEnd();
 }
 

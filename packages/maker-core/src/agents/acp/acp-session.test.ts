@@ -2322,7 +2322,7 @@ describe('AcpSession stop and failure', () => {
     expect(error).toBeInstanceOf(AcpActionRequiredError);
     expect((error as AcpActionRequiredError).actionRequired).toEqual({
       kind: 'action-required',
-      userMessage: '核对' + '🧪'.repeat(298),
+      userMessage: '核 对' + '🧪'.repeat(297),
       userMessages: { 'en-US': 'Review your connection' },
     });
     expect(warn.mock.calls).toEqual([['acp: action required', {

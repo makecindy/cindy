@@ -24,7 +24,7 @@ interface PluginActionRequiredNoticeProps extends ComponentProps<typeof ErrorNot
 export function PluginActionRequiredNotice({
   message, details, noticeRef, providerId, deviceId, actionRequired, canOpenPluginSettings, actions, ...props
 }: PluginActionRequiredNoticeProps) {
-  const { t, i18n } = useTranslation();
+  const { i18n } = useTranslation();
   const { name } = usePluginEngineIdentity(providerId, deviceId);
   return (
     <ErrorNotice
