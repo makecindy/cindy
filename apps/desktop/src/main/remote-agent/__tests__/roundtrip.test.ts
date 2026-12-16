@@ -3552,7 +3552,7 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
-  it.each(['stream-auth', 'send-unavailable'] as const)(
+  it.each(['stream-auth', 'send-unavailable', 'stream-quota'] as const)(
     'delivers a handoff switch offer for a live shared plugin engine on %s failure',
     async (mode) => {
       const probe = vi.fn(async () => true);
@@ -3567,6 +3567,9 @@ describe('a plugin engine of another computer', () => {
           canUse: () => true,
           isOffered: (providerId) => providerId === ENGINE,
           start: async (input) => {
+            if (mode === 'stream-quota' && input.options.resumeSessionId) {
+              throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The account has reached its usage limit'));
+            }
             await connectStartupTools(input.tunnel);
             const events = queue();
             const base = fakeHostedAgent({ ...input, kind: 'pi' });
@@ -3579,6 +3582,10 @@ describe('a plugin engine of another computer', () => {
               send: async () => {
                 if (mode === 'send-unavailable') {
                   throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                }
+                if (mode === 'stream-quota') {
+                  events.push({ type: 'error', data: { isTerminal: true, reason: 'usage_limit_reached', message: 'usage_limit_reached' } });
+                  return;
                 }
                 events.push({
                   type: 'error',
@@ -3664,6 +3671,26 @@ describe('a plugin engine of another computer', () => {
         });
         expect(guestSwitch.hasOffer(sessionId)).toBe(true);
         await live.close({ reason: 'navigation' });
+        if (mode === 'stream-quota') {
+          expect(guestSwitch.claim(sessionId)).toBe(true);
+          const original = guestSwitch.takeForOpen(sessionId);
+          expect(original).toBeTruthy();
+          guestSwitch.release(sessionId);
+          const resume = (resumeSessionId: string) => starter({
+            agentKind: 'acp',
+            deviceId: 'share:s-plugin-agy',
+            options: { sessionId, workingDir: project, model: 'deepseek-v4', providerId: ENGINE, permissionMode: 'default', resumeSessionId },
+          });
+          await expect(resume('unrelated-native')).rejects.toThrow(/REMOTE_AGENT_INVALID/);
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          await expect(resume('acp-live-native-1')).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_LIMITED/);
+          expect(guestSwitch.claim(sessionId)).toBe(true);
+          expect(guestSwitch.takeForOpen(sessionId)).toBe(original);
+          guestSwitch.release(sessionId);
+          await expect(resume('acp-live-native-1')).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_LIMITED/);
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          expect(probe).toHaveBeenCalledTimes(2);
+        }
       } finally {
         host.dispose();
       }
