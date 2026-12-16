@@ -44,6 +44,7 @@ import { downloadRemoteMediaShareTemp } from "./remoteMediaDiskCacheExpo";
 export interface ResolvedPreviewFile {
   url: string;
   mimeType?: string;
+  previewable?: boolean;
   size?: number;
   protectLocalFile?(): () => void;
 }
@@ -116,14 +117,17 @@ export function RemoteAttachmentPreview(props: {
           },
         ]}
         initialUrl={props.name}
-        onResolveRemoteMedia={async (_, options) => ({
-          ossKey: "",
-          size: 0,
-          expiresAt: "",
-          previewable: true,
-          mimeType: "application/octet-stream",
-          ...(await resolve(options?.signal)),
-        })}
+        onResolveRemoteMedia={async (_, options) => {
+          const file = await resolve(options?.signal, options?.forceRefresh);
+          return {
+            ossKey: "",
+            size: 0,
+            expiresAt: "",
+            mimeType: "application/octet-stream",
+            ...file,
+            previewable: file.previewable ?? true,
+          };
+        }}
         onShareImage={async (_image, uri, mimeType) => {
           const copy = await downloadRemoteMediaShareTemp(
             uri,

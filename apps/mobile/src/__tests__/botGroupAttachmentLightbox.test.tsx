@@ -3,7 +3,12 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
-import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
+import { resolveMobileRemoteMedia, type MobileRemoteMediaResolverDeps, type ResolveRemoteMediaFn } from '@/session/remoteMedia';
+import { createRemoteMediaResolveQueue } from '@/session/remoteMediaResolveQueue';
+import { normalizeRemoteMessages } from '@/session/messageNormalize';
+import { buildMessageContentLayout } from '@/session/messageContentLayout';
+import { AttachmentStrip, MessagePayloadModal } from '@/session/MessageRenderer';
+import type { MessagePayload } from '@/session/messagePayload';
 
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
@@ -39,7 +44,7 @@ vi.mock("@/session/SheetModal", () => ({
 vi.mock('expo-web-browser', () => ({ openBrowserAsync }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('react-native', async () => {
   const React = await import('react');
@@ -219,6 +224,63 @@ async function render(props: Partial<Parameters<typeof BotGroupMessageAttachment
 
 const click = (element: Element | null | undefined) => act(async () => { (element as HTMLElement).click(); });
 const loadFailedKey = 'message.lightbox.loadFailed';
+
+describe('task images sent as ordinary file attachments', () => {
+  const path = '/fixture/shared/sample.png';
+  const url = `xdt-file://open?path=${encodeURIComponent(path)}`;
+  const inlineBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const png = { ossKey: '', mimeType: 'image/png', size: 68, inlineBase64 };
+
+  it.each(['first open', 'cached file', 'offline', 'text/plain', 'application/octet-stream'])('loads a PNG through the file card and lightbox (%s)', async (first) => {
+    const [message] = normalizeRemoteMessages([{
+      id: 'message', clientId: 'client', sessionId: 'task', role: 'user', agentMeta: null, toolUseId: null,
+      createdAt: '2026-01-01T00:00:00Z', content: { text: '', images: [], files: [{ name: 'sample.png', path }] },
+    }]);
+    const fetchRemoteMedia = vi.fn<MobileRemoteMediaResolverDeps['fetchRemoteMedia']>().mockResolvedValue(png);
+    const needsRetry = first !== 'first open' && first !== 'cached file';
+    if (first === 'offline') fetchRemoteMedia.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+    else if (needsRetry) fetchRemoteMedia.mockResolvedValueOnce({ ...png, mimeType: first });
+    const queue = createRemoteMediaResolveQueue({
+      resolve: (media, options) => resolveMobileRemoteMedia(media, {
+        fetchRemoteMedia, findLocalImage: async () => null, presignGet: vi.fn(),
+      }, options),
+    });
+    if (first === 'cached file') {
+      await expect(queue.request({ kind: 'file', url })).resolves.toMatchObject({ previewable: false, mimeType: 'image/png' });
+    }
+    const onResolveRemoteMedia = vi.fn<ResolveRemoteMediaFn>(queue.request);
+    const onOpen = vi.fn((payload: MessagePayload) => {
+      root!.render(createElement(MessagePayloadModal, { payload, onResolveRemoteMedia, onClose: vi.fn() }));
+    });
+    host = document.createElement('div');
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(AttachmentStrip, {
+      attachments: message.attachments!, messageKey: message.key, align: 'right',
+      layout: buildMessageContentLayout({ screenWidth: 393 }), onOpen, onResolveRemoteMedia,
+    })));
+    await click(host.querySelector('[data-testid="message.filePreviewButton"]'));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ kind: 'file', sourcePath: path }));
+    expect(fetchRemoteMedia).toHaveBeenCalledExactlyOnceWith(url, undefined);
+    const retry = () => host!.querySelector('[data-testid="message.imageLightboxRetryButton"]');
+    const image = () => host!.querySelector('[data-testid="message.imageLightbox"] img');
+    if (needsRetry) {
+      expect(image()).toBeNull();
+      expect(onResolveRemoteMedia).toHaveBeenCalledOnce();
+      await click(retry());
+      expect(onResolveRemoteMedia).toHaveBeenLastCalledWith(expect.objectContaining({ url }), expect.objectContaining({ forceRefresh: true }));
+      expect(fetchRemoteMedia).toHaveBeenNthCalledWith(2, url, { skipCache: true });
+    }
+    const uri = `data:image/png;base64,${inlineBase64}`;
+    expect(image()?.getAttribute('src')).toBe(uri);
+    await act(async () => runtime.imageEvents.get(uri)!.onLoad!({ source: { width: 1, height: 1 } }));
+    expect(image()?.getAttribute('src')).toBe(uri);
+    expect(retry()).toBeNull();
+    expect(host.querySelector('[data-testid="message.imageLightboxLoading"]')).toBeNull();
+    expect(onResolveRemoteMedia).toHaveBeenNthCalledWith(1, { kind: 'image', url, previewable: false }, expect.objectContaining({ front: true }));
+    expect(onResolveRemoteMedia).toHaveBeenCalledTimes(needsRetry ? 2 : 1);
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(needsRetry ? 2 : 1);
+  });
+});
 
 describe('Chat Server group image attachments (#5875)', () => {
   it('loads only visible messages and preserves loaded previews when scrolling back', async () => {

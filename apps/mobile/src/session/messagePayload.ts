@@ -41,7 +41,7 @@ import {
 } from '@cindy/maker-shared/payload-summary';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
-import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
+import { canPreviewResolvedRemoteMedia, isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
 import type { ResolvedPreviewFile } from './RemoteAttachmentPreview';
 
 export type AudioAttachmentPhase = 'idle' | 'loading' | 'ready' | 'error';
@@ -75,11 +75,8 @@ export async function resolveAttachmentPreviewSource(
   if (!resolve) throw new Error('MEDIA_SOURCE_MISSING');
   const source = payload.kind === 'file' ? payload.sourcePath! : payload.media.url;
   const url = toRemoteAttachmentUrl(source);
-  const video = payload.kind === 'media'
-    ? payload.media.kind === 'video'
-    : attachmentPreviewKind(payload.title) === 'video' || attachmentPreviewKind(previewSourceName(url, '')) === 'video';
-  const kind = audio ? 'audio' : video ? 'video' : 'file';
-  return resolve(
+  const kind = payload.kind === 'media' ? payload.media.kind : attachmentFetchKind(payload.title, url);
+  const resolved = await resolve(
     { kind, url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
     {
       front: true,
@@ -87,6 +84,14 @@ export async function resolveAttachmentPreviewSource(
       ...(forceRefresh ? { forceRefresh: true } : {}),
     },
   );
+  if (kind !== 'image') return resolved;
+  return { ...resolved, previewable: canPreviewResolvedRemoteMedia(kind, resolved.mimeType) };
+}
+
+function attachmentFetchKind(title: string, url: string) {
+  const preview = attachmentPreviewKind(title);
+  if (preview === 'image' || preview === 'video') return preview;
+  return attachmentPreviewKind(previewSourceName(url, '')) === 'video' ? 'video' : 'file';
 }
 
 export {
