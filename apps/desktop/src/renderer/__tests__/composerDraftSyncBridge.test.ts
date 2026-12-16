@@ -1529,7 +1529,7 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
   });
 
-  it.each(['newer', 'covered', 'other device', 'higher revision', 'pending clear', 'clock skew'] as const)(
+  it.each(['newer', 'covered', 'other device', 'higher revision', 'pending clear', 'clock skew', 'removal', 'dirty removal', 'older removal'] as const)(
     'limits remote tombstone cleanup to the covered snapshot: %s', async mode => {
       const sessionKey = 'remote-sess-shared';
       const original = plainTextToComposerDocument('sent');
@@ -1541,23 +1541,27 @@ describe('composerDraftSyncBridge', () => {
       remoteInvoke.mockReturnValueOnce(response.promise);
       const pending = bridge.pushText(sessionKey, original);
       const clearedAt = Date.now() + 1;
+      const removal = mode.endsWith('removal');
+      const clearedText = mode === 'removal';
       const snapshot = {
         v: 1 as const, deviceId: mode === 'other device' ? 'another' : 'mac-mini', sessionKey,
-        updatedAt: mode === 'newer' || mode === 'clock skew' ? clearedAt + 1 : clearedAt,
+        updatedAt: mode === 'newer' || mode === 'clock skew' || (removal && mode !== 'older removal') ? clearedAt + 1 : clearedAt,
         revision: mode === 'higher revision' ? 8 : 6,
-        ...(mode === 'clock skew' ? {} : { dirtyText: true }), text: newer,
+        ...(mode === 'clock skew' || (removal && mode !== 'dirty removal') ? {} : { dirtyText: true }), text: newer,
+        ...(removal ? { pendingRemovedAttachmentIds: ['removed'] } : {}),
         ...(mode === 'pending clear' ? { pendingClear: { reason: 'sent' as const, clearedAt: clearedAt + 1 } } : {}),
       };
       expect(writePersistedRemoteComposerDraft(ownerPrefix + sessionKey, snapshot)).toBe(true);
       response.resolve({ applied: false, revision: 7, draft: null, clearedAt });
       await pending;
       expect(activeText.get(sessionKey)).toBeNull();
-      const retired = mode === 'covered' || mode === 'clock skew';
-      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual(retired ? [] : [{ localKey: sessionKey, snapshot }]);
+      const retired = mode === 'covered' || mode === 'clock skew' || mode === 'older removal';
+      const remaining = clearedText ? { ...snapshot, text: null } : snapshot;
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual(retired ? [] : [{ localKey: sessionKey, snapshot: remaining }]);
       bridge.resetForTest();
       activeText.clear();
       await createBridge().hydrateOwner(ownerId, ownerPrefix);
-      expect(activeText.get(sessionKey)).toEqual(retired || mode === 'other device' ? undefined : newer);
+      expect(activeText.get(sessionKey)).toEqual(retired || clearedText || mode === 'other device' ? undefined : newer);
     },
   );
 
@@ -1644,6 +1648,50 @@ describe('composerDraftSyncBridge', () => {
     activeText.clear();
     return text;
   }
+
+  it('accepts newer Host text independently of an older legacy import without a staged edit', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'legacy-no-edit';
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, plainTextToComposerDocument('old'))).toBe(true);
+    localMutate.mockRejectedValueOnce(new Error('No handler registered'));
+    localList.mockResolvedValueOnce({ revision: 2, drafts: [
+      { sessionKey, revision: 2, text: 'new', attachments: [], updatedAt: Date.now() + 1 },
+    ] });
+    await createBridge({ isKnownLocalSession: () => true }).hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(plainTextToComposerDocument('new'));
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
+  it.each(['add', 'remove', 'rich text', 'matching'])('checks Host text independently of attachment timestamps: %s', async mode => {
+    const sessionKey = 'local-attachment';
+    const text = await seedMissingHandlerDraft(sessionKey);
+    const { bridge, connect, reconnect } = connectableHostBridge();
+    const file = {
+      id: 'image', name: 'image.png', ext: '.png', size: 10, category: 'image', mimeType: 'image/png',
+      mediaUrl: 'cindy-media://blobs/' + 'e'.repeat(64) + '.png', addedAt: Date.now(),
+    };
+    const record = {
+      sessionKey, revision: 3, updatedAt: Date.now() + 100, attachments: mode === 'remove' ? [] : [file],
+      text: mode === 'matching' || mode === 'rich text' ? 'fallback' : 'older Host text',
+      ...(mode === 'rich text' ? { richDoc: { ...text, attrs: { align: 'right' } }, richDocText: 'fallback' } : {}),
+    };
+    if (mode === 'remove') localList.mockResolvedValueOnce({ drafts: [], revision: 1 });
+    localList.mockResolvedValueOnce({ drafts: [record], revision: 3 });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    if (mode === 'remove') {
+      connect();
+      await reconnect(2);
+    }
+    expect(activeText.get(sessionKey)).toEqual(text);
+    expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual(record.attachments.map(item => item.id));
+    expect(readMissingHostDrafts(ownerPrefix)).toHaveLength(mode === 'matching' ? 0 : 1);
+    bridge.resetForTest();
+    activeText.clear();
+    localList.mockRejectedValueOnce(new Error('No handler registered'));
+    await createBridge().hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'matching' ? undefined : text);
+  });
 
   it.each(['typing', 'deleting', 'composing'] as const)('protects buffered %s during Host fallback hydration', async mode => {
     const sessionKey = 'local-buffer';

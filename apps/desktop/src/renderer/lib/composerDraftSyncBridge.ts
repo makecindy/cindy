@@ -316,6 +316,10 @@ function docFromDraftRecord(record: ComposerDraftRecord): JSONContent | null {
   return plainTextToComposerDocument(record.text);
 }
 
+function recordMatchesText(record: ComposerDraftRecord, text: DraftTextIdentity): boolean {
+  return record.text === text.plain && JSON.stringify(docFromDraftRecord(record)) === text.richKey;
+}
+
 export function fromHostDraftSessionKey(sessionKey: string, remoteDeviceId?: string): string {
   if (sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY) {
     return remoteDeviceId ? remoteNewMakerDraftKey(remoteDeviceId) : NEW_MAKER_DRAFT_KEY;
@@ -1561,7 +1565,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const sessionKey = sessionId === NEW_MAKER_DRAFT_KEY ? COMPOSER_DRAFT_NEW_SESSION_KEY : sessionId;
       const clearedAt = listed?.clearedBySessionKey?.[sessionKey];
       const record = records.get(sessionKey);
-      if ((clearedAt !== undefined && clearedAt >= updatedAt) || (record && record.updatedAt >= updatedAt)) {
+      const legacyOnly = failedLocalImports.get(key) === item;
+      const superseded = record && record.updatedAt >= updatedAt && (legacyOnly || recordMatchesText(record, {
+        plain: composerDocumentToPlainText(text), richKey: JSON.stringify(text),
+      }));
+      if ((clearedAt !== undefined && clearedAt >= updatedAt) || superseded) {
         retireHostPersistence(key, sessionId, updatedAt);
         if (record) restoredHostFallbacks.delete(key);
         continue;
@@ -1847,7 +1855,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied && res.draft) observeLiveHostDraft(revKey, res.revision);
       const confirmedEmpty = !res.draft && plain.trim().length === 0;
-      if (confirmedEmpty || (res.applied && res.draft?.text === plain && JSON.stringify(docFromDraftRecord(res.draft)) === richKey)) {
+      if (confirmedEmpty || (res.applied && res.draft && recordMatchesText(res.draft, edit))) {
         confirmStaging?.();
         const imported = failedLocalImports.get(key);
         if (imported) retireHostPersistence(key, localKey, imported.updatedAt);
