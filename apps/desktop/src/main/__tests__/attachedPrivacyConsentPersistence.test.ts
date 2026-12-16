@@ -286,6 +286,8 @@ function attachClient(
   return layout;
 }
 
+const itPosixDirectorySwap = it.skipIf(process.platform === 'win32');
+
 describe('attached client privacy, revocation, legal terms, and log-upload consent persistence', () => {
   const cleanups: Array<() => void> = [];
 
@@ -435,7 +437,7 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     expect(harness.netFetch).not.toHaveBeenCalled();
   });
 
-  it('P1-1 fence: rejects revocation on replaced business dir, publish-point swap, retired writer, account mismatch, and late callbacks while preserving business grants', async () => {
+  itPosixDirectorySwap('P1-1 fence: rejects revocation on replaced business dir, publish-point swap, retired writer, account mismatch, and late callbacks while preserving business grants', async () => {
     const { root, appDataDir, profileDir } = createTempProfile('attached-privacy-p1-fence-');
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -600,7 +602,7 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     fs.renameSync(movedDir, profileDir);
   });
 
-  it('P1-2: legal terms read and accept target verified business profile, refuse spoofed replacement dir and publish-point swap, and never poison session cache on failure', async () => {
+  itPosixDirectorySwap('P1-2: legal terms read and accept target verified business profile, refuse spoofed replacement dir and publish-point swap, and never poison session cache on failure', async () => {
     const { root, appDataDir, profileDir } = createTempProfile('attached-privacy-p2-');
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -870,7 +872,7 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     expect(harness.sendLogs).not.toHaveBeenCalled();
   });
 
-  it('P1-3 Manual consent & auto/manual boundary: persists manual consent on verified business profile, ignores isolated decoys, refuses replaced dir and publish-point swap, and keeps client markers isolated', async () => {
+  itPosixDirectorySwap('P1-3 Manual consent & auto/manual boundary: persists manual consent on verified business profile, ignores isolated decoys, refuses replaced dir and publish-point swap, and keeps client markers isolated', async () => {
     const { root, appDataDir, profileDir } = createTempProfile('attached-privacy-p3-manual-');
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -989,7 +991,7 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     expect(fs.readdirSync(path.join(layout.root, 'diagnostics', 'log-upload')).length).toBeGreaterThan(0);
   });
 
-  it('ADV2 manual consent pinned identity: rejects double-swap before pinDirectory with zero writes to wrong directory while preserving normal persistence', async () => {
+  itPosixDirectorySwap('ADV2 manual consent pinned identity: rejects double-swap before pinDirectory with zero writes to wrong directory while preserving normal persistence', async () => {
     const { root, appDataDir, profileDir } = createTempProfile('attached-privacy-adv2-');
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
 
