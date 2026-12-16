@@ -2,9 +2,10 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { SESSION_ACTIVITY_CHANNEL, sharedTaskHostPeer } from '@cindy/device-link';
+import { SESSION_ACTIVITY_CHANNEL, sharedTaskHostPeer, sharedTaskTopics, type Topic } from '@cindy/device-link';
 import { toDeviceListItems, type DeviceListDeviceLike } from '@cindy/maker-shared/device-list';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { publishHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import { createMobileTeammateKeyResolver } from '@/session/teammateWorkspaceTasks';
 import type { RemoteSession } from '@/session/types';
@@ -31,7 +32,7 @@ const h = vi.hoisted(() => ({
     getConnectionState: vi.fn((_deviceId: string) => ({ status: 'online' })),
     getPresenceAvailability: vi.fn((_deviceId: string) => true),
     getPresenceSnapshots: vi.fn<() => { deviceId: string; online: boolean; remoteControlEnabled?: boolean }[]>(() => []),
-    getSubscriptionIdentity: vi.fn((_deviceId: string): number | null => 1),
+    getSubscriptionIdentity: vi.fn((_deviceId: string, _topics: readonly Topic[]): number | null => 1),
   },
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => h.randomUUID() }));
@@ -103,7 +104,7 @@ function makeSession(id: string, overrides: Partial<RemoteSession> = {}): Remote
 
 function receiveHomeList(deviceId: string, name: string, sessions: RemoteSession[]) {
   remoteSessionStore.setDeviceSessions(deviceId, name, sessions, {
-    status: 'active', subscription: h.link.getSubscriptionIdentity(deviceId),
+    status: 'active', subscription: h.link.getSubscriptionIdentity(deviceId, ['sessions']),
   });
 }
 
@@ -472,6 +473,42 @@ it('follows Home eligibility as access is restored and revoked without a directo
 
     await act(async () => publishHomeDevices(devices, { revoked }));
     expect(h.badge).toHaveBeenLastCalledWith(1);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('keeps updating computer counts as a shared task enters and leaves its session subscription', async () => {
+  await saveHomeViewPreferences({ hideAutomations: true });
+  const host = 'mac-studio';
+  const sharedPeer = sharedTaskHostPeer('shared-task', 'shared-host');
+  const taskTopic = 'session:shared-task';
+  const subscriptions = new SubscriptionAcknowledgements(() => { h.link = { ...h.link }; });
+  subscriptions.set(host, new Set(['sessions']));
+  h.link.getSubscriptionIdentity.mockImplementation((deviceId, topics) =>
+    subscriptions.identity(deviceId, sharedTaskTopics(deviceId, topics)));
+  receiveHomeList(host, 'Studio', [makeSession('local-task')]);
+  remoteSessionStore.setDeviceSessions(sharedPeer, 'Shared', [makeSession('shared-task', { deviceLinkDeviceId: sharedPeer })]);
+  for (const [deviceId, sessionId] of [[host, 'local-task'], [sharedPeer, 'shared-task']]) {
+    remoteSessionStore.applyRemotePush(deviceId, SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'needs-interaction', attention: true });
+  }
+
+  const root = createRoot(document.createElement('div'));
+  const render = () => root.render(createElement(TaskBadgeBridge));
+  try {
+    await act(async () => render());
+    expect(h.badge.mock.calls).toEqual([[1]]);
+    await act(async () => { subscriptions.set(sharedPeer, new Set(['session:another-task'])); render(); });
+    expect(h.badge.mock.calls).toEqual([[1]]);
+    await act(async () => { subscriptions.set(sharedPeer, new Set([taskTopic])); render(); });
+    expect(h.badge.mock.calls).toEqual([[1], [2]]);
+    await act(async () => { subscriptions.release(sharedPeer, [taskTopic]); render(); });
+    expect(h.badge.mock.calls).toEqual([[1], [2], [1]]);
+    await act(async () => {
+      h.link.getConnectionState.mockImplementation(deviceId => ({ status: deviceId === sharedPeer ? 'reconnecting' : 'online' }));
+      h.link = { ...h.link };
+      remoteSessionStore.applyRemotePush(host, SESSION_ACTIVITY_CHANNEL, { sessionId: 'local-task', phase: 'completed', attention: false });
+      render();
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(0);
   } finally { await act(async () => root.unmount()); }
 });
 

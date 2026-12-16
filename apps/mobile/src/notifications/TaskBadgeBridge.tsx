@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { randomUUID } from 'expo-crypto';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isSharedTaskPeer, type Topic } from '@cindy/device-link';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
@@ -31,7 +31,7 @@ interface LocalBadgeDeviceLink {
   status: string;
   getConnectionState?: (deviceId: string) => { status: string };
   getPresenceAvailability: (deviceId: string) => boolean | null;
-  getSubscriptionIdentity?: (deviceId: string, topics: readonly ['sessions']) => number | null;
+  getSubscriptionIdentity?: (deviceId: string, topics: readonly Topic[]) => number | null;
 }
 
 interface LocalBadgeFilterContext {
@@ -52,34 +52,30 @@ function readFilteredBadgeCounts(
     return { waitingCount: 0, unreadCount: 0, runningCount: 0, badgeCount: 0 };
   }
   const selectedId = filterScope.selectedDeviceId;
-  const directory = remoteSessionStore.getDeviceDirectory();
-
   const sessions = remoteSessionStore.getHomeSessions();
   const connectionStatus = (deviceId: string) => link.getConnectionState?.(deviceId).status ?? link.status;
   const isReachableOnline = (deviceId: string) =>
     connectionStatus(deviceId) === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
-  const isSubscribedOnline = (deviceId: string) =>
-    isReachableOnline(deviceId) && link.getSubscriptionIdentity?.(deviceId, ['sessions']) != null;
+  const isSubscribedOnline = (deviceId: string, topic: Topic = 'sessions') =>
+    isReachableOnline(deviceId) && link.getSubscriptionIdentity?.(deviceId, [topic]) != null;
 
   const deviceIds = new Set<string>();
   if (selectedId !== null) {
     deviceIds.add(selectedId);
+    for (const { deviceLinkDeviceId, canonicalDeviceId } of sessions) {
+      if (deviceLinkDeviceId && canonicalDeviceId === selectedId && !isSharedTaskPeer(deviceLinkDeviceId)) {
+        deviceIds.add(deviceLinkDeviceId);
+      }
+    }
   } else {
+    const directory = remoteSessionStore.getDeviceDirectory();
     if (!directory?.complete) return undefined;
     const registeredIds = new Set(directory.devices.map(device => device.deviceId));
     for (const device of remoteSessionStore.getConversationSearchDeviceModels()) {
       if (device.canOpen && registeredIds.has(device.deviceId)) deviceIds.add(device.deviceId);
     }
   }
-  for (const session of sessions) {
-    const deviceId = session.deviceLinkDeviceId;
-    if (!deviceId) continue;
-    if (selectedId === null
-      ? isSharedTaskPeer(deviceId)
-      : session.canonicalDeviceId === selectedId) deviceIds.add(deviceId);
-  }
-
   const readyPeers = new Set<string>();
   for (const deviceId of deviceIds) {
     if (link.getPresenceAvailability(deviceId) === false) continue;
@@ -88,17 +84,21 @@ function readFilteredBadgeCounts(
     if (status !== 'online') continue;
     const subscription = link.getSubscriptionIdentity?.(deviceId, ['sessions']);
     if (subscription == null) return undefined;
-    if (!isSharedTaskPeer(deviceId) && remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId) !== subscription) return undefined;
+    if (remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId) !== subscription) return undefined;
     if (sessions.some(session => session.deviceLinkDeviceId === deviceId && session.cacheSeeded)) return undefined;
     readyPeers.add(deviceId);
   }
-  if (readyPeers.size === 0 && (selectedId !== null || link.status !== 'online')) return undefined;
+  if (selectedId !== null && readyPeers.size === 0) return undefined;
 
-  const online = sessions.filter(
-    (session) => !!session.deviceLinkDeviceId && (selectedId === null
-      ? readyPeers.has(session.deviceLinkDeviceId)
-      : isSubscribedOnline(session.deviceLinkDeviceId)),
-  );
+  const online = sessions.filter(session => {
+    const deviceId = session.deviceLinkDeviceId;
+    if (!deviceId) return false;
+    if (isSharedTaskPeer(deviceId)) {
+      return !session.cacheSeeded && !session.pendingLocalCreation && isSubscribedOnline(deviceId, `session:${session.id}`);
+    }
+    return selectedId === null ? readyPeers.has(deviceId) : isSubscribedOnline(deviceId);
+  });
+  if (readyPeers.size === 0 && online.length === 0 && link.status !== 'online') return undefined;
   const onlineRows = new Set(online);
   const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(
     sessions,
@@ -355,14 +355,7 @@ export function TaskBadgeBridge() {
 
   useEffect(() => {
     refreshLocalRef.current();
-  }, [
-    link.status,
-    link.getConnectionState,
-    link.getPresenceAvailability,
-    link.getSubscriptionIdentity,
-    link.availabilityVersion,
-    link.presenceVersion,
-  ]);
+  }, [link]);
 
   useEffect(() => {
     refreshLocalRef.current(true);
