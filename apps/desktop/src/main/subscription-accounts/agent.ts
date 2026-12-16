@@ -647,6 +647,11 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 return startLegacy();
               }
               const routed = engineOptions(options, lease, target.kind, target.kind === 'codex' && !options.deviceHosted);
+              if (target.kind === 'codex' && !options.remoteHostId && !options.deviceHosted
+                && !options[LOCAL_AGENT_CLIENT]?.storageDirectory && !options[LOCAL_AGENT_CLIENT]?.hostToolsOnly
+                && lease.prepareCodexRules) {
+                await lease.prepareCodexRules(options.startupSignal);
+              }
               mixedOpenAiPool = kindOf(poolProvider) === 'openai'
                 && apiKeyPoolMembers(accountProviderId('openai', lease.accountId)).length > 0;
               const account = routed[NATIVE_SUBSCRIPTION_ACCOUNT];
@@ -802,6 +807,8 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           }
           try {
             const routed = engineOptions(options, lease, target.kind);
+            if (target.kind === 'codex' && !options.remoteHostId && !options.hostedGuestHome && !options.hostedForkAccess)
+              await lease.prepareCodexRules?.();
             if (api) options.hostedForkAccess?.assertCurrent();
             const result = await target.forkSdkSession(lease.apiConnectionId
               ? { ...routed, providerId: lease.apiConnectionId,

@@ -373,6 +373,44 @@ describe('prepareCodexGlobalRulesCopy', () => {
     expect(await exists(paths.markerFile)).toBe(true);
   });
 
+  it('never masks an unmarked account rule with a new or previously imported override', async () => {
+    const paths = await setupPaths();
+    const opts = { homeDir: paths.homeDir, assertAccountCurrent() {} };
+    const override = codexGlobalRulesPaths(paths.codexHome, paths.homeDir, undefined, CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME);
+    await writeFile(paths.sourceRulesFile, 'base');
+    await writeFile(override.sourceRulesFile, 'override');
+    await writeFile(paths.managedRulesFile, 'account');
+    await prepareCodexGlobalRulesCopy(paths.codexHome, opts);
+    expect(await fs.readdir(paths.codexHome)).toEqual(['AGENTS.md']);
+    await fs.unlink(paths.managedRulesFile);
+    await prepareCodexGlobalRulesCopy(paths.codexHome, opts);
+    expect(await fs.readFile(override.managedRulesFile, 'utf8')).toBe('override');
+    await fs.unlink(paths.markerFile);
+    await writeFile(paths.managedRulesFile, 'local');
+    await prepareCodexGlobalRulesCopy(paths.codexHome, opts);
+    expect(await fs.readdir(paths.codexHome)).toEqual(['AGENTS.md']);
+    expect(await fs.readFile(paths.managedRulesFile, 'utf8')).toBe('local');
+    await writeFile(override.managedRulesFile, 'local override');
+    await fs.unlink(paths.managedRulesFile);
+    await prepareCodexGlobalRulesCopy(paths.codexHome, opts);
+    expect(await fs.readdir(paths.codexHome)).toEqual(['AGENTS.override.md']);
+    expect(await fs.readFile(override.managedRulesFile, 'utf8')).toBe('local override');
+  });
+
+  it.each(['managedRulesFile', 'markerFile'] as const)('does not write through an account %s hard link', async key => {
+    const paths = await setupPaths();
+    await writeFile(paths.sourceRulesFile, 'global');
+    await writeFile(paths.managedRulesFile, 'account');
+    await writeMarker(paths.markerFile);
+    const external = path.join(paths.homeDir, 'external');
+    await writeFile(external, 'protected');
+    await fs.unlink(paths[key]);
+    await fs.link(external, paths[key]);
+    const result = await prepareCodexGlobalRulesCopy(paths.codexHome, { homeDir: paths.homeDir, assertAccountCurrent() {} });
+    expect(result.changed).toBe(false);
+    expect(await fs.readFile(external, 'utf8')).toBe('protected');
+  });
+
   it('projects AGENTS.override.md alongside AGENTS.md and removes stale managed overrides', async () => {
     const paths = await setupPaths();
     const overridePaths = codexGlobalRulesPaths(

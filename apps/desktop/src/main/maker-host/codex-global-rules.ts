@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { promises as fsp } from 'node:fs';
+import { promises as fsp, type BigIntStats } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -34,11 +34,13 @@ export interface CodexGlobalRulesPrepareResult {
 interface PrepareOptions {
   homeDir?: string;
   sourceCodexHome?: string;
+  assertAccountCurrent?: () => void;
 }
 
 interface PathState {
   exists: boolean;
   isFile: boolean;
+  shared?: boolean;
   stamp?: string;
   reason?: string;
 }
@@ -110,13 +112,30 @@ function managedRulesContent(source: Buffer, sourceRulesFile: string): Buffer {
   return Buffer.from(bom + result, 'utf8');
 }
 
+type RulesPaths = ReturnType<typeof codexGlobalRulesPaths> & Pick<PrepareOptions, 'assertAccountCurrent'>;
+
+function fileStamp(stat: BigIntStats) {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 async function writeManagedRules(
-  paths: ReturnType<typeof codexGlobalRulesPaths>,
+  paths: RulesPaths,
   content: Buffer,
+  previousStamp?: string,
 ): Promise<void> {
   const mode = (await fsp.stat(paths.sourceRulesFile)).mode & 0o777;
-  const file = await fsp.open(paths.managedRulesFile, 'w', mode);
+  paths.assertAccountCurrent?.();
+  const flags = paths.assertAccountCurrent ? (previousStamp ? 'r+' : 'wx') : 'w';
+  const file = await fsp.open(paths.managedRulesFile, flags, mode);
   try {
+    if (paths.assertAccountCurrent && previousStamp) {
+      const opened = await file.stat({ bigint: true });
+      const marker = await statFile(paths.markerFile, false);
+      paths.assertAccountCurrent();
+      if (opened.nlink !== 1n || fileStamp(opened) !== previousStamp || !marker.isFile || marker.shared)
+        throw new Error('Account rules changed during preparation');
+      await file.truncate();
+    }
     await file.writeFile(content);
     await file.chmod(mode);
   } finally {
@@ -132,7 +151,8 @@ async function statFile(value: string, followSymlink: boolean): Promise<PathStat
     return {
       exists: true,
       isFile: stat.isFile(),
-      stamp: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+      shared: stat.nlink > 1n,
+      stamp: fileStamp(stat),
     };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -160,8 +180,9 @@ function makeResult(
   };
 }
 
-async function removeMarker(paths: ReturnType<typeof codexGlobalRulesPaths>): Promise<CodexGlobalRulesPrepareResult> {
+async function removeMarker(paths: RulesPaths): Promise<CodexGlobalRulesPrepareResult> {
   try {
+    paths.assertAccountCurrent?.();
     await fsp.unlink(paths.markerFile);
     return makeResult(paths, 'marker-removed', true);
   } catch (err) {
@@ -170,8 +191,9 @@ async function removeMarker(paths: ReturnType<typeof codexGlobalRulesPaths>): Pr
   }
 }
 
-async function removeManagedCopy(paths: ReturnType<typeof codexGlobalRulesPaths>): Promise<CodexGlobalRulesPrepareResult> {
+async function removeManagedCopy(paths: RulesPaths): Promise<CodexGlobalRulesPrepareResult> {
   try {
+    paths.assertAccountCurrent?.();
     await fsp.unlink(paths.managedRulesFile);
   } catch (err) {
     const warning = `cannot remove managed Codex rules copy ${paths.managedRulesFile}: ${(err as Error).message}`;
@@ -179,6 +201,7 @@ async function removeManagedCopy(paths: ReturnType<typeof codexGlobalRulesPaths>
   }
 
   try {
+    paths.assertAccountCurrent?.();
     await fsp.unlink(paths.markerFile);
     return makeResult(paths, 'removed', true);
   } catch (err) {
@@ -187,9 +210,9 @@ async function removeManagedCopy(paths: ReturnType<typeof codexGlobalRulesPaths>
   }
 }
 
-async function copyWithMarker(paths: ReturnType<typeof codexGlobalRulesPaths>): Promise<CodexGlobalRulesPrepareResult> {
+async function copyWithMarker(paths: RulesPaths): Promise<CodexGlobalRulesPrepareResult> {
   try {
-    await fsp.writeFile(paths.markerFile, '');
+    if (!paths.assertAccountCurrent) await fsp.writeFile(paths.markerFile, '');
   } catch (err) {
     const warning = `cannot create Codex rules marker ${paths.markerFile}: ${(err as Error).message}`;
     return makeResult(paths, 'error', false, [warning], warning);
@@ -198,6 +221,10 @@ async function copyWithMarker(paths: ReturnType<typeof codexGlobalRulesPaths>): 
   try {
     const source = await fsp.readFile(paths.sourceRulesFile);
     await writeManagedRules(paths, managedRulesContent(source, paths.sourceRulesFile));
+    if (paths.assertAccountCurrent) {
+      paths.assertAccountCurrent();
+      await fsp.writeFile(paths.markerFile, '', { flag: 'wx' });
+    }
     return makeResult(paths, 'copied', true);
   } catch (err) {
     const warning = `cannot copy Codex rules from ${paths.sourceRulesFile} to ${paths.managedRulesFile}: ${
@@ -208,18 +235,19 @@ async function copyWithMarker(paths: ReturnType<typeof codexGlobalRulesPaths>): 
 }
 
 async function updateManagedCopy(
-  paths: ReturnType<typeof codexGlobalRulesPaths>,
+  paths: RulesPaths,
   content: Buffer,
+  previousStamp?: string,
 ): Promise<CodexGlobalRulesPrepareResult> {
   try {
-    await writeManagedRules(paths, content);
+    await writeManagedRules(paths, content, previousStamp);
   } catch (err) {
     const warning = `cannot update Codex rules copy ${paths.managedRulesFile}: ${(err as Error).message}`;
     return makeResult(paths, 'error', false, [warning], warning);
   }
 
   try {
-    await fsp.writeFile(paths.markerFile, '');
+    if (!paths.assertAccountCurrent) await fsp.writeFile(paths.markerFile, '');
     return makeResult(paths, 'updated', true);
   } catch (err) {
     const warning = `cannot refresh Codex rules marker ${paths.markerFile}: ${(err as Error).message}`;
@@ -228,14 +256,13 @@ async function updateManagedCopy(
 }
 
 async function prepareCodexGlobalRulesCopyInner(
-  paths: ReturnType<typeof codexGlobalRulesPaths>,
+  paths: RulesPaths,
+  target?: RulesTarget,
 ): Promise<CodexGlobalRulesPrepareResult> {
-  await fsp.mkdir(paths.codexHome, { recursive: true });
+  if (!paths.assertAccountCurrent) await fsp.mkdir(paths.codexHome, { recursive: true });
 
-  const [source, markerState, destination] = await Promise.all([
-    statFile(paths.sourceRulesFile, true),
-    statFile(paths.markerFile, false),
-    statFile(paths.managedRulesFile, false),
+  const [source, { markerState, destination }] = await Promise.all([
+    statFile(paths.sourceRulesFile, true), target ?? readRulesTarget(paths),
   ]);
   const markerExists = markerState.exists;
 
@@ -299,7 +326,7 @@ async function prepareCodexGlobalRulesCopyInner(
       if (combinedStamp) rememberVerifiedRulesStamp(cacheKey, combinedStamp);
       return makeResult(paths, 'kept', false);
     }
-    const updated = await updateManagedCopy(paths, content);
+    const updated = await updateManagedCopy(paths, content, destination.stamp);
     if (updated.status === 'updated' && updated.warnings.length === 0) {
       const [postSource, postMarker, postDestination] = await Promise.all([
         statFile(paths.sourceRulesFile, true),
@@ -327,11 +354,20 @@ async function prepareCodexGlobalRulesCopyInner(
   }
 }
 
+async function readRulesTarget(paths: RulesPaths) {
+  const [markerState, destination] = await Promise.all([
+    statFile(paths.markerFile, false), statFile(paths.managedRulesFile, false),
+  ]);
+  return { markerState, destination };
+}
+
+type RulesTarget = Awaited<ReturnType<typeof readRulesTarget>>;
+
 async function prepareCodexGlobalRulesFile(
-  paths: ReturnType<typeof codexGlobalRulesPaths>,
+  paths: RulesPaths, target?: RulesTarget,
 ): Promise<CodexGlobalRulesPrepareResult> {
   try {
-    return await prepareCodexGlobalRulesCopyInner(paths);
+    return await prepareCodexGlobalRulesCopyInner(paths, target);
   } catch (err) {
     const warning = `prepare Codex global rules failed: ${(err as Error).message}`;
     return makeResult(paths, 'error', false, [warning], warning);
@@ -342,16 +378,33 @@ export async function prepareCodexGlobalRulesCopy(
   codexHome: string,
   opts: PrepareOptions = {},
 ): Promise<CodexGlobalRulesPrepareResult> {
-  const overridePaths = codexGlobalRulesPaths(
-    codexHome,
-    opts.homeDir,
-    opts.sourceCodexHome,
-    CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME,
-  );
-  const primaryPaths = codexGlobalRulesPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
+  const overridePaths = {
+    ...codexGlobalRulesPaths(codexHome, opts.homeDir, opts.sourceCodexHome, CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME),
+    assertAccountCurrent: opts.assertAccountCurrent,
+  };
+  const primaryPaths = {
+    ...codexGlobalRulesPaths(codexHome, opts.homeDir, opts.sourceCodexHome),
+    assertAccountCurrent: opts.assertAccountCurrent,
+  };
+  let primary: RulesTarget | undefined;
+  let override: RulesTarget | undefined;
+  if (opts.assertAccountCurrent) {
+    [primary, override] = await Promise.all([readRulesTarget(primaryPaths), readRulesTarget(overridePaths)]);
+    opts.assertAccountCurrent();
+    if ([primary, override].some(({ markerState, destination }) =>
+      [markerState, destination].some(file => file.reason || (file.exists && (!file.isFile || file.shared))))) {
+      return makeResult(primaryPaths, 'error', false, ['Unsafe Codex account rules target']);
+    }
+    if (primary.destination.exists && !primary.markerState.exists) {
+      if (override.markerState.exists) return override.destination.exists
+        ? removeManagedCopy(overridePaths) : removeMarker(overridePaths);
+      return makeResult(primaryPaths, 'user-kept', false);
+    }
+    if (override.destination.exists && !override.markerState.exists) return makeResult(overridePaths, 'user-kept', false);
+  }
   const [overrideResult, primaryResult] = await Promise.all([
-    prepareCodexGlobalRulesFile(overridePaths),
-    prepareCodexGlobalRulesFile(primaryPaths),
+    prepareCodexGlobalRulesFile(overridePaths, override),
+    prepareCodexGlobalRulesFile(primaryPaths, primary),
   ]);
   if (overrideResult.status === 'missing') return primaryResult;
   const warnings = [...overrideResult.warnings, ...primaryResult.warnings];

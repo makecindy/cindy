@@ -11,6 +11,7 @@ import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage
 import { getActiveAppSession } from '../appSessionState.js';
 import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
 import { getCodexHome } from '../maker-host/codex-home-path.js';
+import { prepareCodexGlobalRulesCopy } from '../maker-host/codex-global-rules.js';
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
@@ -901,6 +902,57 @@ function samePhysicalPath(a: string, b: string): boolean {
     return statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino;
   } catch {
     return false;
+  }
+}
+
+const codexRulePreparations = new Map<string, Promise<void>>();
+let lastCodexRuleWarning = -Infinity;
+
+function warnCodexRulePreparation(stage: 'inspect-directory' | 'prepare-rules') {
+  const now = Date.now();
+  if (now - lastCodexRuleWarning < 60_000) return;
+  lastCodexRuleWarning = now;
+  log.warn('Could not prepare subscription account Codex rules', { stage });
+}
+
+async function preparePoolCodexRules(id: string, directory: string, assertCurrent: () => void, signal?: AbortSignal): Promise<void> {
+  const checkAccount = () => {
+    signal?.throwIfAborted();
+    assertCurrent();
+    if (readPool('openai')?.accounts.find(account => account.id === id)?.linkedLogin
+      || readLegacyCodexProviderId(id) || accountDirectory('openai', id) !== directory)
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account changed');
+  };
+  const prepare = async () => {
+    checkAccount();
+    const sourceCodexHome = accountDirectory('openai', 'default');
+    let home;
+    try {
+      home = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+    } catch {
+      warnCodexRulePreparation('inspect-directory');
+      return;
+    }
+    if (!home?.isDirectory()
+      || samePhysicalPath(directory, sourceCodexHome)
+      || readPool('openai')?.accounts.some(account => account.linkedLogin && samePhysicalPath(directory, account.linkedLogin.directory))) return;
+    const assertAccountCurrent = () => {
+      checkAccount();
+      const current = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+      if (!current?.isDirectory() || current.dev !== home.dev || current.ino !== home.ino)
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription directory changed');
+    };
+    const result = await prepareCodexGlobalRulesCopy(directory, { sourceCodexHome, assertAccountCurrent });
+    assertAccountCurrent();
+    if (result.warnings.length) warnCodexRulePreparation('prepare-rules');
+  };
+  const pending = (codexRulePreparations.get(directory) ?? Promise.resolve()).then(prepare, prepare);
+  codexRulePreparations.set(directory, pending);
+  try {
+    await pending;
+    checkAccount();
+  } finally {
+    if (codexRulePreparations.get(directory) === pending) codexRulePreparations.delete(directory);
   }
 }
 
@@ -3448,6 +3500,7 @@ export interface SubscriptionAccountLease {
   apiConnectionId?: string;
   assertDispatchable(model?: string): void;
   verifyLinkedLogin?(): Promise<void>;
+  prepareCodexRules?(signal?: AbortSignal): Promise<void>;
   logicalModel?(wireModel: string): string;
   accountId: string;
   pinned: boolean;
@@ -3959,9 +4012,14 @@ export async function acquireSubscriptionAccount(
     }
     if (!bridged) accountHistoryDir = undefined;
   }
+  const selectedAccount = scoped.find(account => account.id === selected);
   return {
     logicalModel,
-    ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
+    ...(provider === 'openai' && agent === 'codex' && !options.remote && accountConfigDir && selected !== 'default'
+      && selectedAccount && !selectedAccount.linkedLogin && !readLegacyCodexProviderId(selected)
+      ? { prepareCodexRules: (signal?: AbortSignal) => preparePoolCodexRules(selected, accountConfigDir, assertCurrent, signal) }
+      : {}),
+    ...(selectedAccount?.linkedLogin ? {
       verifyLinkedLogin: async () => {
         assertCurrent();
         const linked = readPool(provider)?.accounts.find(account => account.id === selected)?.linkedLogin;

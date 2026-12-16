@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +31,7 @@ const h = vi.hoisted(() => ({
   owner: 'owner-a:1',
   codexHome: '/existing-cindy/codex-home',
   defaultAccountDir: undefined as string | undefined,
+  poolRoot: undefined as string | undefined,
   pools: {} as Partial<Record<SubscriptionProvider, SubscriptionPoolConfig>>,
   bindings: new Map<string, { providerId: SubscriptionProvider; accountId: string; via?: string }>(),
   read: vi.fn(),
@@ -323,6 +324,7 @@ vi.mock('../store.js', () => ({
   }),
   accountDirectory: (p: string, id: string) =>
     h.pools[p as SubscriptionProvider]?.accounts.find((entry) => entry.id === id)?.linkedLogin?.directory
+      ?? (p === 'openai' && h.poolRoot ? path.join(h.poolRoot, id === 'default' ? '.codex' : `.codex-${id}`) : undefined)
       ?? (p === 'openai' && id === 'default' && h.defaultAccountDir ? h.defaultAccountDir : [p, id].join('/')),
   accountOwnerPrefix: () => h.owner.replaceAll(':', '-'),
   readAccountBinding: (key: string) => h.bindings.get(key),
@@ -506,6 +508,7 @@ beforeEach(() => {
   h.owner = 'owner-a:' + ++generation;
   h.codexHome = '/existing-cindy/codex-home';
   h.defaultAccountDir = undefined;
+  h.poolRoot = undefined;
   h.bound = true;
   h.shared = true;
   h.pools = { anthropic: { strategy: 'expiring', accounts: [account('default'), account('second')] } };
@@ -11050,6 +11053,103 @@ it('does not lock out the sole unpaused subscription account with cooling when s
   failover?.release();
 });
 
+it('refreshes only global rules in the selected managed Codex home before every local start and fork', async () => {
+  const root = h.poolRoot = mkdtempSync(path.join(tmpdir(), 'cindy-pool-rules-'));
+  const source = path.join(root, '.codex');
+  const homes = ['second', 'third'].map(id => path.join(root, `.codex-${id}`));
+  const rules = (home: string) => path.join(home, 'AGENTS.md');
+  const observed: (string | undefined)[] = [];
+  const observe = (options: StartSessionOptions | ForkSdkSessionOptions) => {
+    const profile = options[NATIVE_SUBSCRIPTION_ACCOUNT]!;
+    expect(profile.historyDir).toBeUndefined();
+    observed.push(existsSync(rules(profile.configDir)) ? readFileSync(rules(profile.configDir), 'utf8') : undefined);
+  };
+  const agent = withSubscriptionAccounts({
+    kind: 'codex',
+    startSession: async (options: StartSessionOptions) => {
+      observe(options);
+      return { id: options.sessionId, close: async () => {} };
+    },
+    forkSdkSession: async (options: ForkSdkSessionOptions) => {
+      observe(options);
+      return { newSdkSessionId: 'child', uuidMap: new Map() };
+    },
+  } as unknown as BaseAgent);
+  const start = async (id: string) => {
+    h.bindings.set(`task:${id}`, { providerId: 'openai', accountId: id });
+    const handle = await agent.startSession({ sessionId: id, providerId: 'openai', model: 'gpt-6', workingDir: root });
+    await handle.close();
+  };
+  try {
+    for (const home of [source, ...homes]) mkdirSync(home);
+    h.pools.openai = { strategy: 'order', accounts: [account('second'), account('third')] };
+    writeFileSync(path.join(source, 'config.toml'), 'test = true');
+    writeFileSync(rules(source), 'first');
+    await start('second');
+    expect(readdirSync(homes[1])).toEqual([]);
+    await start('third');
+    for (const home of homes) expect(readdirSync(home).sort()).toEqual(['AGENTS.md', 'AGENTS.md.xdt-managed']);
+    writeFileSync(rules(source), 'updated');
+    await start('second');
+    expect(readFileSync(rules(homes[1]), 'utf8')).toBe('first');
+    await agent.forkSdkSession({ sourceSdkSessionId: 'third', providerId: 'openai', model: 'gpt-6', upToMessageId: undefined });
+    rmSync(rules(source));
+    await start('second');
+    expect(readdirSync(homes[0])).toEqual([]);
+    expect(observed).toEqual(['first', 'first', 'updated', 'updated', undefined]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('excludes guest starts, aliases and revoked leases from managed Codex rules preparation', async () => {
+  const root = h.poolRoot = mkdtempSync(path.join(tmpdir(), 'cindy-pool-rules-boundary-'));
+  const source = path.join(root, '.codex');
+  const home = path.join(root, '.codex-second');
+  const external = path.join(root, 'external');
+  const startSession = vi.fn<BaseAgent['startSession']>(async () => ({ id: randomUUID(), close: async () => {} } as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent);
+  const options = { workingDir: root, model: 'gpt-6', providerId: 'openai' };
+  try {
+    mkdirSync(source);
+    mkdirSync(external);
+    writeFileSync(path.join(source, 'AGENTS.md'), 'global');
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    symlinkSync(external, home, process.platform === 'win32' ? 'junction' : 'dir');
+    await (await agent.startSession({ ...options, sessionId: 'alias' })).close();
+    expect(readdirSync(external)).toEqual([]);
+    rmSync(home, { recursive: true });
+    mkdirSync(home);
+    await (await agent.startSession({ ...options, sessionId: 'guest', deviceHosted: {
+      workingDir: root, extraDirs: [], writableDirs: [], platform: process.platform, shell: 'fixture',
+      isGitRepo: false, tunnelUrl: 'http://fixture.invalid', tunnelToken: 'synthetic', mcpServers: [],
+      guest: true, guestProvider: { providerId: 'openai', modelIds: ['gpt-6'], routeToken: 'synthetic' },
+    } })).close();
+    expect(readdirSync(home)).toEqual([]);
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    try {
+      const prepare = lease!.prepareCodexRules!;
+      const controller = new AbortController();
+      const cancelled = prepare(controller.signal);
+      controller.abort();
+      const pending = prepare();
+      await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+      h.pools.openai.accounts = [];
+      await expect(pending).rejects.toThrow('disconnected');
+      expect(readdirSync(home)).toEqual([]);
+      h.pools.openai.accounts = [account('second')];
+      await Promise.all([prepare(), prepare()]);
+      expect(readFileSync(path.join(home, 'AGENTS.md'), 'utf8')).toBe('global');
+      expect(readdirSync(home).sort()).toEqual(['AGENTS.md', 'AGENTS.md.xdt-managed']);
+      h.owner = 'another-owner';
+      await expect(prepare()).rejects.toThrow('owner changed');
+    } finally { lease?.release(); }
+    expect(readdirSync(source)).toEqual(['AGENTS.md']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('assigns separate private history homes to default and linked external OpenAI profiles', async () => {
   h.pools.openai = {
     strategy: 'order',
@@ -11058,6 +11158,7 @@ it('assigns separate private history homes to default and linked external OpenAI
   const externalDefault = await acquireSubscriptionAccount('openai', 'gpt-6', []);
   expect(externalDefault?.account?.configDir).toBe('openai/default');
   expect(externalDefault?.account?.historyDir).toBe('/existing-cindy/codex-home');
+  expect(externalDefault?.prepareCodexRules).toBeUndefined();
   externalDefault?.release();
 
   h.pools.openai = {
@@ -11068,6 +11169,7 @@ it('assigns separate private history homes to default and linked external OpenAI
   const legacyDefault = await acquireSubscriptionAccount('openai', 'gpt-6', []);
   expect(legacyDefault?.account?.configDir).toBe('/existing-cindy/codex-home');
   expect(legacyDefault?.account?.historyDir).toBeUndefined();
+  expect(legacyDefault?.prepareCodexRules).toBeUndefined();
   legacyDefault?.release();
 
   h.pools.openai = {
@@ -11079,6 +11181,7 @@ it('assigns separate private history homes to default and linked external OpenAI
   };
   h.read.mockResolvedValue({ authenticated: true, identity: 'linked@example.test', planType: 'plus' });
   const linkedExternal = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(linkedExternal?.prepareCodexRules).toBeUndefined();
   const linkedHistoryPath = linkedExternal?.account?.historyDir?.split(path.sep).join('/');
   expect(linkedHistoryPath).toMatch(/^\/existing-cindy\/codex-accounts\/[a-f0-9]{64}\/linked-[a-f0-9]{32}$/);
   linkedExternal?.release();
@@ -11090,6 +11193,7 @@ it('assigns separate private history homes to default and linked external OpenAI
   const managedPool = await acquireSubscriptionAccount('openai', 'gpt-6', []);
   expect(managedPool?.account?.configDir).toBe('openai/second');
   expect(managedPool?.account?.historyDir).toBeUndefined();
+  expect(managedPool?.prepareCodexRules).toBeTypeOf('function');
   managedPool?.release();
 
   h.pools.anthropic = {
@@ -11128,6 +11232,7 @@ it('allocates a distinct managed history home across symlink aliases and omits h
     const keyringOnly = await acquireSubscriptionAccount('openai', 'gpt-6', []);
     expect(keyringOnly?.account?.configDir).toBe(externalHome);
     expect(keyringOnly?.account?.historyDir).toBeUndefined();
+    expect(keyringOnly?.prepareCodexRules).toBeUndefined();
     keyringOnly?.release();
 
     writeFileSync(path.join(externalHome, 'config.toml'), 'cli_auth_credentials_store = "keyring"\n');
