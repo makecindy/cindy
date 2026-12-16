@@ -1448,7 +1448,7 @@ export function MessageRenderer({
       : null;
   }, [getCurrentHistoryTopOffsetAdjustment]);
 
-  const reconcileReopeningAnchor = useCallback(() => {
+  const reconcileReopeningAnchor = useCallback((): void => {
     if (!historyPositioningRef.current || !reopeningAnchorRef.current || reopeningFrameRef.current !== null) return;
     reopeningFrameRef.current = requestAnimationFrame(() => {
       reopeningFrameRef.current = null;
@@ -1467,12 +1467,23 @@ export function MessageRenderer({
       if (index < 0 || !Number.isFinite(state.sizeAtIndex(index))) return;
       const target = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
         getCurrentHistoryTopOffsetAdjustment());
-      if (target === null || Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+      if (target === null) return;
+      if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        if (pending.source !== 'bookmark' || nativeScrollEventSequenceRef.current === 0
+          || Math.abs(scrollMetricsRef.current.offsetY - target) > MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+        if (Date.now() < mvcpSettleAtRef.current) {
+          reconcileReopeningAnchor();
+          return;
+        }
+        reopeningAnchorRef.current = null;
+        revealPositionedHistory();
+        return;
+      }
       pending.corrections++;
       markProgrammaticScroll(false);
       listRef.current?.scrollToOffset({ offset: target, animated: false });
     });
-  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll]);
+  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, revealPositionedHistory]);
 
   const finishHistoryPrependTransaction = useCallback((generation: number) => {
     const transaction = historyPrependTransactionRef.current;
@@ -2788,7 +2799,9 @@ export function MessageRenderer({
       metrics.contentHeight - metrics.offsetY - metrics.viewportHeight <= 1);
     scrollMetricsRef.current = metrics;
     const reopening = reopeningAnchorRef.current;
-    if (reopening) {
+    if (reopening?.source === 'bookmark') {
+      reconcileReopeningAnchor();
+    } else if (reopening) {
       const state = listRef.current?.getState();
       const target = state ? resolveMobileMessageHistoryAnchorOffset(reopening.anchor,
         state, getCurrentHistoryTopOffsetAdjustment()) : null;
@@ -2933,6 +2946,7 @@ export function MessageRenderer({
     captureCurrentHistoryAnchor,
     saveCurrentReadingPosition,
     getCurrentHistoryTopOffsetAdjustment,
+    reconcileReopeningAnchor,
     revealPositionedHistory,
     readingPosition,
     takeOverEntryPosition,
@@ -3117,6 +3131,7 @@ export function MessageRenderer({
   useEffect(() => {
     if (!historyPositioning) {
       tailFollowerRef.current?.reset();
+      if (reopeningAnchorRef.current?.source === 'bookmark') reopeningAnchorRef.current = null;
       isDraggingRef.current = false;
       isMomentumScrollingRef.current = false;
       dragStartOffsetYRef.current = null;
@@ -3230,6 +3245,7 @@ export function MessageRenderer({
   ]);
 
   const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
+    if (reopeningAnchorRef.current?.source === 'bookmark') markMobileMvcpSettle();
     reconcileReopeningAnchor();
     if (followingDisclosureKeyRef.current !== itemKey) return;
     const state = listRef.current?.getState();
@@ -3245,9 +3261,14 @@ export function MessageRenderer({
       userScrollForOlderRef.current = false;
       setIsAwayFromBottom(false);
     }
-  }, [processViewport.inspect, processViewport.inspecting, processViewport.resume, reconcileReopeningAnchor, setIsAwayFromBottom]);
+  }, [markMobileMvcpSettle, processViewport.inspect, processViewport.inspecting, processViewport.resume,
+    reconcileReopeningAnchor, setIsAwayFromBottom]);
 
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
+    if (reopeningAnchorRef.current?.source === 'bookmark'
+      && (metrics.footerSize !== listMetricsRef.current.footerSize || metrics.headerSize !== listMetricsRef.current.headerSize)) {
+      markMobileMvcpSettle();
+    }
     listMetricsRef.current = metrics;
     reconcileReopeningAnchor();
     if (!readingOlderRef.current) return;
@@ -3262,7 +3283,7 @@ export function MessageRenderer({
     ) {
       restoreHistoryAnchorOnce(transaction.generation);
     }
-  }, [reconcileReopeningAnchor, restoreHistoryAnchorOnce, scheduleHistoryAnchorRestore]);
+  }, [markMobileMvcpSettle, reconcileReopeningAnchor, restoreHistoryAnchorOnce, scheduleHistoryAnchorRestore]);
 
   const handleContentSize = useCallback((_width: number, height: number) => {
     messageListVisibility.viewportChanged();
@@ -3335,7 +3356,7 @@ export function MessageRenderer({
         return;
       }
     }
-    getTailFollower().contentChanged();
+    getTailFollower().contentChanged(initialRevealAnimationRef.current !== null && Platform.OS === 'ios');
     acknowledgeCompanionReadRef.current();
   }, [
     getTailFollower,
@@ -3364,7 +3385,10 @@ export function MessageRenderer({
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
-    reopeningAnchorRef.current = { anchor, expires: Date.now() + 1500, corrections: 0 };
+    reopeningAnchorRef.current = {
+      anchor, expires: Date.now() + 1500, corrections: 0,
+      ...(initialRevealAnimationRef.current && Platform.OS === 'ios' ? { source: 'bookmark' as const } : {}),
+    };
     nearBottomRef.current = false;
     setIsAwayFromBottom(true);
     markProgrammaticScroll(false);
@@ -3753,6 +3777,7 @@ export function MessageRenderer({
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
         maintainScrollAtEnd={false}
         maintainVisibleContentPosition={historyPrependNativeMvcpDisabled
+          || (Platform.OS === 'ios' && !listRevealed && shouldRestoreSavedPosition && !focusedItemKey)
           ? false
           : { data: anchorVisibleRowsOnDataChange, size: true }}
         contentContainerStyle={[

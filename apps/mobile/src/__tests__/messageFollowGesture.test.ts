@@ -78,7 +78,12 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     programmaticScrollSettleAtRef: ref(0), mvcpSettleAtRef: ref(0),
     tailFollowerRef: ref(null),
     initialAnchorDoneRef: ref(true),
-    reopeningAnchorRef: ref<{ anchor: { key: string; viewportOffset: number }; expires: number; corrections: number } | null>(null),
+    reopeningAnchorRef: ref<{
+      anchor: { key: string; viewportOffset: number };
+      expires: number;
+      corrections: number;
+      source?: 'bookmark' | 'turn-top';
+    } | null>(null),
     reopeningFrameRef: ref<number | null>(null),
     readingPositionActiveRef: ref(() => true),
     initialRevealAnimationRef: ref<{ stop: () => void } | null>({ stop: vi.fn() }),
@@ -102,6 +107,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     resume: vi.fn(() => { processViewport.inspecting.current = false; }),
   };
   const environment = {
+    Platform: { OS: 'ios' },
     richContent,
     processViewport,
     remoteDeviceId: 'remote-device', scrollResetKey: 'session',
@@ -151,6 +157,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     },
     readingPosition: environment.readingPosition,
     captureCurrentHistoryAnchor: environment.captureCurrentHistoryAnchor,
+    resolveMobileMessageHistoryAnchorOffset: environment.resolveMobileMessageHistoryAnchorOffset,
     initialRevealProgress: environment.initialRevealProgress,
     setListRevealed: environment.setListRevealed,
     handleScrollEndDrag: (event = scrollEvent(state.scrollMetricsRef.current.offsetY)) => (
@@ -180,6 +187,36 @@ it('notifies the session when the user drags the message list without history po
 });
 
 describe('late native positioning after task reentry', () => {
+  it('pins the entry to the measured end while the first tail seek is still pending', () => {
+    const h = harness();
+    h.tailScroll.mockImplementationOnce(() => new Promise<void>(() => {}));
+    h.scrollToEndProgrammatically(false);
+    h.handleContentSize(400, 2045);
+    expect(h.state.scrollMetricsRef.current.offsetY).toBe(1245);
+    expect(h.setListRevealed).not.toHaveBeenCalled();
+  });
+
+  it('keeps the opening bookmark through a scroll sample from the previous layout', () => {
+    const h = harness();
+    h.state.nearBottomRef.current = false;
+    h.state.reopeningAnchorRef.current = {
+      anchor: { key: 'saved', viewportOffset: -20 }, expires: Date.now() + 1500, corrections: 0, source: 'bookmark',
+    };
+    h.state.mvcpSettleAtRef.current = Date.now() + 120;
+    h.handleScroll(h.scrollEvent(600));
+    expect(h.state.reopeningAnchorRef.current).not.toBeNull();
+    expect(h.setListRevealed).not.toHaveBeenCalled();
+
+    h.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(706);
+    h.handleContentSize(400, 2106);
+    vi.advanceTimersByTime(16);
+    expect(h.state.scrollMetricsRef.current.offsetY).toBe(706);
+    h.handleScroll(h.scrollEvent(706));
+    vi.advanceTimersByTime(160);
+    expect(h.state.reopeningAnchorRef.current).toBeNull();
+    expect(h.setListRevealed).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it.each(['touch', 'drag', 'momentum'] as const)('releases an interrupted %s when the task hides', (kind) => {
     const h = harness();
     if (kind === 'touch') h.handleHistoryTouchStart(touch());

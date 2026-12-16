@@ -140,8 +140,8 @@ export function createMobileTailFollower(adapter: MobileTailFollowerAdapter) {
     else finish();
   }
 
-  function contentChanged() {
-    if (pendingSeek) return;
+  function contentChanged(trackPendingSeek = false) {
+    if (pendingSeek && !trackPendingSeek) return;
     const snapshot = adapter.read();
     if (!snapshot.stickToLatest || snapshot.userControllingScroll || snapshot.preservingHistory) return;
     const { contentHeight, viewportHeight, offsetY } = snapshot.metrics;
