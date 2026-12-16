@@ -223,12 +223,12 @@ export function PluginModelPicker({
         preferenceScope: "request",
         scope: JSON.stringify([owner.accountKey, deviceId]),
         agents: ["claude-code", "codex", "pi"],
-        loadCapabilities: (kind) => loadMobileAgentCapabilities({
+        loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
           deviceId,
           agentKind: kind,
           openLink: link.openLink,
           getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
-          isCurrent: current,
+          isCurrent: () => isOpen() && current(),
         }),
         remote: remoteSupported,
         ...(pluginEngines.engines.length || pluginEngineSelection

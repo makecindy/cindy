@@ -203,7 +203,7 @@ import { createDesktopTaskDigestDeps } from './taskDigestHost.js';
 import { createDispatchedTasksReader } from './dispatchedTasksHost.js';
 import { createCanonicalSessionActivityBatchReader } from '../maker-ipc/sessionActivityProjection.js';
 import { createTaskToolCallAuthorizer } from '../maker-ipc/taskToolCallAuthorizer.js';
-import { isTaskBusyForArchive } from '../task-management/service.js';
+import { archiveSessionsSafely, isTaskBusyForArchive } from '../task-management/service.js';
 import { createHistoryToolCallbacks } from './historyToolCallbacks.js';
 import { authorizePluginHostToolCall, getPluginHostToolCaller, hostServiceCatalog, setHostToolProviders } from './hostToolCaller.js';
 import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog.js';
@@ -1905,11 +1905,17 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false as const, errorCode: typeof code === 'string' ? code : 'INTERNAL', message: error instanceof Error ? error.message : 'Task history operation failed.' };
         }
       }),
-      setSessionsStatus: async ({ sessionIds, status }) => {
+      setSessionsStatus: async ({ sessionIds, status, onlyIfSafe }) => {
         if (!tryGetDbClient()) {
           return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
         }
         try {
+          if (status === 'archived' && onlyIfSafe) {
+            const { changed, skipped } = await archiveSessionsSafely(sessionIds, {
+              beforeMutation: assertTaskActionCurrent,
+            });
+            return { ok: true, changed, skipped };
+          }
           const changed = await setSessionsStatusInDb(sessionIds, status, {
             isBusyForArchive: isTaskBusyForArchive,
             beforeMutation: assertTaskActionCurrent,

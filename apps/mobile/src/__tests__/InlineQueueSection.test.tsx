@@ -17,7 +17,7 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
+vi.mock('lucide-react-native', () => ({ Clock3: () => null, Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
 vi.mock('@/session/NoticeExplainSheet', () => ({
   NoticeExplainSheet: () => null,
   NoticeExplainButton: () => null,
@@ -148,6 +148,24 @@ it('wires queue controls to the session availability gate', () => {
   const source = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
   expect(source).toContain('readOnlyReason={queueAvailabilityReason}');
   expect(source).not.toContain('errorRecoveryReadOnlyReason');
+});
+
+it('uses a host switch offer ahead of the picker and keeps network waits independent', async () => {
+  const change = vi.fn(), switchModel = vi.fn(), cancel = vi.fn();
+  const props = { onChangeModel: change, onCancelUsageLimitWait: cancel };
+  await show({ ...props, modelGroupSwitchOffer: { label: 'Switch to B', onPress: switchModel },
+    projection: { ...projection, usageLimitWait: { resumeAt: Date.now() + 3600_000 } } });
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('modelGroupSwitch').click());
+  expect(switchModel).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
+  await show({ ...props, projection: { ...projection, error: 'network error',
+    networkRecoveryWait: { expiresAt: Date.now() + 60000, reason: 'remote-device' } } });
+  expect(host.textContent).toContain('message.queue.networkRecoveryRemoteDeviceAutoContinue');
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('cancelNetworkRecoveryWait').click());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
 });
 
 it('counts down the executing host’s Gemini retry and offers cancellation', async () => {

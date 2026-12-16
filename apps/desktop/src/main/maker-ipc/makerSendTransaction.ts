@@ -27,6 +27,7 @@ import {
 } from '@cindy/maker-shared/auto-review-intent';
 import {
   AcpConnectionClosedError,
+  AcpActionRequiredError,
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
@@ -798,6 +799,18 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
   }
 }
 
+function actionRequiredStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
+  const cause = error instanceof AgentStartupStoppedError
+    || error instanceof AgentStartupCleanupPendingError
+    || error instanceof AgentStartupResourcesReleasedError ? error.cause : error;
+  if (!(cause instanceof AcpActionRequiredError)) return undefined;
+  const { action, userMessages, userMessage } = cause.actionRequired;
+  return toCompatibleMakerSendResult(createHostSendFailure(code, userMessage, {
+    startupAdmission: 'no-automatic-replay',
+    actionRequired: { ...(action ? { action } : {}), ...(userMessages ? { userMessages } : {}) },
+  }));
+}
+
 function startupFailureMessage(error: unknown, fallback: string): string {
   if (error instanceof PluginEngineAccountModelUnavailableError) {
     return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
@@ -1048,6 +1061,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       await deps.reconcileCreateOptsWithDb?.(sessionId, createOpts);
       if (reason === 'workdir') await deps.preflightBotRuntimeResources(createOpts);
+      else createOpts = deps.buildCreateOptsWithStderr(createOpts);
       if (
         fromDeviceLinkClient &&
         createOpts.agentKind === 'codex' &&
@@ -1083,6 +1097,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return { kind: 'session', session };
     } catch (startupError) {
+      const actionRequired = actionRequiredStartup(startupError, 'REHYDRATE_FAILED');
+      if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
@@ -1152,7 +1168,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       Object.entries(sess.hostStartupPreferences ?? {})
         .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
     );
-    const co = deps.buildCreateOptsWithStderr({ ...createOpts, ...startupPreferences, id: sessionId });
+    const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId };
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
@@ -1215,6 +1231,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       return { kind: 'session', session: lazySess };
     } catch (startupError) {
       assertStartupCurrent?.();
+      const actionRequired = actionRequiredStartup(startupError, 'LAZY_CREATE_FAILED');
+      if (actionRequired) return { kind: 'failure', result: actionRequired };
       const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
@@ -1341,9 +1359,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const lazy = await lazyCreateSession(sessionId, createOpts);
       return lazy.kind === 'session';
     },
-    async hydrateActiveOrcaSession(sessionId, createOpts) {
+    async hydrateActiveOrcaSession(sessionId, queuedOpts) {
       const sess = deps.getSession(sessionId);
       if (!sess) return false;
+      const createOpts = queuedOpts.orcaRole === 'lead' ? { ...queuedOpts, agentKind: sess.agentKind } : queuedOpts;
       const hydrated = await hydrateActiveOrcaSessionIfNeeded(sess, createOpts, false);
       if (sess.agentKind === 'acp' && hydrated?.kind === 'failure') {
         const outcome = hydrated.result.outcome;

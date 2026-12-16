@@ -3,6 +3,7 @@ import './boot-settings.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
+import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
@@ -466,7 +467,11 @@ import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/su
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { registerPiUserDataMarkers, registerUserDataMarkers } from '../../desktop/src/main/process-monitor/agent-scan.js';
 import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
-import { botProfiles, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { isBotVisibleRemotely } from '../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
+import { createGroupBotSettingsService } from '../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
+import { listVisibleRegisteredProjectPaths, validateGroupProjectDir } from '../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { extractGroupBotProfileFallback, type GroupBotSettingsEntry } from '../../desktop/src/shared/groupBotSettings.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -484,6 +489,8 @@ import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientCon
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
+import { formatHostHelp, formatUnknownCommand, resolveHelpRequest } from './cli-help.ts';
+import { runProvidersCommand } from './providers-cli.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -504,11 +511,10 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 }
 
 const command = process.argv[2];
-const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|pi [status|check|install --source=official|upstream --version=<semver>]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
+const helpRequest = resolveHelpRequest(process.argv.slice(2));
 
 async function parseRemoteCommand(command: string, rest: string[]): Promise<{ action: string; deviceId?: string; extra?: Record<string, string> }> {
-  const fail = () => { throw new Error(`Usage: cindy-host ${remoteUsage}`); };
+  const fail = () => { throw new Error("Invalid remote command. Run 'cindy-host help remote' for usage."); };
   if (['status', 'enable', 'disable', 'revoke', 'agent-net-on', 'agent-net-off', 'rejoin'].includes(command)) return { action: command, deviceId: rest[0] };
   if (command === 'ssh-access') {
     const sub = rest[0] ?? 'status';
@@ -544,18 +550,27 @@ async function readStatusSkillProjectionBoundary(processStatus: { running: boole
   return readSkillProjectionBoundaryStatus(owner);
 }
 
-try {
-  resolveHostRegion();
-} catch (error) {
-  console.error(`cindy-host: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
+if (!helpRequest) {
+  try {
+    resolveHostRegion();
+  } catch (error) {
+    console.error(`cindy-host: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }
-const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'
+const proxyWarmup = !helpRequest && (command === undefined || command === 'serve' || command === 'login' || command === 'pi')
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
-if (command === '--help' || command === '-h') {
-  console.log(`Usage: ${usage}`);
+if (helpRequest) {
+  const help = formatHostHelp(helpRequest.topic);
+  (help.exitCode === 0 ? console.log : console.error)(help.text);
+  process.exitCode = help.exitCode;
+} else if (command === 'providers') {
+  process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
+    stdout: text => console.log(text),
+    stderr: text => console.error(text),
+  });
 } else if (command === 'open') {
   try {
     await openHostBrowser(resolveHostDataDir());
@@ -698,9 +713,7 @@ if (command === '--help' || command === '-h') {
     process.exitCode = reportLoginCommandFailure(error);
   }
 } else if (command !== undefined && command !== 'serve') {
-  console.error(
-    `unknown command: ${command}\nusage: ${usage}`,
-  );
+  console.error(formatUnknownCommand(command));
   process.exitCode = 2;
 } else {
 const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
@@ -736,8 +749,8 @@ const isHostProfileHeldSync = (): boolean =>
   cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
   process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release).catch((error: unknown) => {
-    if (managedPhase === 'preflight' && error instanceof Error && 'code' in error && error.code === 'WRITER_RESTART_REQUIRED')
-      process.exit(75);
+    const exitCode = managedCutoverExitCode(managedPhase, error);
+    if (exitCode !== undefined) process.exit(exitCode);
     throw error;
   });
 if (managedPhase === 'preflight') {
@@ -2348,6 +2361,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
+        getWecomUrl: () => readOfficialEndpoints().wecomHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
@@ -6076,6 +6090,51 @@ function startDeviceLink(): void {
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
   const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
+  const isHostBotProfileVisible = async (botId: string) => {
+    if (!(await companionEntry.verifyLocalHome(botId))) return false;
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot) return false;
+    const [profile] = await snapshot.client.drizzle
+      .select({ hiddenAt: botProfiles.hiddenAt, status: botProfiles.status })
+      .from(botProfiles)
+      .where(eq(botProfiles.id, botId))
+      .limit(1);
+    return Boolean(profile && isBotVisibleRemotely(profile));
+  };
+  const hostGroupBotSettings = createGroupBotSettingsService({
+    ownerRoot: () => ownerScopedUserDataPath(),
+    getGroupProjectDir: async (groupId) => groupEntry?.readProjectDir(groupId) ?? null,
+    listVisibleProjectPaths: async () => {
+      const listed = await listVisibleRegisteredProjectPaths().catch(() => ({ ok: false as const, paths: [] as string[] }));
+      return listed.ok ? listed.paths : [];
+    },
+    validateProjectDir: validateGroupProjectDir,
+    readBotProfileFallback: async (botId) => {
+      const snapshot = getCurrentDbClientSnapshot();
+      if (!snapshot) return undefined;
+      const [profile] = await snapshot.client.drizzle
+        .select({ currentVersion: botProfiles.currentVersion, hiddenAt: botProfiles.hiddenAt, status: botProfiles.status })
+        .from(botProfiles)
+        .where(eq(botProfiles.id, botId))
+        .limit(1);
+      if (!profile || !isBotVisibleRemotely(profile)) return undefined;
+      const [version] = await snapshot.client.drizzle.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+        .from(botProfileVersions)
+        .where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion)))
+        .limit(1);
+      let parsed: Record<string, unknown> = {};
+      if (version?.capabilitiesJson) {
+        try {
+          const raw = JSON.parse(version.capabilitiesJson);
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw as Record<string, unknown>;
+        } catch {
+          return undefined;
+        }
+      }
+      const primary = await botModelChainStore.readEffectiveBotPrimaryRoute(parsed).catch(() => null);
+      return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+    },
+  });
   deviceLink = createHostDeviceLink({
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
@@ -6149,6 +6208,23 @@ function startDeviceLink(): void {
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
       holdGeneration: inputQueue.profileHoldGeneration,
       directory: () => readHostCompanionDirectory(serverApi, endpoint),
+    },
+    groupBotSettings: {
+      isBotVisible: isHostBotProfileVisible,
+      async list(groupId, assertCurrent) {
+        const all = hostGroupBotSettings.list(groupId);
+        const visible: Record<string, GroupBotSettingsEntry> = {};
+        for (const [botId, entry] of Object.entries(all)) {
+          if (await isHostBotProfileVisible(botId)) {
+            visible[botId] = entry;
+          }
+          assertCurrent();
+        }
+        return visible;
+      },
+      get: (groupId, botId, assertCurrent) => hostGroupBotSettings.get(groupId, botId, assertCurrent),
+      set: (groupId, botId, patch, assertCurrent) => hostGroupBotSettings.set(groupId, botId, patch, assertCurrent),
+      resumeGuests: (groupId, botId, assertCurrent) => hostGroupBotSettings.resumeGuests(groupId, botId, assertCurrent),
     },
     sessionHandoff,
     telegram: {

@@ -13,7 +13,8 @@ const daemonRoot = path.join(tmpRoot, 'daemon-root');
 const currentLink = path.join(daemonRoot, 'current');
 const stateDir = path.join(daemonRoot, 'state');
 const supervisorFile = path.join(stateDir, 'supervisor.mjs');
-const launcherName = 'cindy-remote-launcher.exe';
+const releaseLauncherName = 'cindy-remote-launcher.exe';
+const taskLauncherName = 'cindy-remote-launcher-v2.exe';
 let supervisor;
 let lines;
 let stderr = '';
@@ -27,8 +28,8 @@ async function makeRelease(version, broken = false) {
   const files = ['daemon.mjs'];
   if (process.platform === 'win32') {
     await fs.mkdir(path.join(dir, 'native'));
-    await fs.writeFile(path.join(dir, 'native', launcherName), 'launcher fixture');
-    files.push(`native/${launcherName}`);
+    await fs.writeFile(path.join(dir, 'native', releaseLauncherName), 'launcher fixture');
+    files.push(`native/${releaseLauncherName}`);
   }
   const hash = crypto.createHash('sha256');
   for (const file of files) {
@@ -84,7 +85,9 @@ try {
   assert.equal(installed.installedVersion, '0.1.0');
   assert.equal(installed.spec.platform, process.platform);
   if (process.platform === 'win32') {
-    assert.equal(await fs.readFile(path.join(stateDir, launcherName), 'utf8'), 'launcher fixture');
+    const taskLauncher = path.join(stateDir, taskLauncherName);
+    assert.equal(await fs.readFile(taskLauncher, 'utf8'), 'launcher fixture');
+    assert.ok(installed.spec.content.includes(`-Execute '${taskLauncher.replaceAll("'", "''")}'`));
   }
   assert.match(installed.spec.content, /supervisor\.mjs/);
   const recordFile = path.join(stateDir, 'upgrade-state.json');

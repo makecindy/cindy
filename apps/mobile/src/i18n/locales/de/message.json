@@ -398,12 +398,13 @@
     "annotateImageUnavailable": "Bild kommentieren (nicht verfügbar)"
   },
   "queue": {
+    "savingLocally": "Wird gespeichert…",
     "continueSystemInstruction": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
     "systemInstruction": "Systemanweisung",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Erneut senden",
     "clearError": "Fehler zurücksetzen",
-    "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
+    "usageLimitAutoContinueAt": "Automatische Fortsetzung · {{time}}",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
     "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
     "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",

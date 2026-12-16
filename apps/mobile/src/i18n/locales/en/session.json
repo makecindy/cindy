@@ -771,6 +771,8 @@
     "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
     "companionModelRequired": "No buddy model is available on this buddy’s main computer. On that computer, choose an enabled model in Settings → Model Providers → Smart Routing → Buddy Models, then retry the original message.",
     "replyFailed": "Could not complete the reply",
+    "geminiSwitchSuggestion": "Your provider suggests switching to Gemini. After selecting a model, retry the message.",
+    "thirdPartyUsageLimit": "Third-party model limit reached",
     "usageLimitReached": "This model account has reached its usage limit",
     "showErrorDetails": "Error Details",
     "hideErrorDetails": "Hide Details",

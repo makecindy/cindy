@@ -764,10 +764,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       const localUnavailable = () => isShareLocallyUnavailable(rt, shareId) || requiresFreshAuthority(rt, shareId)
         || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
       if (options?.retryDirectory) {
-        if (rt.leftShareIds.has(shareId) || (!localUnavailable() && !cross.isShareListUnavailable(shareId))) {
-          return resolveRemoteAgentTarget(agentDeviceId);
-        }
-        if (localUnavailable()) {
+        if (rt.leftShareIds.has(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
+        const missing = !allReceived(rt).some(share => share.shareId === shareId);
+        if (localUnavailable() || (missing && !cross.isShareListUnavailable(shareId))) {
           if (rt.refreshing) {
             await rt.refreshing;
           } else if (performance.now() >= rt.nextCatalogRetryAt) {
