@@ -77,12 +77,13 @@ export function loadFileThumbnail(
   const key = fileThumbnailCacheKey(maker.fileBrowser.cacheScope, workdir, relPath, mtimeMs);
   const cached = getCachedFileThumbnail(key);
   if (cached !== undefined) return Promise.resolve(cached);
-  return load(key, signal, async () => {
+  const lookup = () => {
     const disk = readThumbFromDisk(key);
-    if (disk) {
-      putCache(key, disk);
-      return disk;
-    }
+    if (!disk) return undefined;
+    putCache(key, disk);
+    return disk;
+  };
+  return load(key, signal, async () => {
     const res = await maker.fileBrowser.thumbnail(workdir, relPath);
     if (!res.ok) {
       if (res.code === 'THUMB_TOO_LARGE' || res.code === 'THUMB_UNSUPPORTED') putCache(key, null);
@@ -91,7 +92,7 @@ export function loadFileThumbnail(
     const uri = writeThumbToDisk(key, res.dataBase64) ?? `data:${res.mimeType};base64,${res.dataBase64}`;
     putCache(key, uri);
     return uri;
-  });
+  }, lookup);
 }
 
 export function useFileThumbnail(

@@ -128,20 +128,25 @@ export function loadDocSnippet(
   const key = snippetKey(cacheWorkdir, relPath, mtimeMs);
   const cached = snippetMemory.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
-  return snippets.load(key, signal, async (wanted) => {
+  const storageKey = snippetStorageKey(cacheWorkdir, relPath, mtimeMs);
+  const lookup = async () => {
     if (sizeBytes > DOC_SNIPPET_MAX_FILE_BYTES) {
       setBoundedLru(snippetMemory, key, null, SNIPPET_MEMORY_MAX_ENTRIES);
       return null;
     }
-    const storageKey = snippetStorageKey(cacheWorkdir, relPath, mtimeMs);
     const persisted = await AsyncStorage.getItem(storageKey).catch(() => null);
-    if (persisted !== null) {
-      setBoundedLru(snippetMemory, key, persisted, SNIPPET_MEMORY_MAX_ENTRIES);
-      return persisted;
-    }
-    if (!wanted()) return null;
+    if (persisted === null) return undefined;
+    setBoundedLru(snippetMemory, key, persisted, SNIPPET_MEMORY_MAX_ENTRIES);
+    return persisted;
+  };
+  return snippets.load(key, signal, async () => {
     const res = await maker.fileBrowser.readFile(workdir, relPath, { acceptGzip: true });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (res.code === "BINARY_FILE" || res.code === "OVERSIZE") {
+        setBoundedLru(snippetMemory, key, null, SNIPPET_MEMORY_MAX_ENTRIES);
+      }
+      return null;
+    }
     const content = res.data.contentEncoding === "gzip"
       ? decodeGzipBase64Text(res.data.content)
       : res.data.content;
@@ -149,7 +154,7 @@ export function loadDocSnippet(
     setBoundedLru(snippetMemory, key, snippet, SNIPPET_MEMORY_MAX_ENTRIES);
     persistSnippet(storageKey, snippet);
     return snippet;
-  });
+  }, lookup);
 }
 
 export function useDocSnippet(

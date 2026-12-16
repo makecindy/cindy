@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { createFilePreviewQueue } from '@/session/filePreviewQueue';
 import { loadFileThumbnail, __testing } from '@/session/fileThumbnails';
@@ -36,6 +37,30 @@ it('drops only abandoned queued reads and lets another caller use a shared read'
   expect(shared).toHaveBeenCalledTimes(1);
   expect(queue.inflight.size).toBe(0);
   expect(await queue.load('b', undefined, async () => 'fresh')).toBe('fresh');
+});
+
+it('serves a disk thumbnail while all three remote slots are busy', async () => {
+  disk.clear();
+  __testing.cache.clear();
+  const release = Promise.withResolvers<void>();
+  const thumbnail = vi.fn().mockResolvedValueOnce({ ok: true, mimeType: 'image/webp', dataBase64: 'AQ==' })
+    .mockImplementation(() => release.promise.then(() => ({ ok: false })));
+  const maker = { fileBrowser: { cacheScope: 'scope', thumbnail } } as unknown as MobileMakerTransport;
+  const read = (path: string) => loadFileThumbnail(maker, '/repo', path, 1);
+  const saved = await read('local.png');
+  expect(disk.get(saved!)).toBe(1);
+  __testing.cache.clear();
+  thumbnail.mockClear();
+  const pending = ['a', 'b', 'c', 'queued'].map(read);
+  await setImmediate();
+  const hit = read('local.png');
+  const result = await Promise.race([hit, setImmediate()]);
+  const started = thumbnail.mock.calls.length;
+  release.resolve();
+  await Promise.all([...pending, hit]);
+  expect(started).toBe(3);
+  expect(result).toBe(saved);
+  expect(thumbnail).toHaveBeenCalledTimes(4);
 });
 
 it.each(['pending', 'memory', 'disk'])('keeps thumbnail sources separate for %s hits', async mode => {
