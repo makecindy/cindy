@@ -167,18 +167,27 @@ export function createMobileLiveActivityScopeMatcher(
   };
 }
 
-export function projectAgentActivity(
+export interface TaskBadgeCounts {
+  waitingCount: number;
+  unreadCount: number;
+  runningCount: number;
+  badgeCount: number;
+}
+
+interface FilteredActivityCandidate {
+  session: RemoteSession;
+  status: AgentActivityState['status'];
+}
+
+function collectFilteredActivityCandidates(
   sessions: readonly RemoteSession[],
   read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
-  labels: Record<AgentActivityState['status'], string>,
-  url: (session: RemoteSession) => string,
-  staleDetail: string,
   options?: ProjectAgentActivityOptions,
-): { row: RemoteSession; state: AgentActivityState } | null {
+): FilteredActivityCandidate[] {
   const nowMs = options?.nowMs ?? Date.now();
   const scope = options?.scope;
   const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs, readActivity: read });
-  const candidates = sessions.flatMap(session => {
+  return sessions.flatMap(session => {
     if (!matchesScope(session)) return [];
 
     const activity = read(session);
@@ -215,6 +224,39 @@ export function projectAgentActivity(
 
     return [{ session, status }];
   });
+}
+
+export function projectTaskBadgeCounts(
+  sessions: readonly RemoteSession[],
+  read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
+  options?: Omit<ProjectAgentActivityOptions, 'ongoingOnly'>,
+): TaskBadgeCounts {
+  const candidates = collectFilteredActivityCandidates(sessions, read, options);
+  let waitingCount = 0;
+  let unreadCount = 0;
+  let runningCount = 0;
+  for (const candidate of candidates) {
+    if (candidate.status === 'attention') waitingCount += 1;
+    else if (candidate.status === 'error' || candidate.status === 'completed') unreadCount += 1;
+    else if (candidate.status === 'running') runningCount += 1;
+  }
+  return {
+    waitingCount,
+    unreadCount,
+    runningCount,
+    badgeCount: waitingCount + unreadCount,
+  };
+}
+
+export function projectAgentActivity(
+  sessions: readonly RemoteSession[],
+  read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
+  labels: Record<AgentActivityState['status'], string>,
+  url: (session: RemoteSession) => string,
+  staleDetail: string,
+  options?: ProjectAgentActivityOptions,
+): { row: RemoteSession; state: AgentActivityState } | null {
+  const candidates = collectFilteredActivityCandidates(sessions, read, options);
   const rank: Record<AgentActivityState['status'], number> = {
     attention: 0,
     error: 1,
