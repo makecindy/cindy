@@ -1761,6 +1761,29 @@ describe('automatic Markdown image fetch scope', () => {
 });
 
 describe('groupMobileMarkdownSelectableBlocks', () => {
+  it('joins text across quotes only when requested and keeps preview and table boundaries', () => {
+    const blocks = parseMobileMarkdown('前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项');
+    expect(groupMobileMarkdownSelectableBlocks(blocks).map(group => group.type))
+      .toEqual(['text_run', 'single', 'text_run']);
+    const options = { includeBlockquotes: true };
+    expect(groupMobileMarkdownSelectableBlocks(blocks, options)).toMatchObject([
+      { type: 'text_run', blocks: [{ type: 'paragraph' }, { type: 'blockquote' }, { type: 'list_item' }] },
+    ]);
+    const previews = parseMobileMarkdown('开头\n\n> ![图](https://example.com/a.png)\n\n结束\n\n| A | B |\n| --- | --- |\n| a | b |');
+    expect(groupMobileMarkdownSelectableBlocks(previews, options).map(group => group.type))
+      .toEqual(['text_run', 'single', 'text_run', 'single']);
+  });
+
+  it('counts a quote marker once when splitting a long selectable quote', () => {
+    const groups = groupMobileMarkdownSelectableBlocks(parseMobileMarkdown('> 1234567890'), {
+      includeBlockquotes: true, maxTextRunUtf16Length: 6,
+    });
+    expect(groups).toMatchObject([
+      { type: 'text_run', blocks: [{ type: 'blockquote', inlines: [{ text: '1234' }] }] },
+      { type: 'text_run', textRunContinuation: true, blocks: [{ type: 'blockquote', inlines: [{ text: '567890' }] }] },
+    ]);
+  });
+
   it('keeps fallback image chips and surrounding paragraphs in the selectable text run', () => {
     const blocks = parseMobileMarkdown('前段\n\n正文 ![图](shot.png) 结尾\n\n后段');
     for (const imageRendersPreview of [() => false, (image: { url: string }) => mobileMarkdownManagedImagePreviewUrl(image.url) !== null]) {

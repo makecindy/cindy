@@ -709,7 +709,7 @@ export function collectMobileMarkdownImages(
 }
 
 export type MobileMarkdownTextRunBlock =
-  Extract<MobileMarkdownBlock, { type: 'paragraph' | 'heading' | 'list_item' }>
+  Extract<MobileMarkdownBlock, { type: 'paragraph' | 'heading' | 'list_item' | 'blockquote' }>
   & { textRunContinuation?: boolean };
 
 export type MobileMarkdownBlockGroup =
@@ -717,6 +717,7 @@ export type MobileMarkdownBlockGroup =
   | { type: 'single'; key: string; block: MobileMarkdownBlock };
 
 export interface MobileMarkdownTextRunGroupingOptions {
+  includeBlockquotes?: boolean;
   imageRendersPreview?: (image: MobileMarkdownImageInline) => boolean;
   maxTextRunBlocks?: number;
   maxTextRunUtf16Length?: number;
@@ -750,7 +751,7 @@ export function groupMobileMarkdownSelectableBlocks(
     runInlineFragmentCount = 0;
   };
   for (const block of blocks) {
-    if (isTextRunBlock(block, options?.imageRendersPreview)) {
+    if (isTextRunBlock(block, options)) {
       for (const chunk of splitOversizedTextRunBlock(
         block,
         maxTextRunUtf16Length,
@@ -789,13 +790,14 @@ export function groupMobileMarkdownSelectableBlocks(
 
 function isTextRunBlock(
   block: MobileMarkdownBlock,
-  imageRendersPreview: (image: MobileMarkdownImageInline) => boolean = (image) => isMobileMarkdownImageDirectUrl(image.url),
+  options?: MobileMarkdownTextRunGroupingOptions,
 ): block is MobileMarkdownTextRunBlock {
-  if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item') {
+  if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item'
+    && !(block.type === 'blockquote' && options?.includeBlockquotes)) {
     return false;
   }
   return !block.inlines.some(
-    (inline) => inline.type === 'image' && imageRendersPreview(inline),
+    (inline) => inline.type === 'image' && (options?.imageRendersPreview?.(inline) ?? isMobileMarkdownImageDirectUrl(inline.url)),
   );
 }
 
@@ -809,10 +811,7 @@ function normalizePositiveLimit(value: number | undefined): number {
 
 function mobileMarkdownTextRunBlockLength(block: MobileMarkdownTextRunBlock): number {
   const inlineLength = block.inlines.reduce((total, inline) => total + mobileMarkdownInlineTextLength(inline), 0);
-  if (block.type === 'list_item' && !block.textRunContinuation) {
-    return inlineLength + mobileMarkdownListMarkerText(block).length;
-  }
-  return inlineLength;
+  return inlineLength + mobileMarkdownTextRunMarker(block).length;
 }
 
 function mobileMarkdownInlineTextLength(inline: MobileMarkdownInline): number {
@@ -847,7 +846,7 @@ function splitOversizedTextRunBlock(
   let currentTextLength = 0;
   const currentLimit = () => Math.max(
     1,
-    maxTextRunUtf16Length - (chunks.length === 0 ? mobileMarkdownTextRunBlockPrefixLength(block) : 0),
+    maxTextRunUtf16Length - (chunks.length === 0 ? mobileMarkdownTextRunMarker(block).length : 0),
   );
   const flushCurrent = () => {
     if (current.length === 0) return;
@@ -914,9 +913,10 @@ function splitOversizedTextRunBlock(
   return chunks.map((inlines, index) => cloneTextRunBlockChunk(block, inlines, index));
 }
 
-function mobileMarkdownTextRunBlockPrefixLength(block: MobileMarkdownTextRunBlock): number {
-  if (block.type !== 'list_item' || block.textRunContinuation) return 0;
-  return mobileMarkdownListMarkerText(block).length;
+export function mobileMarkdownTextRunMarker(block: MobileMarkdownTextRunBlock): string {
+  if (block.textRunContinuation) return '';
+  if (block.type === 'blockquote') return '> ';
+  return block.type === 'list_item' ? mobileMarkdownListMarkerText(block) : '';
 }
 
 export function mobileMarkdownListMarkerText(block: Extract<MobileMarkdownBlock, { type: 'list_item' }>): string {
