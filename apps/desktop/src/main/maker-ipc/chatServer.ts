@@ -3175,9 +3175,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       };
     }
   };
-  function presentLocalAssistantFailures<T extends { executionFailures?: BotGroupExecutionFailureView[] }>(roomId: unknown, detail: T): T {
+  function presentLocalStartFailures<T extends { executionFailures?: BotGroupExecutionFailureView[] }>(roomId: unknown, detail: T): T {
     if (typeof roomId !== 'string' || roomOperation.getStore()?.room !== roomId || !detail.executionFailures?.length) return detail;
-    return { ...detail, executionFailures: executionCore.presentLocalAssistantFailures(detail.executionFailures) };
+    return { ...detail, executionFailures: executionCore.presentLocalStartFailures(roomId, detail.executionFailures) };
   }
   const invites = createInvitePreview({
     resolveShare: shareId => resolveChatInviteShare(shareId, () => checkRoomAccess(false)),
@@ -3407,7 +3407,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     status: async () => ({ enabled: true, connected: current() && connected, ...(current() && personalMask ? { personalMask: true } : {}) }),
     thread: input => result(async () => {
       const thread = await threadDetail(input);
-      return presentLocalAssistantFailures(input.groupId, thread);
+      return presentLocalStartFailures(input.groupId, thread);
     }),
     listThreads: input => result(() => threadList(input)),
     followThread: input => result(() => threadWrites.followThread(input)),
@@ -3710,7 +3710,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const saved = displayHistory.read(target);
         const group = (options as BotGroupGetOptions).conversationKind === 'direct' ? saved : firstGroupPage(target, saved);
         if (!group) throw new Error('CONVERSATION_NOT_FOUND');
-        return { ok: true as const, group: presentLocalAssistantFailures(roomId, group) };
+        return { ok: true as const, group: presentLocalStartFailures(roomId, group) };
       }
       let target = id.parse(roomId);
       try {
@@ -3723,7 +3723,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           else inactiveSummaries.delete(target);
           if (!group.metadataRetryAt && !(options as BotGroupGetOptions | undefined)?.beforeSequence && (options as BotGroupGetOptions | undefined)?.afterSequence === undefined) displayHistory.save(target, group);
         }
-        return { ok: true as const, group: presentLocalAssistantFailures(roomId, group) };
+        return { ok: true as const, group: presentLocalStartFailures(roomId, group) };
       }
       catch (error) {
         const failure = chatGroupFailure(error);

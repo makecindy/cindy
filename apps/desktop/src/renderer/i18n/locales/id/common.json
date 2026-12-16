@@ -14340,6 +14340,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} tidak mulai memproses dalam batas waktu tunggu. Permintaan ini diakhiri.\nMinta pemilik Rekan memeriksa apakah Cindy berjalan dan jaringan terhubung di komputernya."
         },
+        "effortRecovery": {
+          "buddy": "Model {{name}} tidak mendukung tingkat penalaran yang dipilih.\nPilih ulang model atau tingkat penalaran di pengaturan Rekan, lalu sebut Rekan itu lagi.",
+          "group": "Model {{name}} tidak mendukung tingkat penalaran yang dipilih.\nPilih ulang model atau tingkat penalaran di Pengaturan runtime grup, lalu sebut Rekan itu lagi."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Jika Anda yang mengirim permintaan, periksa komputer pilihan Anda untuk asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru.",
           "buddy": "Pilih model tersedia yang sudah terhubung di pengaturan Rekan, lalu kirim ulang pesanmu.",
