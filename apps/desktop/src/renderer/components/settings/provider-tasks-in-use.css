@@ -21,3 +21,42 @@
 .provider-task-row:focus-within::after {
   visibility: hidden;
 }
+
+.provider-task-list-panel {
+  max-height: min(calc(100dvh - 24px), max(85dvh, 520px));
+}
+
+.alignment-source-summary {
+  max-height: clamp(5.5rem, calc(50dvh - 140px), 13rem);
+}
+
+.alignment-source-changes {
+  max-height: clamp(3.75rem, calc(40dvh - 130px), 11rem);
+}
+
+.alignment-unchanged-sources {
+  max-height: min(5rem, 12dvh);
+}
+
+@media (max-height: 560px) {
+  .provider-task-list-header {
+    padding-block: 0.625rem;
+  }
+
+  .provider-task-list-panel .provider-task-row-main {
+    min-height: 2.75rem;
+  }
+
+  .alignment-plan-range {
+    padding-bottom: 0.5rem;
+  }
+
+  .alignment-plan-actions {
+    padding-block: 0.5rem;
+  }
+
+  .alignment-plan-body {
+    gap: 0.5rem;
+    padding-block: 0.5rem;
+  }
+}
