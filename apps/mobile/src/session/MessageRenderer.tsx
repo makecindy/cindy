@@ -4857,6 +4857,8 @@ function MessageBubble({
         />
       ) : item.message.kind === 'ask_user' && item.message.askUserCard ? (
         <AskUserHistoryCard
+          sessionId={item.message.source.sessionId}
+          deviceId={actions.remoteDeviceId}
           classification={item.message.askUserCard.classification}
           followUpEntry={
             item.message.askUserCard.requestId
