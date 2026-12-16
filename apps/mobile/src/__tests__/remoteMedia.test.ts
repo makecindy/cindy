@@ -28,7 +28,7 @@ describe("mobile remote media", () => {
     expect(retainLocalVideo).not.toHaveBeenCalled(); expect(presignGet).not.toHaveBeenCalled();
     expect(isResolvedRemoteMediaFresh(result)).toBe(true);
     const releaseA = result.protectLocalFile!(), releaseB = result.protectLocalFile!();
-    releaseA(); releaseA(); expect(close).not.toHaveBeenCalled();
+    releaseA(); releaseA(); result.closeUnusedStream!(); expect(close).not.toHaveBeenCalled();
     releaseB(); expect(close).toHaveBeenCalledOnce();
     expect(isResolvedRemoteMediaFresh(result)).toBe(false);
   });

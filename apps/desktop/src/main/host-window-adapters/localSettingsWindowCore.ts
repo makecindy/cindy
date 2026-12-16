@@ -111,6 +111,9 @@ export function createM7LocalSettingsSnapshot(writer: LocalSettingsWriter | Proc
   }
   return {
     profile, document,
+    ownsTerms(process: ReturnType<typeof createLegalTermsProcess>) {
+      return !!terms && terms === process && 'terms' in writer && writer.terms === terms;
+    },
     current,
     withWriter<T>(check: Check, apply: () => T) {
       current();

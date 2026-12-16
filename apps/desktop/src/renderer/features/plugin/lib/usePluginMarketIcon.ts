@@ -503,11 +503,7 @@ export function usePluginMarketIcon(
 
   useEffect(() => {
     if (!serverSha256 || !serverCacheKey || !remoteReady || !hasServerCacheApi) return;
-    const existing = scopedServerIconMap().get(serverCacheKey);
-    if (existing !== undefined) {
-      setCachedServer({ key: serverCacheKey, requestUrl: serverRemoteUrl, url: existing });
-      return;
-    }
+    if (scopedServerIconMap().has(serverCacheKey)) return;
     let live = true;
     void lookupServerMarketIcon(serverSha256, serverVariant, serverRemoteUrl).then((url) => {
       if (live) setCachedServer({ key: serverCacheKey, requestUrl: serverRemoteUrl, url });

@@ -2004,6 +2004,19 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(result.result, 'updated');
     assert.equal(sqlite.prepare("SELECT status FROM sessions WHERE id='task'").pluck().get(), expected);
   }
+  await t.test('refuses remote Worker worktrees on a Host without writing the Worker task', async () => {
+    const counts = sqlite.prepare('SELECT COUNT(*) AS count FROM sessions');
+    const before = counts.get();
+    const reply = await clients[0].invoke('host', { channel: 'maker:orca:remote-worker:worktree:v1', args: [{
+      action: 'open', sessionId: 'worktree-worker-target', workerId: 'worktree-worker',
+      leadSessionId: 'task', teamId: 'team', workingDir: '/project', title: 'Worker',
+      agentKind: 'codex', permissionMode: 'auto',
+      lead: { leadSessionId: 'task', leadTitle: 'Lead', workerLabel: 'dev' },
+    }] });
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error.message, /UNSUPPORTED_CAPABILITY/);
+    assert.deepEqual(counts.get(), before);
+  });
   await t.test('project archive allows previews while held and refuses writes at entry and after preflight', async () => {
     const before = sqlite.serialize();
     const assertRefused = async action => {
@@ -2479,9 +2492,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const writesBefore = controlMutations.length;
         const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
           patch: { effort: 'high' } });
-        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
-        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
-        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
+        assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore + 1, 'runtime write reaches the plugin-engine task');
       });
 
       await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {
@@ -3697,13 +3709,14 @@ const PINNED_DISPATCH_PORTS = {
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
   'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess'],
-  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline'],
+  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline',
+    'supportsOwnedWorkerWorktree'],
   unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
-    'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
+    'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed', 'mobileBoundByok',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
-    'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
+    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
 };

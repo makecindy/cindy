@@ -1,4 +1,5 @@
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
+import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -8,6 +9,7 @@ import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createSoftwareCompositingSubscription } from './softwareCompositing';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
@@ -83,6 +85,7 @@ import { createRemoteReadBridge } from './remoteReadBridge';
 import { createRemoteControlConsentSubscriptions } from './remoteControlConsentSubscriptions';
 import { createChatFolderUpload } from './chatFolderUpload';
 import { DESKTOP_LOCAL, type RemoteDesktopApi } from '../shared/remoteDesktop';
+import { AI_VIRTUAL_DISPLAY_LOCAL, type AiVirtualDisplayApi } from '../shared/aiVirtualDisplay';
 import { LOCAL_NETWORK_LOCAL, type LocalNetworkApi, type LocalNetworkState } from '../shared/localNetwork';
 import { SELF_HOSTED_RELAY_IPC, type SelfHostedRelayApi } from '../shared/selfHostedRelay';
 import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH, type DeviceLinkPeerLinksSnapshot } from '../shared/deviceLinkIpc';
@@ -988,6 +991,7 @@ const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake
 const fanOutDeviceLinkRemotePowerControlChanged = createIpcFanOut('device-link:remote-power-control-changed');
 const fanOutLocalNetworkChanged = createIpcFanOut(LOCAL_NETWORK_LOCAL.CHANGED);
 const fanOutRemoteDesktopGuideChanged = createIpcFanOut(DESKTOP_LOCAL.GUIDE_CHANGED);
+const fanOutAiVirtualDisplayChanged = createIpcFanOut(AI_VIRTUAL_DISPLAY_LOCAL.CHANGED);
 const fanOutProviderShareOwnedChanged = createIpcFanOut(PROVIDER_SHARE_IPC.OWNED_CHANGED);
 const fanOutProviderGroupChanged = createIpcFanOut(PROVIDER_GROUP_IPC.CHANGED);
 const fanOutSubscriptionAccountsChanged = createIpcFanOut('subscription-accounts:changed');
@@ -1365,6 +1369,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   supportsBetaUpdateChannel: supportsBetaUpdateChannel(process.platform, process.arch),
   windowBackdropMaterial: readWindowBackdropMaterialFromArgv(process.argv),
   gpuFallback: readGpuFallbackFromArgv(process.argv),
+  onSoftwareCompositingChanged: createSoftwareCompositingSubscription(),
   onWindowBackdropMaterialChanged: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) =>
@@ -1573,9 +1578,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('model-groups:unbind-session', request),
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
-    alignmentPlan: (request: { routeId: string }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView> =>
+    alignmentPlan: (request: { routeId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }): Promise<import('../shared/modelGroups').ModelGroupAlignmentPlanView> =>
       ipcRenderer.invoke('model-groups:alignment-plan', request),
-    alignmentApply: (request: { routeId: string; planId: string }): Promise<{ planId: string; pending: number }> =>
+    alignmentApply: (request: { routeId: string; planId: string; activityWindow?: import('../shared/modelGroups').ModelGroupAlignmentActivityWindow }): Promise<{ planId: string; pending: number }> =>
       ipcRenderer.invoke('model-groups:alignment-apply', request),
     alignmentUndo: (request: { routeId: string; planId: string }): Promise<{ undone: number }> =>
       ipcRenderer.invoke('model-groups:alignment-undo', request),
@@ -3004,6 +3009,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       payload: import('../shared/botImConnection').BotImConnectionAddInput,
     ): Promise<import('../shared/botImConnection').BotImConnectionAddResult> =>
       ipcRenderer.invoke('botImConnection:add', payload),
+    bindPlugin: (
+      payload: import('../shared/botImConnection').BotImPluginBindInput,
+    ): Promise<import('../shared/botImConnection').BotImConnectionListPayload> =>
+      ipcRenderer.invoke('botImConnection:add', payload),
     remove: (payload: {
       id: string;
     }): Promise<import('../shared/botImConnection').BotImConnectionRemoveResult> =>
@@ -3442,6 +3451,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('update-harness-relaunch', kind, preparedVersion),
   probeBetaChannel: (): Promise<{ available: boolean }> =>
     ipcRenderer.invoke('update-channel-probe-beta'),
+  betaRecovery: (action: BetaRecoveryAction): Promise<BetaRecoveryResult> =>
+    ipcRenderer.invoke('update-beta-recovery', action),
   setUpdateRelaunchTheme: (theme: 'light' | 'dark'): void => {
     ipcRenderer.send('update-set-relaunch-theme', theme);
   },
@@ -5402,6 +5413,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     windowsSupport: (enabled) => ipcRenderer.invoke(DESKTOP_LOCAL.WINDOWS_SUPPORT, enabled),
     stop: () => ipcRenderer.invoke(DESKTOP_LOCAL.STOP),
   } satisfies RemoteDesktopApi,
+  aiVirtualDisplay: {
+    status: () => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.STATUS),
+    create: (options) => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.CREATE, options),
+    destroy: () => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.DESTROY),
+    routeWindow: (request) => ipcRenderer.invoke(AI_VIRTUAL_DISPLAY_LOCAL.ROUTE_WINDOW, request),
+    onChanged: (listener) =>
+      fanOutAiVirtualDisplayChanged((status) =>
+        listener(status as import('@cindy/device-link').AiVirtualDisplayStatus),
+      ),
+  } satisfies AiVirtualDisplayApi,
   localNetwork: {
     status: (options) => ipcRenderer.invoke(LOCAL_NETWORK_LOCAL.STATUS, options),
     request: (options) => ipcRenderer.invoke(LOCAL_NETWORK_LOCAL.REQUEST, options),
@@ -6016,7 +6037,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setLifecycleAnnouncement: (enabled: boolean): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-lifecycle-announcement', { enabled }),
     setProviderEnabled: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
       enabled: boolean,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-enabled', { provider, enabled }),
@@ -6025,13 +6046,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setXCompanion: (botId: string | null, expectedBotId: string | null): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-x-companion', { botId, expectedBotId }),
     setProviderCompanion: (
-      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x',
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom',
       botId: string | null,
       expectedBotId: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-companion', { provider, botId, expectedBotId }),
     setProviderDefaultWorkspace: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
       alias: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-default-workspace', { provider, alias }),
@@ -6046,16 +6067,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:hook-control:revoke-team', { teamId }),
     cancelPendingBind: (): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:cancel-pending-bind'),
-    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord', scopeId?: string): Promise<{ hook: unknown }> =>
+    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom', scopeId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-start', { provider, ...(scopeId ? { scopeId } : {}) }),
-    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord'): Promise<{ hook: unknown }> =>
+    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom'): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-cancel', { provider }),
-    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-select', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
-    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-revoke', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
     openProviderAction: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom',
       action: 'connect' | 'provider' | 'add-to-group',
       scopeId?: string,
     ): Promise<{ ok: true }> =>
@@ -6699,8 +6720,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         followScopes: (): Promise<unknown> =>
           ipcRenderer.invoke('local-db:bots:workbench:follow-scopes'),
       },
-      listSkills: (botId: string): Promise<import('../shared/botSkill').BotSkillSummary[]> =>
-        ipcRenderer.invoke('local-db:bots:skills:list', botId),
+      listSkills: (botId: string, purpose?: 'config-sync'): Promise<import('../shared/botSkill').BotSkillListItem[]> =>
+        purpose === 'config-sync'
+          ? ipcRenderer.invoke('local-db:bots:skills:list-for-sync', botId)
+          : ipcRenderer.invoke('local-db:bots:skills:list', botId),
       skills: {
         core: (): Promise<import('../shared/botSkill').BotCoreSkill> =>
           ipcRenderer.invoke('local-db:bots:skills:core'),
@@ -7882,6 +7905,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     scanAtResources: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { workingDir: string; cap?: number; query?: string },
+      requestSource?: string,
     ): Promise<{
       success: boolean;
       error?: string;
@@ -7891,7 +7915,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'agent'; name: string; relPath: string; description?: string }
       >;
       truncated?: boolean;
-    }> => ipcRenderer.invoke('maker:scan-at-resources', agentKind, params),
+    }> => ipcRenderer.invoke('maker:scan-at-resources', agentKind, params, ...(requestSource ? [requestSource] : [])),
 
     listAtContext: (params: {
       sessionId?: string;
@@ -7946,6 +7970,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       leadSessionId: string,
       opts: {
         modelGroup?: string;
+        routeTaskEffort?: string | null;
         workerAgent: 'claude-code' | 'codex';
         delegateTask?: string;
         role?: string;

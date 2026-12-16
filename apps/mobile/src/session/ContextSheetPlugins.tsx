@@ -9,9 +9,17 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+} from '@/device-link/selfHostedRelayRouting';
 import { ContextSheetGroup, ContextSheetRow } from './ContextSheet';
 import { detectComposerPluginTrigger, filterComposerPlugins } from './composerPlugins';
-import type { ComposerPlugin } from './remoteComposerPlugins';
+import { coldStartRelayKey } from './mobileColdStartCache';
+import {
+  readCachedComposerPluginCommands,
+  type ComposerPlugin,
+} from './remoteComposerPlugins';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 interface PluginCatalogOptions {
@@ -25,18 +33,41 @@ function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatal
   const { openLink } = useDeviceLinkActions();
   const { connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const scope = JSON.stringify([accountGeneration, deviceId, workingDir ?? '', connectionEpoch]);
+  const owner = getMobileAuthOwner();
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGen = getSelfHostedRelayRouteGeneration();
+  const scope = JSON.stringify([accountGeneration, relayKey, relayGen, deviceId, workingDir ?? '', connectionEpoch]);
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ scope: string; plugins: ComposerPlugin[]; loading: boolean; failed: boolean }>();
+  const readSeed = (): ComposerPlugin[] | null => (
+    deviceId && !owner.switching
+      ? readCachedComposerPluginCommands(deviceId, workingDir, owner)
+      : null
+  );
+  const [result, setResult] = useState<{ scope: string; plugins: ComposerPlugin[]; loading: boolean; failed: boolean } | undefined>(() => {
+    const seeded = enabled ? readSeed() : null;
+    return seeded ? { scope, plugins: seeded, loading: false, failed: false } : undefined;
+  });
 
   useEffect(() => {
     if (!enabled || !deviceId) return;
     let cancelled = false;
-    const owner = getMobileAuthOwner();
-    const current = () => !cancelled && isMobileAuthOwnerCurrent(owner);
-    setResult((previous) => previous?.scope === scope && !previous.failed
-      ? previous
-      : { scope, plugins: [], loading: true, failed: false });
+    const ownerAtStart = getMobileAuthOwner();
+    const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
+    const relayGenAtStart = getSelfHostedRelayRouteGeneration();
+    const current = () => (
+      !cancelled
+      && isMobileAuthOwnerCurrent(ownerAtStart)
+      && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
+      && getSelfHostedRelayRouteGeneration() === relayGenAtStart
+    );
+    const seeded = !ownerAtStart.switching
+      ? readCachedComposerPluginCommands(deviceId, workingDir, ownerAtStart)
+      : null;
+    setResult((previous) => {
+      if (previous?.scope === scope && !previous.failed) return previous;
+      if (seeded) return { scope, plugins: seeded, loading: false, failed: false };
+      return { scope, plugins: [], loading: true, failed: false };
+    });
     void openLink(deviceId).then(() => {
       if (!current()) return null;
       return maker.listComposerPlugins(workingDir);
@@ -48,7 +79,14 @@ function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatal
     return () => { cancelled = true; };
   }, [deviceId, enabled, maker, openLink, retry, scope, workingDir]);
 
-  return { current: result?.scope === scope ? result : undefined, reload: () => setRetry((value) => value + 1) };
+  const currentResult = result?.scope === scope
+    ? result
+    : (() => {
+        const seeded = enabled ? readSeed() : null;
+        return seeded ? { scope, plugins: seeded, loading: false, failed: false } : undefined;
+      })();
+
+  return { current: currentResult, reload: () => setRetry((value) => value + 1) };
 }
 
 export function ContextSheetPlugins({ disabled, onOpen, testID }: {

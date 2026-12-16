@@ -7,6 +7,7 @@ import {
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
+import { internalAnalyticsWrite, waitForReporter, type createAnalyticsWriterCore } from '../agent/wave4/analyticsWriterCore.js';
 import type { HostAssemblyContext } from './context.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 
@@ -27,16 +28,22 @@ interface Update {
   verify(): void;
 }
 
-export function createAnalyticsQueue(ctx: { analyticsReporter: AnalyticsReporter }) {
-  let tail = Promise.resolve();
+export function createAnalyticsQueue(ctx: { analyticsReporter: AnalyticsReporter }, writer?: ReturnType<typeof createAnalyticsWriterCore>) {
   return function enqueue({ action, peer, ticket, request, db, verify }: Update) {
     verify();
     const profile = action === 'disable' ? captureProfileDirectory(getUserDataDir()) : null;
-    const next = tail.then(async () => {
+    const schedule = writer?.schedule ?? internalAnalyticsWrite;
+    return schedule(request.signal, verify, async track => {
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
-      const check = () => { signal.throwIfAborted(); verify(); };
-      check();
-      const version = ctx.analyticsReporter.version();
+      signal.throwIfAborted();
+      verify();
+      const reporter = ctx.analyticsReporter, version = reporter.version();
+      const check = () => {
+        signal.throwIfAborted();
+        verify();
+        if (!version || ctx.analyticsReporter !== reporter || version !== reporter.version())
+          throwIpcError('PRECONDITION_FAILED', 'Statistics reporter changed');
+      };
       const call = async (step: string, extra = {}, guard = check) => {
         guard();
         let active = true;
@@ -44,16 +51,14 @@ export function createAnalyticsQueue(ctx: { analyticsReporter: AnalyticsReporter
           if (!active) throwIpcError('PRECONDITION_FAILED', 'Statistics step expired');
           guard();
         };
-        const aborted = Promise.withResolvers<never>();
-        const stop = () => aborted.reject(signal.reason);
-        signal.addEventListener('abort', stop, { once: true });
         try {
-          const result = await Promise.race([aborted.promise, ctx.analyticsReporter.call(peer, {
-            method: 'analytics.apply', action, step, ticket, version, owner: request.owner, ...extra,
-          }, signal, beforeEffect)]);
-          signal.throwIfAborted();
-          return result;
-        } finally { active = false; signal.removeEventListener('abort', stop); }
+          return await waitForReporter(signal, track, () => {
+            beforeEffect();
+            return reporter.call(peer, {
+              method: 'analytics.apply', action, step, ticket, version, owner: request.owner, ...extra,
+            }, signal, beforeEffect);
+          });
+        } finally { active = false; }
       };
       if (await call('drain') !== ticket) throwIpcError('PRECONDITION_FAILED', 'Statistics reporter did not drain');
       check();
@@ -91,12 +96,11 @@ export function createAnalyticsQueue(ctx: { analyticsReporter: AnalyticsReporter
       const receipt = await call('finish', { enrollment }, finish);
       return { receipt, allowed };
     });
-    tail = next.then(() => {}, () => {});
-    return next;
   };
 }
 
 interface AnalyticsOwner {
+  legalTermsAccept(ctx: HostIpcHandlerContext): Promise<unknown>;
   consentAccept(ctx: HostIpcHandlerContext): Promise<unknown>;
   resetEnabled(ctx: HostIpcHandlerContext): Promise<unknown>;
   setEnabled(ctx: HostIpcHandlerContext, enabled: boolean): Promise<unknown>;
@@ -123,6 +127,10 @@ function bindAnalytics(ctx: Pick<HostAssemblyContext, 'localDbAdmission'> & {
     if (receipt !== ticket) throwIpcError('PRECONDITION_FAILED', 'Statistics reporter did not apply the setting');
   };
   return {
+    'analytics:legal-terms-accept': async (args: readonly unknown[], request: HostIpcHandlerContext) => {
+      if (!ctx.analyticsOwner) throwIpcError('PERMISSION_DENIED', 'Original settings writer unavailable');
+      return Reflect.apply(ctx.analyticsOwner.legalTermsAccept, ctx.analyticsOwner, [request, ...args]);
+    },
     'analytics:consent-accept': bind('consentAccept', () => 'accept'),
     'analytics:settings-reset-enabled': bind('resetEnabled', () => 'reset'),
     'analytics:settings-set-enabled': bind('setEnabled', raw => {

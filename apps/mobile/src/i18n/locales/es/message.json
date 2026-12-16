@@ -398,12 +398,13 @@
     "annotateImageUnavailable": "Anotar imagen (no disponible)"
   },
   "queue": {
+    "savingLocally": "Guardando…",
     "continueSystemInstruction": "Continuar la tarea inconclusa (instrucción del sistema)",
     "systemInstruction": "Instrucción del sistema",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Reintentar enviar",
     "clearError": "Borrar error",
-    "usageLimitAutoContinueAt": "Continúa automáticamente a las {{time}}",
+    "usageLimitAutoContinueAt": "Reanudación automática · {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuación automática",
     "networkRecoveryAutoContinue": "Continúa automáticamente al volver la red",
     "networkRecoveryRemoteDeviceAutoContinue": "Continúa automáticamente al reconectar el dispositivo",

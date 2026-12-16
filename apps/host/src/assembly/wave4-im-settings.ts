@@ -1,5 +1,6 @@
+import type { SlackHookView, ProviderHookView, ProviderBindingView } from '../../../desktop/src/shared/hookControlIpc.js';
 import type { HostFamilyAssembly } from './context.js';
-import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { wireWave4ImSettings } from './wiring/wave4-im-settings.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
@@ -23,11 +24,102 @@ function personal(channel: string, result: unknown) {
   };
 }
 
+const required = 'required', optional = 'optional';
+type TelegramStatus = { kind: string; appId: string | null; code: string | null };
+type TelegramView = {
+  status: TelegramStatus; ownerUserId: string | null; botUsername: string | null;
+  saveErrorStatus?: TelegramStatus; saveTimedOut?: true;
+};
+type DiscordError = { kind: 'error'; reason: string };
+type DiscordView = {
+  status: { kind: string; appId?: string } | (DiscordError & { appId?: string });
+  ownerUserId: string | null; lifecycleAnnouncement: false; saveErrorStatus?: DiscordError;
+};
+const telegramStatus = { kind: required, appId: required, code: required } satisfies
+  ResultFields<TelegramStatus>;
+const telegramFields = {
+  result: {
+    status: required, ownerUserId: required, botUsername: required, saveErrorStatus: optional, saveTimedOut: optional,
+  } satisfies ResultFields<TelegramView>,
+  'result.status': telegramStatus, 'result.saveErrorStatus': telegramStatus,
+};
+const discordError = { kind: required, reason: required } satisfies ResultFields<DiscordError>;
+const discordFields = {
+  result: {
+    status: required, ownerUserId: required, lifecycleAnnouncement: required, saveErrorStatus: optional,
+  } satisfies ResultFields<DiscordView>,
+  'result.status|0': { kind: required, appId: optional } satisfies ResultFields<{ kind: string; appId?: string }>,
+  'result.status|1': { ...discordError, appId: optional } satisfies ResultFields<{ kind: 'error'; reason: string; appId?: string }>,
+  'result.saveErrorStatus': discordError,
+};
+const providerBinding = {
+  workingDevice: optional, provider: required, state: required, attemptId: required, bindingId: required,
+  principalId: required, principalName: required, tenantKey: optional, tenantName: optional, scopeId: required,
+  scopeName: required, connectUrl: required, bindCode: required, expiresAt: required, reason: required,
+  remediationUrl: required, actions: required,
+} satisfies ResultFields<ProviderBindingView>;
+const device = { name: required, isCurrent: required } satisfies ResultFields<NonNullable<ProviderBindingView['workingDevice']>>;
+function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom') {
+  const path = 'result.hook.' + provider;
+  return {
+    [path]: {
+      applications: optional, companionBotId: optional, enabled: required, url: required, status: required, lastError: required,
+      available: required, capabilityPending: required, behaviorAvailable: optional, binding: required, bindings: optional,
+      multiBindAvailable: optional, defaultWorkspace: required,
+    } satisfies ResultFields<ProviderHookView>,
+    [path + '.applications[]']: {
+      appId: required, brand: required, appType: required, botName: required, organization: required, tenantName: optional,
+    } satisfies ResultFields<NonNullable<ProviderHookView['applications']>[number]>,
+    [path + '.binding']: providerBinding, [path + '.bindings[]']: providerBinding,
+    [path + '.binding.workingDevice']: device, [path + '.bindings[].workingDevice']: device,
+  };
+}
+const hookFields = {
+  result: { hook: required } satisfies ResultFields<{ hook: SlackHookView }>,
+  'result.hook': {
+    enabled: required, companionBotId: optional, lifecycleAnnouncement: required, url: required, workspaces: required,
+    status: required, lastError: required, binding: required, bindings: required, pendingBind: required, serverMultiTeam: required,
+    serverSlackCommunications: optional, telegram: required, x: required, feishu: required, discord: required,
+    wecom: required,
+  } satisfies ResultFields<SlackHookView>,
+  'result.hook.binding': {
+    state: required, slackUserId: required, slackUserName: required, message: required, authorizeUrl: required,
+    reason: required, installUrl: required, teamName: required,
+  } satisfies ResultFields<NonNullable<SlackHookView['binding']>>,
+  'result.hook.bindings[]': {
+    teamId: required, teamName: required, slackUserId: required, slackUserName: required, displaced: required,
+    communicationsEnabled: optional,
+  } satisfies ResultFields<SlackHookView['bindings'][number]>,
+  'result.hook.pendingBind': {
+    purpose: optional, state: required, message: required, authorizeUrl: required, reason: required,
+    installUrl: required, teamId: required, intent: required,
+  } satisfies ResultFields<NonNullable<SlackHookView['pendingBind']>>,
+  ...laneFields('telegram'), ...laneFields('x'), ...laneFields('feishu'), ...laneFields('discord'), ...laneFields('wecom'),
+};
+
 export const wave4ImSettingsFamily = {
   family: 'wave4-im-settings',
   ports: { imSettings: 'lazy' },
   nativeOwnerPushChannels: ['maker:hook-control:status-changed'],
-  resultFields: {},
+  resultFields: {
+    'discordBot:disconnect': discordFields,
+    'discordBot:reconnect': discordFields,
+    'discordBot:set-config': discordFields,
+    'feishuBot:clear': { result: { ok: 'required' } satisfies ResultFields<{ ok: true }> },
+    'maker:hook-control:add-binding': hookFields,
+    'maker:hook-control:add-project': hookFields,
+    'maker:hook-control:get': hookFields,
+    'maker:hook-control:provider-bind-revoke': hookFields,
+    'maker:hook-control:rebind-team': hookFields,
+    'maker:hook-control:revoke-team': hookFields,
+    'maker:hook-control:set-enabled': hookFields,
+    'maker:hook-control:set-provider-companion': hookFields,
+    'maker:hook-control:set-provider-default-workspace': hookFields,
+    'maker:hook-control:set-provider-enabled': hookFields,
+    'telegramBot:disconnect': telegramFields,
+    'telegramBot:set-config': telegramFields,
+    'telegramBot:set-online': telegramFields,
+  },
   bind(ctx) {
     const command = (channel: string): HostIpcBinding => async (args, caller) => {
       const result = await ctx.imSettings(caller, channel, args);

@@ -21,6 +21,7 @@ import { createContributionsRuntime, type ContributionRuntimeScope } from '../..
 import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publisher/apiCore.js';
 import { createPutLocalFile, type PutDispatcherResolver } from '../../../../desktop/src/main/plugin-publisher/putObjectCore.js';
 import { createPluginPublisherRuntime } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { authorReviewOrganizationLease } from './authorReviewIdentityCore.js';
 
 export interface HostPluginContribLog {
   debug(message: string, meta?: Record<string, unknown>): void;
@@ -196,8 +197,18 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
     return JSON.stringify([ports.ownerScopeKey(), ports.auth.realm(), user.id, user.orgId]);
   };
+  const authorReviewLease = () => {
+    const state = ports.auth.state();
+    return authorReviewOrganizationLease({
+      boundaryPending: ports.boundaryPending(),
+      isAuthenticated: state.isAuthenticated,
+      user: state.user,
+      ownerScopeKey: ports.ownerScopeKey(),
+      realm: ports.auth.realm(),
+    });
+  };
   const organizationScope = () => {
-    const lease = organizationLease();
+    const lease = authorReviewLease();
     const orgId = ports.auth.state().user?.orgId;
     return lease && orgId ? { id: orgId, lease } : null;
   };
@@ -355,7 +366,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
 
   async function authorReviewUpdates(scope: AuthorReviewScope) {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
-    const original = organizationLease();
+    const original = authorReviewLease();
     const session = { ...ports.session() };
     const root = ports.ownerDataDir();
     const endpoint = ports.pluginEndpoint();
@@ -363,7 +374,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     const signal = scope.signal;
     const sharedIdentity = () => {
       const now = ports.session();
-      if (closed || !original || original !== organizationLease() || endpoint !== ports.pluginEndpoint() ||
+      if (closed || !original || original !== authorReviewLease() || endpoint !== ports.pluginEndpoint() ||
           session.mode !== 'cloud' || now.mode !== session.mode || now.generation !== session.generation ||
           !session.dataOwnerId || now.dataOwnerId !== session.dataOwnerId || ports.ownerDataDir() !== root)
         throwIpcError('OWNER_CHANGED', 'Original organization review unavailable');

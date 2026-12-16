@@ -66,6 +66,8 @@ export interface WorkerTeamCanvas {
     name: string;
     model?: string;
     engineName?: string;
+    projectName?: string;
+    worktreeBranch?: string;
     followsCompanionModel: boolean;
     permission?: WorkerTeamMemberPermission;
     avatar?: BotAvatarProps['bot'];
@@ -111,11 +113,12 @@ export function workerTeamMemberDraft(
   seed: WorkerTeamMemberSeed,
   restore: (seed: WorkerTeamMemberSeed) => WorkerDraftValues,
 ): WorkerDraftValues {
-  const restored = { ...restore(seed), initialTask: '' };
+  const restored = restore(seed);
   if (seed.kind === 'companion') {
     const route = companionModelRoute(seed.companion);
     return {
       ...restored,
+      initialTask: '',
       selectedBotKey: seed.companion.key,
       executionDeviceId: seed.companion.deviceId,
       model: '',
@@ -127,6 +130,7 @@ export function workerTeamMemberDraft(
       pluginEngineOrigin: null,
       modelGroup: null,
       modelGroupOrigin: null,
+      routeTaskEffort: null,
       modelSelectionChosen: !!route,
       restoredModelSelection: false,
       ...(route ? workerDraftFromSavedModel(route) : {}),
@@ -153,7 +157,7 @@ export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | und
     model: config.model,
     agentDeviceId: config.agentDeviceId ?? null,
     effort: config.effort ?? '',
-    ...(config.modelGroup ? { modelGroup: config.modelGroup } : {}),
+    ...(config.modelGroup ? { modelGroup: config.modelGroup, routeTaskEffort: config.routeTaskEffort } : {}),
   };
   const model = agent === 'acp'
     ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId! })

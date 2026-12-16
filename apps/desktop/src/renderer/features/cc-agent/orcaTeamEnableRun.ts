@@ -1,7 +1,9 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { createLogger } from '@/lib/logger';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput, type OrcaQueuedMember, type OrcaMemberCreationQueueSnapshot } from './orcaMemberCreationQueue';
+import { readOrcaCreationRoster } from './orcaMemberCreationState';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamAppend, WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
@@ -12,6 +14,10 @@ import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import { formatWorkerModelName, selectedWorkerModelId } from './workerModelName';
 import type { WorkerInfo } from './hooks/workerProjectionStore';
+import { createTeamSubmissionRecorder } from './workerSubmissionMemory';
+import { prependOrcaWorkerOrder, readWorkerOrderSnapshot, workerOrderKey } from './lib/workerOrderStore';
+
+const log = createLogger('orcaTeamEnableRun');
 
 export interface TeamEnableMember extends OrcaQueuedMember {
   readonly displayName: string;
@@ -57,6 +63,7 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
           pluginModelName: form.agent === 'acp' ? form.model : undefined,
           routeName: worker?.modelGroupRouteName ?? modelLabel,
         }),
+        effort: form.modelGroup ? worker?.effort : selectedModelId ? form.effort : undefined,
       };
     }),
     existingNames,
@@ -65,6 +72,7 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
 
 type TeamRunInput = OrcaMemberCreationQueueInput & {
   readonly members: readonly TeamEnableMember[];
+  readonly translate: (key: string) => string;
 };
 
 type TeamEndEvent = {
@@ -215,6 +223,9 @@ export const orcaTeamEnableRuns = {
       ? new Map(draft.members.map(member => [member.id, JSON.stringify(member.values)]))
       : null;
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
+    const rememberMember = input.single ? undefined : createTeamSubmissionRecorder(owner, input.translate, deviceId);
+    const valuesByMember = new Map(draft.members.map(({ id, values }) => [id, values]));
+    const rememberedMemberIds = new Set<string>();
     const queue = createOrcaMemberCreationQueue(input);
     const run = {
       id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, single: input.single,
@@ -272,6 +283,17 @@ export const orcaTeamEnableRuns = {
       const previous = observed;
       const changed = current.leadSessionId !== previous.leadSessionId || current.status !== previous.status;
       observed = current;
+      const reconciled = current.reconciliation !== previous.reconciliation
+        ? new Set(current.reconciliation?.map(({ memberId }) => memberId))
+        : undefined;
+      if (rememberMember) {
+        for (const [index, { id, progress }] of current.members.entries()) {
+          if (!rememberedMemberIds.has(id) && (progress.status === 'created' || reconciled?.has(id))) {
+            rememberedMemberIds.add(id);
+            rememberMember(input.members[index].form, valuesByMember.get(id));
+          }
+        }
+      }
       if (appendDraftScope && submittedAppendMembers && current.status === 'finished' && (previous.status !== 'finished'
         || current.reconciliation !== previous.reconciliation)) {
         const reconciled = new Set(current.reconciliation?.map(({ memberId }) => memberId));
@@ -310,7 +332,36 @@ export const orcaTeamEnableRuns = {
     runState.set(run, state);
     publish({ runs: [...snapshot.runs, run], viewing: viewId ? { run, viewId } : snapshot.viewing });
     if (!createsCompanionLead) insertChatCard(input.leadSessionId);
-    void queue.start();
+    const initialBatch = queue.start();
+    if (!input.single) {
+      void initialBatch.then(async ({ leadSessionId, members, reconciliation }) => {
+        if (!leadSessionId || !isDataOwnerGenerationCurrent(owner)) return;
+        const confirmedIds = new Map(reconciliation?.map(({ memberId, worker }) => [memberId, worker.workerId]));
+        const idsByDevice = new Map<string | null, string[]>([[null, []]]);
+        for (const { deviceId } of canvas?.devices ?? []) idsByDevice.set(deviceId, []);
+        for (const [index, { id, progress }] of members.entries()) {
+          const workerId = progress.status === 'created' ? progress.workerId : confirmedIds.get(id);
+          const values = valuesByMember.get(id);
+          const executionDeviceId = values ? values.executionDeviceId : input.members[index].form.executionDeviceId ?? null;
+          const ids = idsByDevice.get(executionDeviceId) ?? [];
+          if (workerId) ids.push(workerId);
+          idsByDevice.set(executionDeviceId, ids);
+        }
+        const batchIds = [...idsByDevice.values()].flat();
+        if (batchIds.length === 0) return;
+        const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+        const scope = { dataOwnerId: owner.dataOwnerId, leadDeviceId, leadSessionId };
+        const orderKey = workerOrderKey(scope);
+        const previousOrder = readWorkerOrderSnapshot(orderKey);
+        const roster = await readOrcaCreationRoster(leadSessionId, leadDeviceId ?? null);
+        if (!isDataOwnerGenerationCurrent(owner) || readWorkerOrderSnapshot(orderKey) !== previousOrder) return;
+        if (!roster || !prependOrcaWorkerOrder(scope, batchIds, roster.workers)) {
+          log.warn('Could not save the created team Worker order');
+        }
+      }).catch(() => {
+        log.warn('Could not save the created team Worker order');
+      });
+    }
     return run;
   },
   presentNewTaskRun(leadSessionId: string, viewId: string) {

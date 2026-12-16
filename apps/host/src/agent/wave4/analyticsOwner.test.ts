@@ -25,6 +25,9 @@ import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import { createAnalyticsSettingsWriter } from '../../../../desktop/src/main/analyticsSettingsCore.js';
 import { reportingWindowId, type TokenEnrollment } from '../../../../desktop/src/main/product-token-usage/enrollmentCore.js';
 import { TOKEN_GRANTS_FILE } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
+import { createLegalTermsProcess, createM7LocalSettingsSnapshot, type LocalSettingsSnapshot,
+  type RegisteredSettingsWindow } from '../../../../desktop/src/main/host-window-adapters/localSettingsWindowCore.js';
+import { LEGAL_TERMS_VERSION } from '../../../../desktop/src/shared/legalTermsVersion.js';
 import { analyticsFamily } from '../../assembly/analytics.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import { createAnalyticsOwner, type AnalyticsOwnerPorts } from './analyticsOwner.js';
@@ -54,6 +57,10 @@ async function fixture(t: TestContext, anonymous = false) {
   });
 
   const state = {
+    exclusive: true, claim: undefined as ((ticket: string) => Promise<string>) | undefined,
+    drain: undefined as ((ticket: string) => Promise<string>) | undefined,
+    beforeTerms: undefined as Hook | undefined, afterTerms: undefined as Hook | undefined,
+    termsFailure: false, sessionOnly: false, foreignWriter: false,
     active: true, held: false, generation: 0, device: false, baseline: null as unknown,
     bad: '', permission: undefined as boolean | undefined, peer: '', queued: undefined as Hook | undefined,
     completed: undefined as Hook | undefined, applied: undefined as Hook | undefined, finished: undefined as Hook | undefined,
@@ -89,12 +96,29 @@ async function fixture(t: TestContext, anonymous = false) {
     allowed: !anonymous, legalTermsUpdateRequired: anonymous };
   const calls: Array<{ step: string; ticket: string; peer: string }> = [];
   const commits: string[] = [], checks: Hook[] = [];
+  const file = join(profile, 'legal-terms-consent.json');
+  const notifications: object[] = [], windows: RegisteredSettingsWindow[] = [];
+  const snapshots = new Map<DocumentRegistration, LocalSettingsSnapshot>();
+  const terms = createLegalTermsProcess({
+    profile, owner: () => getActiveDataOwnerPushStamp().dataOwnerId,
+    generation: () => getActiveDataOwnerPushStamp().ownerGeneration, windows: () => windows,
+    alreadySaved: version => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).acceptedVersion === version,
+    persist(version, publish) {
+      state.beforeTerms?.();
+      publish();
+      if (state.termsFailure) throw new Error('disk full');
+      fs.writeFileSync(file, JSON.stringify({ acceptedVersion: version }));
+      state.afterTerms?.();
+      return true;
+    },
+    allowSessionOnly: error => state.sessionOnly && error instanceof Error && error.message === 'disk full',
+  });
   const writer = createAnalyticsSettingsWriter({
     persist: write => write(), revoke: () => commits.push('interrupt'),
     set(enabled) { settings.analyticsEnabled = enabled; settings.analyticsEnabledCustomized = true; },
     reset() { settings.analyticsEnabled = true; settings.analyticsEnabledCustomized = false; },
     acceptPrivacy() { settings.privacyConsentAccepted = true; commits.push('privacy'); },
-    acceptTerms() { settings.legalTermsUpdateRequired = false; commits.push('terms'); },
+    acceptTerms() { terms.accept(checks.at(-1)!); settings.legalTermsUpdateRequired = false; commits.push('terms'); },
     apply() { settings.allowed = settings.privacyConsentAccepted && settings.analyticsEnabled; },
     read: () => ({ ...settings }),
   });
@@ -107,6 +131,28 @@ async function fixture(t: TestContext, anonymous = false) {
     signedOutDocument: ctx => login.get(ctx) ?? null,
     peer: registration => state.peer || 'native-' + registration.document,
     analyticsReporter: {
+      profile, generation: {}, terms,
+      assertExclusive() { if (!state.exclusive) throw new Error('lost writer'); },
+      async drainPrevious(ticket, signal, check) {
+        signal.throwIfAborted();
+        check();
+        return state.claim ? state.claim(ticket) : ticket;
+      },
+      async stopAndDrain(ticket) { return state.drain ? state.drain(ticket) : ticket; },
+      settings(registration) {
+        if (state.foreignWriter) return null;
+        const existing = snapshots.get(registration);
+        if (existing) return existing;
+        const win = { profile, document: registration, owner: owner.dataOwnerId, generation: owner.ownerGeneration,
+          assertCurrent: () => registration.signal.throwIfAborted(), send: () => { notifications.push(registration); } };
+        windows.push(win);
+        const snapshot = createM7LocalSettingsSnapshot({
+          profile, terms, withPreferenceWriter: async apply => apply(), analyticsSettingsPayload: () => ({ ...settings }),
+          writeLspModeEnabled: () => assert.fail(), readLspModeSettings: () => assert.fail(),
+        }, win);
+        snapshots.set(registration, snapshot);
+        return snapshot;
+      },
       version: () => '1.0', allowed: () => state.permission ?? settings.allowed,
       async call(peer, op, signal, check) {
         const { step, ticket, action } = op as Record<string, string>;
@@ -133,8 +179,9 @@ async function fixture(t: TestContext, anonymous = false) {
     },
   };
   const api = createAnalyticsOwner(ports);
+  cleanup.push(api.retire);
   const family = analyticsFamily.bind({ localDbAdmission: ports.authority, analyticsReporter: ports.analyticsReporter, analyticsOwner: api });
-  const methods = { consentAccept: family['analytics:consent-accept'], resetEnabled: family['analytics:settings-reset-enabled'],
+  const methods = { legalTermsAccept: family['analytics:legal-terms-accept'], consentAccept: family['analytics:consent-accept'], resetEnabled: family['analytics:settings-reset-enabled'],
     setEnabled: family['analytics:settings-set-enabled'] };
   function beforeLogin() {
     const life = new AbortController(), replies: Array<() => boolean> = [];
@@ -150,7 +197,7 @@ async function fixture(t: TestContext, anonymous = false) {
   const route = createHostIpcRoute({
     instanceId, entries: [entry], readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent,
     bindings: { async [channel](args, ctx) {
-      const [name, ...params] = args[0] as [keyof typeof api, ...unknown[]];
+      const [name, ...params] = args[0] as [keyof typeof methods, ...unknown[]];
       const invoke = () => methods[name](params, ctx);
       const pending = state.device ? runDeviceLinkInvokeContext({ controllerDeviceId: 'remote', channel }, invoke) : invoke();
       state.queued?.();
@@ -204,10 +251,10 @@ async function fixture(t: TestContext, anonymous = false) {
       document,
       withoutStream: () => post(channel, { documentTicket: opened.result, args: [['consentAccept']] },
         { 'x-cindy-model-connection': randomUUID() }),
-      call: (action: keyof typeof api, ...params: unknown[]) => post(channel, { documentTicket: opened.result, args: [[action, ...params]] }),
+      call: (action: keyof typeof methods, ...params: unknown[]) => post(channel, { documentTicket: opened.result, args: [[action, ...params]] }),
     };
   }
-  return { client, api, state, calls, commits, checks, settings, occupancy, login, controllers, window, beforeLogin, read, generation,
+  return { client, api, ports, file, notifications, state, calls, commits, checks, settings, occupancy, login, controllers, window, beforeLogin, read, generation,
     steps: () => calls.map(c => c.step), hold() { state.held = true; state.generation++; } };
 }
 
@@ -369,8 +416,9 @@ test('timeout interrupts a nonresponsive reporter without retrying', async t => 
   const f = await fixture(t, true), { ctx } = f.beforeLogin();
   const timeout = new AbortController();
   t.mock.method(AbortSignal, 'timeout', () => timeout.signal);
-  f.state.step = async () => { timeout.abort(); await new Promise<never>(() => {}); };
-  await assert.rejects(f.api.consentAccept(ctx));
+  const release = Promise.withResolvers<void>();
+  f.state.step = async () => { timeout.abort(); await release.promise; };
+  try { await assert.rejects(f.api.consentAccept(ctx)); } finally { release.resolve(); }
   assert.deepEqual(f.steps(), ['drain']);
 });
 
@@ -399,4 +447,157 @@ test('database owned by another account is not a valid baseline source', async t
   setCurrentDbClient(f.client, 'B');
   assert.equal((await a.call('consentAccept')).ok, false);
   assert.deepEqual(f.steps(), []);
+});
+
+test('handoff is exclusive from first drain through the last physical reporter settlement', async t => {
+  const f = await fixture(t, true), a = f.beforeLogin(), b = f.beforeLogin();
+  const claimed = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const applying = Promise.withResolvers<void>(), leave = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const successor = () => createAnalyticsOwner({ ...f.ports, analyticsReporter: { ...f.ports.analyticsReporter, generation: {} } });
+  f.state.claim = async ticket => { claimed.resolve(); await release.promise; return ticket; };
+  f.state.step = async step => { if (step === 'apply') { applying.resolve(); await leave.promise; } };
+  f.state.drain = async ticket => { stopped.resolve(); await finish.promise; return ticket; };
+  try {
+    const first = f.api.consentAccept(a.ctx);
+    await claimed.promise;
+    const queued = f.api.legalTermsAccept(b.ctx);
+    assert.throws(successor);
+    assert.deepEqual(f.steps(), []);
+    release.resolve();
+    await applying.promise;
+    a.life.abort();
+    await assert.rejects(first);
+    assert.throws(f.checks.at(-1)!);
+    const close = f.api.retire();
+    assert.equal(f.api.retire(), close);
+    assert.throws(successor);
+    leave.resolve();
+    await assert.rejects(queued);
+    await stopped.promise;
+    assert.throws(successor);
+    assert.deepEqual(f.commits, []);
+    assert.equal(fs.existsSync(f.file), false);
+    finish.resolve();
+    await close;
+    assert.throws(() => createAnalyticsOwner(f.ports));
+    const next = successor();
+    try {
+      await assert.rejects(f.api.legalTermsAccept(b.ctx));
+      await next.legalTermsAccept(b.ctx);
+      assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).acceptedVersion, LEGAL_TERMS_VERSION);
+      assert.equal(a.replies.every(fn => fn()), false);
+    } finally { await next.retire(); }
+  } finally { release.resolve(); leave.resolve(); finish.resolve(); }
+});
+
+test('wrong takeover or shutdown receipts cannot release the writer, including for internal callers', async t => {
+  const f = await fixture(t, true);
+  f.state.claim = async () => 'old';
+  await assert.rejects(f.api.consentAccept(f.beforeLogin().ctx));
+  await assert.rejects(f.api.legalTermsAccept(f.beforeLogin().ctx));
+  assert.deepEqual(f.steps(), []);
+  assert.equal(fs.existsSync(f.file), false);
+  const family = analyticsFamily.bind({ localDbAdmission: f.ports.authority, analyticsReporter: f.ports.analyticsReporter });
+  await assert.rejects(family['analytics:legal-terms-accept']([], f.beforeLogin().ctx));
+  f.state.drain = async () => 'wrong';
+  await assert.rejects(f.api.retire());
+  assert.throws(() => createAnalyticsOwner({ ...f.ports, analyticsReporter: { ...f.ports.analyticsReporter, generation: {} } }));
+  f.state.drain = undefined;
+  await f.api.retire();
+});
+
+test('terms use the original native document and the original process before login', async t => {
+  const f = await fixture(t, true), a = f.beforeLogin();
+  await assert.rejects(f.api.legalTermsAccept({ ...a.ctx }));
+  await assert.rejects(f.api.legalTermsAccept({ ...a.ctx, nativeHostInstance: 'different' }));
+  assert.equal(fs.existsSync(f.file), false);
+  const response = await f.api.legalTermsAccept(a.ctx);
+  assert.deepEqual(response, { ...f.settings, legalTermsUpdateRequired: false });
+  assert.deepEqual(f.notifications, [f.login.get(a.ctx)]);
+  assert.deepEqual(f.steps(), []);
+  assert.equal(f.generation(), baseline);
+  f.hold();
+  assert.ok(a.replies.every(fn => fn()));
+  f.state.foreignWriter = true;
+  assert.equal(a.replies.every(fn => fn()), false);
+});
+
+test('terms share the statistics queue, keep the post-commit receipt, and never resume token reporting', async t => {
+  const f = await fixture(t), a = await f.window(), b = await f.window();
+  const start = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>(), waiting = Promise.withResolvers<void>();
+  f.state.step = async step => { if (step === 'apply') { start.resolve(); await resume.promise; } };
+  const off = a.call('setEnabled', false);
+  await start.promise;
+  f.state.queued = waiting.resolve;
+  const terms = b.call('legalTermsAccept');
+  await waiting.promise;
+  assert.equal(fs.existsSync(f.file), false);
+  f.state.afterTerms = f.hold;
+  resume.resolve();
+  assert.equal((await off).ok, true);
+  assert.deepEqual((await terms).result, f.settings);
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.generation(), undefined);
+  assert.equal(f.read(), '{}');
+  assert.deepEqual(f.steps(), ['drain', 'apply', 'finish']);
+});
+
+test('only explicitly tolerated disk failures yield session-only legal acceptance', async t => {
+  const f = await fixture(t), a = await f.window();
+  f.state.termsFailure = true;
+  assert.equal((await a.call('legalTermsAccept')).ok, false);
+  assert.equal(f.ports.analyticsReporter.terms.acceptedThisSession, null);
+  assert.deepEqual(f.notifications, []);
+  f.state.sessionOnly = true;
+  assert.equal((await a.call('legalTermsAccept')).ok, true);
+  assert.equal(f.ports.analyticsReporter.terms.acceptedThisSession, LEGAL_TERMS_VERSION);
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(f.notifications.length, 1);
+});
+
+for (const fault of ['hold', 'generation', 'owner', 'epoch', 'document', 'lease', 'database', 'writer'] as const) {
+  test('legal terms cannot publish or fall back after losing ' + fault, async t => {
+    const f = await fixture(t), a = await f.window();
+    f.state.sessionOnly = true;
+    f.state.beforeTerms = fault === 'writer' ? () => { f.state.exclusive = false; } : invalidations(f)[fault];
+    assert.equal((await a.call('legalTermsAccept')).ok, false);
+    assert.equal(fs.existsSync(f.file), false);
+    assert.equal(f.ports.analyticsReporter.terms.acceptedThisSession, null);
+    assert.deepEqual(f.notifications, []);
+  });
+}
+
+test('new account epochs cannot reuse a writer or deliver earlier consent receipts', async t => {
+  const f = await fixture(t, true), a = f.beforeLogin();
+  await f.api.consentAccept(a.ctx);
+  commitVolatileAppSession('signed-out', null, true);
+  assert.equal(a.replies.every(fn => fn()), false);
+  const b = f.beforeLogin();
+  const ctx = { ...b.ctx, owner: getActiveDataOwnerPushStamp() };
+  f.login.set(ctx, { ...f.login.get(b.ctx)!, owner: ctx.owner });
+  await assert.rejects(f.api.consentAccept(ctx));
+  assert.deepEqual(f.steps(), ['drain', 'apply', 'finish']);
+});
+
+test('closed login window cancels takeover without letting another writer overtake the old drain', async t => {
+  const f = await fixture(t, true), a = f.beforeLogin();
+  const entering = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let attempts = 0;
+  f.state.claim = async ticket => { attempts++; entering.resolve(); await release.promise; return ticket; };
+  try {
+    const pending = f.api.legalTermsAccept(a.ctx);
+    await entering.promise;
+    a.life.abort();
+    await assert.rejects(pending);
+    const next = f.api.consentAccept(f.beforeLogin().ctx);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 1);
+    assert.deepEqual(f.steps(), []);
+    assert.equal(fs.existsSync(f.file), false);
+    release.resolve();
+    await next;
+    assert.equal(attempts, 2);
+    assert.deepEqual(f.steps(), ['drain', 'apply', 'finish']);
+  } finally { release.resolve(); }
 });

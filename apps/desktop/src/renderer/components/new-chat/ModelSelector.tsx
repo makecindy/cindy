@@ -171,7 +171,7 @@ import {
   useDeviceProviders,
 } from '@/hooks/useDeviceProviders';
 import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
-import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
@@ -896,6 +896,7 @@ export interface ModelSelectorContentBaseProps {
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
     fromRecent?: true;
+    effortChosen?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void | boolean | Promise<void | boolean>;
@@ -937,7 +938,23 @@ interface RemoteProviderLoadState {
 }
 
 function isTemporaryFailureWithSnapshot(error: string | null | undefined, hasSnapshot: boolean): boolean {
-  return hasSnapshot && isTemporaryCatalogFailure(error);
+  return hasSnapshot && !isCatalogAuthorizationPending(error) && isTemporaryCatalogFailure(error);
+}
+
+function remoteCatalogFailureMessage(t: Translate, share: boolean, errors: Array<string | null | undefined>): string | undefined {
+  const codes = errors.map(error => error ? extractIpcError(new Error(error))?.code : undefined);
+  if (codes.includes('REMOTE_AGENT_SHARE_REMOVED')) return t('chat.remoteError.REMOTE_AGENT_SHARE_REMOVED');
+  if (codes.includes('REMOTE_AGENT_SHARE_PAUSED')) return t('chat.remoteError.REMOTE_AGENT_SHARE_PAUSED');
+  if (codes.includes('DEVICE_LINK_ACCESS_REVOKED')) return t('settings.remoteControl.accessRevokedByPeer');
+  if (codes.includes('REMOTE_AGENT_SHARE_UNAVAILABLE')) return t('chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
+  if (codes.includes('DEVICE_LINK_DEVICE_OFFLINE')) return t(share ? 'providerShare.received.offlineNote' : 'remoteDesktop.shortcut.offline');
+  if (errors.some(isCatalogAuthorizationPending)) return t('chat.remoteError.MODEL_CATALOG_UNCONFIRMED');
+  if (share && codes.includes('DEVICE_LINK_CHANNEL_NOT_ALLOWED')) return t('providerShare.picker.hostOutdated');
+  return undefined;
+}
+
+function isOptionalRemotePiUnavailable(error: string | null | undefined): boolean {
+  return typeof error === 'string' && error.includes("Agent 'pi' is not registered");
 }
 
 export function resolveRemoteModelListStatus({
@@ -958,7 +975,9 @@ export function resolveRemoteModelListStatus({
   if (!deviceId) return 'idle';
   const required = agentKind
     ? [agentKind === 'claude-code' ? cc : agentKind === 'codex' ? codex : pi]
-    : [cc, codex, pi];
+    : isOptionalRemotePiUnavailable(pi.error) && pi.capabilities == null
+      ? [cc, codex]
+      : [cc, codex, pi];
   if (required.some((state) => !!state.error
     && !isTemporaryFailureWithSnapshot(state.error, state.capabilities != null))) return 'error';
   if (providers.error && !providers.unsupported
@@ -1057,6 +1076,10 @@ function ModelSelectorContentView({
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
   const confirmDialog = useOptionalConfirmDialog();
+  const pickerGeneration = useRef(0);
+  useLayoutEffect(() => () => {
+    pickerGeneration.current += 1;
+  }, [pickerOpen, subscriptionTaskId]);
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
   const readCatalogue = pluginEngines?.readCatalogue
     ?? (hasPluginEngines ? requestPluginEnginesRefresh : undefined);
@@ -1307,7 +1330,10 @@ function ModelSelectorContentView({
   );
   const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const providersLoading = deviceId ? remoteProviders.loading : !providersOverride && localProviders.loading;
-  const remoteModelListStatus = resolveRemoteModelListStatus({
+  const sharedCatalog = isProviderShareAgentDeviceId(deviceId);
+  const emptyShare = sharedCatalog && !remoteProviders.loading && !remoteProviders.unsupported
+    && !remoteProviders.error && remoteProviders.providers.length === 0;
+  const remoteModelListStatus = emptyShare ? 'error' : resolveRemoteModelListStatus({
     deviceId,
     agentKind,
     cc,
@@ -1315,15 +1341,13 @@ function ModelSelectorContentView({
     pi,
     providers: remoteProviders,
   });
-  const remoteFailureMessage =
-    isProviderShareAgentDeviceId(deviceId) &&
-    [cc.error, codex.error, pi.error].some(
-      (error) =>
-        error != null &&
-        extractIpcError(new Error(error))?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
-    )
-      ? t('providerShare.picker.hostOutdated')
-      : undefined;
+  const relevantAgentErrors = agentKind
+    ? [agentKind === 'claude-code' ? cc.error : agentKind === 'codex' ? codex.error : pi.error]
+    : [cc.error, codex.error, pi.error];
+  const remoteFailureMessage = remoteModelListStatus === 'error'
+    ? remoteCatalogFailureMessage(t, sharedCatalog, [remoteProviders.error, ...relevantAgentErrors])
+      ?? (emptyShare ? t('newChat.modelSelector.remoteEmpty') : undefined)
+    : undefined;
   const retryRemoteModels = useCallback(() => {
     if (!catalogDeviceId) return;
     if (isProviderShareAgentDeviceId(deviceId)) {
@@ -1616,7 +1640,7 @@ function ModelSelectorContentView({
         )
         : [];
       if (shared.length === 0 && isProviderShareAgentDeviceId(device.deviceId)
-        && (!catalog || catalog.loading || catalog.error)) {
+        && (!catalog || catalog.loading || catalog.error || catalog.providers.length === 0)) {
         return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOf(device.deviceId)], entries: [] }];
       }
       if (!catalog || shared.length === 0) return [];
@@ -2060,6 +2084,7 @@ function ModelSelectorContentView({
       providers,
     });
     if (!rowAgentKind) return true;
+    if (rowAgentKind === 'pi' && !pi.capabilities && isOptionalRemotePiUnavailable(pi.error)) return true;
     const candidates = provider ? [provider] : providers;
     return !candidates.some(
       (provider) =>
@@ -3373,6 +3398,7 @@ function ModelSelectorContentView({
                   {modelGroups && (
                     <ModelGroupsPickerSection
                       picker={modelGroups}
+                      detachGeneration={pickerGeneration}
                       query={query}
                       onPicked={() => onDismiss?.()}
                       variant={query.trim() ? 'search' : 'all'}
@@ -3400,6 +3426,7 @@ function ModelSelectorContentView({
               modelGroupsView: (
                 <ModelGroupsPickerSection
                   picker={modelGroups}
+                  detachGeneration={pickerGeneration}
                   query=""
                   onPicked={() => onDismiss?.()}
                   activeEffort={activeRouteEffort ?? null}
@@ -3410,6 +3437,7 @@ function ModelSelectorContentView({
               modelGroupsAutoView: (
                 <ModelGroupsPickerSection
                   picker={modelGroups}
+                  detachGeneration={pickerGeneration}
                   query=""
                   onPicked={() => onDismiss?.()}
                   hideSectionTitle
@@ -3649,6 +3677,7 @@ function ModelSelectorContentView({
                     fast: rowConfig.fast,
                     favoriteUid: rowConfig.favoriteUid,
                     ...(rowConfig.fromRecent ? { fromRecent: true as const } : {}),
+                    ...(rowConfig.effortChosen && modelGroupsProp?.onAttachSourceModel ? { effortChosen: true as const } : {}),
                     ...(rowConfig.resetToRecommended
                       ? { resetToRecommended: true as const }
                       : {}),
@@ -3699,6 +3728,7 @@ function ModelSelectorContentView({
                   engine: rowConfig.engine,
                   fast: rowConfig.fast,
                   favoriteUid: rowConfig.favoriteUid,
+                  ...(rowConfig.effortChosen && modelGroupsProp?.onAttachSourceModel ? { effortChosen: true as const } : {}),
                   ...(rowConfig.resetToRecommended ? { resetToRecommended: true as const } : {}),
                   ...withAgentDevice,
                 });
@@ -4206,7 +4236,7 @@ export function ModelSelector({
         void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
         if (remoteModelListStatusRef.current === 'ready') {
           void Promise.allSettled([
-            prefetchDeviceProviders(deviceId),
+            prefetchDeviceProviders(deviceId, { revalidate: true }),
             prefetchDeviceCapabilities(deviceId),
           ]);
         }
@@ -5059,7 +5089,7 @@ export function ModelSelector({
   const morphEnabled = useMorphPopover && !isFieldTrigger;
   const isDraftCustomRoute = !!shownModelGroupRow && !isManagedCustomRoute && !modelGroups?.managedMeta?.pendingSwitch;
   const effortField = showEffortField && isFieldTrigger;
-  const fieldEngine = effortField && fieldShowsBuiltinModel ? engineMarkOption : null;
+  const fieldEngine = (effortField || engineIconOnly) && fieldShowsBuiltinModel ? engineMarkOption : null;
   const shortcutAllowed = (effortField || (showEffortShortcut && morphEnabled)) && configurationEnabled === true &&
     showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !triggerRemoteModelLoading && !triggerRemoteModelLoadFailed));
   const shortcutEfforts = triggerProviderModel?.efforts ?? (effortField ? efforts : []);
@@ -5921,7 +5951,7 @@ export function ModelSelector({
           {showTriggerTailContent && !splitEffortTrigger && !fieldEngine && engineMarkNode}
           {effortLabel && showTriggerTailContent && !splitEffortTrigger && (
             <>
-              {!engineMarkOption && (
+              {(!engineMarkOption || (fieldEngine && !effortField)) && (
                 <span
                   className={cn(
                     'shrink-0 font-normal',
@@ -6160,6 +6190,10 @@ export function ModelSelector({
               triggerFastOn={triggerFastOn}
               onOpenPopover={() => {
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
+                if (deviceId && !providersOverride && !providersOverrideState && !pluginEngineSessionActive) {
+                  void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
+                  void prefetchDeviceProviders(deviceId, { revalidate: true });
+                }
               }}
             />
             {changeCueOverlay}

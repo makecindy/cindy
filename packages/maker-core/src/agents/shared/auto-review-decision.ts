@@ -175,11 +175,24 @@ export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it bef
 
 export const PERMISSION_UNATTENDED_BLOCKED_GUIDANCE = 'This scheduled run is unattended and an earlier permission confirmation timed out or had no approval channel; the user did not reject it. Do not retry interactive permission calls in this run. Use a non-interactive path or stop and report which permission is needed.';
 
+const USER_DENIAL_PLACEHOLDER_REASONS: ReadonlySet<string> = new Set([
+  'user denied',
+  'user_denied',
+  'wechat_user_denied',
+  'wecom_user_denied',
+  'dingtalk_user_denied',
+]);
+
+function isUserDenialPlaceholderReason(reason: string | undefined): boolean {
+  return reason !== undefined && USER_DENIAL_PLACEHOLDER_REASONS.has(reason.toLowerCase());
+}
+
 export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reason?: string): string {
   const label = source === 'auto' ? 'Cindy Auto-review denied this tool call'
     : source === 'user' ? 'User denied this tool call via Cindy'
       : 'Cindy could not approve this tool call';
   const trimmed = reason?.trim();
+  if (source === 'user' && isUserDenialPlaceholderReason(trimmed)) return `${label}.`;
   if (source === 'system' && trimmed === 'unattended_permission_blocked') {
     return `${label} (${trimmed}). ${PERMISSION_UNATTENDED_BLOCKED_GUIDANCE}`;
   }

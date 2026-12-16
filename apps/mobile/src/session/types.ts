@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import type { MobileSessionAgentSwitchIntent } from '@cindy/maker-shared/device-link-contract';
 import type { AgentInputReference, AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
@@ -276,6 +277,7 @@ export interface QueueProjectionSource {
 }
 
 export interface InputProjection {
+  clearBoundary?: { deviceId: string; value: number | null };
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
@@ -290,6 +292,7 @@ export interface InputProjection {
   queueAbortPending: boolean;
   error: string | null;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   errorInstanceId?: string | null;
   errorPersistId?: string | null;
   reconnectHandoff?: 'disabled' | 'exhausted';

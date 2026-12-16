@@ -17,8 +17,13 @@ sources:
   - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
-verified: 2026-12-10
-verifiedRevision: 46b36fb97c88ba54429bb0e3878bd33a87965070
+  - "apps/desktop/src/main/maker-host/auth-adapters.ts"
+  - "apps/desktop/src/main/maker-host/codex-global-rules.ts"
+  - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
+  - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
+verified: 2026-12-16
+verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -49,3 +54,14 @@ If a task appears in native Codex Recents:
 3. If you want to reuse the login with isolated history, state that requirement in your feedback. Do not manually delete or move Codex state databases, session files or the entire configuration directory to clear Recents: that can affect native tasks and resuming older sessions.
 
 Include the Cindy version, connection history and whether a new task appears. Credentials, full directory paths and conversation content are not needed.
+
+## Why did my personal Codex instructions change after switching OpenAI accounts?
+
+A local Codex task can use both project instructions and personal instructions from the account directory. After switching accounts, check personal instructions separately even if the project's `AGENTS.md` still applies.
+
+- **Separate subscription accounts created by Cindy** each have their own configuration directory, such as `~/.codex-cindy-…`. These directories do not automatically sync `~/.codex/AGENTS.md`. For instructions specific to one account, confirm which directory that account uses and maintain its `AGENTS.md` there.
+- **When you connect an existing login**, personal instructions come from the Codex directory you selected. If Cindy uses a separate history directory, it prepares copies of the instructions from the selected directory and preserves existing user-managed files. Edit the source files in the selected directory.
+
+To use the same preference across accounts in Cindy, open **Settings → Personalization**, find **Custom Prompts**, enter the preference and select **Save**. This setting also applies to Claude sessions in Cindy. Start a new local Codex task to check the result. For example, set “Start each answer with a one-sentence summary” and then ask a regular question.
+
+If the result is unexpected, check which account the task used and whether its directory also contains `AGENTS.override.md`. When reporting the issue, share how you connected the account and which files exist. Omit full paths, instruction text and credentials.

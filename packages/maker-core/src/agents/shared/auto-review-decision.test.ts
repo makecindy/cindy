@@ -825,6 +825,20 @@ it('keeps other system and user denials free of the timeout guidance', () => {
   expect(formatPermissionDenial('user', 'timeout')).toBe('User denied this tool call via Cindy: timeout');
 });
 
+it.each(['User denied', ' user denied ', 'user_denied', 'wechat_user_denied', 'wecom_user_denied', 'dingtalk_user_denied'])(
+  'does not echo the placeholder user denial reason %j',
+  (reason) => {
+    expect(formatPermissionDenial('user', reason)).toBe('User denied this tool call via Cindy.');
+  },
+);
+
+it('keeps meaningful user notes and non-user sources when the text resembles a placeholder', () => {
+  expect(formatPermissionDenial('user', 'User denied: wrong recipient')).toBe('User denied this tool call via Cindy: User denied: wrong recipient');
+  expect(formatPermissionDenial('user', '不允许')).toBe('User denied this tool call via Cindy: 不允许');
+  expect(formatPermissionDenial('auto', 'User denied')).toBe('Cindy Auto-review denied this tool call: User denied');
+  expect(formatPermissionDenial('system', 'user_denied')).toBe('Cindy could not approve this tool call: user_denied');
+});
+
 
 describe('agent text tracker for Auto review', () => {
   const text = (value: string, extra: Record<string, unknown> = {}) => ({ type: 'text', data: { text: value }, ...extra });

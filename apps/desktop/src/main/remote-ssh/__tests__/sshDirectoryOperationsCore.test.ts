@@ -7,6 +7,12 @@ import { captureSshAgentSession, captureSshKeySelection, createSshKeyOperations 
 import { selectDesktopCodexAuth, sshCodexAuthActions } from '../sshCodexAuthCore.js';
 import { buildInstallCommand, listLocalSshKeys } from '../ssh-keys.js';
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => ({ ...logger.createLogger(scope), warn }) };
+});
+
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
@@ -155,6 +161,31 @@ describe('SSH public key selection and agent admission', () => {
 });
 
 describe('linked SSH resources', () => {
+  it('logs only the failing stage and a safe code when Codex login cannot be read or confirmed', async () => {
+    warn.mockClear();
+    const failure = Object.assign(new Error('private login material'), { code: 'ECONNRESET' });
+    const inspect = vi.fn().mockRejectedValue(new Error('private probe response'));
+    const restart = vi.fn();
+    const actions = sshCodexAuthActions({ id: 'private host', async exec(_command, options) {
+      options?.beforeDispatch?.();
+      throw failure;
+    } }, () => {}, {
+      async select() {
+        return { current() {}, async publish(host) { await host.exec('fixture publish'); } };
+      },
+      inspect, restart,
+    });
+
+    await expect(actions.check()).rejects.toThrow('[SSH_EXEC_FAILED] Could not check the remote Codex login');
+    await expect(actions.sync()).rejects.toThrow('[RESULT_UNKNOWN] The original SSH connection did not confirm the update');
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([
+      ['Codex login check failed stage=inspect code=UNKNOWN'],
+      ['Codex login sync failed stage=publish code=ECONNRESET'],
+    ]);
+  });
+
   it.each(['symlink', 'hardlink'])('checks and syncs the shared %s and refuses a replaced binding', async topology => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'fixture-shared-login-'));
     roots.push(root);
