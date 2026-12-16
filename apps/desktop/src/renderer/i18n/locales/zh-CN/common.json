@@ -1445,7 +1445,8 @@
     "privacyScreen": "连接时打开隐私屏",
     "privacyScreenHint": "远程控制时遮住这台电脑的屏幕。有人在电脑前点按或按键时，会先询问是否断开连接。",
     "privacyActive": "隐私屏已打开。有人在电脑前点按或按键时，会先询问是否断开连接。",
-    "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
+    "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。",
+    "privacyPermissionRequired": "未能打开隐私屏，电脑屏幕可能仍可见。如果被控电脑是 Mac，请在那台电脑上检查正在运行的 Cindy 是否有控制权限。",
     "hostMute": "被控端静音",
     "hostMuteHint": "连接期间将被控电脑静音",
     "hostMuteFailed": "无法修改被控端静音状态",
@@ -2491,6 +2492,22 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "userBubble": {
+        "title": "我的消息气泡颜色",
+        "presets": "颜色",
+        "default": "默认",
+        "peach": "初稿",
+        "yellow": "晨光",
+        "sage": "灵感",
+        "blue": "梦境",
+        "lavender": "夜猫",
+        "red": "项圈",
+        "custom": "自定义颜色",
+        "preview": "消息预览",
+        "sampleUser": "帮我整理一下今天的灵感。",
+        "sampleAssistant": "好的，我们一起把想法梳理清楚。",
+        "hint": "深浅模式下自动调整明暗，保证文字清晰。仅保存在此设备。"
+      },
       "chatLayout": {
         "label": "对话布局",
         "standard": "标准",
@@ -18905,6 +18922,13 @@
       "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "switchModelAndRetry": "换模型重试",
       "switchModelAndRetryTitle": "选择其他模型并重试本轮",
+      "claudeSessionOwnerSwitchBack": "换回 {{computer}} 继续",
+      "claudeSessionOwnerSwitchBackLocal": "换回这台电脑继续",
+      "claudeSessionOwnerSwitchBackFailed": "没能换回原来的电脑。请确认它在线后重试。",
+      "claudeSessionOwnerContinueInCopy": "用当前账号在副本里继续",
+      "claudeSessionOwnerCopyConfirmTitle": "用当前 Claude 账号在副本里继续？",
+      "claudeSessionOwnerCopyConfirmDescription": "新副本会把这里之前的对话用当前登录的 Claude 账号发送给 Claude。原任务会保留。没送出的消息会放进副本的输入框，由你确认后发送。",
+      "claudeSessionOwnerCopyConfirm": "创建副本",
       "silentStopContinue": "继续",
       "silentStopContinueTitle": "继续当前任务",
       "piTransportClosed": "远端 Pi 连接已中断（SSH 通道关闭）。远端任务仍在运行，重新连接后可以继续。",
@@ -20637,7 +20661,8 @@
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
         "teammates": "伙伴的任务",
-        "im": "IM 任务"
+        "im": "IM 任务",
+        "emptyProjects": "空项目"
       },
       "filterCreatorsNone": "都不显示",
       "filterSelectedCreators": "已选 {{count}} 位",
@@ -24368,6 +24393,7 @@
       "appendMembers_other": "添加 {{count}} 人",
       "localComputerDescription": "本机 · 这台电脑",
       "leadAssignsWork": "都由 Lead 派活",
+      "unassignedByLead": "未填任务的成员由 Lead 派活",
       "anotherComputerHint": "选择电脑添加成员",
       "onlyThisComputer": "只有一台电脑可用，成员都在同一台电脑上运行",
       "emptyTeam": "还没有成员",
@@ -24491,15 +24517,18 @@
       "templateLabel": "让 Worker 做什么",
       "templates": {
         "developer": {
-          "name": "开发"
+          "name": "开发",
+          "example": "例如：实现登录功能"
         },
         "reviewer": {
           "name": "审查",
-          "task": "看一下 Lead 的工作，给出一些建议。"
+          "task": "看一下 Lead 的工作，给出一些建议。",
+          "example": "例如：检查这次改动有没有遗漏"
         },
         "tester": {
           "name": "测试",
-          "task": "测试 Lead 目前的成果，报告没通过的地方和复现步骤。"
+          "task": "测试 Lead 目前的成果，报告没通过的地方和复现步骤。",
+          "example": "例如：为新功能补测试"
         }
       },
       "removePreset": "移除 {{role}}",
@@ -24563,6 +24592,8 @@
         "error": "出错"
       },
       "worker": "Worker",
+      "reorderWorker": "调整 {{name}} 的顺序",
+      "reorderListHint": "拖动排序。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 运行中",
       "statusAria": "状态 {{status}}",
@@ -24575,6 +24606,7 @@
       "layoutMenuLabel": "Worker 列表显示方式",
       "layoutTabs": "平铺",
       "layoutDropdown": "下拉",
+      "reorderHint": "拖动排序。顺序会记在这台电脑上。",
       "scrollWorkersLeft": "向左查看更多 Worker",
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左侧的 Worker",

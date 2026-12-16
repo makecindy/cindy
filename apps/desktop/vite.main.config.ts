@@ -200,6 +200,7 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id: string) {
             const norm = id.replace(/\\/g, '/');
+            if (norm.endsWith('/src/main/windowsTempStartup.ts')) return 'windows-temp-startup';
             if (norm.includes('/packages/browser-control-runtime/')) {
               return 'browser-control-runtime';
             }
