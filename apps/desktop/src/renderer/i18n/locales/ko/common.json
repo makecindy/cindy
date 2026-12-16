@@ -14175,6 +14175,8 @@
         "stop": "중지",
         "stopping": "중지 중…",
         "queued": "시작 대기 중…",
+        "replyTo": "{{person}} 님에게 답장",
+        "replyingTo": "{{person}} 님에게 답장 중",
         "stopMine": "내 요청 중지",
         "stopAll": "모두 중지",
         "stopAllHint": "다른 사람의 요청도 포함"
@@ -14553,7 +14555,6 @@
         "modelFallback": "선택한 모델이 이 컴퓨터에 없어 이번에는 {{model}}(으)로 답합니다.",
         "modelFallbackUnnamed": "선택한 모델이 이 컴퓨터에 없어 이번에는 이 컴퓨터에서 쓸 수 있는 모델로 답합니다.",
         "earlierOmitted": "(이전 메시지는 생략)",
-        "actingFor": "{{name}} · {{person}} 대신",
         "checkout": {
           "preparing": "(Cindy) 이 그룹의 프로젝트 {{repo}}를 이 컴퓨터의 현재 폴더로 다운로드하고 있어요. 몇 분 안에 끝나요. 끝나기 전에는 폴더가 비어 있을 수 있어요. 대화만 필요하면 바로 답하고, 코드가 필요한 작업은 프로젝트 파일이 생긴 뒤에 하세요.",
           "gitMissing": "(Cindy) 이 그룹의 프로젝트 {{repo}}가 아직 이 컴퓨터에 없습니다: git이 설치되어 있지 않습니다. {{guide}} 설치한 뒤 다시 @Cindy를 부르면 Cindy가 프로젝트를 내려받아 그 안에서 작업합니다.",
@@ -17746,7 +17747,6 @@
     "branchChip": {
       "label": "브랜치",
       "loading": "브랜치 불러오는 중…",
-      "empty": "선택할 수 있는 브랜치가 없습니다. 클릭하여 새로고침",
       "loadFailed": "브랜치를 불러오지 못했습니다. 눌러서 다시 시도",
       "empty": "선택할 수 있는 브랜치가 없습니다. 클릭하여 새로 고침",
       "currentTooltip": "현재 브랜치",
@@ -18855,7 +18855,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "최근 생성 구간의 속도. 도구 실행과 대기는 제외합니다.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "이번 턴의 캐시되지 않은 입력과 모든 출력의 합입니다. 캐시 읽기와 쓰기는 포함되지 않습니다."
     },
     "shareImage": {
       "entry": "이미지로 공유",
