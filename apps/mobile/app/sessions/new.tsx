@@ -276,8 +276,10 @@ import {
   getCachedAgentCapabilities,
   isAgentCapabilitiesFresh,
   isAgentCapabilitiesGenerationCurrent,
+  isAgentCapabilitiesSupersededError,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
 import {
   ContextSheet,
   ContextSheetFooterButton,
@@ -1530,41 +1532,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ? executionMakerForDevice(catalogDeviceId)
       : maker).getCapabilities(agent), [executionMakerForDevice, maker]);
   const capabilitiesForSelection = useModelPickerCapabilities(modelSheetOpen, selectedDeviceId, readNewSessionCapabilities);
-  const loadNewSessionCapabilities = useCallback(async (agent: AgentKind) => {
-    const targetDeviceId = selectedDeviceIdRef.current;
-    if (targetDeviceId) {
-      const cacheKey = buildAgentCapabilitiesCacheKey(targetDeviceId, agent);
-      const cached = getCachedAgentCapabilities(cacheKey);
-      if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
-      const generation = getAgentCapabilitiesGeneration(targetDeviceId);
-      await openLink(targetDeviceId);
-      const raw = await maker.getCapabilities(agent);
-      const result = normalizeMobileAgentCapabilities(raw);
-      if (!result) throw new Error('Capabilities unavailable');
-      commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
-      return result;
-    }
-    const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
-    if (!result) throw new Error('Capabilities unavailable');
-    return result;
-  }, [maker, openLink]);
-  const loadCollabCapabilities = useCallback(async (agent: AgentKind) => {
-    if (collabWorkerDeviceId) {
-      const cacheKey = buildAgentCapabilitiesCacheKey(collabWorkerDeviceId, agent);
-      const cached = getCachedAgentCapabilities(cacheKey);
-      if (cached && isAgentCapabilitiesFresh(cacheKey)) return cached;
-      const generation = getAgentCapabilitiesGeneration(collabWorkerDeviceId);
-      await openLink(collabWorkerDeviceId);
-      const raw = await collabForm.maker.getCapabilities(agent);
-      const result = normalizeMobileAgentCapabilities(raw);
-      if (!result) throw new Error('Capabilities unavailable');
-      commitAgentCapabilities(collabWorkerDeviceId, agent, generation, result, raw);
-      return result;
-    }
-    const result = normalizeMobileAgentCapabilities(await collabForm.maker.getCapabilities(agent));
-    if (!result) throw new Error('Capabilities unavailable');
-    return result;
-  }, [collabForm.maker, collabWorkerDeviceId, openLink]);
+  const loadNewSessionCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+    deviceId: selectedDeviceIdRef.current,
+    agentKind: agent,
+    openLink,
+    getCapabilities: (kind) => maker.getCapabilities(kind as AgentKind),
+  }), [maker, openLink]);
+  const loadCollabCapabilities = useCallback((agent: AgentKind) => loadMobileAgentCapabilities({
+    deviceId: collabWorkerDeviceId,
+    agentKind: agent,
+    openLink,
+    getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
+  }), [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
   useEffect(() => {
     void hydrateDraftModelMemory();
@@ -2130,6 +2109,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   } = useNewSessionWorktreeSync({
     selectedDeviceId,
     worktreeModeByProject: newSessionPreferences?.worktreeModeByProject,
+    canDeferWorktree: worktreeCanDefer,
     saveProjectWorktreeMode: (key, mode) => {
       setNewSessionPreferences((previous) => previous ? {
         ...previous,
@@ -2296,7 +2276,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const deviceSelectorDisabled = creating || voiceIsProcessing || !deviceHasChoices;
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
-  const keyboardState = useMobileKeyboardState();
+  const keyboardState = useMobileKeyboardState(pluginScreenFocused);
   const windowDimensions = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
   const permissionSheetHeights = useMemo(
@@ -2645,7 +2625,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     let cancelled = false;
     const agentKind = draft.agentKind;
     const capabilitiesCacheKey = buildAgentCapabilitiesCacheKey(selectedDeviceId, agentKind);
-    const generation = getAgentCapabilitiesGeneration(selectedDeviceId);
     const applyCapabilities = (next: MobileAgentCapabilities | null): void => {
       if (cancelled) return;
       setCapabilities(next, capabilitiesCacheKey);
@@ -2680,18 +2659,33 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
+    let attemptGeneration = getAgentCapabilitiesGeneration(selectedDeviceId);
+    let unwrappedError: unknown;
     void withTransientRemoteRetry(async () => {
+      unwrappedError = undefined;
       await openLink(selectedDeviceId);
-      return maker.getCapabilities(agentKind);
-    })
+      attemptGeneration = getAgentCapabilitiesGeneration(selectedDeviceId);
+      try {
+        return await maker.getCapabilities(agentKind);
+      } catch (error) {
+        if (isAgentCapabilitiesSupersededError(error) && capabilitiesSeqRef.current === seq) {
+          unwrappedError = error;
+          throw new Error('LINK_NOT_OPEN');
+        }
+        throw error;
+      }
+    }, { shouldRetry: () => capabilitiesSeqRef.current === seq })
+      .catch((error) => {
+        throw unwrappedError ?? error;
+      })
       .then((result) => {
         if (capabilitiesSeqRef.current !== seq) return;
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
-          commitAgentCapabilities(selectedDeviceId, agentKind, generation, normalized, result);
+          commitAgentCapabilities(selectedDeviceId, agentKind, attemptGeneration, normalized, result);
           return;
         }
-        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)) return;
+        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, attemptGeneration)) return;
         if (!normalized && getCachedAgentCapabilities(capabilitiesCacheKey)) {
           setCapabilitiesError(t('session.common.capabilitiesUnsupported'));
           return;
@@ -2701,7 +2695,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       })
       .catch((err) => {
         if (capabilitiesSeqRef.current !== seq) return;
-        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)) return;
+        if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, attemptGeneration)) return;
         if (getCachedAgentCapabilities(capabilitiesCacheKey)) {
           setCapabilitiesError(formatRemoteError(err));
           return;
@@ -2710,10 +2704,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setCapabilitiesError(formatRemoteError(err));
       })
       .finally(() => {
-        if (
-          capabilitiesSeqRef.current === seq
-          && isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)
-        ) setCapabilitiesLoading(false);
+        if (capabilitiesSeqRef.current === seq) setCapabilitiesLoading(false);
       });
     return () => {
       cancelled = true;
@@ -7138,41 +7129,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       </Pressable>
                     </View>
                   </View>
-                  {worktreeCanDefer && worktreeChecked ? (
-                    <>
-                      <View style={styles.worktreeModeRow}>
-                        {[true, false].map((defer) => {
-                          const active = defer === worktreeOnDemand;
-                          return (
-                            <Pressable
-                              key={String(defer)}
-                              testID={defer ? 'newSession.worktreeOnDemand' : 'newSession.worktreeImmediate'}
-                              accessibilityRole="radio"
-                              accessibilityState={{ checked: active, disabled: worktreeToggleEffectiveDisabled }}
-                              disabled={worktreeToggleEffectiveDisabled}
-                              onPress={() => selectWorktreeMode(defer)}
-                              style={({ pressed }) => [
-                                styles.worktreeModeButton,
-                                active && styles.worktreeModeActive,
-                                pressed && styles.pressed,
-                                worktreeToggleEffectiveDisabled && styles.disabled,
-                              ]}
-                            >
-                              <Text style={[styles.worktreeToggleLabel, active && styles.worktreeModeActiveLabel]}>
-                                {defer ? t('session.new.isolateOnDemand') : t('session.new.isolateNow')}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                      <Text style={[styles.worktreeCaption, readingSurface]}>
-                        {worktreeOnDemand ? t('session.new.onDemandHint') : t('session.new.immediateHint')}
-                      </Text>
-                      {worktreeProbe?.recommendOnDemand ? (
-                        <Text style={[styles.worktreeCaption, readingSurface]}>{t('session.new.slowProjectHint')}</Text>
-                      ) : null}
-                    </>
-                  ) : null}
                   {worktreeControlCaptionKey ? (
                     <Text style={[styles.worktreeCaption, readingSurface]} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
@@ -7493,7 +7449,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               />
             </View>
           {composerDock.enabled ? (
-            <DockKeyboardBottomSpacer restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap} />
+            <DockKeyboardBottomSpacer active={pluginScreenFocused} restingBottom={composerDock.restingBottom} keyboardGap={composerDock.keyboardGap} />
           ) : null}
           {!nativeSelectionSheet && workspacePickerOpen && workspacePickerFrame ? (
             <View style={[styles.workspacePickerPanel, workspacePickerFrame]} testID="newSession.workspacePickerPanel">
@@ -7832,6 +7788,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onSnapChange={setWorktreeBranchSheetSnap}
         bottomInset={safeAreaInsets.bottom}
         worktreeEnabled={worktreeChecked}
+        creationMode={worktreeChecked && worktreeCanDefer ? {
+          onDemand: worktreeOnDemand,
+          disabled: worktreeToggleEffectiveDisabled,
+          onChange: selectWorktreeMode,
+          hint: [
+            worktreeOnDemand ? t('session.new.onDemandHint') : t('session.new.immediateHint'),
+            !worktreeOnDemand && worktreeProbe?.recommendOnDemand ? t('session.new.slowProjectHint') : null,
+          ].filter(Boolean).join('\n'),
+        } : undefined}
         supportsCheckout={worktreeHostSupportsCheckout}
         activeBranch={displayedWorktreeBranch}
         remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
@@ -9279,28 +9244,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.border,
     height: 16,
     width: StyleSheet.hairlineWidth,
-  },
-  worktreeModeRow: {
-    flexDirection: 'row',
-    gap: spacing.xs,
-    paddingHorizontal: spacing.sm,
-  },
-  worktreeModeButton: {
-    alignItems: 'center',
-    borderColor: colors.border,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    flex: 1,
-    justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: spacing.sm,
-  },
-  worktreeModeActive: {
-    backgroundColor: colors.cta,
-    borderColor: colors.cta,
-  },
-  worktreeModeActiveLabel: {
-    color: colors.ctaText,
   },
   worktreeToggleRow: {
     alignItems: 'center',

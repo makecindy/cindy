@@ -1,12 +1,13 @@
 import { app } from 'electron';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 
 const SCHEME = 'xdt-model';
 
 const RESERVED_HOSTS: Record<string, () => string> = {
   'mivo-3d-cache': () =>
-    path.join(app.getPath('userData'), 'cc-agent', 'lizi-mivo-models'),
+    path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'cc-agent', 'lizi-mivo-models'),
 };
 
 const MIME_BY_EXT: Record<string, string> = {

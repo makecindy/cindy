@@ -14,6 +14,9 @@ sources:
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
+  - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -33,15 +36,18 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
+verified: 2026-12-15
+verifiedRevision: 4e6908bf8ef72c1bcb8684f218e185ad2238ef0a
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
-2. Open the branch menu in a Git project. Turn off **New separate copy** to use the current directory and its uncommitted edits. Turn it on to select a local branch or a remote branch fetched on this computer, such as `origin/feature/example`. On a phone, select **Use worktree** first.
+2. Open the branch menu in a Git project. Turn off **New separate copy** to use the current directory and its uncommitted edits. Turn it on to select a local branch or a remote branch fetched on this computer, such as `origin/feature/example`. On a phone, check **worktree**, then tap the branch name on the left.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 ### Choose when to create a separate copy
+
+When you turn on a separate copy on desktop or mobile, Cindy defaults to **On demand** if the computer and engine support it. To prepare the copy up front, select **Immediately** in the branch menu. On a phone, this menu is called **Branch and workspace**.
 
 - **On demand** lets you ask about code first. Cindy reads the commit selected when you start the session. For edits, builds or tests, Cindy checks out that same commit in an isolated workspace and continues your request. The copy excludes uncommitted changes from the main folder.
 - **Immediately** prepares the copy before you start. Choose this if you want to pick files with `@` from the start. Both options respect the selected sparse checkout profile when creating the copy.
@@ -75,6 +81,8 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 ## Switch models within a task
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
+
+If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
 ## Restore an archived task’s worktree
 

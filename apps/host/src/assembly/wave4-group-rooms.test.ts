@@ -4,6 +4,7 @@ import { test, type TestContext } from 'node:test';
 import { HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
 import { createHostWindowRoles } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createRoomFixture } from './wave4-group-rooms.fixture.js';
@@ -150,6 +151,79 @@ test('foreign tickets, missing streams, device callers, replaced roles and retir
   assert.equal((await b.room(follow, input)).status, 200);
   assert.equal(f.writes.length, 1);
 });
+
+test('main window preview checks its own document before rejecting malformed input and permits a corrected link', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main'), b = await f.window('secondary');
+  const ticket = await a.start();
+  await b.start();
+  const channel = prefix + 'previewInvite';
+  const input = { link: 'not-a-valid-invite' };
+  const forged = await b.post(channel, { args: [input], documentTicket: ticket }, a.doc.id);
+  assert.equal(forged.status, 403);
+  assert.deepEqual(f.calls, []);
+  const invalid = await a.room(channel, input);
+  assert.equal(invalid.status, 200);
+  assert.deepEqual(invalid.body.result, { ok: false, errorCode: 'INVALID_INPUT' });
+  assert.deepEqual(f.calls, ['/me']);
+  const valid = await a.room(channel, { link: 'T'.repeat(43) });
+  assert.equal(valid.body.result.ok, true);
+  assert.equal(valid.body.result.joined, false);
+  assert.deepEqual(f.calls.slice(1), ['/me', '/me', '/actors', '/invite-links/preview']);
+  assert.deepEqual(f.writes, []);
+});
+
+test('preview returns only safe invitation failures and keeps service and transport errors distinct', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main');
+  await a.start();
+  const preview = (link = 'T'.repeat(43)) => a.room(prefix + 'previewInvite', { link });
+  for (const errorCode of ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE']) {
+    const address = errorCode.startsWith('ADDRESS_');
+    f.hooks.preview = allowed => {
+      assert.ok(allowed.includes(errorCode));
+      assert.ok(!allowed.includes(address ? 'INVITATION_NOT_FOUND' : 'ADDRESS_NOT_FOUND'));
+      throw new ServerApiError(errorCode, 404, 'private detail');
+    };
+    const result = await preview(address ? 'cindy://public-group/open-room' : undefined);
+    assert.deepEqual(result.body.result, { ok: false, errorCode });
+  }
+  const retryAt = Date.now() + 60_000;
+  f.hooks.preview = () => { throw new ServerApiError('RATE_LIMITED', 429, 'private detail', retryAt); };
+  assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'RATE_LIMITED', retryAt });
+  f.hooks.preview = () => ({ name: 'private detail' });
+  assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'CHAT_RESPONSE_INVALID' });
+  assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'CHAT_RESPONSE_INVALID' });
+  f.hooks.preview = () => { throw new ServerApiError('NETWORK_ERROR', 0, 'private detail'); };
+  assert.deepEqual((await preview()).body.result, { ok: false, errorCode: 'REQUEST_FAILED' });
+  for (const [status, errorCode] of [[401, 'AUTH_REQUIRED'], [403, 'FORBIDDEN'], [503, 'REQUEST_FAILED']] as const) {
+    f.hooks.preview = () => { throw new ServerApiError('INVALID_INPUT', status, 'private detail'); };
+    assert.deepEqual((await preview()).body.result, { ok: false, errorCode });
+  }
+  f.hooks.preview = () => { throw new Error('private detail'); };
+  const unexpected = await preview();
+  assert.equal(unexpected.status, 500);
+  assert.equal(unexpected.body.error.code, 'INTERNAL');
+  assert.doesNotMatch(JSON.stringify(unexpected.body), /private detail/);
+  assert.deepEqual(f.warnings, ['Chat invite preview failed during query: CHAT_RESPONSE_INVALID']);
+});
+
+for (const change of ['account', 'connection', 'window'] as const)
+  test('preview failure is withheld after a change of ' + change, async t => {
+    const f = await fixture(t);
+    const a = await f.window('main');
+    await a.start();
+    f.hooks.preview = async () => {
+      if (change === 'account') configureHostOwner({ userDataDir: f.profile, ownerId: 'another' });
+      if (change === 'connection') await f.disconnect();
+      if (change === 'window') await a.retire();
+      throw new ServerApiError('INVITATION_NOT_FOUND', 404, 'private detail');
+    };
+    const result = await a.room(prefix + 'previewInvite', { link: 'T'.repeat(43) });
+    assert.equal(f.calls.at(-1), '/invite-links/preview');
+    assert.notEqual(result.status, 200);
+    assert.equal(result.body.result, undefined);
+  });
 
 test('listThreads delivers the service retry deadline and defers the next index request', async t => {
   const f = await fixture(t);

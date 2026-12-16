@@ -12,7 +12,11 @@ import {
 } from '../DbTransport.js';
 import { runAsBackgroundDbRpc } from '../rpcAdmission.js';
 import { sampleWorkerMemory } from '../../../process-monitor/worker-memory.js';
-import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
+import {
+  sanitizeSqlFingerprint,
+  summarizeDbRpcTarget,
+  WorkerThreadTransport,
+} from '../WorkerThreadTransport.js';
 
 describe('WorkerThreadTransport', () => {
   it.each(['file', 'inline'])('reconciles send-time bot permissions through the %s worker', async (worker) => {
@@ -900,6 +904,137 @@ describe('WorkerThreadTransport', () => {
       );
     } finally {
       if (transport) await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sanitizes SQL fingerprints and transaction names for slow and timeout diagnostics', () => {
+    expect(
+      sanitizeSqlFingerprint(
+        `/* block */ SELECT m.id FROM messages m -- line\nWHERE m.session_id IN (?, ?, ?, ?, ?) AND m.role = 'user''s' AND m.content != X'DEADBEEF' AND m.created_at > 12345`,
+      ),
+    ).toBe('SELECT m.id FROM messages m WHERE m.session_id IN (?, ...) AND m.role = ? AND m.content != ? AND m.created_at > ?');
+
+    expect(sanitizeSqlFingerprint(`SELECT id FROM messages WHERE content = 'unterminated secret`)).toBe(
+      'SELECT id FROM messages WHERE content = ?',
+    );
+
+    expect(sanitizeSqlFingerprint(`SELECT '/*' /* comment */, 'private-token'`)).toBe('SELECT ? , ?');
+    expect(sanitizeSqlFingerprint(`SELECT '--' AS a, 'private-token' FROM t -- trailing 'secret'`)).toBe(
+      'SELECT ? AS a, ? FROM t',
+    );
+    expect(sanitizeSqlFingerprint(`SELECT 'a' /* 'private-token' */ , "col--x" FROM t WHERE n = 1.5`)).toBe(
+      'SELECT ? , "col--x" FROM t WHERE n = ?',
+    );
+
+    expect(sanitizeSqlFingerprint('SELECT 0x123456789ABCDEF, 123456789e0, 1.5E+3, .25, 1_000, 5. FROM t1 WHERE col_2 = 0Xff')).toBe(
+      'SELECT ?, ... FROM t1 WHERE col_2 = ?',
+    );
+    expect(sanitizeSqlFingerprint('SELECT t.col1, a.b2 FROM t WHERE x BETWEEN -1e-5 AND +.5')).toBe(
+      'SELECT t.col1, a.b2 FROM t WHERE x BETWEEN -? AND +?',
+    );
+
+    const longSql = `SELECT ${Array.from({ length: 40 }, (_, i) => `column_name_${i}`).join(', ')} FROM messages`;
+    const fingerprint = sanitizeSqlFingerprint(longSql)!;
+    expect(fingerprint.length).toBeLessThanOrEqual(240);
+    expect(fingerprint.endsWith('...')).toBe(true);
+
+    expect(
+      summarizeDbRpcTarget('rawAll', {
+        sql: "SELECT id FROM messages WHERE role = 'assistant' AND session_id = ?",
+        params: ['secret-session-token'],
+      }),
+    ).toBe('SELECT id FROM messages WHERE role = ? AND session_id = ?');
+    expect(summarizeDbRpcTarget('tx', { name: 'sessions.setTerminalStatus', args: { sessionId: 's1' } })).toBe(
+      'sessions.setTerminalStatus',
+    );
+    expect(summarizeDbRpcTarget('tx', { name: 'invalid tx name with spaces' })).toBeUndefined();
+    expect(summarizeDbRpcTarget('worktreeReferences', {})).toBeUndefined();
+  });
+
+  it('logs warn-level sanitized SQL target and headOfLine when an RPC times out behind an earlier blocking query', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-diag-'));
+    const workerScriptPath = path.join(dir, 'slow-worker.cjs');
+    fs.writeFileSync(
+      workerScriptPath,
+      [
+        "const { parentPort } = require('node:worker_threads');",
+        "parentPort.on('message', (req) => {",
+        "  if (req.op === 'closeDb') { parentPort.postMessage({ id: req.id, ok: true, result: null }); return; }",
+        '  const startedAt = performance.timeOrigin + performance.now();',
+        '  const timer = setTimeout(() => {',
+        '    const finishedAt = performance.timeOrigin + performance.now();',
+        '    parentPort.postMessage({ id: req.id, ok: true, result: [{ ok: 1 }], timing: { startedAt, finishedAt } });',
+        '  }, 220);',
+        '  timer.unref?.();',
+        '});',
+      ].join('\n'),
+      'utf-8',
+    );
+    const transport = new WorkerThreadTransport({
+      workerScriptPath,
+      maxInFlightRpcs: 4,
+      maxQueuedRpcs: 4,
+      rpcTimeoutMs: 100,
+    });
+    const events: LogEvent[] = [];
+    transport.on('log', (event) => {
+      if (event.scope === 'db-rpc') events.push(event);
+    });
+    try {
+      const blocker = transport.send('query', {
+        sql: "SELECT id FROM messages WHERE content = 'blocker-secret' AND session_id = ?",
+        params: ['secret-blocker'],
+      });
+      const victim = transport.send('query', {
+        sql: "SELECT 1 AS ok WHERE 'private-value' != ?",
+        params: ['secret-param'],
+      });
+      const [blockerResult, victimResult] = await Promise.allSettled([blocker, victim]);
+      expect(blockerResult.status).toBe('rejected');
+      expect(victimResult.status).toBe('rejected');
+
+      const blockerId = Number(((blockerResult as PromiseRejectedResult).reason as Error).message.match(/id=(\d+)/)?.[1]);
+      const victimId = Number(((victimResult as PromiseRejectedResult).reason as Error).message.match(/id=(\d+)/)?.[1]);
+
+      const victimTimeout = events.find(
+        (event) => (event.payload as { event?: string; id?: number }).event === 'rpc.timeout'
+          && (event.payload as { id?: number }).id === victimId,
+      );
+      expect(victimTimeout?.level).toBe('warn');
+      expect(victimTimeout?.payload).toMatchObject({
+        event: 'rpc.timeout',
+        id: victimId,
+        op: 'query',
+        target: 'SELECT ? AS ok WHERE ? != ?',
+        headOfLine: expect.objectContaining({
+          id: blockerId,
+          op: 'query',
+          target: 'SELECT id FROM messages WHERE content = ? AND session_id = ?',
+          alreadyTimedOut: true,
+        }),
+      });
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('private-value');
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('secret-param');
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('blocker-secret');
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('secret-blocker');
+
+      await vi.waitFor(() => {
+        const victimLate = events.find(
+          (event) => (event.payload as { event?: string; id?: number }).event === 'rpc.lateReply'
+            && (event.payload as { id?: number }).id === victimId,
+        );
+        expect(victimLate?.level).toBe('warn');
+        expect(victimLate?.payload).toMatchObject({
+          event: 'rpc.lateReply',
+          id: victimId,
+          op: 'query',
+          target: 'SELECT ? AS ok WHERE ? != ?',
+          ok: true,
+        });
+      });
+    } finally {
+      await transport.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

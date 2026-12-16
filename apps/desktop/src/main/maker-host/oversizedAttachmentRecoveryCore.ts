@@ -207,11 +207,10 @@ function createRequestSizeController(
       return result?.body ?? null;
     },
     control: async (body, format, policy) => {
-      if (!hasRequestMediaMarkers(body)) {
-        if (controller.enabled?.() !== false && policy.allowRemoval !== false
-          && body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)) {
-          throw new Error('REQUEST_TEXT_TOO_LARGE');
-        }
+      const overBudget = body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)
+        && policy.allowRemoval !== false && controller.enabled?.() !== false;
+      if (!hasRequestMediaMarkers(body, format === 'responses' && overBudget)) {
+        if (overBudget) throw new Error('REQUEST_TEXT_TOO_LARGE');
         return null;
       }
       let imageCount = 0;
