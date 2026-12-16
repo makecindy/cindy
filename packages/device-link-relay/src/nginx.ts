@@ -260,6 +260,20 @@ function redirectsPlainHttp(node: Directive, files: Map<string, string>, main: s
   );
 }
 
+function rewriteOnly(node: Directive, files: Map<string, string>, main: string): boolean {
+  if (node.name !== 'if') return ['set', 'rewrite', 'return', 'break'].includes(node.name);
+  return children(node.children ?? [], files, main).every((d) => rewriteOnly(d, files, main));
+}
+
+function readsPriorCaptures(nodes: Directive[], files: Map<string, string>, main: string): boolean {
+  return children(nodes, files, main).some((d) => {
+    if (d.name === 'rewrite' || (d.name === 'location' && /^~\*?$/.test(d.args[0]))) return false;
+    if (d.args.some((arg) => /\$\{?[0-9]/.test(arg))) return true;
+    if (!d.children || (d.name === 'if' && /^\(\s*\$\w+\s+~\*?\s+/.test(d.args.join(' ')))) return false;
+    return readsPriorCaptures(d.children, files, main);
+  });
+}
+
 function location(port: number, tls: boolean): string {
   const routes = [API, '/api/agent-net/'].map((prefix) => `location ^~ ${prefix} {
     proxy_pass ${prefix === API && tls ? 'https' : 'http'}://127.0.0.1:${prefix === API ? port : 3348};
@@ -306,7 +320,8 @@ export function planNginx(options: {
   if (!/^[a-zA-Z0-9.:-]+$/.test(address)) throw new Error('Invalid relay address');
   const http = parse(main, files.get(main) ?? '').find((d) => d.name === 'http' && d.children);
   if (!http) throw new Error('Nginx HTTP configuration not found');
-  const servers = children(http.children!, files, main).filter((d) => d.name === 'server' && d.children);
+  const httpDirectives = children(http.children!, files, main);
+  const servers = httpDirectives.filter((d) => d.name === 'server' && d.children);
   const addresses = options.resolvedAddresses ?? (isIP(address) ? [address] : ['0.0.0.0']);
   if (!addresses.length || addresses.some((ip) => !isIP(ip))) throw new Error('Relay address did not resolve to an IP');
   const httpSockets = destinations(servers, 80, addresses, files, main);
@@ -358,7 +373,9 @@ export function planNginx(options: {
     const redirect = d.children?.find((child) => child.name === 'return' && child.args[0] === '301');
     if (!redirect) return body;
     const proto = '$cindy_relay_forwarded_proto';
-    const usesNumberedCaptures = /\$[1-9]/.test(body.slice(d.start));
+    const inherited = httpDirectives.filter((node) => !node.children);
+    const later = parse('body', body).filter((node) => node.start >= d.start || !rewriteOnly(node, files, main));
+    const usesNumberedCaptures = readsPriorCaptures([...inherited, ...later], files, main);
     const variableConflict = [...files.values()].some((text) => /\$\{?cindy_relay_forwarded_proto\b/i.test(text));
     if (d.children?.length !== 1 || usesNumberedCaptures || variableConflict) {
       throw new Error('Cannot safely preserve the Nginx conditional redirect');
@@ -444,7 +461,7 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
     };
     const certificateNames = (server: Directive) => {
       let certificates = children(server.children ?? [], files, main).filter((d) => d.name === 'ssl_certificate');
-      if (!certificates.length) certificates = children(http.children!, files, main).filter((d) => d.name === 'ssl_certificate');
+      if (!certificates.length) certificates = httpDirectives.filter((d) => d.name === 'ssl_certificate');
       return options.certificateNames(certificates.map((d) => path.posix.resolve(path.posix.dirname(main), d.args[0])));
     };
 

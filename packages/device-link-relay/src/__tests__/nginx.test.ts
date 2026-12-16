@@ -359,6 +359,56 @@ it('refuses to clear numbered captures used by the preserved HTTP-01 fallback', 
   expect(h.signals).toEqual([]);
 });
 
+const tenantCapture = 'if ($host ~ ^([^.]+)) { set $tenant $1; }';
+
+it.each([
+  ['an inherited root before the condition', `root /var/www/acme/$1; ${tenantCapture} ${conditionalRedirect}`, '', ''],
+  ['a quoted braced root after the condition', `${tenantCapture} ${conditionalRedirect} root "/var/www/acme/\${1}";`, '', ''],
+  ['an included location rule', `${tenantCapture} ${conditionalRedirect} location /tenant/ { include snippets/tenant.conf; }`, "alias '/srv/$1/';", ''],
+  ['an HTTP-level root', `${tenantCapture} ${conditionalRedirect}`, '', "root '/var/www/acme/$1';"],
+])('refuses to clear numbered captures read by %s', (_name, rules, snippet, httpRule) => {
+  h.files.set(
+    site,
+    originalSite.replace('return 301 https://$host$request_uri;', rules).replace('root /var/www/acme; try_files', 'try_files'),
+  );
+  if (snippet) h.files.set('/etc/nginx/snippets/tenant.conf', snippet);
+  if (httpRule) h.files.set(main, originalMain.replace('http {', `http { ${httpRule}`));
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow(/Cannot safely preserve the Nginx conditional redirect/);
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it('keeps the conditional redirect exemption when captures are read before it or by their own regex', () => {
+  const rules = `${tenantCapture} root /var/www/acme/$tenant; ${conditionalRedirect}
+  rewrite ^/old/(.*)$ /new/$1 permanent;
+  if ($request_uri ~ ^/p/([0-9]+)) { return 301 /post/$1; }
+  location ~ ^/u/([^/]+)/ { alias /srv/users/$1/; }`;
+  const source = originalSite.replace('return 301 https://$host$request_uri;', rules);
+  h.files.set(site, source);
+  prepare();
+  const staged = h.files.get(site)!;
+  expect(staged).toContain('if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }');
+  expect(staged).toContain(`${tenantCapture} root /var/www/acme/$tenant;`);
+  expect(staged).toContain('location ~ ^/u/([^/]+)/ { alias /srv/users/$1/; }');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+});
+
+it('preserves matches that clear a prior capture even without creating new groups', () => {
+  const rules = `${tenantCapture} ${conditionalRedirect}
+  rewrite ^/old/ /new/$1 permanent;
+  if ($uri ~ ^/p/) { return 301 /post/$1; }
+  location ~ ^/u/ { alias /srv/users/$1/; }`;
+  const source = originalSite.replace('return 301 https://$host$request_uri;', rules);
+  h.files.set(site, source);
+  prepare();
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https)');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(source);
+});
+
 it('rejects an existing variable used by the conditional redirect guard', () => {
   h.files.set(site, `server { listen 80; set $cindy_relay_forwarded_proto original;
     if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }
