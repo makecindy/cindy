@@ -835,16 +835,27 @@ it('backs off repeated source failures without delaying the original admission e
     });
     await refreshProviderShareHost('first-transient');
     expect(reads).toBe(1);
-    for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000]) {
+    for (const delay of [5_000, 10_000, 20_000, 40_000, 30_000, 5_000, 5_000]) {
       const before = reads;
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(reads).toBe(before);
       await vi.advanceTimersByTimeAsync(1);
       expect(reads).toBe(before + 1);
     }
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    const beforeExpiryRead = reads;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(reads).toBe(beforeExpiryRead);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(beforeExpiryRead + 1);
     expect(providerShareGuestAccess(peer)).toBeNull();
     expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: share.members[0].memberId }, false);
     expect(events.revoked.mock.calls.every(([, purge]) => !purge)).toBe(true);
+    const postExpiryReads = reads;
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(reads).toBe(postExpiryReads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(postExpiryReads + 1);
     state.http.mockImplementation(async (url: string) => String(url).endsWith('/sharing-origins')
       ? Response.json({ origins: [] }) : Response.json({}, { status: 503 }));
     await refreshProviderShareHost('second-origin-first-failure');
@@ -864,6 +875,33 @@ it('backs off repeated source failures without delaying the original admission e
     expect(reads).toBe(before);
     await vi.advanceTimersByTimeAsync(1);
     expect(reads).toBe(before + 1);
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
+it('recovers a mid-grace Agent-Net retained outage before 120s authority expiry without revoking active guests', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { share, second, peer, events } = await authorityHostFixture();
+    let offline = false, reads = 0;
+    state.card.mockImplementation(async (path: string) => {
+      if (!path.endsWith('/provider-shares')) return unitIdentityCard();
+      reads++;
+      if (offline) throw { code: 'NETWORK_ERROR', status: 0 };
+      return { shares: [share, second] };
+    });
+    events.revoked.mockClear();
+
+    offline = true;
+    await vi.advanceTimersByTimeAsync(96_000);
+    expect(reads).toBe(4);
+    expect(events.revoked).not.toHaveBeenCalled();
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+
+    offline = false;
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(reads).toBe(5);
+    expect(events.revoked).not.toHaveBeenCalled();
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
   } finally { stopProviderShareHost(); vi.useRealTimers(); }
 });
 
