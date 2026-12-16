@@ -7883,6 +7883,39 @@
             "copied": "Kode tautan disalin",
             "hint": "Kirim kode ini ke bot Cindy lewat pesan langsung Discord, atau jalankan /bind dengannya di Discord. Belum menambahkan Cindy? Tambahkan dulu ke Discord."
           }
+        },
+        "wecom": {
+          "description": "Tautkan akun WeCom-mu dan kirim tugas ke {{appName}} lewat bot WeCom organisasimu, di pesan langsung atau obrolan grup.",
+          "disabledHint": "Aktifkan sakelar untuk mendapat kode tautan, lalu kirim ke bot {{appName}} organisasimu di WeCom.",
+          "toggleAria": "Aktifkan atau matikan koneksi WeCom (Organisasi)",
+          "connect": "Tautkan WeCom",
+          "cancel": "Batalkan Penautan",
+          "retry": "Coba Tautkan Lagi",
+          "unlink": "Putuskan WeCom",
+          "unlinkConfirmTitle": "Putuskan WeCom (Organisasi)?",
+          "unlinkConfirmDescription": "WeCom tidak lagi mengirim pesan ke perangkat ini. Proyek lokal dan kanal lainmu tidak terpengaruh.",
+          "status": {
+            "checking": "Memeriksa dukungan server…",
+            "unavailable": "Tidak tersedia di server ini",
+            "disabled": "Nonaktif",
+            "none": "Belum tertaut",
+            "pending": "Kirim kode tautan ke bot {{appName}}",
+            "awaiting_confirmation": "Konfirmasi tautan di WeCom",
+            "confirmed": "Tertaut sebagai {{user}}",
+            "denied": "Penautan ditolak",
+            "expired": "Kode tautan kedaluwarsa",
+            "failed": "Penautan gagal",
+            "revoked": "Tautan dihapus",
+            "superseded": "Tertaut ke perangkat lain",
+            "botNotConfigured": "Organisasimu belum menyiapkan bot WeCom. Hubungi admin organisasimu.",
+            "personalAccount": "Hanya tersedia untuk akun organisasi. Masuk dengan akun organisasi untuk menggunakannya."
+          },
+          "bindCode": {
+            "label": "Kode tautan",
+            "copy": "Salin kode",
+            "copied": "Kode tautan disalin",
+            "hint": "Kirim kode ini ke bot {{appName}} organisasimu lewat pesan langsung WeCom, atau kirim /bind diikuti kode tersebut."
+          }
         }
       },
       "summary": {
@@ -8368,6 +8401,7 @@
         "providerX": "X",
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "WeCom (Organisasi)",
         "requireConnected": "Bisa diubah setelah {{provider}} terhubung (aktifkan dulu sakelarnya di atas dan tunggu koneksi berhasil).",
         "offlineLocal": "{{provider}} sementara tidak bisa dihubungi; perubahan disimpan di komputer ini dan disinkronkan ke kartu model di obrolan setelah tersambung.",
         "requireBinding": "Selesaikan dulu penautan akun {{provider}} agar bisa diedit.",

@@ -127,6 +127,8 @@ export const HOOK_BIND_REASON_SUPERSEDED = 'superseded';
 
 export const HOOK_BIND_REASON_APP_CHANGED = 'app_changed';
 
+export const HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED = 'wecom_bot_not_configured';
+
 export const HOOK_BIND_REASON_ALREADY_BOUND = 'already-bound';
 
 export interface HookTeamBindingView {

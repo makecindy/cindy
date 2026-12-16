@@ -7836,6 +7836,39 @@
             "copied": "关联码已复制",
             "hint": "在 Discord 里把关联码私信发给 Cindy 机器人，或执行 /bind 并填入关联码。还没添加 Cindy？先把它添加到 Discord。"
           }
+        },
+        "wecom": {
+          "description": "关联企业微信账号，在组织的企业微信机器人私聊或群聊里给 {{appName}} 派发任务。",
+          "disabledHint": "打开开关后会生成关联码，在企业微信里把它发给组织的 {{appName}} 机器人即可完成关联。",
+          "toggleAria": "切换企业微信（组织）连接",
+          "connect": "关联企业微信",
+          "cancel": "取消关联",
+          "retry": "重新关联",
+          "unlink": "解绑企业微信",
+          "unlinkConfirmTitle": "解绑企业微信（组织）？",
+          "unlinkConfirmDescription": "解绑后企业微信将不能再向这台设备派发消息；本地项目和其他渠道不受影响。",
+          "status": {
+            "checking": "正在检查服务器支持…",
+            "unavailable": "当前服务器尚未开放",
+            "disabled": "已停用",
+            "none": "未关联",
+            "pending": "把关联码发给 {{appName}} 机器人",
+            "awaiting_confirmation": "请在企业微信内确认关联",
+            "confirmed": "已关联 {{user}}",
+            "denied": "已拒绝关联",
+            "expired": "关联码已过期",
+            "failed": "关联失败",
+            "revoked": "已解除关联",
+            "superseded": "已关联到另一台设备",
+            "botNotConfigured": "所在组织还没有配置企业微信机器人，请联系组织管理员",
+            "personalAccount": "仅组织账号可用，请使用组织账号登录后再关联"
+          },
+          "bindCode": {
+            "label": "关联码",
+            "copy": "复制关联码",
+            "copied": "关联码已复制",
+            "hint": "在企业微信里把关联码私聊发给组织的 {{appName}} 机器人，或发送 /bind 加关联码。"
+          }
         }
       },
       "summary": {
@@ -8321,6 +8354,7 @@
         "providerX": "X",
         "providerFeishu": "飞书 / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "企业微信（组织）",
         "requireConnected": "连接 {{provider}} 后可编辑（先在上方开启对应开关并等待连接成功）。",
         "offlineLocal": "{{provider}} 暂时连不上，改动会保存在本机；连上后同步到对话里的模型卡。",
         "requireBinding": "先完成 {{provider}} 账号关联后可编辑。",

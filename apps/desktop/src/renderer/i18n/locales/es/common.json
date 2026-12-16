@@ -7986,6 +7986,39 @@
             "copied": "Código de vinculación copiado",
             "hint": "Envía este código al bot de Cindy por mensaje directo en Discord o ejecuta /bind con el código. ¿Aún no agregaste Cindy? Agrégalo primero a Discord."
           }
+        },
+        "wecom": {
+          "description": "Vincula tu cuenta de WeCom y envía tareas a {{appName}} a través del bot de WeCom de tu organización, por mensaje directo o en chats de grupo.",
+          "disabledHint": "Activa el interruptor para obtener un código de vinculación y envíalo al bot de {{appName}} de tu organización en WeCom.",
+          "toggleAria": "Activar o desactivar la conexión de WeCom (organización)",
+          "connect": "Vincular WeCom",
+          "cancel": "Cancelar vinculación",
+          "retry": "Reintentar vinculación",
+          "unlink": "Desvincular WeCom",
+          "unlinkConfirmTitle": "¿Desvincular WeCom (organización)?",
+          "unlinkConfirmDescription": "WeCom dejará de enviar mensajes a este dispositivo. No afecta a tus proyectos locales ni a otros canales.",
+          "status": {
+            "checking": "Comprobando compatibilidad del servidor…",
+            "unavailable": "No disponible en este servidor",
+            "disabled": "Desactivado",
+            "none": "Sin vincular",
+            "pending": "Envía el código al bot de {{appName}}",
+            "awaiting_confirmation": "Confirma la vinculación en WeCom",
+            "confirmed": "Vinculado como {{user}}",
+            "denied": "Se rechazó la vinculación",
+            "expired": "El código de vinculación caducó",
+            "failed": "Error de vinculación",
+            "revoked": "Vinculación eliminada",
+            "superseded": "Vinculado a otro dispositivo",
+            "botNotConfigured": "Tu organización aún no ha configurado un bot de WeCom. Contacta con quien administra tu organización.",
+            "personalAccount": "Solo disponible para cuentas de organización. Inicia sesión con una cuenta de organización para usarlo."
+          },
+          "bindCode": {
+            "label": "Código de vinculación",
+            "copy": "Copiar código",
+            "copied": "Código de vinculación copiado",
+            "hint": "Envía este código al bot de {{appName}} de tu organización por mensaje directo en WeCom, o envía /bind seguido del código."
+          }
         }
       },
       "summary": {
@@ -8471,6 +8504,7 @@
         "providerX": "X",
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "WeCom (organización)",
         "requireConnected": "Se puede editar cuando {{provider}} esté conectado (activa su interruptor arriba y espera a que se conecte).",
         "offlineLocal": "{{provider}} está sin conexión. Los cambios se guardan en esta computadora y se sincronizan con la tarjeta de modelo de la conversación cuando vuelva a conectarse.",
         "requireBinding": "Primero completa la vinculación de la cuenta de {{provider}}.",

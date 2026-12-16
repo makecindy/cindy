@@ -130,6 +130,7 @@ const TELEGRAM_CARD = /settings\.tina\.prefs\.providerTelegram/;
 const X_CARD = /settings\.tina\.prefs\.providerX/;
 const FEISHU_CARD = /settings\.tina\.prefs\.providerFeishu/;
 const DISCORD_CARD = /settings\.tina\.prefs\.providerDiscord/;
+const WECOM_CARD = /settings\.tina\.prefs\.providerWecom/;
 
 const BASE_HOOK: SlackHookView = {
   enabled: false,
@@ -243,11 +244,12 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     );
   });
 
-  it.each(['telegram', 'x', 'feishu', 'discord'])('binds the %s switch to its provider search target', async (provider) => {
+  it.each(['telegram', 'x', 'feishu', 'discord', 'wecom'])('binds the %s switch to its provider search target', async (provider) => {
     ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK,
       x: { ...BASE_HOOK.x, url: 'wss://x.example.test' },
       feishu: { ...BASE_HOOK.feishu, url: 'wss://feishu.example.test' },
       discord: { ...BASE_HOOK.discord, url: 'wss://telegram-hook.example.test/discord' },
+      wecom: { ...BASE_HOOK.wecom, url: 'wss://feishu-hook.example.test/wecom' },
     } });
     render(<HookConnectionsSection />);
     const toggle = await screen.findByRole('switch', { name: `settings.remoteControl.hook.${provider}.toggleAria` });
@@ -924,6 +926,100 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     await waitFor(() => expect(ipc.openProviderAction).toHaveBeenCalledWith('discord', 'add-to-group'));
     expect(ipc.openProviderAction).toHaveBeenCalledWith('discord', 'provider');
     expect(card.getByRole('button', { name: 'settings.remoteControl.hook.discord.unlink' })).toBeTruthy();
+  });
+
+  it('企业微信(组织): 端点下发前不显示; 关联中只给关联码, 不出现任何链接按钮; 关联后只能解绑', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    let pushStatus!: (view: SlackHookView) => void;
+    ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
+    ipc.get.mockResolvedValue({ hook: BASE_HOOK });
+    render(<HookConnectionsSection />);
+    await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+    expect(document.getElementById('cindy-im-wecom')).toBeNull();
+
+    const pendingBinding = {
+      provider: 'wecom' as const,
+      state: 'pending' as const,
+      attemptId: 'attempt-w1',
+      bindingId: null,
+      principalId: null,
+      principalName: null,
+      scopeId: 'aib-bot-1',
+      scopeName: 'Org',
+      connectUrl: null,
+      bindCode: 'K7Q4-M2XD',
+      expiresAt: Date.now() + 60_000,
+      reason: null,
+      remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    const wecomView = {
+      enabled: true,
+      url: 'wss://feishu-hook.example.test/wecom',
+      status: 'connected' as const,
+      lastError: null,
+      available: true,
+      capabilityPending: false,
+      defaultWorkspace: null,
+      binding: pendingBinding,
+    };
+    ipc.providerBindCancel.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: { ...wecomView, binding: null } } });
+    await act(async () => pushStatus({ ...BASE_HOOK, wecom: wecomView }));
+    await expandChannelCard(WECOM_CARD);
+    const card = within(document.getElementById('cindy-im-wecom')!);
+    const copyCode = await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.bindCode.copy' });
+    expect(card.getByText('K7Q4-M2XD')).toBeTruthy();
+    expect(card.getByText('settings.remoteControl.hook.wecom.bindCode.hint')).toBeTruthy();
+    expect(card.getAllByText('settings.remoteControl.hook.wecom.status.pending')).toHaveLength(2);
+    expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.binding.copyLink' })).toBeNull();
+    expect(tCalls.some((call) => call.key.startsWith('settings.remoteControl.hook.wecom.openApp'))).toBe(false);
+    fireEvent.click(copyCode);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('K7Q4-M2XD'));
+    expect(toast.success).toHaveBeenCalledWith('settings.remoteControl.hook.wecom.bindCode.copied');
+    fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.wecom.cancel' }));
+    await waitFor(() => expect(ipc.providerBindCancel).toHaveBeenCalledWith('wecom'));
+
+    await act(async () => pushStatus({ ...BASE_HOOK, wecom: { ...wecomView, binding: {
+      ...pendingBinding, state: 'confirmed', attemptId: null, bindingId: 'binding-w1',
+      principalId: 'member-1', principalName: null, bindCode: null, expiresAt: null, actions: ['revoke'],
+    } } }));
+    expect(card.queryByText('K7Q4-M2XD')).toBeNull();
+    expect(tCalls).toContainEqual({ key: 'settings.remoteControl.hook.wecom.status.confirmed', vars: { user: 'member-1', bot: 'Org' } });
+    expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.wecom.openBot' })).toBeNull();
+    expect(card.queryByRole('button', { name: 'settings.remoteControl.hook.wecom.addToGroup' })).toBeNull();
+    fireEvent.click(card.getByRole('button', { name: 'settings.remoteControl.hook.wecom.unlink' }));
+    await waitFor(() => expect(ipc.providerBindRevoke).toHaveBeenCalledWith('wecom'));
+    expect(ipc.openProviderAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['org', 'org' as const, 'status.botNotConfigured'],
+    ['personal', 'personal' as const, 'status.personalAccount'],
+  ])('企业微信(组织): wecom_bot_not_configured 对 %s 账号给出可执行的说明', async (_label, membershipKind, statusKey) => {
+    authUser.current = { membershipKind };
+    ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: {
+      ...BASE_HOOK.wecom, enabled: true, url: 'wss://feishu-hook.example.test/wecom', status: 'connected', available: true,
+      binding: {
+        provider: 'wecom', state: 'failed', attemptId: null, bindingId: null, principalId: null, principalName: null,
+        scopeId: null, scopeName: null, connectUrl: null, bindCode: null, expiresAt: null,
+        reason: 'wecom_bot_not_configured', remediationUrl: null, actions: ['retry'],
+      },
+    } } });
+    render(<HookConnectionsSection />);
+    await expandChannelCard(WECOM_CARD);
+    const card = within(document.getElementById('cindy-im-wecom')!);
+    expect(await card.findByRole('button', { name: 'settings.remoteControl.hook.wecom.retry' })).toBeTruthy();
+    expect(card.getAllByText(`settings.remoteControl.hook.wecom.${statusKey}`)).toHaveLength(2);
+    expect(card.queryByText('settings.remoteControl.hook.wecom.status.failed')).toBeNull();
+  });
+
+  it('旧版 Host 的快照没有 wecom 字段时不渲染企业微信(组织)卡片, 其余渠道照常', async () => {
+    const { wecom: _omitted, ...legacy } = BASE_HOOK;
+    ipc.get.mockResolvedValue({ hook: legacy as SlackHookView });
+    render(<HookConnectionsSection />);
+    await screen.findByRole('switch', { name: 'settings.remoteControl.hook.telegram.toggleAria' });
+    expect(document.getElementById('cindy-im-wecom')).toBeNull();
   });
 
   it.each([

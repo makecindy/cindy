@@ -7836,6 +7836,39 @@
             "copied": "關聯碼已複製",
             "hint": "在 Discord 裡把關聯碼私訊傳給 Cindy 機器人，或執行 /bind 並填入關聯碼。還沒新增 Cindy？先把它新增到 Discord。"
           }
+        },
+        "wecom": {
+          "description": "關聯企業微信帳號，在組織的企業微信機器人私訊或群聊裡給 {{appName}} 派發任務。",
+          "disabledHint": "開啟開關後會產生關聯碼，在企業微信裡把它傳給組織的 {{appName}} 機器人即可完成關聯。",
+          "toggleAria": "切換企業微信（組織）連線",
+          "connect": "關聯企業微信",
+          "cancel": "取消關聯",
+          "retry": "重新關聯",
+          "unlink": "解綁企業微信",
+          "unlinkConfirmTitle": "解綁企業微信（組織）？",
+          "unlinkConfirmDescription": "解綁後企業微信將不能再向這臺裝置派發訊息；本地專案和其他渠道不受影響。",
+          "status": {
+            "checking": "正在檢查伺服器支援…",
+            "unavailable": "當前伺服器尚未開放",
+            "disabled": "已停用",
+            "none": "未關聯",
+            "pending": "把關聯碼傳給 {{appName}} 機器人",
+            "awaiting_confirmation": "請在企業微信內確認關聯",
+            "confirmed": "已關聯 {{user}}",
+            "denied": "已拒絕關聯",
+            "expired": "關聯碼已過期",
+            "failed": "關聯失敗",
+            "revoked": "已解除關聯",
+            "superseded": "已關聯到另一臺裝置",
+            "botNotConfigured": "所在組織還沒有設定企業微信機器人，請聯絡組織管理員",
+            "personalAccount": "僅組織帳號可用，請使用組織帳號登入後再關聯"
+          },
+          "bindCode": {
+            "label": "關聯碼",
+            "copy": "複製關聯碼",
+            "copied": "關聯碼已複製",
+            "hint": "在企業微信裡把關聯碼私訊傳給組織的 {{appName}} 機器人，或傳送 /bind 加關聯碼。"
+          }
         }
       },
       "summary": {
@@ -8321,6 +8354,7 @@
         "providerX": "X",
         "providerFeishu": "飛書 / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "企業微信（組織）",
         "requireConnected": "連線 {{provider}} 後可編輯（先在上方開啟對應開關並等待連線成功）。",
         "offlineLocal": "{{provider}} 暫時連不上，變更會保存在本機；連上後同步到對話裡的模型卡。",
         "requireBinding": "先完成 {{provider}} 帳號關聯後可編輯。",

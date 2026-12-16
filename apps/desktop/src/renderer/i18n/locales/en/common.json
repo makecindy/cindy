@@ -7897,6 +7897,39 @@
             "copied": "Link code copied",
             "hint": "Send this code to the Cindy bot in a Discord direct message, or run /bind with it in Discord. Haven't added Cindy yet? Add it to Discord first."
           }
+        },
+        "wecom": {
+          "description": "Link your WeCom account and dispatch sessions to {{appName}} through your organization’s WeCom bot, in direct messages or group chats.",
+          "disabledHint": "Turn on the switch to get a link code, then send it to your organization’s {{appName}} bot in WeCom.",
+          "toggleAria": "Toggle the WeCom (Organization) connection",
+          "connect": "Link WeCom",
+          "cancel": "Cancel Linking",
+          "retry": "Retry Linking",
+          "unlink": "Unlink WeCom",
+          "unlinkConfirmTitle": "Unlink WeCom (Organization)?",
+          "unlinkConfirmDescription": "WeCom will no longer dispatch messages to this device. Your local projects and other channels are not affected.",
+          "status": {
+            "checking": "Checking server support…",
+            "unavailable": "Not available on this server",
+            "disabled": "Disabled",
+            "none": "Not linked",
+            "pending": "Send the link code to the {{appName}} bot",
+            "awaiting_confirmation": "Confirm the link in WeCom",
+            "confirmed": "Linked as {{user}}",
+            "denied": "Linking was denied",
+            "expired": "Link code expired",
+            "failed": "Linking failed",
+            "revoked": "Link removed",
+            "superseded": "Linked to another device",
+            "botNotConfigured": "Your organization has not set up a WeCom bot yet. Contact your organization admin.",
+            "personalAccount": "Available to organization accounts only. Sign in with an organization account to use it."
+          },
+          "bindCode": {
+            "label": "Link code",
+            "copy": "Copy code",
+            "copied": "Link code copied",
+            "hint": "Send this code to your organization’s {{appName}} bot in a WeCom direct message, or send /bind followed by the code."
+          }
         }
       },
       "summary": {
@@ -8382,6 +8415,7 @@
         "providerX": "X",
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "WeCom (Organization)",
         "requireConnected": "Editable once {{provider}} is connected (enable its switch above and wait for the connection).",
         "offlineLocal": "{{provider}} is offline. Changes are saved on this computer and sync to the chat model card when it reconnects.",
         "requireBinding": "Complete {{provider}} account linking first.",
