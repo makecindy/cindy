@@ -311,11 +311,11 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     await expect(whenColdCodexMarkerSweepSettled()).resolves.toBeUndefined();
   });
 
-  it('清单读取失败时上报 coldSweepFailed，不当成功收尾（评审 Codex P2）', async () => {
+  it('清单读取失败时上报 coldSweepFailed，不阻断冷恢复门禁（清理失败才阻断）', async () => {
     listCodexMarker.mockRejectedValueOnce(new Error('marker list unavailable'));
     const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
     expect(result.coldSweepFailed).toBe(true);
-    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('marker list unavailable');
+    await expect(whenColdCodexMarkerSweepSettled()).resolves.toBeUndefined();
   });
 
   it('清单读取正常时 coldSweepFailed 为 false', async () => {
