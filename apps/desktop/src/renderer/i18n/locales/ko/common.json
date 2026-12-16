@@ -18843,6 +18843,7 @@
       "viewBalance": "잔액 보기",
       "pluginEngineSignIn": "로그인",
       "pluginLoginRequired": "{{pluginName}}에 로그인해야 합니다. 플러그인 설정에서 로그인한 후 다시 시도하세요.",
+      "openNamedPluginSettings": "{{pluginName}} 설정 열기",
       "openPluginSettings": "플러그인 설정 열기",
       "viewBalanceTitle": "「사용량 및 결제」를 열어 잔액을 확인하고 충전",
       "credentialSwitchBusy": "다른 Codex 작업이 실행 중이어서 이 작업에서 선택한 제공자로 아직 전환할 수 없습니다(공유 Codex 프로세스 재시작 필요). 다른 작업이 끝난 후 ‘다시 시도’를 눌러 주세요.",

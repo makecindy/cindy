@@ -1,3 +1,5 @@
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
@@ -52,6 +54,7 @@ export function ErrorMessageCard({
   reconnectHandoff,
   toolLoop,
   outputLimit,
+  actionRequired,
   sessionSource,
   canConfigureAutoReview = false,
   canOpenPluginSettings = false,
@@ -72,6 +75,7 @@ export function ErrorMessageCard({
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
+  actionRequired?: AcpActionRequiredDetails;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
   canOpenPluginSettings?: boolean;
@@ -258,6 +262,27 @@ export function ErrorMessageCard({
       ? explain
       : undefined;
   const showRawToggle = kind === 'reply-error' && Boolean(decoded) && !pluginManagedSignIn;
+
+  if (reason === ACP_ACTION_REQUIRED_REASON) {
+    return (
+      <PluginActionRequiredNotice
+        className="p-2"
+        message={message}
+        details={message}
+        data-testid="error-message-card"
+        providerId={providerId}
+        canOpenPluginSettings={canOpenPluginSettings && kind === 'reply-error'}
+        actionRequired={actionRequired}
+        actions={kind === 'reply-error' && onRetry && (
+          <Button size="sm" compact loading={retrying} onClick={() => void handleRetry(onRetry)}
+            title={t('chat.errorBanner.retryTitle')}>
+            <RotateCcw size={12} />
+            {t('chat.errorBanner.retry')}
+          </Button>
+        )}
+      />
+    );
+  }
 
   if (!text) return null;
   return (

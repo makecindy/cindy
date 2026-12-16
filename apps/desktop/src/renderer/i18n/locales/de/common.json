@@ -18908,6 +18908,7 @@
       "viewBalance": "Guthaben anzeigen",
       "pluginEngineSignIn": "Anmelden",
       "pluginLoginRequired": "Für {{pluginName}} ist eine Anmeldung erforderlich. Melde dich in den Plugin-Einstellungen an und versuche es erneut.",
+      "openNamedPluginSettings": "Einstellungen von {{pluginName}} öffnen",
       "openPluginSettings": "Plugin-Einstellungen öffnen",
       "viewBalanceTitle": "Öffne „Nutzung und Abrechnung“, um dein Guthaben zu prüfen und aufzuladen",
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Aufgabe noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
