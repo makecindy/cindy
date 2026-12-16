@@ -12,6 +12,7 @@ export const ACP_MCP_INVOCATION_ID_META_KEY = 'cindy/acpInvocationId';
 const DEFAULT_MAX_RECEIPTS = 64;
 const DEFAULT_RECEIPT_TTL_MS = 5 * 60 * 1000;
 const MAX_SEEN_INVOCATION_IDS = 4_096;
+const MAX_SEEN_LEGACY_DISCARD_KEYS = 4_096;
 const MAX_TRACKED_REMOTE_TOOLS = 512;
 const MAX_RECEIPT_PROCESS_MEDIA_ITEMS = 8;
 const MAX_RECEIPT_PROCESS_MEDIA_BYTES = 8 * 1024 * 1024;
@@ -420,6 +421,8 @@ export function createMcpToolResultBucket(
     : canonicalizeMcpToolInput;
   const entries: StoredReceipt[] = [];
   const seenInvocationIds = new Set<string>();
+  const discardedLegacyKeys = new Set<string>();
+  let discardAllLegacyReceipts = false;
   let totalMediaBytes = 0;
 
   const prune = (ts: number): void => {
@@ -465,6 +468,8 @@ export function createMcpToolResultBucket(
       if (entry.fullText.length === 0 && !entry.isError && !processMedia?.length) return;
       const inputKey = invocationId ? null : inputKeyFor(entry.input);
       if (!invocationId && !inputKey) return;
+      const legacyKey = !invocationId ? JSON.stringify([entry.serverName, entry.toolName, inputKey]) : null;
+      if (!invocationId && (discardAllLegacyReceipts || discardedLegacyKeys.has(legacyKey!))) return;
       const ts = now();
       prune(ts);
       while (entries.length >= maxEntries) {
@@ -522,9 +527,22 @@ export function createMcpToolResultBucket(
         );
         return index >= 0 ? consumeAt(index) : null;
       }
-      if (entries.length === 0) return null;
       const inputKey = inputKeyFor(query.input);
       if (!inputKey) return null;
+      const legacyKey = JSON.stringify([query.serverName, query.toolName, inputKey]);
+      if (query.discard) {
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const entry = entries[i]!;
+          if (!entry.invocationId && entry.serverName === query.serverName && entry.toolName === query.toolName
+            && entry.inputKey === inputKey) removeAt(i);
+        }
+        if (!discardedLegacyKeys.has(legacyKey)) {
+          if (discardedLegacyKeys.size >= MAX_SEEN_LEGACY_DISCARD_KEYS) discardAllLegacyReceipts = true;
+          else discardedLegacyKeys.add(legacyKey);
+        }
+        return null;
+      }
+      if (discardAllLegacyReceipts || discardedLegacyKeys.has(legacyKey) || entries.length === 0) return null;
       const exactIdx = entries.findIndex(
         (entry) =>
           !entry.invocationId &&

@@ -254,11 +254,14 @@ export class AcpUpdateTranslator {
     const parsed = this.mountedMcpTool(tool);
     if (!parsed) return null;
     const invocationId = tool.mcpInvocationId;
-    if (!invocationId) return 'legacy';
+    if (!invocationId) {
+      this.options.takeMcpToolResult?.({ ...parsed, input: tool.rawInput, discard: true });
+      return 'legacy';
+    }
     if (this.cancelledMcpInvocationIds.size < MAX_MCP_INVOCATION_OWNERS) {
       this.cancelledMcpInvocationIds.add(invocationId);
     }
-    this.options.takeMcpToolResult?.({ ...parsed, invocationId, discard: true });
+    this.options.takeMcpToolResult?.({ ...parsed, input: tool.rawInput, invocationId, discard: true });
     return 'tagged';
   }
 
@@ -343,6 +346,12 @@ export class AcpUpdateTranslator {
     const events: AgentEvent[] = [];
     const tool = this.upsertTool(fields, events);
     return { events, toolCall: { ...tool, ...fields } };
+  }
+
+  acceptToolCall(fields: AcpToolCallFields): void {
+    const tool = this.tools.get(fields.toolCallId);
+    if (!tool || tool.settled || typeof fields.mcpInvocationId !== 'string') return;
+    this.bindMcpInvocation(tool, fields.mcpInvocationId, true);
   }
 
   rejectToolCall(toolCallId: string, message: string): AgentEvent[] {

@@ -2419,6 +2419,126 @@ describe('AcpSession stop and failure', () => {
     }
   });
 
+  it('quarantines only a cancelled legacy MCP receipt identity', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const sameInput = { value: 'same' };
+    const otherInput = { value: 'different' };
+    const record = (input: unknown, text: string) => bucket.record({
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      input,
+      fullText: JSON.stringify({ text, xdt_card_id: `card-${text}` }),
+      isError: false,
+    });
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'A' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: sameInput, status: 'in_progress',
+      });
+      await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'cancelled' } }));
+
+      record(sameInput, 'A stale');
+      expect(bucket.size()).toBe(0);
+
+      const beforeB = events.length;
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: sameInput, status: 'in_progress',
+      });
+      record(sameInput, 'B ambiguous');
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'same-id', name: 'mcp__cindy__ghost_call',
+        rawInput: sameInput, status: 'completed',
+      });
+      agent.update({
+        sessionUpdate: 'tool_call', toolCallId: 'different-input', name: 'mcp__cindy__ghost_call',
+        rawInput: otherInput, status: 'in_progress',
+      });
+      record(otherInput, 'B fresh');
+      agent.update({
+        sessionUpdate: 'tool_call_update', toolCallId: 'different-input', name: 'mcp__cindy__ghost_call',
+        rawInput: otherInput, status: 'completed',
+      });
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.slice(beforeB).filter((event) => event.type === 'tool_result_full').map((event) => event.data)).toMatchObject([
+        { toolUseId: 'same-id', fullText: '' },
+        { toolUseId: 'different-input', fullText: JSON.stringify({ text: 'B fresh', xdt_card_id: 'card-B fresh' }) },
+      ]);
+      expect(bucket.size()).toBe(0);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
+  it('binds invocation metadata from an accepted permission introduction', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const bucket = createMcpToolResultBucket();
+    const invocationId = '713bf49e-8e66-46f7-ab03-b35e1e25caed';
+    const input = { value: 'permission' };
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+      takeMcpToolResult: (query) => bucket.take(query),
+    });
+    try {
+      await session.send({ type: 'user', content: 'B' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const permission = await agent.requestPermission({
+        toolCall: {
+          toolCallId: 'permission-call',
+          name: 'mcp__cindy__ghost_call',
+          rawInput: input,
+          _meta: { 'cindy/acpInvocationId': invocationId },
+        },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      bucket.record({
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        invocationId,
+        input,
+        fullText: 'B host receipt',
+        isError: false,
+      });
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'permission-call',
+        name: 'mcp__cindy__ghost_call',
+        rawInput: input,
+        _meta: { 'cindy/acpInvocationId': invocationId },
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'B engine result' } }],
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } }));
+
+      expect(events.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+        toolUseId: 'permission-call',
+        fullText: 'B engine result',
+        isError: false,
+      });
+      expect(bucket.size()).toBe(0);
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
+
   it('accepts an explicit background declaration of a cancelled tool ID after the next prompt ends', async () => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);

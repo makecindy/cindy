@@ -970,7 +970,6 @@ export class AcpSession {
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
   private readonly cancelledToolCallIds = new Set<string>();
-  private suppressLegacyMcpBackfill = false;
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
@@ -1158,7 +1157,7 @@ export class AcpSession {
       blockIdPrefix,
       ...(takeMcpToolResult ? {
         mcpInvocationOwners,
-        takeMcpToolResult: (query) => query.invocationId || !this.suppressLegacyMcpBackfill ? takeMcpToolResult(query) : null,
+        takeMcpToolResult,
       } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
@@ -2499,9 +2498,7 @@ export class AcpSession {
           for (const { toolCallId } of this.translator.openTools()) {
             if (turn.startedToolCallIds.has(toolCallId)) {
               this.cancelledToolCallIds.add(toolCallId);
-              if (this.translator.cancelMcpInvocation(toolCallId) === 'legacy') {
-                this.suppressLegacyMcpBackfill = true;
-              }
+              this.translator.cancelMcpInvocation(toolCallId);
             }
           }
         }
@@ -3336,10 +3333,14 @@ export class AcpSession {
       });
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
+    const registerAcceptedToolCall = (): void => {
+      if (fields && !child) this.translator.acceptToolCall(fields);
+    };
     const allowDecision = async (): Promise<AcpPermissionOutcome> => {
       if (!allowOnce) return rejectMissingAllowOption();
       await this.captureBeforeAllowedToolCall(toolCall);
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
+      registerAcceptedToolCall();
       return selected(allowOnce);
     };
     if (this.reviewMode) {
@@ -3353,7 +3354,9 @@ export class AcpSession {
         });
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
-      return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
+      if (!allowOnce) return rejectMissingAllowOption();
+      registerAcceptedToolCall();
+      return selected(allowOnce);
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();
@@ -3438,6 +3441,7 @@ export class AcpSession {
         await this.captureBeforeAllowedToolCall(toolCall);
         if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
         if (verifiedGeneration === undefined || this.directoryGeneration === verifiedGeneration) {
+          registerAcceptedToolCall();
           return selected(allowOnce);
         }
       }
