@@ -187,17 +187,18 @@ export function WorkerTeamView({
   const showingProgress = Boolean(progress);
   const loadingDevices = !devicesReady && !showingProgress;
   const deviceScope = JSON.stringify([
-    draftMemoryScope?.key ?? lead.name,
+    draftMemoryScope?.key ?? [getDataOwnerGeneration(), lead.name],
     existingMemberHostId ?? lead.computer?.isCurrent ?? true,
   ]);
-  const loadedDevices = useRef<{ scope: string; devices: readonly WorkerTeamDevice[] } | null>(null);
-  const previousDevices = loadedDevices.current?.scope === deviceScope ? loadedDevices.current.devices : undefined;
+  const loadedDevices = useRef<{
+    scope: string;
+    devices: readonly WorkerTeamDevice[];
+    members: WeakMap<WorkerMemberDraft, { companion?: { name: string }; warning?: string }>;
+  } | null>(null);
+  const previous = open && loadingDevices && loadedDevices.current?.scope === deviceScope ? loadedDevices.current : undefined;
+  const previousDevices = previous?.devices;
   const initialDeviceLoading = loadingDevices && previousDevices === undefined;
-  const displayedDevices = loadingDevices ? previousDevices ?? devices : devices;
-  useEffect(() => {
-    if (!open || loadedDevices.current?.scope !== deviceScope) loadedDevices.current = null;
-    if (open && devicesReady && !showingProgress) loadedDevices.current = { scope: deviceScope, devices };
-  }, [open, deviceScope, devicesReady, showingProgress, devices]);
+  const displayedDevices = previousDevices ?? devices;
   const creatingTeam = progress?.running ?? Boolean(activeCreationDeviceIds?.size);
   const creatingDevices = progress?.activeCreationDeviceIds ?? activeCreationDeviceIds;
   const leadName = progress?.leadTitle ?? lead.name;
@@ -218,13 +219,18 @@ export function WorkerTeamView({
   const roleLabel = (role: string) => BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role;
   const deviceById = new Map(devices.map((device) => [device.deviceId, device]));
   const companionByKey = new Map(companions.map((companion) => [companion.key, companion]));
+  const previousMember = (member: WorkerMemberDraft) => {
+    const { executionDeviceId } = member.values;
+    return executionDeviceId && !deviceById.has(executionDeviceId) ? previous?.members.get(member) : undefined;
+  };
   const memberName = ({ values }: WorkerMemberDraft) => {
     const selected = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
     if (values.selectedBotKey) return selected?.name ?? t('orca.teamView.companionUnavailable');
     return values.selectedRole ? roleLabel(values.selectedRole) : values.customRole;
   };
-  const memberIdentities = draft.members.map(({ id, values }) => {
-    const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
+  const memberIdentities = draft.members.map((member) => {
+    const { id, values } = member;
+    const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) ?? previousMember(member)?.companion : undefined;
     return {
       workerId: id,
       role: resolveWorkerDraftRole(values, companion ?? null, builtinRoleName),
@@ -270,27 +276,21 @@ export function WorkerTeamView({
       return { member, companion, ...presentation, ...progress?.memberDisplay?.get(member.id), favoriteIssues: [], valid: true };
     }
     const device = values.executionDeviceId ? deviceById.get(values.executionDeviceId) : undefined;
-    const displayedDevice = device ?? (loadingDevices && previousDevices
-      ? displayedDevices.find(({ deviceId }) => deviceId === values.executionDeviceId) : undefined);
-    const canUseDevice = (option: WorkerTeamDevice | undefined) => {
-      const available = values.executionDeviceId === null || !!(option?.online && option.supported);
-      const companionAvailable = !values.selectedBotKey || (
-        companion?.supported === true && companion.deviceId === values.executionDeviceId
-        && (companion.kind === 'local' || option?.supportsCompanionWorker === true)
-      );
-      return available && companionAvailable;
-    };
+    const deviceAvailable = values.executionDeviceId === null || !!(device?.online && device.supported);
+    const companionAvailable = !values.selectedBotKey || (
+      companion?.supported === true && companion.deviceId === values.executionDeviceId
+      && (companion.kind === 'local' || device?.supportsCompanionWorker === true)
+    );
     const missingRole = !values.selectedBotKey && !memberIdentities[index].role.trim();
     const validDraft = !missingRole && validateMember(values, member.id);
-    const favoriteIssuesFor = (options: readonly WorkerTeamDevice[]) => {
-      const issues = favorites.getIssues(member);
-      if (favorites.available) issues.push(...unavailableFavoriteMemberFields(values, options, companions));
-      if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !issues.length) issues.push('model');
-      return issues;
-    };
-    const favoriteIssues = favoriteIssuesFor(devices);
-    const displayedIssues = device === displayedDevice ? favoriteIssues : favoriteIssuesFor(displayedDevices);
-    const showWarning = !validDraft || !canUseDevice(displayedDevice) || displayedIssues.length > 0;
+    const favoriteIssues = favorites.getIssues(member);
+    const hasProjectIssue = favoriteIssues.length > 0;
+    if (favorites.available) favoriteIssues.push(...unavailableFavoriteMemberFields(values, devices, companions));
+    if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
+    const valid = validDraft && deviceAvailable && companionAvailable && !favoriteIssues.length;
+    const display = previousMember(member);
+    const warning = display && !hasProjectIssue && (!companion || (companion.supported && companion.deviceId === values.executionDeviceId))
+      ? display.warning : valid ? undefined : memberIssue(favoriteIssues);
     return {
       member,
       name: missingRole ? '' : progress?.memberDisplay?.get(member.id)?.name ?? names[index],
@@ -300,12 +300,24 @@ export function WorkerTeamView({
       worktreeBranch: worktreeBranch?.(member.id),
       companion,
       favoriteIssues,
-      valid: validDraft && canUseDevice(device) && !favoriteIssues.length,
-      warning: showWarning ? memberIssue(displayedIssues) : undefined,
+      valid,
+      warning,
       error: missingRole ? t('orca.teamView.chooseRole') : memberError?.(member.id),
       notice: memberNotice?.(member.id),
     };
   });
+  useEffect(() => {
+    if (!open || showingProgress || loadedDevices.current?.scope !== deviceScope) loadedDevices.current = null;
+    if (!open || showingProgress || !devicesReady) return;
+    loadedDevices.current = {
+      scope: deviceScope,
+      devices,
+      members: new WeakMap(cards.map(({ member, companion, warning }) => [member, {
+        companion: companion ? { name: companion.name } : undefined,
+        warning,
+      }])),
+    };
+  }, [open, deviceScope, devicesReady, showingProgress, devices, cards]);
   const selected = cards.find(({ member }) => member.id === selectedId);
   const count = draft.members.length;
   const memberCount = count + (existingMembers?.length ?? 0);
