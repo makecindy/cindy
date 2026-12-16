@@ -1018,13 +1018,17 @@ export class ExecutorWorkspace {
           state.innerQuote = 'none';
           state.shellPayload = false;
         } else if (state.quote === 'single') {
-          if ((char === '\\' || char === '\x60') && command[i + 1] === '"') {
+          if (char === '\n' || char === '\r') {
+            state.shellPayload = false;
+          } else if ((char === '\\' || char === '\x60') && command[i + 1] === '"') {
             state.escaped = true;
           } else if (char === '"') {
             state.innerQuote = state.innerQuote === 'double' ? 'none' : 'double';
           }
         } else if (state.quote === 'double') {
-          if (char === "'" && state.innerQuote !== 'escaped-double') {
+          if (char === '\n' || char === '\r') {
+            state.shellPayload = false;
+          } else if (char === "'" && state.innerQuote !== 'escaped-double') {
             state.innerQuote = state.innerQuote === 'single' ? 'none' : 'single';
           }
         }
@@ -1121,8 +1125,12 @@ export class ExecutorWorkspace {
       alias?: { from: string; to: string },
     ): 'separator' | 'punctuation' | null => {
       const char = text[index];
-      if (char === undefined || char === '/' || (char === '\\' && text[index + 1] !== '"')) return 'separator';
+      if (char === undefined || char === '/') return 'separator';
       const stateAtStart = contextAt(start);
+      const isEscapedNestedClose = char === '\\' && text[index + 1] === '"'
+        && (stateAtStart.innerQuote === 'escaped-double'
+          || (stateAtStart.quote === 'single' && text.slice(start - 2, start) === '\\"'));
+      if (char === '\\' && !isEscapedNestedClose) return 'separator';
       const { quote: context } = contextAt(index, stateAtStart);
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';

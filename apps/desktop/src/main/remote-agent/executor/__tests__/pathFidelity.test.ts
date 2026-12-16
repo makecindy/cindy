@@ -478,6 +478,10 @@ describe('remote provider file paths', () => {
         .toBe(`cmd //c "rd /s /q /agent/project && echo done"`);
       expect(spacedWorkspace.mapCommand(`bash -c 'cat <<EOF\n/agent/project/config.json\nEOF'`))
         .toBe(`bash -c 'cat <<EOF\n${spacedLocal}/config.json\nEOF'`);
+      expect(workspace.mapCommand(`bash -c 'cat <<EOF\n${SHADOW} copy/config.json\nEOF'`))
+        .toBe(`bash -c 'cat <<EOF\n${localCopy}/config.json\nEOF'`);
+      expect(workspace.mapCommand(`bash -c "cat <<EOF\n${SHADOW} copy/config.json\nEOF"`))
+        .toBe(`bash -c "cat <<EOF\n${localCopy}/config.json\nEOF"`);
       expect(metacharWorkspace.mapCommand(`n=$((1 << 2))\nprintf '%s\\n' /agent/project`))
         .toBe(`n=$((1 << 2))\nprintf '%s\\n' '${metacharTarget}'`);
       expect(metacharWorkspace.mapCommand(`cat <<<'data'\nprintf '%s\\n' /agent/project`))
@@ -503,8 +507,16 @@ describe('remote provider file paths', () => {
       expect(workspace.mapCommand(repeatedOptionPayload)).toBe(repeatedOptionPayload);
       expect(performance.now() - startedAt).toBeLessThan(250);
 
-      const windowsWorkspace = new ExecutorWorkspace({ workingDir, aliases: [{ from: 'C:/Agent/workspace', to: workingDir }] });
+      const windowsWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [
+          { from: 'C:/Agent/workspace', to: workingDir },
+          { from: 'C:/Agent', to: parent },
+        ],
+      });
       const localWork = agentStyle(workingDir);
+      expect(windowsWorkspace.mapCommand('cd "C:\\Agent\\workspace\\"', 'cmd'))
+        .toBe(`cd "${localWork}/"`);
       expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "C:\\Agent\\workspace\\sub dir" ; echo "a\\b"'`))
         .toBe(`powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${localWork}/sub dir" ; echo "a\\b"'`);
       expect(windowsWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item C:\\Agent\\workspace\\sub -Recurse; echo a\\b'`))
