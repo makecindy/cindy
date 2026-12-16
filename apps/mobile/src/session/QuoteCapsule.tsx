@@ -18,6 +18,23 @@ interface PreviewAnchor {
   height: number;
 }
 
+function quotePreviewVerticalPlacement(anchor: PreviewAnchor, windowHeight: number) {
+  const edge = Math.min(spacing.lg, windowHeight / 2);
+  const bottomEdge = windowHeight - edge;
+  const aboveEnd = Math.max(edge, Math.min(bottomEdge, anchor.y - spacing.sm));
+  const belowStart = Math.max(edge, Math.min(bottomEdge, anchor.y + anchor.height + spacing.sm));
+  const aboveRoom = aboveEnd - edge;
+  const belowRoom = bottomEdge - belowStart;
+  const minimumReadableHeight = spacing.md * 2 + lineHeight.caption * 2;
+  if (Math.max(aboveRoom, belowRoom) < minimumReadableHeight) {
+    return { top: edge, maxHeight: Math.min(PREVIEW_MAX_HEIGHT, bottomEdge - edge) };
+  }
+  const placeBelow = aboveRoom < PREVIEW_MAX_HEIGHT && belowRoom > aboveRoom;
+  return placeBelow
+    ? { top: belowStart, maxHeight: Math.min(PREVIEW_MAX_HEIGHT, belowRoom) }
+    : { bottom: windowHeight - aboveEnd, maxHeight: Math.min(PREVIEW_MAX_HEIGHT, aboveRoom) };
+}
+
 export interface QuoteCapsuleProps {
   quotes: readonly ChatQuote[];
   variant: 'composer' | 'bubble';
@@ -43,13 +60,9 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
   if (quotes.length === 0) return null;
 
   const cardWidth = Math.min(PREVIEW_MAX_WIDTH, screenWidth - spacing.lg * 2);
-  const placeBelow = previewAnchor !== null
-    && previewAnchor.y - spacing.lg < PREVIEW_MAX_HEIGHT + spacing.sm;
   const anchorStyle = previewAnchor
     ? {
-      ...(placeBelow
-        ? { top: Math.max(spacing.lg, previewAnchor.y + previewAnchor.height + spacing.sm) }
-        : { bottom: Math.max(spacing.lg, screenHeight - previewAnchor.y + spacing.sm) }),
+      ...quotePreviewVerticalPlacement(previewAnchor, screenHeight),
       ...(variant === 'bubble'
         ? {
           right: Math.min(
