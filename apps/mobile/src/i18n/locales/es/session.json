@@ -777,6 +777,8 @@
     "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
     "companionModelRequired": "No hay un modelo disponible para este amigo en su ordenador principal. Allí, elige un modelo habilitado en Ajustes → Proveedores de modelos → Enrutamiento inteligente → Modelos de amigos y vuelve a intentar enviar el mensaje original.",
     "replyFailed": "No se pudo completar la respuesta",
+    "geminiSwitchSuggestion": "El proveedor recomienda cambiar a Gemini. Elige un modelo y vuelve a enviar el mensaje.",
+    "thirdPartyUsageLimit": "Se alcanzó el límite de modelos de terceros",
     "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
     "showErrorDetails": "Detalles del error",
     "hideErrorDetails": "Ocultar detalles",

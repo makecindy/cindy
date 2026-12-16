@@ -76,7 +76,10 @@ describe('build-native-media cargo targeting', () => {
         hasCargoConfig: true,
       });
       expect(plan.cargoTarget).toBe(targetTriple);
-      expect(plan.mediaArgs).toEqual(['build', '--release', '--target', targetTriple]);
+      expect(plan.mediaArgs).toEqual([
+        'build', '--release', '--target', targetTriple,
+        '--config', path.join(desktopNativeDir, '.cargo', 'config.toml'),
+      ]);
       expect(plan.mediaBuiltPath).toBe(
         path.join(nativeMediaDir, 'target', targetTriple, 'release', 'cindy-remote-media.exe'),
       );
@@ -114,6 +117,16 @@ describe('build-native-media cargo targeting', () => {
       );
     },
   );
+
+  it('requires the shared static runtime config only for Windows releases', () => {
+    const directories = { nativeMediaDir: 'native-media', desktopNativeDir: 'remote-desktop', arch: 'x64' } as const;
+    expect(() => buildNativeMediaCargoPlan({ ...directories, platform: 'win32', hasCargoConfig: false }))
+      .toThrow('Missing Windows static runtime cargo config');
+    for (const platform of ['darwin', 'linux'] as const) {
+      const plan = buildNativeMediaCargoPlan({ ...directories, platform, hasCargoConfig: true });
+      expect(plan.mediaArgs).not.toContain('--config');
+    }
+  });
 
   it('keeps default release layout on Linux and resolves cargo.exe on Windows', () => {
     const plan = buildNativeMediaCargoPlan({

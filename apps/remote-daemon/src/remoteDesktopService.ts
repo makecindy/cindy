@@ -56,6 +56,10 @@ export interface ExternalVideoSink {
 
 export interface PlatformDesktopAdapter {
   canCapture?: () => Promise<boolean>;
+  hostMute?: {
+    available(): Promise<boolean>;
+    set(enabled: boolean): Promise<void>;
+  };
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
   canControl(): Promise<boolean>;
@@ -179,6 +183,7 @@ export class RemoteDesktopService {
           version: 1,
           enabled,
           canControl,
+          ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
           platform: this.adapter.platform,
           displays,
           automaticReconnect: true,
@@ -200,6 +205,10 @@ export class RemoteDesktopService {
         if (!this.adapter.readFrame) return null;
         return this.adapter.readFrame(displayId, cursorOverlay);
       },
+      ...(this.adapter.hostMute ? {
+        hostMute: (enabled) => this.adapter.hostMute!.set(enabled),
+        stopHostMute: () => this.adapter.hostMute!.set(false),
+      } : {}),
       startInput: async (displayId) => {
         if (!this.adapter.startInput) return;
         await this.adapter.startInput(displayId, () => {

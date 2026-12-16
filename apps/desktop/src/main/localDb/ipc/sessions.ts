@@ -2566,7 +2566,7 @@ export async function setSessionProviderIdInDb(
 
 export async function setSessionSourceInDb(
   sessionId: string,
-  source: 'telegram' | 'x' | 'feishu' | 'discord-hook',
+  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook',
 ): Promise<void> {
   invalidateSessionGetFlight(sessionId);
   try {

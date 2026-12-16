@@ -81,6 +81,7 @@ import { captureRelaySubscriptionIpc, createRelayColdHarness } from './relayCold
 import { remoteAgentEventMapper } from '../controller/eventMap';
 import { cancelPendingRemoteStart, startRemoteAgentSession } from '../controller/startRemote';
 import { RemoteAgentPoller } from '../controller/runClient';
+import { resolveExecutorShell } from '../executor/shell';
 import { createRemoteAgentHost, GROUP_SWITCH_TOKEN_TTL_MS, type RemoteAgentGroupRelayDeps } from '../host/runHost';
 import { hostedStartOptions } from '../host/service';
 import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner';
@@ -237,6 +238,19 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     };
   }
 
+  function prepareProject(mode: 'bypassPermissions' | 'default', ...outputs: string[]) {
+    const project = path.join(root, `project-${mode}`);
+    fs.mkdirSync(project, { recursive: true });
+    expect(fs.realpathSync(project)).toBe(project);
+    expect(path.dirname(project)).toBe(root);
+    for (const name of outputs) {
+      const file = path.join(project, name);
+      expect(path.dirname(file)).toBe(project);
+      expect(fs.lstatSync(file, { throwIfNoEntry: false })).toBeUndefined();
+    }
+    return project;
+  }
+
   async function run(
     permissionMode: 'bypassPermissions' | 'default',
     resolve?: (request: InteractionRequest) => boolean,
@@ -323,16 +337,17 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     return { project, hostRoot, events, asked, captured };
   }
 
-  it.skipIf(process.platform === 'win32')('replaces the built-in file and shell tools and runs every step on the controller', { timeout: 120_000 }, async () => {
-    const projectPath = path.join(root, 'project-bypassPermissions');
+  it('replaces the built-in file and shell tools and runs every step on the controller', { timeout: 120_000 }, async () => {
+    const projectPath = prepareProject('bypassPermissions', 'made.txt');
+    const list = resolveExecutorShell().dialect === 'cmd' ? 'cd & dir /b' : 'pwd; ls';
     steps = [
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'pwd; ls', description: 'Show location' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: list, description: 'Show location' } },
       { name: 'mcp__cindy_exec__Write', input: { file_path: path.join(projectPath, 'made.txt'), content: 'one\n' } },
       { name: 'mcp__cindy_exec__Read', input: { file_path: 'hello.txt' } },
       { name: 'mcp__cindy_exec__Edit', input: { file_path: path.join(projectPath, 'made.txt'), old_string: 'one', new_string: 'two' } },
     ];
     requests.length = 0;
-    const { project, hostRoot, events, captured, asked } = await run('bypassPermissions');
+    const { project, hostRoot, events, captured, asked } = await run('bypassPermissions', () => false);
     expect(requests.length, 'Claude did not send a request with the controller tools').toBeGreaterThan(0);
     expect(asked).toEqual([]);
     const first = requests[0];
@@ -411,35 +426,45 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32')('honors switching an existing hosted session to Full access without a confirmation', { timeout: 120_000 }, async () => {
-    steps = [{ name: 'mcp__cindy_exec__Bash', input: { command: 'printf switched > switched.txt' } }];
+  it('honors switching an existing hosted session to Full access without a confirmation', { timeout: 120_000 }, async () => {
+    const dir = prepareProject('bypassPermissions', 'switched.txt');
+    const cmd = resolveExecutorShell().dialect === 'cmd';
+    if (cmd) fs.writeFileSync(path.join(dir, 'switch-input.txt'), 'switched', { flag: 'wx' });
+    const command = cmd ? 'type switch-input.txt > switched.txt' : 'printf switched > switched.txt';
+    steps = [{ name: 'mcp__cindy_exec__Bash', input: { command } }];
     requests.length = 0;
-    const { project, asked } = await run('bypassPermissions', undefined, undefined, 'default');
+    const { project, asked } = await run('bypassPermissions', () => false, undefined, 'default');
     expect(asked).toEqual([]);
     expect(fs.readFileSync(path.join(project, 'switched.txt'), 'utf8')).toBe('switched');
   });
 
-  it.skipIf(process.platform === 'win32')('asks on this computer for commands that change things, but not for reads and read-only commands', { timeout: 120_000 }, async () => {
-    const projectPath = path.join(root, 'project-default');
+  it('asks on this computer for commands that change things, but not for reads and read-only commands', { timeout: 120_000 }, async () => {
+    prepareProject('default', 'approved.txt', 'denied.txt');
+    const cmd = resolveExecutorShell().dialect === 'cmd';
+    const readOnly = cmd ? 'type hello.txt' : 'ls';
+    const approve = cmd ? 'type nul > approved.txt' : 'touch approved.txt';
+    const deny = cmd ? 'type nul > denied.txt' : 'touch denied.txt';
     steps = [
       { name: 'mcp__cindy_exec__Read', input: { file_path: 'hello.txt' } },
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'ls', description: 'List files' } },
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'touch approved.txt', description: 'Create file' } },
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'touch denied.txt', description: 'Create file' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: readOnly, description: 'Check project files' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: approve, description: 'Create file' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: deny, description: 'Create file' } },
     ];
     requests.length = 0;
     const { project, asked } = await run('default', (request) =>
-      !(request.kind === 'permission' && String(request.input.command ?? '').includes('denied')));
+      request.kind === 'permission' && request.toolName === 'Bash' && request.input.command === approve);
     const permissionAsks = asked.filter((request): request is Extract<InteractionRequest, { kind: 'permission' }> => request.kind === 'permission');
     expect(permissionAsks.map((request) => [request.toolName, request.input.command])).toEqual([
-      ['Bash', 'touch approved.txt'],
-      ['Bash', 'touch denied.txt'],
+      ['Bash', approve],
+      ['Bash', deny],
     ]);
     expect(fs.existsSync(path.join(project, 'approved.txt'))).toBe(true);
     expect(fs.existsSync(path.join(project, 'denied.txt'))).toBe(false);
     const last = requests.at(-1)!;
     expect(last.results[0].isError).toBe(false);
     expect(last.results[1].isError).toBe(false);
+    expect(last.results[1].text).toContain(cmd ? 'hello from the controller' : 'hello.txt');
+    expect(last.results[2].isError).toBe(false);
     expect(last.results[3].isError).toBe(true);
   });
 
@@ -470,11 +495,14 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
 
   it('releases an idle task under slot pressure and resumes the same conversation, keeping background commands here', { timeout: 300_000 }, async () => {
     const agent = new ClaudeCodeAgent(claudeDeps());
+    const command = resolveExecutorShell().dialect === 'cmd'
+      ? 'echo bg-started & echo bg-done'
+      : 'echo bg-started; sleep 0.3; echo bg-done';
     let backgroundId = '';
     let afterStart = 0;
     script = ({ results, lastUser }) => {
       if (lastUser.includes('codeword PINEAPPLE') && results.length === afterStart) {
-        return { name: 'mcp__cindy_exec__Bash', input: { command: 'echo bg-started; sleep 0.3; echo bg-done', run_in_background: true } };
+        return { name: 'mcp__cindy_exec__Bash', input: { command, run_in_background: true } };
       }
       if (lastUser.includes('What was the codeword') && results.length === afterStart + 1) {
         return { name: 'mcp__cindy_exec__BashOutput', input: { bash_id: backgroundId } };
@@ -498,7 +526,8 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
         afterResumedTurn: () => {
           const output = requests.at(-1)!.results.at(-1)!;
           expect(output.isError).toBe(false);
-          expect(output.text).toContain('bg-done');
+          expect(output.text).toContain('<exit_code>0</exit_code>');
+          expect(output.text.split(/\r?\n/)).toContain('bg-done');
         },
       });
     } finally {

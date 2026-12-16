@@ -55,6 +55,7 @@ import {
 } from '../maker-ipc/autoReviewUserIntent.js';
 import type {
   Maker,
+  CreateSessionOptions,
   AgentEvent,
   AgentKind,
   Effort,
@@ -1648,6 +1649,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let sessionId = schedule.targetSessionId ?? randomUUID();
     let resumeSessionId: string | undefined;
     let heartbeatWorkingDir: string | undefined;
+    let heartbeatWorkspace: Pick<CreateSessionOptions, 'workspaceKind' | 'projectDir'> | undefined;
     let heartbeatModel: string | undefined;
     let heartbeatEffort: string | undefined;
     let heartbeatAgentKind: EngineKind | undefined;
@@ -2023,6 +2025,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
+        if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
         heartbeatModel = meta?.model;
         heartbeatEffort = meta?.effort;
         heartbeatAgentKind = meta?.agentKind;
@@ -2471,12 +2474,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.deferFire(schedule, sessionId, 'routine-permission-unavailable');
       throwIfFireAborted(ctx.signal, 'session creation');
     }
-    const membership = isHeartbeat ? undefined : isDialogueTarget
+    const membership = isHeartbeat ? heartbeatWorkspace : isDialogueTarget
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
+    const newUserProject = schedule.source === 'user' && !isHeartbeat && !resumeSessionId
+      && membership?.workspaceKind === 'project' && !!membership.projectDir?.trim();
+    const assertProjectOwner = () => {
+      ctx.signal.throwIfAborted();
+      holder.assertOwner?.();
+      if (!holder.ownerScope || !isDataOwnerBroadcastScopeCurrent(holder.ownerScope)) {
+        throw new Error('Scheduled session owner changed');
+      }
+    };
     const createSessionOpts = {
       ...membership,
+      ...(newUserProject ? {
+        isNewMakerTask: async () => {
+          assertProjectOwner();
+          const fresh = await this.deps.maker.getSessionMeta(sessionId).then(row => row === null, () => false);
+          assertProjectOwner();
+          return fresh;
+        },
+      } : {}),
       id: sessionId,
       agentKind: effectiveAgentKind,
       ...(agentDeviceId ? { agentDeviceId } : {}),
