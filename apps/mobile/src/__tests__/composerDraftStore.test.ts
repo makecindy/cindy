@@ -166,10 +166,13 @@ describe('composerDraftStore', () => {
       draftHandoff: { before, after: emptyComposerDocument(), detached: true },
     } as DurableOutboxRecord;
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await drafts.persistComposerDraftBeforeDetach('s1', before, () => {});
     drafts.saveComposerDocumentDraft('s1', next);
     await drafts.persistDetachedComposerSend(record, () => {});
 
+    vi.clearAllTimers();
+    vi.useRealTimers();
     // reset-modules: cold launch loses the composer draft and send caches while keeping the journal
     vi.resetModules();
     const restarted = await import('@/session/composerDraftStore');
@@ -227,11 +230,14 @@ describe('composerDraftStore', () => {
       item: { sessionId: 's1', clientId: 'send-a', text: 'message A' },
       draftHandoff: { before, after: emptyComposerDocument(), detached: true },
     } as DurableOutboxRecord;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await drafts.persistWebComposerSendBeforeDetach(record, () => {});
     if (detached) {
       drafts.saveComposerDocumentDraft('s1', continued);
       await drafts.persistDetachedComposerSend(record, () => {});
     }
+    vi.clearAllTimers();
+    vi.useRealTimers();
     // reset-modules: cold launch reads only the persisted WebView checkpoint or confirmed separation
     vi.resetModules();
     const restarted = await import('@/session/composerDraftStore');
