@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
 import {
+  ACP_ACTION_REQUIRED_REASON,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   parseAgentErrorCode,
@@ -99,6 +100,7 @@ export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTermi
   ) {
     return null;
   }
+  if (reason === ACP_ACTION_REQUIRED_REASON) return null;
   const normalizedForGroupCode =
     data && typeof data.message !== 'string' && typeof data.result === 'string'
       ? { ...data, message: data.result }

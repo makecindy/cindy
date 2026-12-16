@@ -221,6 +221,16 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
 });
 
 describe('decideProviderGroupFailure — not that computer’s problem (stay)', () => {
+  it('keeps an ACP action-required on the bound account despite quota, overload, and auth wording', () => {
+    const signals = {
+      reason: 'acp-action-required',
+      sdkError: 'authentication_failed',
+      errorStatus: 529,
+      message: 'Usage limit reached; overloaded; authentication failed.',
+    };
+    for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(stay('user'));
+  });
+
   it('keeps the provider when the Orca Lead archived the Worker', () => {
     expect(decideProviderGroupFailure({ message: `${SESSION_CLOSED_MID_TURN_MESSAGE} (Orca Lead requested Worker archive)`,
       reason: 'orca_worker_archived_mid_turn' }, 'run')).toEqual(stay('local'));

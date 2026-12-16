@@ -4995,6 +4995,16 @@ describe('GoalController', () => {
     expect(h.session.sends).toHaveLength(1);
   });
 
+  it.each(['Usage limit reached', 'Service overloaded'])('keeps a structured ACP action blocked after quota recovery despite %s', async (message) => {
+    await startGoal(h);
+    h.session.emitErrorTurn({ reason: 'acp-action-required', message });
+    await tick();
+    expect((await h.storage.get('s1'))?.status).toBe('blocked');
+    await h.controller.resumeRestoredQuota(async () => true);
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+  });
+
   it('a confirmed reset resumes an existing quota wait once before the natural reset time', async () => {
     h.setAccountLimit({ limited: true, resetAtMs: 3_601_000 });
     await startGoal(h);

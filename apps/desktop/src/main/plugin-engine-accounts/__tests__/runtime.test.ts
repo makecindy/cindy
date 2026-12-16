@@ -15,6 +15,7 @@ import {
   type BaseAgent,
   type StartSessionOptions,
 } from '@cindy/maker-core';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 
 const h = vi.hoisted(() => ({
   root: '',
@@ -933,6 +934,22 @@ describe('plugin engine account pool', () => {
       ...pool, accounts: pool.accounts.map(account => account.id === moved ? { ...account, paused: true } : account),
     }));
     await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('No subscription account is available');
+  });
+
+  it('does not cool an account or move a task for structured ACP action-required', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:t1']);
+    expect(lease?.accountId).toBe(A);
+    expect(lease!.observeFailure({
+      reason: ACP_ACTION_REQUIRED_REASON,
+      message: "Your organization's usage limit has been reached. Link this workspace.",
+    }, 'gemini-4-neon', 'run')).toBe(false);
+    lease!.release();
+
+    expect(h.cooling[ENGINE]).toBeUndefined();
+    const next = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:t2']);
+    expect(next?.accountId).toBe(A);
+    next!.release();
   });
 
   it.each(['limited', 'paused'] as const)('leaves a %s routed account to Smart Routing at send and startup', async (reason) => {

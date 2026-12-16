@@ -1,5 +1,8 @@
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_ACTION_REQUIRED_REASON,
+  isProviderSafetyRefusalError,
+} from '@cindy/maker-shared/error-redaction';
 import {
   extractUsageLimitRecoveryHint,
   isBillingDepletionError,
@@ -23,6 +26,7 @@ export function classifyTurnUsageLimit(data: unknown): boolean {
     usageLimit?: unknown;
     codexErrorInfo?: unknown;
   };
+  if (d.reason === ACP_ACTION_REQUIRED_REASON) return false;
   const msg = typeof d.message === 'string' ? d.message : '';
   if (
     d.codexErrorInfo === 'cyberPolicy' ||
@@ -61,8 +65,9 @@ export function readTurnUsageResetAt(
 
 export function classifyTurnOverload(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
-  if (isBillingDepletionError(data)) return false;
   const d = data as { message?: unknown; errorStatus?: unknown; codexErrorInfo?: unknown; reason?: unknown };
+  if (d.reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (isBillingDepletionError(data)) return false;
   if (d.codexErrorInfo === 'serverOverloaded') return true;
   if (d.reason === UPSTREAM_OVERLOAD_REASON || d.reason === 'acp-overloaded') return true;
   if (d.errorStatus === 529) return true;

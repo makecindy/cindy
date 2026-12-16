@@ -34,6 +34,14 @@ describe('classifyTurnUsageLimit', () => {
     expect(classifyTurnUsageLimit({ message: 'Authorization: [REDACTED]', usageLimit: true })).toBe(true);
   });
 
+  it('keeps structured ACP action-required out of text-based quota classification', () => {
+    const actionRequired = {
+      reason: 'acp-action-required',
+      message: "Your organization's usage limit and quota have been reached.",
+    };
+    expect(classifyTurnUsageLimit(actionRequired)).toBe(false);
+  });
+
   it('does NOT match ordinary errors', () => {
     expect(classifyTurnUsageLimit({ sdkError: 'server_error', message: 'boom' })).toBe(false);
     expect(classifyTurnUsageLimit({ message: 'tool failed: file not found' })).toBe(false);
@@ -67,6 +75,13 @@ describe('classifyTurnOverload', () => {
     ).toBe(true);
     expect(classifyTurnOverload({ message: 'The engine is currently overloaded' })).toBe(true);
     expect(classifyTurnOverload({ message: 'Currently overloaded, retry shortly' })).toBe(true);
+  });
+
+  it('keeps structured ACP action-required out of text-based overload classification', () => {
+    expect(classifyTurnOverload({
+      reason: 'acp-action-required',
+      message: 'Your organization is overloaded and currently at capacity.',
+    })).toBe(false);
   });
 
   it('does NOT match a real account rate limit (different recovery timing)', () => {

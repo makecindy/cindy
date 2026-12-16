@@ -1,6 +1,7 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
+  ACP_ACTION_REQUIRED_REASON,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -231,6 +232,8 @@ export function decideProviderGroupFailure(
     && !signals.usageLimit && !signals.codexErrorInfo) {
     return { action: 'stay', why: 'no-signal' };
   }
+
+  if (reason === ACP_ACTION_REQUIRED_REASON) return { action: 'stay', why: 'user' };
 
   if (reason === REMOTE_RUN_ENDED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return { action: 'stay', why: 'local' };
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return { action: 'stay', why: 'user' };

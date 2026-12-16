@@ -54,6 +54,13 @@ describe('classifyChildTaskTerminalFailure', () => {
     expect(classifyChildTaskTerminalFailure(error)).toBe('quota-exceeded');
   });
 
+  it('does not infer quota exhaustion from an ACP action-required message', () => {
+    expect(classifyChildTaskTerminalFailure({
+      reason: 'acp-action-required',
+      message: "Your organization's quota has been reached. Please link this workspace.",
+    })).toBeNull();
+  });
+
   it.each([
     [{ reason: 'provider-safety-refusal', message: 'Blocked by safety policy' }],
     [{ sdkError: 'content_filter', message: 'Content filtered' }],
