@@ -12207,6 +12207,7 @@
       "cancellingAction": "方罢清理…",
       "finalizingAction": "将毕，请稍候…",
       "cancelHint": "可随时罢之；罢后保留原数据库，续启 Cindy。",
+      "recoveryHint": "方恢复数据库，暂不可罢。",
       "cancellingHint": "方止清理，原数据库不受修改。",
       "finalizingHint": "方安全替换数据库，请勿关闭 Cindy。"
     },

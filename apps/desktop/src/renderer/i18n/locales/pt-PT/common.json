@@ -12372,6 +12372,7 @@
       "cancellingAction": "A cancelar a limpeza…",
       "finalizingAction": "A concluir…",
       "cancelHint": "Pode cancelar em segurança. Cindy manterá a base de dados original e continuará a iniciar.",
+      "recoveryHint": "A base de dados está a ser recuperada. Não é possível cancelar agora.",
       "cancellingHint": "A parar a limpeza. A base de dados original não será alterada.",
       "finalizingHint": "A substituir a base de dados em segurança. Não feche Cindy."
     },

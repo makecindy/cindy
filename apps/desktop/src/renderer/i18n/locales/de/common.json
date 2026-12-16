@@ -12270,6 +12270,7 @@
       "cancellingAction": "Bereinigung wird abgebrochen…",
       "finalizingAction": "Wird abgeschlossen…",
       "cancelHint": "Du kannst sicher abbrechen. Cindy behält die ursprüngliche Datenbank und setzt den Start fort.",
+      "recoveryHint": "Die Datenbank wird wiederhergestellt. Ein Abbruch ist gerade nicht möglich.",
       "cancellingHint": "Bereinigung wird gestoppt. Die ursprüngliche Datenbank bleibt unverändert.",
       "finalizingHint": "Datenbank wird sicher ersetzt. Schließe Cindy nicht."
     },

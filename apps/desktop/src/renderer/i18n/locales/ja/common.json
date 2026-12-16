@@ -12207,6 +12207,7 @@
       "cancellingAction": "キャンセル中…",
       "finalizingAction": "完了処理中…",
       "cancelHint": "安全にキャンセルできます。元のデータベースを保持して Cindy の起動を続けます。",
+      "recoveryHint": "データベースを復元中です。現在はキャンセルできません。",
       "cancellingHint": "クリーンアップを停止中です。元のデータベースは変更されません。",
       "finalizingHint": "データベースを安全に置き換えています。Cindy を終了しないでください。"
     },

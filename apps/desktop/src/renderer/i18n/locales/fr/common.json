@@ -12372,6 +12372,7 @@
       "cancellingAction": "Annulation du nettoyage…",
       "finalizingAction": "Finalisation…",
       "cancelHint": "Vous pouvez annuler sans risque. Cindy conservera la base de données d'origine et poursuivra le démarrage.",
+      "recoveryHint": "Récupération de la base de données en cours. Vous ne pouvez pas annuler pour le moment.",
       "cancellingHint": "Arrêt du nettoyage. La base de données d'origine ne sera pas modifiée.",
       "finalizingHint": "Remplacement sécurisé de la base de données. Ne fermez pas Cindy."
     },

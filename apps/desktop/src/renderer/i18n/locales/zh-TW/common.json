@@ -12207,6 +12207,7 @@
       "cancellingAction": "正在取消清理…",
       "finalizingAction": "即將完成，請稍候…",
       "cancelHint": "可隨時取消；取消後會保留原資料庫並繼續啟動 Cindy。",
+      "recoveryHint": "正在復原資料庫，目前無法取消。",
       "cancellingHint": "正在停止清理，原資料庫不會被修改。",
       "finalizingHint": "正在安全替換資料庫，請勿關閉 Cindy。"
     },
