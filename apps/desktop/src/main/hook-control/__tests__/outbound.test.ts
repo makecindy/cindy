@@ -88,8 +88,22 @@ describe('buildHookPromptNote', () => {
     expect(buildHookPromptNote('slack')).not.toContain('cindy_discord');
   });
 
+  it('官方企业微信说明点名渠道与格式, 且不把个人企业微信机器人当作当前对话的出口', () => {
+    const wecom = buildHookPromptNote('wecom');
+    expect(wecom).toContain('本会话来自 企业微信。');
+    expect(wecom).toContain('作为 企业微信 附件发回');
+    expect(wecom).toContain('[企业微信回复格式]');
+    expect(wecom).toContain('回复会自动发回当前企业微信对话');
+    expect(wecom).toContain('不要用 cindy_im 的个人企业微信机器人(channel=wecom、transport=personal)发送或读取这条对话');
+    expect(wecom).toContain('官方企业微信组织机器人暂不支持主动外发');
+    expect(wecom).not.toContain('本会话来自 Slack');
+    expect(wecom).not.toContain('[Discord 回复格式]');
+    expect(buildHookPromptNote('slack')).not.toContain('企业微信');
+    expect(buildHookPromptNote('discord')).not.toContain('[企业微信回复格式]');
+  });
+
   it('所有平台都在开头声明「不是用户消息」,防止模型把渠道说明当成用户请求(2026-07 实踩)', () => {
-    for (const im of ['telegram', 'slack', 'x', 'feishu', 'discord'] as const) {
+    for (const im of ['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom'] as const) {
       const note = buildHookPromptNote(im);
       expect(note).toContain('不是用户发来的消息');
       expect(note).toContain('不要把它当作用户的请求');
