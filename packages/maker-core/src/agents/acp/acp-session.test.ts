@@ -2370,27 +2370,34 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
-  const inputOverflow = 'INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1024); input token count: 1025.';
+  const inputOverflow = 'INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505.';
+
+  const overflow = { reason: 'context-overflow', usageLimit: false };
+  const failed = { reason: 'acp-request-failed' };
 
   it.each([
-    [inputOverflow, 'context-overflow'],
-    ['The input token count exceeds the maximum number of tokens allowed (1048576).', 'context-overflow'],
-    ['INVALID_ARGUMENT (code 400): invalid tool arguments', 'acp-request-failed'],
-    [inputOverflow.replace('input token count exceeds', 'output token count exceeds'), 'acp-request-failed'],
-    [inputOverflow.replace('tokens allowed', 'tokens allowed per minute'), 'acp-request-failed'],
-    [inputOverflow.replace('1025', '1024'), 'acp-request-failed'],
-    [inputOverflow.replace('(1024)', '(0)'), 'acp-request-failed'],
-    [`request inline media budget exceeded: ${inputOverflow}`, 'acp-request-failed'],
-  ])('classifies one terminal ACP prompt failure without retrying: %s', async (message, reason) => {
+    [inputOverflow, overflow],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', overflow],
+    ['upstream: input token count exceeds the maximum number of tokens allowed (1024).', overflow],
+    ['INVALID_ARGUMENT (code 400): invalid tool arguments', failed],
+    ['INVALID_ARGUMENT (code 400): The output token count exceeds the maximum number of tokens allowed (8192).', failed],
+    ['INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed per minute.', failed],
+    ['The input token count exceeds the maximum number of tokens allowed (1024) per minute.', failed],
+    [inputOverflow.replace('1110505', '1048576'), failed],
+    [inputOverflow.replace('1110505', '1024'), failed],
+    [inputOverflow.replace('1110505', '9007199254740992'), failed],
+    [inputOverflow.replace('(1048576)', '(0)'), failed],
+    [`request inline media budget exceeded: ${inputOverflow}`, { ...failed, sdkError: 'invalid_request', usageLimit: false }],
+  ] as const)('classifies one terminal ACP prompt failure without retrying: %s', async (message, expected) => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
-    await session.send({ type: 'user', content: 'go' });
+    await session.send({ type: 'user', content: 'continue' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
     expect(events.at(-1)?.data).toMatchObject({
-      isTerminal: true, reason,
-      ...(reason === 'context-overflow' ? { usageLimit: false } : {}),
+      isTerminal: true,
+      ...expected,
       message: `ACP session/prompt failed (-32603): ${message}`,
     });
     expect(events.filter(event => event.type === 'error')).toHaveLength(1);

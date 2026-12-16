@@ -1,3 +1,4 @@
+import { CONTEXT_OVERFLOW_REASON } from '../shared/context-overflow-error.js';
 import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
@@ -34,7 +35,6 @@ import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../.
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
-import { CONTEXT_OVERFLOW_REASON } from '../shared/context-overflow-error.js';
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
@@ -427,10 +427,10 @@ export function requiredOrcaMcpServers(role: unknown): readonly string[] {
 }
 
 function isAcpInputTokenOverflow(message: string): boolean {
-  const match = /(?:^|\bINVALID_ARGUMENT \(code 400\): )The input token count exceeds the maximum number of tokens allowed \((\d+)\)(?:; input token count: (\d+))?\.?$/i.exec(message);
+  const match = /\binput token count exceeds the maximum number of tokens allowed \(([1-9]\d*)\)(?!\s+per\b)(?:;\s*input token count:\s*(-?\d+))?/i.exec(message);
   if (!match) return false;
   const limit = Number(match[1]);
-  if (!Number.isSafeInteger(limit) || limit <= 0) return false;
+  if (!Number.isSafeInteger(limit)) return false;
   if (match[2] === undefined) return true;
   const input = Number(match[2]);
   return Number.isSafeInteger(input) && input > limit;
