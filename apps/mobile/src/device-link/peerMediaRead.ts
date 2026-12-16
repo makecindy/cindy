@@ -1,9 +1,11 @@
 import {
   assertFileReadActive, FILE_PEER_RANGE_BYTES, FILE_PEER_START_BYTES,
-  FILE_PEER_WRITE_BATCH_BYTES as BLOCK, filePeerStreamReadsInFlight, validFileVersion,
+  FILE_PEER_STREAM_READS_DIRECT,
+  FILE_PEER_WRITE_BATCH_BYTES as BLOCK, validFileVersion,
   type DeviceFileResult, type FilePeerRange,
 } from '@cindy/device-link';
 import { decodePeerAttachmentChunkBase64 } from './peerFileBase64';
+import { createMediaReadWindow } from './peerReadWindow';
 import { peerStreamPath } from './peerFileRegistry';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
@@ -22,6 +24,7 @@ function decodeBlock(result: DeviceFileResult, offset: number, length: number) {
 }
 
 type Block = { controller: AbortController; bytes: Promise<Uint8Array | null>; readers: number };
+
 export function createPlaybackReader(
   device: string, prepared: DeviceFileResult, trace: number,
   current: () => boolean, fetch: (range: FilePeerRange, signal: AbortSignal) => Promise<DeviceFileResult>,
@@ -30,6 +33,7 @@ export function createPlaybackReader(
   if (!validFileVersion(version) || prepared.playbackBase64 === undefined) return;
   const prefix = decodeBlock(prepared, 0, Math.min(size, FILE_PEER_START_BYTES));
   const blocks = new Map<number, Block>();
+  let window = createMediaReadWindow(peerStreamPath(device));
   let closed = false, legacy = false;
   const check = (signal?: AbortSignal) => {
     assertFileReadActive(signal);
@@ -41,7 +45,8 @@ export function createPlaybackReader(
     const controller = new AbortController();
     const end = Math.min(start + BLOCK, size) - 1;
     const started = Date.now();
-    const path = peerStreamPath(device);
+    const sample = window;
+    const { path, limit } = sample;
     const bytes = fetch({ start, end, version }, controller.signal).then(result => {
       check(controller.signal);
       if (result.size !== size || result.version !== version) throw new Error('FILE_PEER_CHANGED');
@@ -50,19 +55,25 @@ export function createPlaybackReader(
         return null;
       }
       const data = decodeBlock(result, start, end - start + 1);
+      const ms = Date.now() - started;
+      if (sample === window && data.length === BLOCK && peerStreamPath(device) === path) sample.observe(ms);
       mobileDebugLog('debug', 'files', 'playback block', {
-        trace, path, size: data.length, offset: start, ms: Date.now() - started,
+        trace, path, size: data.length, offset: start, ms, limit,
       });
       return data;
     });
     const entry = { bytes, controller, readers: 0 };
     blocks.set(start, entry);
-    void bytes.catch(() => { if (blocks.get(start) === entry) blocks.delete(start); });
+    void bytes.catch(() => {
+      if (blocks.get(start) !== entry) return;
+      blocks.delete(start);
+      if (sample === window) window = createMediaReadWindow(path);
+    });
     return entry;
   };
-  const trim = (start: number, limit: number) => {
+  const trim = (start: number) => {
     for (const [offset, block] of blocks) {
-      if (block.readers || (offset >= start && offset < start + limit * BLOCK)) continue;
+      if (block.readers || (offset >= start && offset < start + FILE_PEER_STREAM_READS_DIRECT * BLOCK)) continue;
       blocks.delete(offset);
       block.controller.abort();
     }
@@ -79,8 +90,10 @@ export function createPlaybackReader(
     while (cursor <= end) {
       check(signal);
       const offset = cursor - (cursor - prefix.length) % BLOCK;
-      const limit = filePeerStreamReadsInFlight(peerStreamPath(device));
-      trim(offset, limit);
+      const path = peerStreamPath(device);
+      if (path !== window.path) window = createMediaReadWindow(path);
+      const { limit } = window;
+      trim(offset);
       const entry = load(offset);
       entry.readers++;
       const cancel = () => {

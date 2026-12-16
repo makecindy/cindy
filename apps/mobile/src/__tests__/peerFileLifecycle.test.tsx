@@ -827,6 +827,38 @@ it.each([
   }
 });
 
+it.each([["image/jpeg", 4], ["application/pdf", 2]] as const)(
+  "grows the relay window for large originals only and preserves ordered writes (%s)",
+  async (mimeType, peak) => {
+    const off = installPeerStreamTransport(() => true, () => "relay");
+    const block = 256 * 1024;
+    const size = 12 * block + 23;
+    const offsets: number[] = [];
+    let active = 0, max = 0;
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true };
+      if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+      if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType, version: "a".repeat(64) };
+      if (request.action !== "stream-read") return { ok: true };
+      offsets.push(request.offset);
+      max = Math.max(max, ++active);
+      await new Promise(resolve => setTimeout(resolve, request.offset % (block * 2) ? 80 : 120));
+      active--;
+      return Buffer.alloc(Math.min(request.maxBytes, size - request.offset)).toString("base64");
+    });
+    try {
+      const pending = state.download("device", "cindy-file://unit/original");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(offsets).toEqual([0, block]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await pending).toMatchObject({ size, mimeType });
+      expect(max).toBe(peak);
+      expect(offsets).toEqual([...Array.from({ length: 13 }, (_, i) => i * block), size]);
+      expect(state.written).toEqual([...Array(12).fill(block), 23]);
+    } finally { off(); }
+  },
+);
+
 it("adjusts mobile stream-read pipelining dynamically when route switches between direct and relay", async () => {
   let routePath: "direct" | "relay" = "direct";
   let pathReads = 0;

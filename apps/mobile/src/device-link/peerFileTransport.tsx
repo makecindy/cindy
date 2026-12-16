@@ -24,6 +24,7 @@ import {
   type InvokeResultPayload,
 } from "@cindy/device-link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createMediaReadWindow } from "./peerReadWindow";
 import { createPeerFileCache } from './peerFileCache';
 import { createPeerFileResumeStore } from './peerFileResume';
 import { observeTransportAppState } from "./transportAppState";
@@ -150,6 +151,7 @@ export function PeerFileTransport() {
         handle: ReturnType<File["open"]>;
         size: number;
         offset: number;
+        originalImage: boolean;
         baseOffset: number;
         totalSize: number;
         onProgress?: (loaded: number, total: number) => void;
@@ -253,17 +255,21 @@ export function PeerFileTransport() {
         return result;
       });
       void (async () => {
-        const queue: Array<{ offset: number; bytes: number; data: Promise<string> }> = [];
+        const original = sinks.current.get(sink)?.originalImage;
+        let window: ReturnType<typeof createMediaReadWindow> | undefined;
+        const queue: Array<{ offset: number; bytes: number; data: Promise<string>; window: typeof window; started: number }> = [];
         let next = 0, queuedEnd = false;
         const fill = () => {
           const observedPath = peerStreamPath(stream.device);
           stream.path = observedPath;
-          const limit = filePeerStreamReadsInFlight(observedPath);
+          if (original && window?.path !== observedPath) window = createMediaReadWindow(observedPath);
+          const limit = window?.limit ?? filePeerStreamReadsInFlight(observedPath);
           while (queue.length < limit && !queuedEnd && !done) {
             const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, size - next);
+            const started = window ? Date.now() : 0;
             const data = read(next, Math.max(1, bytes));
             data.catch(() => undefined);
-            queue.push({ offset: next, bytes, data });
+            queue.push({ offset: next, bytes, data, window, started });
             next += bytes;
             if (bytes === 0) queuedEnd = true;
           }
@@ -276,6 +282,7 @@ export function PeerFileTransport() {
           if (block.bytes === 0) { if (base64 !== "") throw new Error("FILE_PEER_BLOCK"); break; }
           if (!writeSink(sink, block.offset, base64) || sinks.current.get(sink)?.offset !== block.offset + block.bytes)
             throw new Error("FILE_PEER_BLOCK");
+          if (block.bytes === FILE_PEER_WRITE_BATCH_BYTES) block.window?.observe(Date.now() - block.started);
           fill();
         }
         if (done) return;
@@ -883,6 +890,7 @@ export function PeerFileTransport() {
           handle,
           size: file.size,
           offset: 0,
+          originalImage: !preview && !range && !file.preview && /^image\//i.test(file.mimeType),
           baseOffset: resumeBase,
           totalSize,
           onProgress,

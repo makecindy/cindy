@@ -3,8 +3,8 @@ import { FILE_PEER_START_BYTES as HEAD, FILE_PEER_WRITE_BATCH_BYTES as BLOCK, ty
 import { createPlaybackReader } from '@/device-link/peerMediaRead';
 import { installPeerStreamTransport } from '@/device-link/peerFileRegistry';
 
-function sample() {
-  const data = Buffer.alloc(HEAD + BLOCK * 5 + 77);
+function sample(blocks = 5) {
+  const data = Buffer.alloc(HEAD + BLOCK * blocks + 77);
   for (let index = 0; index < data.length; index++) data[index] = index % 251;
   const version = 'a'.repeat(64);
   const reply = (start: number, end: number) => ({
@@ -34,6 +34,61 @@ describe('versioned playback windows', () => {
         expect(Buffer.from((await read(start, end))!).equals(data.subarray(start, end + 1))).toBe(true);
       }
       expect(fetch.mock.calls.map(([r]) => r.start)).toEqual(Array.from({ length: 6 }, (_, i) => HEAD + BLOCK * i));
+    } finally { read.close(); uninstall(); }
+  });
+
+  it('increases relay read-ahead only after sustained fast blocks and keeps adjacent blocks through a slowdown', async () => {
+    const { first, data, fetch } = sample(16);
+    const uninstall = installPeerStreamTransport(() => true, () => 'relay');
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+    try {
+      const requests = [];
+      for (let i = 0; i < 10; i++) {
+        const start = HEAD + i * BLOCK;
+        const pending = read(start, start + BLOCK - 1);
+        requests.push(fetch.mock.calls.length);
+        now += i === 5 ? 1900 : 700;
+        expect(Buffer.from((await pending)!).equals(data.subarray(start, start + BLOCK))).toBe(true);
+      }
+      expect(requests).toEqual([2, 3, 4, 6, 8, 9, 9, 9, 10, 11]);
+      expect(fetch.mock.calls.map(([range]) => range.start)).toEqual(Array.from({ length: 11 }, (_, i) => HEAD + i * BLOCK));
+    } finally { read.close(); clock.mockRestore(); uninstall(); }
+  });
+
+  it.each(['relay', null] as const)('keeps slow or unknown routes at two blocks (%s)', async path => {
+    const { first, fetch } = sample(12);
+    const uninstall = installPeerStreamTransport(() => true, () => path);
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+    try {
+      for (let i = 0; i < 9; i++) {
+        const start = HEAD + i * BLOCK;
+        const pending = read(start, start + BLOCK - 1);
+        now += path && i % 2 === 0 ? 1300 : 500;
+        await pending;
+        expect(fetch).toHaveBeenCalledTimes(i + 2);
+      }
+    } finally { read.close(); clock.mockRestore(); uninstall(); }
+  });
+
+  it('does not carry increased read-ahead across route changes', async () => {
+    const { first, fetch } = sample(20);
+    let path: 'direct' | 'relay' = 'relay';
+    const uninstall = installPeerStreamTransport(() => true, () => path);
+    const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+    const block = (index: number) => read(HEAD + index * BLOCK, HEAD + (index + 1) * BLOCK - 1);
+    try {
+      for (let i = 0; i < 5; i++) await block(i);
+      expect(fetch).toHaveBeenCalledTimes(8);
+      path = 'direct';
+      await block(9);
+      expect(fetch).toHaveBeenCalledTimes(12);
+      path = 'relay';
+      await block(14);
+      expect(fetch).toHaveBeenCalledTimes(14);
     } finally { read.close(); uninstall(); }
   });
 
