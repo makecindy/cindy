@@ -214,10 +214,12 @@ export interface OfflineManifestCandidate {
   savedAt: string;
 }
 
+type ManifestPromptResult = EndpointManifestDialogChoice | 'recovery-started';
+
 export interface BlockingResolveDeps {
   fetchManifest(timeoutMs: number): Promise<ManifestFetchResult>;
   resolveManifest?(): Promise<ResilientEndpointResult>;
-  promptRetry(context: ManifestPromptContext): EndpointManifestDialogChoice;
+  promptRetry(context: ManifestPromptContext): ManifestPromptResult | Promise<ManifestPromptResult>;
   exitApp(): void;
   timeoutMs?: number;
   allowHttp?: boolean;
@@ -341,13 +343,14 @@ export async function resolveClientEndpointsBlocking(
       logPath ?? 'n/a',
       offline ? 'available' : 'none',
     );
-    const choice = deps.promptRetry({
+    const choice = await deps.promptRetry({
       reason,
       kind,
       diagnosis,
       logPath,
       offlineSavedAt: offline?.savedAt ?? null,
     });
+    if (choice === 'recovery-started') return null;
     if (choice === 'exit') {
       deps.exitApp();
       return null;
@@ -363,11 +366,26 @@ export async function resolveClientEndpointsBlocking(
   }
 }
 
-export function promptRetryDialog(
+interface StartupRecovery {
+  isBetaRecoveryAvailable(): boolean;
+  launchStartupBetaRecovery(): Promise<boolean>;
+}
+
+function canRecoverStable(recovery?: StartupRecovery): boolean {
+  try {
+    return recovery?.isBetaRecoveryAvailable() ?? false;
+  } catch {
+    log.warn('Startup recovery unavailable');
+    return false;
+  }
+}
+
+export async function promptRetryDialog(
   context: ManifestPromptContext,
   sourceLabel: string,
   locale: EndpointManifestDialogLocale,
-): EndpointManifestDialogChoice {
+  recovery?: StartupRecovery,
+): Promise<ManifestPromptResult> {
   let copyStatus: EndpointManifestDialogCopyStatus = 'idle';
   for (;;) {
     const content = buildEndpointManifestDialogContent({
@@ -378,6 +396,7 @@ export function promptRetryDialog(
       diagnosis: context.diagnosis,
       logPath: context.logPath,
       copyStatus,
+      recoveryAvailable: canRecoverStable(recovery),
       offlineSavedAt: context.offlineSavedAt,
     });
     const clicked = dialog.showMessageBoxSync({
@@ -391,6 +410,15 @@ export function promptRetryDialog(
       noLink: true,
     });
     const action: EndpointManifestDialogAction = content.choices[clicked] ?? 'exit';
+    if (action === 'recover-stable') {
+      try {
+        if (await recovery?.launchStartupBetaRecovery()) return 'recovery-started';
+      } catch {
+        recovery = undefined;
+        log.warn('Startup recovery handoff failed');
+      }
+      continue;
+    }
     if (action !== 'copy-diagnostics') return action;
     try {
       clipboard.writeText(content.diagnosticsText);
@@ -652,7 +680,7 @@ function getLogDirSafe(): string | null {
   }
 }
 
-export async function initClientEndpoints(): Promise<boolean> {
+export async function initClientEndpoints(recovery?: StartupRecovery): Promise<boolean> {
   const versionSnapshot = getCindyVersionEndpointOverride();
   const source: EndpointSource = versionSnapshot
     ? { kind: 'file', filePath: 'Cindy Make' }
@@ -699,7 +727,7 @@ export async function initClientEndpoints(): Promise<boolean> {
               (url, timeoutMs) => fetchTextViaNet(`${url}?t=${Date.now()}`, timeoutMs),
             )
         : undefined,
-    promptRetry: (context) => promptRetryDialog(context, sourceLabel, dialogLocale),
+    promptRetry: (context) => promptRetryDialog(context, sourceLabel, dialogLocale, recovery),
     exitApp: () => app.exit(1),
     allowHttp: source.kind === 'file',
     expectedRegionWhenPresent: BUILD_AUTH_REGION,

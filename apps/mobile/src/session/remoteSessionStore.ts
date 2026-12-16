@@ -59,7 +59,7 @@ import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inputProjection';
 import { sortPendingInteractions } from '@/session/interactionModel';
-import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts } from '@/session/interactionDraftStore';
+import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts, clearPluginPublishDraft, prunePluginPublishDrafts } from '@/session/interactionDraftStore';
 import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
 import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
@@ -720,6 +720,67 @@ type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
 };
 const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
 let nextSessionAttentionReceiptVersion = 0;
+type ManualUnreadHold = {
+  token: symbol;
+  state: 'pending' | 'bound';
+  completionToken?: string;
+};
+export interface ManualUnreadHoldHandle {
+  bind(completionToken?: string): void;
+  release(): void;
+}
+const activeViewedSessionTokens = new Map<string, Set<{ token: symbol; deviceId?: string }>>();
+const manualUnreadHolds = new Map<string, Set<ManualUnreadHold>>();
+
+function normalizeManualUnreadToken(completionToken: string | undefined): string | undefined {
+  return typeof completionToken === 'string' && completionToken.length > 0 && completionToken.length <= 128
+    ? completionToken
+    : undefined;
+}
+
+function isManualUnreadLiveActivity(activity: RemoteSessionLiveActivity | undefined): boolean {
+  return activity?.phase === 'completed'
+    && activity.attention === true
+    && typeof activity.completionToken === 'string'
+    && activity.completionToken.startsWith('manual:');
+}
+
+function matchesBoundManualUnreadHold(
+  hold: Pick<ManualUnreadHold, 'completionToken'>,
+  activity: RemoteSessionLiveActivity | undefined,
+): boolean {
+  if (!activity || activity.phase !== 'completed' || activity.attention !== true) return false;
+  if (hold.completionToken !== undefined) {
+    return activity.completionToken === hold.completionToken;
+  }
+  return activity.completionToken === undefined;
+}
+
+function reconcileManualUnreadHoldsForActivity(
+  sessionId: string,
+  activity: RemoteSessionLiveActivity | undefined,
+): void {
+  const holds = manualUnreadHolds.get(sessionId);
+  if (!holds || holds.size === 0) return;
+  for (const hold of holds) {
+    if (hold.state === 'bound' && !matchesBoundManualUnreadHold(hold, activity)) {
+      holds.delete(hold);
+    }
+  }
+  if (holds.size === 0) manualUnreadHolds.delete(sessionId);
+}
+
+function hasActiveViewedSession(sessionId: string, deviceId?: string): boolean {
+  const entries = activeViewedSessionTokens.get(sessionId);
+  if (!entries || entries.size === 0) return false;
+  if (!deviceId) return true;
+  for (const entry of entries) {
+    if (!entry.deviceId || entry.deviceId === deviceId || sessionStateWriteAllowed(sessionId, deviceId)) {
+      return true;
+    }
+  }
+  return false;
+}
 function readSessionActivityMarker(sessionId: string): string | undefined {
   const deviceId = sessionDeviceIndex.get(sessionId);
   const shard = deviceId ? shards.get(deviceId) : undefined;
@@ -1212,8 +1273,14 @@ function scheduleErrorLiveActivityExpiryTimer(): void {
   }, delay);
 }
 
-function deleteSessionLiveActivity(sessionId: string): boolean {
+function deleteSessionLiveActivity(
+  sessionId: string,
+  options?: { preserveManualUnreadHold?: boolean },
+): boolean {
   if (errorLiveActivityExpiresAt.delete(sessionId)) scheduleErrorLiveActivityExpiryTimer();
+  if (!options?.preserveManualUnreadHold) {
+    reconcileManualUnreadHoldsForActivity(sessionId, undefined);
+  }
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -1402,6 +1469,7 @@ function sessionStateReadAllowed(sessionId: string, deviceId: string | undefined
 function clearSourcedSessionState(sessionId: string, sources: Map<string, string>): void {
   sources.delete(sessionId);
   if (sources === sessionInteractionSources) {
+    prunePluginPublishDrafts(sessionId);
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
   } else {
@@ -1497,6 +1565,7 @@ function invalidateSessionMessageWindowState(
 }
 
 function removeSessionRuntimeState(sessionId: string): void {
+  prunePluginPublishDrafts(sessionId);
   sessionRuntimeSources.delete(sessionId);
   sessionInteractionSources.delete(sessionId);
   protectedQuestions.delete(sessionId);
@@ -1531,8 +1600,66 @@ function removeSessionRuntimeState(sessionId: string): void {
   for (const key of interactionRevisionFloors.keys()) {
     if (key.startsWith(sessionPrefix)) interactionRevisionFloors.delete(key);
   }
+  for (const key of [...confirmedInteractionDismissals]) {
+    if (key.startsWith(sessionPrefix)) confirmedInteractionDismissals.delete(key);
+  }
   for (const key of optimisticInteractionMessageRollbacks.keys()) {
     if (key.startsWith(sessionPrefix)) optimisticInteractionMessageRollbacks.delete(key);
+  }
+}
+
+const MAX_ORPHAN_SESSION_METADATA_ENTRIES = 256;
+
+function isSessionRetainedForMetadata(sessionId: string): boolean {
+  return sessionDeviceIndex.has(sessionId)
+    || sessionsOpenedInDetail.has(sessionId)
+    || messages.has(sessionId)
+    || sessionMessageLifecycle.isVisible(sessionId);
+}
+
+function pruneOrphanSessionMap<V>(map: Map<string, V>, onEvict?: (value: V) => void): void {
+  if (map.size <= MAX_ORPHAN_SESSION_METADATA_ENTRIES) return;
+  for (const [sessionId, value] of [...map]) {
+    if (map.size <= MAX_ORPHAN_SESSION_METADATA_ENTRIES) break;
+    if (isSessionRetainedForMetadata(sessionId)) continue;
+    map.delete(sessionId);
+    onEvict?.(value);
+  }
+}
+
+function pruneOrphanSessionMetadata(): void {
+  pruneOrphanSessionMap(sessionRunStatus);
+  pruneOrphanSessionMap(sessionMakerActivityEpochs);
+  pruneOrphanSessionMap(sessionTurnBoundaryEpochs);
+  pruneOrphanSessionMap(sessionActivityIncomingEpochs);
+  pruneOrphanSessionMap(inputProjections);
+  pruneOrphanSessionMap(inputProjectionRemoteEpochs);
+  pruneOrphanSessionMap(inputProjectionRemoteQueuedEvidence);
+  pruneOrphanSessionMap(inputProjectionAuthorityEpochs, (epoch) => {
+    if (epoch > inputProjectionAuthorityEpochFloor) inputProjectionAuthorityEpochFloor = epoch;
+  });
+  pruneOrphanSessionMap(emptySessionMessageStructureTokens);
+  pruneOrphanSessionMap(sessionMessageSyncMarkers);
+  pruneOrphanSessionMap(livePlanSnapshots);
+  pruneOrphanSessionMap(sessionTaskUpdates);
+  pruneOrphanSessionMap(sessionParkedTaskUpdates);
+  if (confirmedInteractionDismissals.size > MAX_ORPHAN_SESSION_METADATA_ENTRIES) {
+    for (const key of [...confirmedInteractionDismissals]) {
+      if (confirmedInteractionDismissals.size <= MAX_ORPHAN_SESSION_METADATA_ENTRIES) break;
+      const sep = key.indexOf('\u0000');
+      const sessionId = sep >= 0 ? key.slice(0, sep) : key;
+      if (isSessionRetainedForMetadata(sessionId)) continue;
+      confirmedInteractionDismissals.delete(key);
+    }
+  }
+  if (interactionRevisionFloors.size > MAX_ORPHAN_SESSION_METADATA_ENTRIES) {
+    for (const key of [...interactionRevisionFloors.keys()]) {
+      if (interactionRevisionFloors.size <= MAX_ORPHAN_SESSION_METADATA_ENTRIES) break;
+      const sep = key.indexOf('\u0000');
+      const sessionId = sep >= 0 ? key.slice(0, sep) : key;
+      if (isSessionRetainedForMetadata(sessionId)) continue;
+      interactionRevisionFloors.delete(key);
+    }
   }
 }
 
@@ -2160,6 +2287,14 @@ function invalidateInputProjectionForOffline(sessionId: string): boolean {
 
 function commitInputProjection(sessionId: string, next: InputProjection, source?: QueueProjectionSource): boolean {
   const previous = inputProjections.get(sessionId);
+  const known = previous?.clearBoundary;
+  const incoming = next.clearBoundary;
+  if (next.sessionId !== sessionId || !incoming) {
+    if (known) next.clearBoundary = known;
+    else delete next.clearBoundary;
+  } else if (known?.deviceId === incoming.deviceId && known.value !== null) {
+    incoming.value = Math.max(known.value, incoming.value ?? 0);
+  }
   if (next.sessionId === sessionId && next.pendingQueue.length) {
     const ids = next.pendingQueue.map(item => item.clientId);
     if (source) {
@@ -2304,11 +2439,13 @@ function recomputeSessions(): void {
     )
     : null;
   const sessionsChanged = !sameElementRefs(mergedSessions, next);
-  if (sessionsChanged) mergedSessions = next;
-  sessionCatalogNotifyPending = true;
+  if (sessionsChanged) {
+    mergedSessions = next;
+    sessionCatalogNotifyPending = true;
+    mergedSessionById.clear();
+    for (const session of mergedSessions) mergedSessionById.set(session.id, session);
+  }
   reconcileVisibleSessions();
-  mergedSessionById.clear();
-  for (const session of mergedSessions) mergedSessionById.set(session.id, session);
   if (previousSubscribedUsage) {
     for (const [id, prevUsage] of previousSubscribedUsage) {
       const nextSession = mergedSessionById.get(id);
@@ -2339,7 +2476,10 @@ function recomputeSessions(): void {
       }
     }
   }
-  if (sessionsChanged) reconcileHomeSessions();
+  if (sessionsChanged) {
+    reconcileHomeSessions();
+    pruneOrphanSessionMetadata();
+  }
   let liveRowsReanchored = false;
   for (const session of mergedSessions) {
     bindPendingHostAnchorSendAt(session.id, session.userSendAt);
@@ -3855,7 +3995,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
     changed = pendingInteractionsAuthoritative.delete(sessionId) || changed;
     changed = invalidateInputProjectionForOffline(sessionId) || changed;
     bumpInputProjectionAuthorityEpoch(sessionId);
-    changed = deleteSessionLiveActivity(sessionId) || changed;
+    changed = deleteSessionLiveActivity(sessionId, { preserveManualUnreadHold: true }) || changed;
     changed = sessionGoalStatus.delete(sessionId) || changed;
     changed = sessionTaskUpdates.delete(sessionId) || changed;
     changed = sessionParkedTaskUpdates.delete(sessionId) || changed;
@@ -3883,6 +4023,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
 
 function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   pendingInteractionReads.delete(sessionId);
+  prunePluginPublishDrafts(sessionId);
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
   void clearHistoryDisk(deviceId, sessionId);
@@ -3915,6 +4056,10 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   sessionsOpenedInDetail.delete(sessionId);
   clearSessionMessageCache(sessionId, deviceId);
   if (messageStateChanged) bumpMessageVersion(sessionId);
+}
+
+function isBackgroundInteraction(item: PendingInteraction): boolean {
+  return item.request.kind === 'phone_diagnostics' || item.request.kind === 'plugin_publish_confirm';
 }
 
 export const remoteSessionStore = {
@@ -4170,7 +4315,84 @@ export const remoteSessionStore = {
       return;
     }
     shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    sessionCatalogNotifyPending = true;
     recomputeSessions();
+  },
+
+  applyDeviceTeammateTaskEnrichment(
+    deviceId: string,
+    deviceName: string,
+    enrichedSessions: readonly RemoteSession[],
+    carriedTeammateIds?: ReadonlySet<string>,
+    membershipEpochAtStart?: number,
+    mutationEpochAtStart?: number,
+  ): boolean {
+    const existing = shards.get(deviceId);
+    if (!existing) return false;
+    const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, existing.deviceName);
+    const enrichedById = new Map(enrichedSessions.map((session) => [session.id, session]));
+    const membershipUnchanged = membershipEpochAtStart === undefined
+      || readDeviceSessionListMembershipEpoch(deviceId) === membershipEpochAtStart;
+    const replaceCarried = mutationEpochAtStart !== undefined
+      && readDeviceSessionListMutationEpoch(deviceId) === mutationEpochAtStart;
+    const existingIds = new Set<string>();
+    const nextSessions: RemoteSession[] = [];
+    for (const session of existing.sessions) {
+      existingIds.add(session.id);
+      const matched = enrichedById.get(session.id);
+      if (!matched) {
+        if (membershipUnchanged && carriedTeammateIds?.has(session.id)) continue;
+        nextSessions.push(session);
+        continue;
+      }
+      if (
+        membershipUnchanged
+        && replaceCarried
+        && carriedTeammateIds?.has(session.id)
+        && sessionPendingWrites.pendingFields(session.id).length === 0
+        && !(Date.parse(session.updatedAt) > Date.parse(matched.updatedAt))
+      ) {
+        nextSessions.push(preserveSessionRuntimeFields(
+          stamp(matched, deviceId, resolvedDeviceName),
+          session,
+        ));
+        continue;
+      }
+      const nextTeammate = matched.taskTeammate;
+      const teammateChanged = nextTeammate !== undefined
+        && (
+          (session.taskTeammate ?? null) !== (nextTeammate ?? null)
+          && (
+            !session.taskTeammate
+            || !nextTeammate
+            || session.taskTeammate.id !== nextTeammate.id
+            || session.taskTeammate.name !== nextTeammate.name
+            || session.taskTeammate.avatar !== nextTeammate.avatar
+          )
+        );
+      const companionChanged = !session.companion && Boolean(matched.companion);
+      if (teammateChanged || companionChanged) {
+        nextSessions.push({
+          ...session,
+          ...(teammateChanged ? { taskTeammate: nextTeammate } : {}),
+          ...(companionChanged ? { companion: matched.companion } : {}),
+        });
+      } else {
+        nextSessions.push(session);
+      }
+    }
+    if (membershipUnchanged) {
+      for (const row of enrichedSessions) {
+        if (existingIds.has(row.id) || !isTeammateTask(row)) continue;
+        if (sessionPendingWrites.pendingFields(row.id).length > 0) continue;
+        nextSessions.push(stamp(row, deviceId, resolvedDeviceName));
+      }
+    }
+    if (remoteSessionListsEqual(existing.sessions, nextSessions)) return false;
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    sessionCatalogNotifyPending = true;
+    recomputeSessions();
+    return true;
   },
 
   hydrateDeviceSessionsIfEmpty(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): boolean {
@@ -4446,6 +4668,7 @@ export const remoteSessionStore = {
       return { cleared: false, previous, incomingEpoch };
     }
     markSessionMakerActivity(sessionId);
+    manualUnreadHolds.delete(sessionId);
     const receiptVersion = ++nextSessionAttentionReceiptVersion;
     suppressedSessionActivity.set(sessionId, {
       ...suppression,
@@ -4501,6 +4724,109 @@ export const remoteSessionStore = {
 
   getSessionActivityIncomingEpoch(sessionId: string): number {
     return sessionActivityIncomingEpochs.get(sessionId) ?? 0;
+  },
+
+  registerViewedSession(sessionId: string, deviceId?: string): () => void {
+    if (!sessionId) return () => {};
+    const entry = { token: Symbol('viewed-session'), deviceId: deviceId || undefined };
+    let entries = activeViewedSessionTokens.get(sessionId);
+    if (!entries) {
+      entries = new Set();
+      activeViewedSessionTokens.set(sessionId, entries);
+    }
+    entries.add(entry);
+    return () => {
+      const current = activeViewedSessionTokens.get(sessionId);
+      if (!current) return;
+      current.delete(entry);
+      if (current.size === 0) {
+        activeViewedSessionTokens.delete(sessionId);
+        if (manualUnreadHolds.delete(sessionId)) emit();
+      }
+    };
+  },
+
+  holdManualUnreadWhileViewed(sessionId: string, deviceId?: string): ManualUnreadHoldHandle | null {
+    if (!sessionId || !hasActiveViewedSession(sessionId, deviceId)) return null;
+    const hold: ManualUnreadHold = { token: Symbol('manual-unread-hold'), state: 'pending' };
+    let holds = manualUnreadHolds.get(sessionId);
+    if (!holds) {
+      holds = new Set();
+      manualUnreadHolds.set(sessionId, holds);
+    }
+    holds.add(hold);
+    const release = () => {
+      const current = manualUnreadHolds.get(sessionId);
+      if (!current || !current.delete(hold)) return;
+      if (current.size === 0) manualUnreadHolds.delete(sessionId);
+      emit();
+    };
+    const bind = (completionToken?: string) => {
+      const current = manualUnreadHolds.get(sessionId);
+      if (!current || !current.has(hold)) return;
+      const normalizedToken = normalizeManualUnreadToken(completionToken);
+      const liveActivity = sessionLiveActivity.get(sessionId);
+      if (!matchesBoundManualUnreadHold({ completionToken: normalizedToken }, liveActivity)) {
+        release();
+        return;
+      }
+      hold.state = 'bound';
+      hold.completionToken = normalizedToken;
+    };
+    return { bind, release };
+  },
+
+  isManualUnreadHeld(sessionId: string, deviceId?: string): boolean {
+    if (!hasActiveViewedSession(sessionId, deviceId)) return false;
+    const holds = manualUnreadHolds.get(sessionId);
+    if (!holds || holds.size === 0) return false;
+    const current = this.getSessionLiveActivity(sessionId, deviceId) ?? undefined;
+    for (const hold of holds) {
+      if (hold.state === 'pending' || matchesBoundManualUnreadHold(hold, current)) {
+        return true;
+      }
+    }
+    return false;
+  },
+
+  applyManualSessionUnread(
+    deviceId: string | undefined,
+    sessionId: string,
+    completionToken?: string,
+    expectedIncomingEpoch?: number,
+  ): boolean {
+    if (!sessionId) return false;
+    if (!sessionStateWriteAllowed(sessionId, deviceId)) return false;
+    if (
+      expectedIncomingEpoch !== undefined
+      && (sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch
+    ) {
+      return false;
+    }
+    const existing = this.getSessionLiveActivity(sessionId, deviceId);
+    const runStatus = readSessionRunStatus(sessionId);
+    if (
+      existing?.phase === 'running'
+      || existing?.phase === 'needs-interaction'
+      || runStatus.isRunning
+      || runStatus.sideTaskRunning
+    ) {
+      return false;
+    }
+    if (!acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return false;
+    const normalizedToken = normalizeManualUnreadToken(completionToken);
+    suppressedSessionActivity.delete(sessionId);
+    markSessionMakerActivity(sessionId);
+    const changed = writeSessionLiveActivity(sessionId, {
+      sessionId,
+      phase: 'completed',
+      compactDetail: '',
+      attention: true,
+      ...(normalizedToken ? { completionToken: normalizedToken } : {}),
+    });
+    bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+    if (changed) emit();
+    return true;
   },
 
   subscribeSessionActivitySuperseded(
@@ -4881,7 +5207,7 @@ export const remoteSessionStore = {
     emit();
   },
 
-  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt'>): boolean {
+  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt' | 'preview'>): boolean {
     const marker = sessionMessageSyncMarkers.get(sessionId);
     if (!marker) return false;
     return sessionMessageSyncMarkersEqual(marker, buildSessionMessageSyncMarker(session));
@@ -5233,7 +5559,9 @@ export const remoteSessionStore = {
           typeof requestId === 'string' ? currentByRequestId.get(requestId) : undefined,
         );
       }));
-    const streamingChanged = options.finalizeStreaming === true && next.some(item => item.request.kind !== 'phone_diagnostics')
+    prunePluginPublishDrafts(sessionId, new Set(next.flatMap(({ request }) =>
+      request.kind === 'plugin_publish_confirm' && typeof request.requestId === 'string' ? [request.requestId] : [])));
+    const streamingChanged = options.finalizeStreaming === true && next.some(item => !isBackgroundInteraction(item))
       ? flushAndFinalizeRemoteStreamingMessages(sessionId)
       : false;
     const authorityChanged = !pendingInteractionsAuthoritative.has(sessionId);
@@ -5247,11 +5575,12 @@ export const remoteSessionStore = {
     emit();
   },
 
-  setInputProjection(sessionId: string, projection: unknown, source?: QueueProjectionSource): void {
-    const next = normalizeInputProjection(projection, sessionId);
+  setInputProjection(sessionId: string, projection: unknown, source?: { deviceId: string; connectionEpoch?: number }): void {
+    const next = normalizeInputProjection(projection, sessionId, source?.deviceId ?? sessionDeviceIndex.get(sessionId));
     bumpInputProjectionAuthorityEpoch(sessionId);
     recordInputProjectionRemoteEvidence(sessionId, next.pendingQueue.map((item) => item.clientId));
-    commitInputProjection(sessionId, next, source);
+    commitInputProjection(sessionId, next, source?.connectionEpoch === undefined
+      ? undefined : { deviceId: source.deviceId, connectionEpoch: source.connectionEpoch });
   },
 
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
@@ -5277,8 +5606,14 @@ export const remoteSessionStore = {
     sessionId: string,
     projection: unknown,
     expectedEpoch: number,
-    options: { expectedRemoteEpoch?: number; acceptedClientId?: string; source?: QueueProjectionSource } = {},
+    options: {
+      expectedRemoteEpoch?: number;
+      expectedDeviceId?: string;
+      acceptedClientId?: string;
+      source?: QueueProjectionSource;
+    } = {},
   ): boolean {
+    if (!sessionStateWriteAllowed(sessionId, options.expectedDeviceId)) return false;
     const { expectedRemoteEpoch, acceptedClientId, source } = options;
     const remoteEpoch = inputProjectionRemoteEpochs.get(sessionId) ?? inputProjectionRemoteEpochFloor;
     const currentEpoch = inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
@@ -5290,7 +5625,8 @@ export const remoteSessionStore = {
       }
       return false;
     }
-    const next = normalizeInputProjection(projection, sessionId);
+    const deviceId = source?.deviceId ?? options.expectedDeviceId ?? sessionDeviceIndex.get(sessionId);
+    const next = normalizeInputProjection(projection, sessionId, deviceId);
     const queuedClientIds = new Set(next.pendingQueue.map((item) => item.clientId));
     if (acceptedClientId) queuedClientIds.add(acceptedClientId);
     recordInputProjectionRemoteEvidence(sessionId, queuedClientIds);
@@ -5481,8 +5817,10 @@ export const remoteSessionStore = {
           || (sessionMakerActivityEpochs.get(sessionId) ?? 0) > activityEpochAtFetchStart) continue;
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
-        suppressedSessionActivity.delete(sessionId);
-        changed = deleteSessionLiveActivity(sessionId) || changed;
+        if (!isManualUnreadLiveActivity(sessionLiveActivity.get(sessionId))) {
+          suppressedSessionActivity.delete(sessionId);
+          changed = deleteSessionLiveActivity(sessionId, { preserveManualUnreadHold: true }) || changed;
+        }
         const current = readSessionRunStatus(sessionId);
         changed = writeSessionRunStatus(sessionId, {
           ...current,
@@ -5499,9 +5837,9 @@ export const remoteSessionStore = {
   applyInteractionRequest(sessionId: string, item: PendingInteraction): void {
     if (isInteractionResolveSuppressed(sessionId, item)) return;
     recordInteractionChange(sessionId, interactionDedupeKey(item));
-    const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
-    const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
-    const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
+    const background = isBackgroundInteraction(item);
+    const streamingChanged = !background && flushAndFinalizeRemoteStreamingMessages(sessionId);
+    const reconnectCleared = !background && clearSessionReconnectAttempt(sessionId);
     const existing = pendingInteractions.get(sessionId) ?? [];
     const requestId = item.request.requestId;
     const fresher = pickFresherInteraction(
@@ -5741,10 +6079,14 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === MAKER_EVENT_BATCH_CHANNEL) {
-      for (const event of expandMakerEventBatchPayload(payload)) {
-        if (!isRecord(event)) continue;
-        this.applyMakerEventPush(event, deviceId);
-      }
+      const events = expandMakerEventBatchPayload(payload);
+      if (events.length === 0) return;
+      this.batch(() => {
+        for (const event of events) {
+          if (!isRecord(event)) continue;
+          this.applyMakerEventPush(event, deviceId);
+        }
+      });
       return;
     }
     if (channel === 'maker:status-changed' && isRecord(payload)) {
@@ -5884,6 +6226,7 @@ export const remoteSessionStore = {
           clearAskUserDraft(requestId);
         }
         clearIssueConfirmDraft(requestId);
+        clearPluginPublishDraft(requestId);
         this.dismissInteraction(sessionId, requestId);
         if (messageChanged && !pendingItem) emit();
       }
@@ -5891,8 +6234,7 @@ export const remoteSessionStore = {
     }
     if (channel === 'maker:input:projection' && isRecord(payload)) {
       const sessionId = readString(payload, 'sessionId');
-      if (sessionId) this.setInputProjection(sessionId, payload,
-        connectionEpoch === undefined ? undefined : { deviceId, connectionEpoch });
+      if (sessionId) this.setInputProjection(sessionId, payload, { deviceId, connectionEpoch });
       return;
     }
     if (channel === 'maker:goal:status-changed' && isRecord(payload)) {
@@ -6480,6 +6822,8 @@ export const remoteSessionStore = {
     errorLiveActivityExpiresAt.clear();
     clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
+    activeViewedSessionTokens.clear();
+    manualUnreadHolds.clear();
     sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
     sessionRuntimeSources.clear();
@@ -6768,6 +7112,18 @@ export const remoteSessionStore = {
 
   getInputProjection(sessionId: string): InputProjection {
     return inputProjections.get(sessionId) ?? EMPTY_INPUT_PROJECTION;
+  },
+
+  getInputClearBoundary(deviceId: string, sessionId: string): number | null | undefined {
+    const boundary = inputProjections.get(sessionId)?.clearBoundary;
+    const projected = boundary?.deviceId === deviceId ? boundary.value : undefined;
+    const session = sessionById(sessionId);
+    const clearedAt = session?.deviceLinkDeviceId === deviceId || session?.canonicalDeviceId === deviceId
+      ? session.clearedAt : undefined;
+    const parsed = typeof clearedAt === 'string' ? Date.parse(clearedAt) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.max(parsed, projected ?? 0);
+    if (projected !== undefined) return projected;
+    return clearedAt === null ? null : undefined;
   },
 
   getSessionLiveActivity(sessionId: string, deviceId?: string): RemoteSessionLiveActivity | null {
@@ -7113,11 +7469,16 @@ function buildSessionMessageSyncMarker(session: Pick<RemoteSession, '_count' | '
   };
 }
 
+function canonicalSyncPreview(preview: RemoteSession['preview']): string | null {
+  return preview?.trim() ? preview : null;
+}
+
 function sessionMessageSyncMarkersEqual(
   marker: SessionMessageSyncMarker,
   next: SessionMessageSyncMarker,
 ): boolean {
   if (marker.updatedAt !== next.updatedAt) return false;
+  if (canonicalSyncPreview(marker.preview) !== canonicalSyncPreview(next.preview)) return false;
   if (next.messageCount === null) return true;
   return marker.messageCount === next.messageCount;
 }
@@ -7138,6 +7499,7 @@ function writeSessionLiveActivity(
     return false;
   }
   sessionLiveActivity.set(sessionId, next);
+  reconcileManualUnreadHoldsForActivity(sessionId, next);
   syncLiveActivityErrorExpiry(sessionId, next);
   bumpHomeStatusVersion();
   return true;

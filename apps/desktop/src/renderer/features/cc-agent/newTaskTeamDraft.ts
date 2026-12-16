@@ -36,6 +36,7 @@ const editorMember = z.object({
     agentDeviceId: locationId,
     modelGroup: locationId,
     modelGroupOrigin: modelOrigin,
+    routeTaskEffort: z.string().nullable().optional(),
     pluginEngine: z.object({
       providerId: z.string().min(1),
       modelId: z.string().min(1),
@@ -56,6 +57,7 @@ const queuedMember = z.object({
     agent: z.enum(['claude-code', 'codex', 'pi', 'acp']),
     model: z.string(),
     modelGroup: z.string().min(1).optional(),
+    routeTaskEffort: z.string().nullable().optional(),
     effort: z.string().optional(),
     fast: fastMode.optional(),
     providerId: locationId,
@@ -91,6 +93,8 @@ const canvasSchema = z.object({
     name: z.string(),
     model: z.string().optional(),
     engineName: z.string().optional(),
+    projectName: z.string().optional(),
+    worktreeBranch: z.string().optional(),
     followsCompanionModel: z.boolean(),
     avatar: z.object({
       name: z.string(),
@@ -164,6 +168,7 @@ export function followNewTaskTeamHost(team: NewTaskTeamDraft, deviceId: string |
         fast: undefined,
         agentDeviceId: undefined,
         modelGroup: undefined,
+        routeTaskEffort: undefined,
       },
     })),
   };

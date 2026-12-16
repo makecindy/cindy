@@ -16,6 +16,7 @@ import { acquireApprovalLockSync } from '../../../desktop/src/main/cindy-brain/g
 import { isGhostInstallLockHeld } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.ts';
 import { acquireSqliteWriteLock, LedgerBusy } from '../../../desktop/src/main/plugin-market/ledgerWriteLock.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
+import { connectPluginImBinding, listPluginImBindings } from '../../../desktop/src/main/im/shared/pluginImConnectionStoreCore.ts';
 import { chromium } from 'playwright-core';
 
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
@@ -84,6 +85,11 @@ function testUninstallPublicationFailure(name: string, rosterFailure?: Error) {
     t.after(() => clearCurrentDbClient(db));
     markGhostUnread(f.id, 'existing', 1234);
     assert.ok(readGhostUnread(f.id));
+    const pairing = { channel: 'plugin', botId: 'fixture-buddy', pluginId: f.id,
+      ownerSenderId: 'fixture-sender', ownerRouteKey: 'fixture-route' } as const;
+    const imBinding = await connectPluginImBinding(pairing, 'Fixture');
+    const neighbor = await connectPluginImBinding({ ...pairing, pluginId: 'neighbor' }, 'Neighbor');
+    assert.ok(listPluginImBindings().some(binding => binding.id === imBinding.id));
     const failure = new Error('synthetic market ledger publication failure');
     const rename = syncFs.renameSync;
     const renameMock = t.mock.method(syncFs, 'renameSync', (from: PathLike, to: PathLike) => {
@@ -98,6 +104,7 @@ function testUninstallPublicationFailure(name: string, rosterFailure?: Error) {
     }
     if (notify) assert.equal(notify.mock.callCount(), 1);
     await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+    assert.deepEqual(listPluginImBindings(), [neighbor]);
     assert.equal(readGhostUnread(f.id), null);
     const ledger = new PluginMarketLedger(marketFile);
     ledger.recoverInterruptedWrite();

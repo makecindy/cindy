@@ -6,7 +6,6 @@ import {
   DropdownMenuFixedAnchor,
   DropdownMenuItem,
 } from '@/components/ui/dropdown-menu';
-import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { useLimitedAppearanceMascot, useLimitedAppearancePreference } from '@/hooks/useLimitedAppearancePreference';
 import { WinterCatArt } from './WinterCatArt';
@@ -14,7 +13,9 @@ import { watchWinterPerch } from './watchWinterPerch';
 import { winterCatCarry } from './winterCatCarry';
 import { winterLure } from './winterLure';
 import { winterCatPet } from './winterCatPet';
+import { winterCatBlink } from './winterCatBlink';
 import { winterReducedMotion } from './winterReducedMotion';
+import { watchFocusedWinterWindow } from './winterWindowShown';
 import { snowPuff } from './winterSnowPuff';
 import type { WinterTyping } from './winterTyping';
 
@@ -51,8 +52,10 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
     let layers = Array.from(el.querySelectorAll<SVGElement>('[data-depth]'));
     let pupils = Array.from(el.querySelectorAll<SVGEllipseElement>('.winter-pupil'));
     const reduced = winterReducedMotion(window);
-    let nativeHidden = false;
-    const hidden = () => document.hidden || nativeHidden || isWindowHidden();
+    const view = watchFocusedWinterWindow(() => onVisibility());
+    const hidden = () => !view.shown();
+    el.toggleAttribute('data-motion-paused', hidden());
+    const stopBlink = winterCatBlink(el, reduced);
     const pet = winterCatPet(el);
     function pose(t: number, x: number, y: number) {
       if (el && (!pupils[0]?.isConnected || !layers[0]?.isConnected)) {
@@ -368,18 +371,14 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
     document.addEventListener('pointermove', queueFollow, { passive: true });
     document.documentElement.addEventListener('pointerleave', reset);
     const onVisibility = () => {
+      el.toggleAttribute('data-motion-paused', hidden());
       reset();
       cancelNap();
       if (!hidden()) scheduleNap();
       scheduleSnowCatch();
     };
-    const offNativeVisibility = window.electronAPI?.onWindowHiddenChange?.((nextHidden) => {
-      nativeHidden = nextHidden;
-      onVisibility();
-    });
-    document.addEventListener('visibilitychange', onVisibility);
     const onReducedChange = () => { reset(); scheduleSnowCatch(); };
-    window.addEventListener('blur', reset); reduced.addEventListener('change', onReducedChange);
+    reduced.addEventListener('change', onReducedChange);
     return () => {
       wakeRef.current = () => {};
       busyReactionRef.current = () => {};
@@ -388,14 +387,14 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
       carry.stop(); root.removeAttribute('data-winter-dragging'); perch.dispose(); clearTap(); window.clearTimeout(smileTimer); cancelNap(); stopPlay(); stopEar(); pet.stop();
       document.removeEventListener('pointerup', release);
       document.removeEventListener('pointercancel', cancelPress);
-      document.removeEventListener('visibilitychange', onVisibility);
+      view.dispose();
+      stopBlink();
       composer?.removeEventListener('input', wake, true);
       document.removeEventListener('pointerdown', follow);
       document.removeEventListener('selectstart', holdSelection);
       document.removeEventListener('dragstart', holdSelection);
       cancelAnimationFrame(moveFrame); document.removeEventListener('pointermove', queueFollow); document.documentElement.removeEventListener('pointerleave', reset);
-      window.removeEventListener('blur', reset); reduced.removeEventListener('change', onReducedChange);
-      offNativeVisibility?.();
+      reduced.removeEventListener('change', onReducedChange);
     };
   }, [typing, waitingLabel, workingLabel]);
   const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {

@@ -1,9 +1,17 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
+import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
-import { getDbClient } from './client/current.js';
+import type { DbClient } from './client/DbClient.js';
+import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
+type HistoryDb = DbClient['drizzle'];
+const { isSharedGuest } = createAutoReviewIntentProjection();
+
+function hasSharedTaskAuthor() {
+  return sql`json_type(${messages.agentMeta}, '$.sharedTaskAuthor') IS NOT NULL`;
+}
 
 function isStructuredPersistedUserContent(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -29,6 +37,7 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
 
 export interface AgentHandoffHistoryRow {
   rowid?: number;
+  inheritedFromLead?: true;
   refusedTurnStart?: HistoryCursor;
   clientId: string;
   role: (typeof messages.$inferSelect)['role'];
@@ -44,8 +53,9 @@ export async function listMessagesForAgentHandoff(
   after?: HistoryCursor,
   role?: HistoryRole,
   before?: HistoryCursor,
+  client?: DbClient,
 ): Promise<AgentHandoffHistoryRow[]> {
-  return (await readHistoryPage(sessionId, { limit, role, after, before })).messages;
+  return (await readHistoryPage(sessionId, { limit, role, after, before, client })).messages;
 }
 
 export type HistoryCursor = { createdAt: number; rowid: number };
@@ -59,13 +69,160 @@ export function readAgentHandoffHistoryPage(
     after?: HistoryCursor;
     before?: HistoryCursor;
     detectTruncation?: boolean;
+    client?: DbClient;
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   return readHistoryPage(sessionId, options);
 }
 
-export function readAutoReviewHistoryPage(sessionId: string): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
-  return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
+function parseRawHistoryRow(r: {
+  rowid: number;
+  clientId: string;
+  role: (typeof messages.$inferSelect)['role'];
+  content: string;
+  createdAt: number;
+  agentMeta: string | null;
+  toolUseId: string | null;
+}): AgentHandoffHistoryRow | null {
+  let agentMeta: Record<string, unknown> | null = null;
+  if (r.agentMeta) {
+    try {
+      const parsed: unknown = JSON.parse(r.agentMeta);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        agentMeta = parsed as Record<string, unknown>;
+      }
+    } catch {
+    }
+  }
+  if (agentMeta?.voiceCall) return null;
+  if (agentMeta && typeof agentMeta.contextRebuild === 'object' && agentMeta.contextRebuild) {
+    return null;
+  }
+  if (agentMeta && typeof agentMeta.sessionImport === 'object' && agentMeta.sessionImport) {
+    return null;
+  }
+  if (agentMeta && typeof agentMeta.taskMove === 'object' && agentMeta.taskMove) return null;
+  let content: unknown = r.content;
+  if (r.role !== 'user') {
+    try {
+      content = JSON.parse(r.content);
+    } catch {
+    }
+  } else {
+    const isVerbatimReceiptText =
+      typeof agentMeta?.autoReviewUserText === 'string' &&
+      r.content === agentMeta.autoReviewUserText;
+    const trimmedContent = typeof r.content === 'string' ? r.content.trimStart() : '';
+    if (!isVerbatimReceiptText && (trimmedContent.startsWith('{') || trimmedContent.startsWith('['))) {
+      try {
+        const parsed: unknown = JSON.parse(r.content);
+        if (isStructuredPersistedUserContent(parsed)) {
+          content = parsed;
+        }
+      } catch {
+      }
+    }
+  }
+  return {
+    rowid: r.rowid,
+    clientId: r.clientId,
+    role: r.role,
+    content,
+    createdAt: r.createdAt,
+    agentMeta,
+    toolUseId: r.toolUseId ?? null,
+  };
+}
+
+function isInterruptedDelegatedMeta(agentMeta: Record<string, unknown> | null): boolean {
+  const receipt = agentMeta?.autoReviewUserText;
+  return Boolean(
+    receipt &&
+    typeof receipt === 'object' &&
+    !Array.isArray(receipt) &&
+    (receipt as Record<string, unknown>).kind === 'delegated-continuation' &&
+    (receipt as Record<string, unknown>).interrupted === true,
+  );
+}
+
+async function readLatestTurnStartMetadata(
+  db: HistoryDb,
+  sessionId: string,
+): Promise<{ latestTurnStart?: AgentHandoffHistoryRow; activeTurnInterrupted?: boolean }> {
+  const [sessRow] = await readHistorySession(db, sessionId);
+  const baseScope = and(
+    visibleHistoryScope(sessionId, sessRow, 'authorization'),
+    eq(messages.role, 'user'),
+    sql`(NOT json_valid(${messages.agentMeta}) OR (
+      COALESCE(json_extract(${messages.agentMeta}, '$.delivery'), '') != 'steer'
+      AND COALESCE(json_extract(${messages.agentMeta}, '$.autoResume'), 0) != 1
+      AND json_type(${messages.agentMeta}, '$.contextRebuild') IS NULL
+      AND COALESCE(json_extract(${messages.agentMeta}, '$.voiceCall'), 0) != 1
+      AND json_type(${messages.agentMeta}, '$.sessionImport') IS NULL
+      AND json_type(${messages.agentMeta}, '$.taskMove') IS NULL
+    ))`,
+  );
+  const selectCols = {
+    rowid: messageRowid,
+    clientId: messages.clientId,
+    role: messages.role,
+    content: messages.content,
+    createdAt: messages.createdAt,
+    agentMeta: messages.agentMeta,
+    toolUseId: messages.toolUseId,
+  };
+  const [latestRaw] = await db
+    .select(selectCols)
+    .from(messages)
+    .where(baseScope)
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  if (!latestRaw) return {};
+  const latest = parseRawHistoryRow(latestRaw);
+  if (!latest) return {};
+  if (!isInterruptedDelegatedMeta(latest.agentMeta)) {
+    return { latestTurnStart: latest };
+  }
+  const [underlyingRaw] = await db
+    .select(selectCols)
+    .from(messages)
+    .where(
+      and(
+        baseScope,
+        sql`(NOT json_valid(${messages.agentMeta}) OR NOT (
+          json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') = 'delegated-continuation'
+          AND COALESCE(json_extract(${messages.agentMeta}, '$.autoReviewUserText.interrupted'), 0) = 1
+        ))`,
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  const underlying = underlyingRaw ? parseRawHistoryRow(underlyingRaw) : null;
+  return {
+    ...(underlying ? { latestTurnStart: underlying } : {}),
+    activeTurnInterrupted: true,
+  };
+}
+
+async function readAuthorizationHistoryPage(
+  sessionId: string,
+  limit: number | null,
+  client: DbClient,
+  ownerEpoch?: number,
+) {
+  const page = await readHistoryPage(sessionId, {
+    limit, role: 'authorization', detectTruncation: limit !== null, client, ownerEpoch,
+  });
+  const metadata = await readLatestTurnStartMetadata(client.drizzle, sessionId);
+  return { ...page, ...metadata };
+}
+
+export async function readAutoReviewHistoryPage(sessionId: string, limit: number | null = 400) {
+  return readAuthorizationHistoryPage(sessionId, limit, getDbClient());
+}
+
+export function readWorkerAutoReviewHistoryPage(sessionId: string, owner: CurrentDbClientSnapshot, limit: number | null = 400) {
+  return readAuthorizationHistoryPage(sessionId, limit, owner.client, owner.clientEpoch);
 }
 
 function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
@@ -85,8 +242,32 @@ function authorizationAuthorityTime(row: AgentHandoffHistoryRow): number {
   return row.createdAt;
 }
 
-async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | null> {
-  const db = getDbClient().drizzle;
+export async function readActiveOrcaWorkerAuthorizationLink(db: HistoryDb, sessionId: string) {
+  const [row, other] = await db
+    .select({
+      teamId: orcaTeams.id,
+      leadSessionId: orcaTeams.leadSessionId,
+      workerId: orcaWorkers.id,
+      executionDeviceId: orcaWorkers.executionDeviceId,
+      remoteSessionId: orcaWorkers.remoteSessionId,
+    })
+    .from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+    .where(and(eq(orcaWorkers.sessionId, sessionId), eq(orcaTeams.status, 'active')))
+    .limit(2);
+  if (other || row?.leadSessionId === sessionId) throw new Error('Invalid Orca authorization membership');
+  return row ?? null;
+}
+
+export function orcaWorkerAuthorizationScope(
+  ownerEpoch: number,
+  sessionId: string,
+  link: NonNullable<Awaited<ReturnType<typeof readActiveOrcaWorkerAuthorizationLink>>>,
+): string {
+  return JSON.stringify([ownerEpoch, sessionId, link.teamId, link.leadSessionId, link.workerId, link.executionDeviceId, link.remoteSessionId]);
+}
+
+async function readActiveOrcaLeadSessionId(db: HistoryDb, sessionId: string): Promise<string | null> {
   try {
     const [row] = await db
       .select({ leadSessionId: orcaTeams.leadSessionId })
@@ -102,20 +283,59 @@ async function readActiveOrcaLeadSessionId(sessionId: string): Promise<string | 
   }
 }
 
+function readHistorySession(db: HistoryDb, sessionId: string) {
+  return db.select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+}
+
+function visibleHistoryScope(
+  sessionId: string,
+  session: Pick<typeof sessions.$inferSelect, 'clearedAt' | 'source' | 'createdAt'> | undefined,
+  role?: HistoryRole,
+) {
+  return and(
+    eq(messages.sessionId, sessionId),
+    isNull(messages.rewindAt),
+    session?.clearedAt == null ? undefined : gt(messages.createdAt, session.clearedAt),
+    role === 'authorization' && session?.source === 'side-chat' ? gte(messages.createdAt, session.createdAt) : undefined,
+  );
+}
+
+export async function readLatestVisibleLeadGuest(db: HistoryDb, sessionId: string) {
+  const [session] = await readHistorySession(db, sessionId);
+  if (!session) throw new Error('Orca Lead session is missing');
+  const isVisibleGuestMetadata = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN
+    ${hasSharedTaskAuthor()}
+    AND coalesce(json_extract(${messages.agentMeta}, '$.voiceCall'), 0) IN (0, '')
+    AND coalesce(json_type(${messages.agentMeta}, '$.contextRebuild'), 'null') NOT IN ('object', 'array')
+    AND coalesce(json_type(${messages.agentMeta}, '$.sessionImport'), 'null') NOT IN ('object', 'array')
+    AND coalesce(json_type(${messages.agentMeta}, '$.taskMove'), 'null') NOT IN ('object', 'array')
+    ELSE 0 END`;
+  const [guest] = await db
+    .select({ rowid: messageRowid, clientId: messages.clientId, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(visibleHistoryScope(sessionId, session, 'authorization'), eq(messages.role, 'user'), isVisibleGuestMetadata))
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  return guest ?? null;
+}
+
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance }: {
-    limit: number | null; role?: HistoryRole; after?: HistoryCursor; before?: HistoryCursor; detectTruncation?: boolean; allowOrcaLeadInheritance?: boolean;
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, client, ownerEpoch }: {
+    limit: number | null;
+    role?: HistoryRole;
+    after?: HistoryCursor;
+    before?: HistoryCursor;
+    detectTruncation?: boolean;
+    allowOrcaLeadInheritance?: boolean;
+    client?: DbClient;
+    ownerEpoch?: number;
   },
-): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor; orcaLeadRevocation?: OrcaLeadRevocation }> {
+  const dbClient = client ?? getDbClient();
+  const db = dbClient.drizzle;
+  const [sessRow] = await readHistorySession(db, sessionId);
   const afterWatermark =
     after === undefined
       ? undefined
@@ -131,9 +351,24 @@ async function readHistoryPage(
       ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
   const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
     AND json_valid(${messages.agentMeta}) THEN CASE
-      WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
-      THEN 0 ELSE 1 END ELSE 1 END`;
-  const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
+      WHEN ${hasSharedTaskAuthor()} THEN 1
+      WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') = 'scheduled-continuation' THEN 0
+      WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') = 'delegated-continuation' THEN CASE
+        WHEN json_type(${messages.agentMeta}, '$.autoReviewUserText.request.sessionId') = 'text'
+          AND length(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.sessionId')) > 0
+          AND json_type(${messages.agentMeta}, '$.autoReviewUserText.request.clientId') = 'text'
+          AND length(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.clientId')) > 0
+          AND (
+            (json_type(${messages.agentMeta}, '$.autoReviewUserText.request.plainBody') = 'true'
+              AND json_type(${messages.agentMeta}, '$.autoReviewUserText.request.delegatedText') = 'text'
+              AND length(trim(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.delegatedText'))) > 0)
+            OR (json_type(${messages.agentMeta}, '$.autoReviewUserText.request.ownerVerified') = 'true'
+              AND json_type(${messages.agentMeta}, '$.autoReviewUserText.request.userText') = 'text'
+              AND length(trim(json_extract(${messages.agentMeta}, '$.autoReviewUserText.request.userText'))) > 0)
+          )
+        THEN 1 ELSE 0 END
+      ELSE 1 END ELSE 1 END`;
+  const scope = and(visibleHistoryScope(sessionId, sessRow, role), afterWatermark,
     before && or(lt(messages.createdAt, before.createdAt),
       and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
   const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review', 'agent_switch']);
@@ -154,7 +389,6 @@ async function readHistoryPage(
     .where(
       and(
         scope,
-        role === 'authorization' && sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined,
         role === 'authorization'
           ? and(inArray(messages.role, ['user', 'ask_user', 'plan_review']), notScheduledExecution)
           : role === 'replay'
@@ -256,78 +490,47 @@ async function readHistoryPage(
   }
   const page = orderedRows
     .map((r) => {
-      let agentMeta: Record<string, unknown> | null = null;
-      if (r.agentMeta) {
-        try {
-          const parsed: unknown = JSON.parse(r.agentMeta);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            agentMeta = parsed as Record<string, unknown>;
-          }
-        } catch {
-        }
+      const message = parseRawHistoryRow(r);
+      if ((role === 'replay' || role === undefined) && message && message.agentMeta === null && r.agentMeta !== null) {
+        message.agentMeta = { invalidHandoffMetadata: true };
       }
-      if (agentMeta?.voiceCall) return null;
-      if (agentMeta && typeof agentMeta.contextRebuild === 'object' && agentMeta.contextRebuild) {
-        return null;
-      }
-      if (agentMeta && typeof agentMeta.sessionImport === 'object' && agentMeta.sessionImport) {
-        return null;
-      }
-      if (agentMeta && typeof agentMeta.taskMove === 'object' && agentMeta.taskMove) return null;
-      let content: unknown = r.content;
-      if (r.role !== 'user') {
-        try {
-          content = JSON.parse(r.content);
-        } catch {
-        }
-      } else {
-        const isVerbatimReceiptText =
-          typeof agentMeta?.autoReviewUserText === 'string' &&
-          r.content === agentMeta.autoReviewUserText;
-        const trimmedContent = typeof r.content === 'string' ? r.content.trimStart() : '';
-        if (!isVerbatimReceiptText && (trimmedContent.startsWith('{') || trimmedContent.startsWith('['))) {
-          try {
-            const parsed: unknown = JSON.parse(r.content);
-            if (isStructuredPersistedUserContent(parsed)) {
-              content = parsed;
-            }
-          } catch {
-          }
-        }
-      }
-      return {
-        rowid: r.rowid,
-        ...(refusedTurnStarts.has(r.clientId) ? { refusedTurnStart: refusedTurnStarts.get(r.clientId)! } : {}),
-        clientId: r.clientId,
-        role: r.role,
-        content,
-        createdAt: r.createdAt,
-        agentMeta,
-        toolUseId: r.toolUseId ?? null,
-      };
+      const refusedTurnStart = refusedTurnStarts.get(r.clientId);
+      return message && refusedTurnStart ? { ...message, refusedTurnStart } : message;
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
   if (role === 'authorization' && !after && !before && allowOrcaLeadInheritance !== false) {
-    const leadSessionId = await readActiveOrcaLeadSessionId(sessionId);
+    const worker = ownerEpoch === undefined ? null : await readActiveOrcaWorkerAuthorizationLink(db, sessionId);
+    const leadSessionId = ownerEpoch === undefined ? await readActiveOrcaLeadSessionId(db, sessionId) : worker?.leadSessionId;
     if (leadSessionId) {
       const leadPage = await readHistoryPage(leadSessionId, {
         limit,
         role: 'authorization',
         detectTruncation,
         allowOrcaLeadInheritance: false,
+        client: dbClient,
       });
       if (leadPage.messages.length > 0 || !leadPage.complete) {
         const merged = [
-          ...leadPage.messages.map((row, index) => ({ row, sourceOrder: 0, index, at: authorizationAuthorityTime(row) })),
+          ...leadPage.messages.map((row, index) => ({
+            row: { ...row, inheritedFromLead: true as const },
+            sourceOrder: 0,
+            index,
+            at: authorizationAuthorityTime(row),
+          })),
           ...page.map((row, index) => ({ row, sourceOrder: 1, index, at: authorizationAuthorityTime(row) })),
         ]
           .sort((a, b) => a.at - b.at || a.sourceOrder - b.sourceOrder || a.index - b.index)
           .map((entry) => entry.row);
         const truncatedMerged = limit !== null && merged.length > limit;
         const finalMessages = truncatedMerged ? merged.slice(-limit) : merged;
+        const orcaLeadRevocation = ownerEpoch !== undefined && worker && !worker.executionDeviceId && !worker.remoteSessionId &&
+          (leadPage.messages.some(isSharedGuest) || (!leadPage.complete && await readLatestVisibleLeadGuest(db, leadSessionId)))
+          ? { workerSessionId: sessionId, scope: orcaWorkerAuthorizationScope(ownerEpoch, sessionId, worker) }
+          : undefined;
         return {
           messages: finalMessages,
           complete: leadPage.complete && complete && !truncatedMerged,
+          ...(orcaLeadRevocation ? { orcaLeadRevocation } : {}),
         };
       }
     }

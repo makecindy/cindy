@@ -497,20 +497,60 @@ interface StartOptions {
   reason?: string;
 }
 
-const strictCloses = new WeakMap<Lark.WSClient, Promise<void>>();
+type ClosingSocket = { readyState: number };
+interface StrictClose {
+  original?: ClosingSocket;
+  uncertain?: boolean;
+  attempt?: Promise<() => void>;
+}
+const strictCloses = new WeakMap<Lark.WSClient, StrictClose>();
 
-async function closeAndConfirm(client: Lark.WSClient) {
-  const sdk = client as unknown as { isConnecting?: boolean; wsConfig?: { getWSInstance?(): { readyState: number } } };
-  const socket = sdk.wsConfig?.getWSInstance?.();
+function unconfirmed(): never { throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED'); }
+
+async function closeAndConfirm(client: Lark.WSClient, state: StrictClose) {
+  const sdk = client as unknown as {
+    isConnecting?: boolean;
+    wsConfig?: { getWSInstance?(): ClosingSocket | null | undefined };
+  };
+  const observe = () => {
+    if (typeof sdk.wsConfig?.getWSInstance !== 'function') unconfirmed();
+    return sdk.wsConfig.getWSInstance();
+  };
+  if (state.uncertain) unconfirmed();
+  state.uncertain = true;
+  const before = observe();
+  if (before && state.original && before !== state.original) unconfirmed();
+  state.original ??= before ?? undefined;
   const stable = sdk.isConnecting === false;
-  client.close({ force: true });
-  if (!stable || !socket) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
-  const deadline = performance.now() + 15_000;
-  while (socket.readyState !== 3) {
-    if (socket.readyState !== 2 || performance.now() >= deadline) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
-    await new Promise(resolve => setTimeout(resolve, 10));
+  const verify = () => {
+    state.uncertain = true;
+    if (!stable || sdk.isConnecting !== false || observe() != null) unconfirmed();
+    state.uncertain = false;
+  };
+  try { client.close({ force: true }); }
+  catch (error) {
+    const remaining = observe();
+    if (stable && sdk.isConnecting === false && (remaining == null || remaining === before)) state.uncertain = false;
+    throw error;
   }
-  if (sdk.wsConfig?.getWSInstance?.() || sdk.isConnecting) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  verify();
+  const socket = state.original;
+  if (socket) {
+    const deadline = performance.now() + 15_000;
+    while (socket.readyState !== 3) {
+      if (socket.readyState !== 2 || performance.now() >= deadline) unconfirmed();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+  return verify;
+}
+
+async function strictClose(client: Lark.WSClient) {
+  const state: StrictClose = strictCloses.get(client) ?? {};
+  strictCloses.set(client, state);
+  const attempt = state.attempt ??= closeAndConfirm(client, state);
+  try { return await attempt; }
+  finally { if (state.attempt === attempt) state.attempt = undefined; }
 }
 
 interface StopOptions {
@@ -574,9 +614,8 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     try {
       log.info('[feishu/wsClient] closing WS client');
       if (opts.requireClosed) {
-        const closed = strictCloses.get(closingClient) ?? closeAndConfirm(closingClient);
-        strictCloses.set(closingClient, closed);
-        await closed;
+        const verify = await strictClose(closingClient);
+        verify();
         if (S().client !== closingClient) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
       } else closingClient.close({ force: true });
     } catch (err) {
@@ -969,7 +1008,7 @@ async function processClaimedMessage(
       ? {
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
-      : {}),
+      : { verifiedOwnerRespondentId: senderOpenId }),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,
       ...(resolvedReply.attachments?.length ? { feishuReplyAttachments: resolvedReply.attachments } : {}),

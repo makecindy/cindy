@@ -20,7 +20,7 @@ const larkMocks = vi.hoisted(() => {
         path: unknown;
         data: unknown;
       },
-    ): Promise<{ data: { message_id: string; thread_id?: string } }> {
+    ): Promise<{ code?: number; data: { message_id: string; thread_id?: string; chat_id?: string } }> {
       replyOwners.push(this);
       void payload;
       return Promise.resolve({ data: { message_id: 'om_replied', thread_id: 'omt_r1' } });
@@ -1357,6 +1357,80 @@ describe('private notification topic output', () => {
     write: (key: string, value: string) => { stored.set(key, value); return true; },
   } } as IMHost;
   beforeEach(() => { vi.clearAllMocks(); stored.clear(); getScope().host = host; rebindFresh(); });
+
+  it.each([true, false])('rejects explicit replies outside the requested topic before POST (plain=%s)', async plain => {
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [
+      { message_id: 'om_other', chat_id: 'oc_private', thread_id: 'omt_other' },
+    ] } });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'topic answer', {
+      plain, replyToMessageId: 'om_other', assertCurrent: () => undefined,
+    })).rejects.toThrow();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['wrong-chat', 'missing-thread', 'deleted', 'missing', 'rejected', 'network'] as const)(
+    'fails closed when explicit topic reply lookup is %s', async shape => {
+      const message = { message_id: 'om_anchor', chat_id: 'oc_private', thread_id: 'omt_private',
+        ...(shape === 'wrong-chat' ? { chat_id: 'oc_other' } : {}),
+        ...(shape === 'missing-thread' ? { thread_id: undefined } : {}),
+        ...(shape === 'deleted' ? { deleted: true } : {}) };
+      if (shape === 'network') larkMocks.getMessage.mockRejectedValueOnce(new Error('lookup failed'));
+      else larkMocks.getMessage.mockResolvedValueOnce({ code: shape === 'rejected' ? 999 : 0,
+        data: { items: shape === 'missing' ? [] : [message] } });
+      await expect(outbound.sendProactiveText('feishu-topic:om_root:omt_private:oc_private', 'answer', {
+        plain: true, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+      })).rejects.toThrow();
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['revoked', 'rebound'] as const)('blocks topic replies when %s during lookup', async shape => {
+    let revoked = false;
+    larkMocks.getMessage.mockImplementationOnce(async () => {
+      if (shape === 'revoked') revoked = true;
+      else outbound.bindClient(otherCreds);
+      return { data: { items: [{ message_id: 'om_anchor', chat_id: 'oc_private', thread_id: 'omt_private' }] } };
+    });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'answer', {
+      plain: true, replyToMessageId: 'om_anchor',
+      assertCurrent: () => { if (revoked) throw new Error('Task stopped'); },
+    })).rejects.toThrow();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('preserves explicit same-topic replies and verifies their receipts (plain=%s)', async plain => {
+    const location = { chat_id: 'oc_private', thread_id: 'omt_private' };
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    larkMocks.reply.mockResolvedValueOnce({ data: { ...location, message_id: 'om_answer' } });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'answer', {
+      plain, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+    })).resolves.toEqual({ messageId: 'om_answer' });
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+    });
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['wrong-topic', 'lookup', 'unsupported'] as const)('enforces explicit topic reply receipts without fallback (%s)', async shape => {
+    const location = { chat_id: 'oc_private', thread_id: 'omt_private' };
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    larkMocks.reply.mockResolvedValueOnce({ code: shape === 'unsupported' ? 230072 : 0,
+      data: shape === 'unsupported' ? { message_id: '' } : { message_id: 'om_answer' } });
+    if (shape !== 'unsupported') larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location,
+      message_id: 'om_answer', ...(shape === 'wrong-topic' ? { thread_id: 'omt_other' } : {}) }] } });
+    const sending = outbound.sendProactiveText('feishu-topic:om_root:omt_private:oc_private', 'answer', {
+      plain: false, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+    });
+    if (shape === 'lookup') await expect(sending).resolves.toEqual({ messageId: 'om_answer' });
+    else await expect(sending).rejects.toThrow();
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+    });
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])('keeps unknown writes across restart (accepted id: %s)', async hasReceipt => {
     const location = { message_id: 'om_answer', chat_id: 'oc_private', thread_id: 'omt_private' };

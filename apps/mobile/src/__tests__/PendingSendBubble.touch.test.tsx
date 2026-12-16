@@ -67,7 +67,7 @@ vi.mock('@react-native-menu/menu', async () => {
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
-vi.mock('lucide-react-native', () => ({ Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pencil: () => null, RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
   Monitor: () => null, Smartphone: () => null, Clock: () => null, ChevronDown: () => null }));
@@ -84,7 +84,7 @@ vi.mock('@/session/SentInlineAtomBody', async () => {
   };
 });
 vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null,
-  useSentAttachmentThumbsVersion: () => 0 }));
+  useSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key === 'message.queue.deliveryUnconfirmed'
     || key === 'message.queue.recheckDelivery'
@@ -282,7 +282,7 @@ it('lets an in-flight local outbox message open its cancel action', () => {
   act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
   expect(removeOutbox).toHaveBeenCalledWith('a');
 });
-it('offers retry and delete on a failed send without opening it first, and re-uploads only the failed image', () => {
+it('keeps retry visible, puts delete in the overflow menu and re-uploads only the failed image', () => {
   show({ actions: null, phase: 'failed', queueIndex: null, attachmentCount: 2, thumbs: [
     { key: 'a-slot-0', uri: 'file:///ok.jpg', ossRef: 'cindy-oss-attach://ok', uploading: false },
     { key: 'a-slot-1', uri: 'file:///bad.jpg', ossRef: null, uploading: false, failed: true },
@@ -291,7 +291,10 @@ it('offers retry and delete on a failed send without opening it first, and re-up
   act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.imageRetry.a-slot-1"]')!.click());
   act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRetry.a"]')!.click());
   expect(retryOutbox.mock.calls).toEqual([['a'], ['a']]);
-  act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
+  expect(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).toBeNull();
+  const menu = handlers.get('pendingSend.outboxMenu.a')!;
+  expect(menu.actions).toEqual([expect.objectContaining({ id: 'delete' })]);
+  act(() => (menu.onPressAction as (e: { nativeEvent: { event: string } }) => void)({ nativeEvent: { event: 'delete' } }));
   expect(removeOutbox).toHaveBeenCalledWith('a');
   expect(select).not.toHaveBeenCalled();
 });

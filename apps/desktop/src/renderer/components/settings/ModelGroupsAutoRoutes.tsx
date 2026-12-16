@@ -1,5 +1,5 @@
 import { useRoutingPrivacy } from './routingPrivacy';
-import { remoteSourceCreditsStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -57,6 +57,7 @@ import {
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupSourceKey,
+  modelGroupUsesAlignment,
   modelGroupWeight,
   sourceRouteModelShown,
   type ModelGroupException,
@@ -84,11 +85,12 @@ import {
   formatProviderAccountLabel,
   isGeneratedSubscriptionProviderName,
   pluginEngineContainerName,
+  remoteProviderSourceDisplay,
   sameSubscriptionBrand,
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
-import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -525,34 +527,13 @@ export function useSourceOptions(
             provider,
           };
         }
-        const remoteMultiOrUnknownPool = (provider.subscriptionAccountKeys?.length ?? 0) >= 2
-          || (Boolean(provider.subscriptionAccountPool) && provider.subscriptionAccountKeys?.length !== 1);
-        const remoteIdentity = !remoteMultiOrUnknownPool
-          ? (provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim())
-          : undefined;
-        const containerName = subscriptionProviderContainerName(provider, [remoteIdentity]);
-        const usesGeneratedName = provider.customName !== true
-          && (provider.source === 'builtin' || isGeneratedSubscriptionProviderName(provider.name, [remoteIdentity]));
-        const remoteBaseName = remoteMultiOrUnknownPool ? containerName : provider.name;
-        const remoteDisplay = remoteIdentity && usesGeneratedName
-          ? {
-              label: `${formatProviderAccountLabel(provider, remoteIdentity)} · ${device.name}`,
-              displayTitle: remoteIdentity,
-              displayContainer: containerName !== remoteIdentity ? containerName : undefined,
-              displayDetail: device.name,
-            }
-          : {
-              label: `${remoteBaseName} · ${device.name}`,
-              displayTitle: remoteBaseName,
-              displayDetail: device.name,
-            };
         return {
           usable: usableProvider(provider),
           key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
           providerId: provider.id, agentDeviceId: device.deviceId,
           retained: catalogs.get(device.deviceId)?.retained,
           visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
-          ...remoteDisplay,
+          ...remoteProviderSourceDisplay(provider, device.name),
           provider,
           remotePool: remotePools.get(remoteAccountPoolKey({ deviceId: device.deviceId, providerId: provider.id })),
         };
@@ -796,11 +777,25 @@ export function SourceRouteDetail(props: SourceRouteDetailProps) {
 
 function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
   const { options, taskRouteIndex } = props;
-  const index = useMemo(() => ({
-    ...taskRouteIndex, sourceLabels: new Map(options.map(option => [option.key, option.label])),
-  }), [options, taskRouteIndex]);
+  const index = useMemo(() => {
+    const remote = new Map(taskRouteIndex.remote);
+    const remoteOptions = new Map<string, Map<string, Provider>>();
+    const sourceLabels = new Map(taskRouteIndex.sourceLabels);
+    for (const { key, label, agentDeviceId, provider } of options) {
+      sourceLabels.set(key, label);
+      if (!agentDeviceId || !provider) continue;
+      let providers = remoteOptions.get(agentDeviceId);
+      if (!providers) {
+        providers = new Map(remote.get(agentDeviceId)?.providers.map(item => [item.id, item]));
+        remoteOptions.set(agentDeviceId, providers);
+      }
+      providers.set(provider.id, provider);
+    }
+    for (const [deviceId, providers] of remoteOptions) remote.set(deviceId, { providers: [...providers.values()] });
+    return { ...taskRouteIndex, sourceLabels, remote };
+  }, [options, taskRouteIndex]);
   const { usages, total } = useRouteProviderTasks(props.route, index);
-  return <SourceRouteDetailBody {...props} tasksBySource={usages} routeTasks={total} />;
+  return <SourceRouteDetailBody {...props} taskRouteIndex={index} tasksBySource={usages} routeTasks={total} />;
 }
 
 const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
@@ -998,6 +993,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
           </SettingsSection>
           <SettingsSection
             title={t('modelGroups.settings.sources')}
+            wrapHeader={modelGroupUsesAlignment(route.strategy)}
             action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
               sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))} />}
             description={route.strategy === 'weighted'
@@ -1028,12 +1024,12 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                   option?.displayDetail,
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
-                const credits = sourceCreditsStatus(options, source);
-                const remoteCredits = remoteSourceCreditsStatus(options, source);
-                const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
-                const offHint = !route.auto ? null
-                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceCreditsStatus(options, other)?.blocked
+                const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);
+                const poolUsesCredits = sourceUsesPoolCredits(options, source);
+                const offHint = modelGroupUsesAlignment(route.strategy)
+                  ? t('modelGroups.settings.sourceOffAlignmentHint') : !route.auto ? null
+                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceQuotaStatus(options, other)?.blocked
                     && !wholeSourceStatus(options, other, t, localProvidersLoaded))
                     ? t('modelGroups.settings.sourceOffHint')
                     : t('modelGroups.settings.sourceOffHintNoAlternative');
@@ -1064,25 +1060,21 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
                     hint={(() => {
                       const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
-                      if (!credits && !remoteCredits && !poolUsesCredits) return sourceRowHint(detail, reason);
+                      if (!quota && !poolUsesCredits) return sourceRowHint(detail, reason);
                       return <>
                         {sourceRowHint(detail, reason)}
-                        {credits && <>
+                        {quota && <>
                           {(detail || reason) && ' · '}
-                          <SourceCreditsControl status={credits} checked={source.allowCredits === true}
+                          <SourceCreditsControl status={{ ...quota, usingCredits: quota.usingCredits && !reason && !source.off }} checked={source.allowCredits === true}
                             onChange={(checked) => void patchSource(key, 'allowCredits', (item) => ({
                               ...item, allowCredits: checked ? true : undefined,
                             }))} />
-                        </>}
-                        {remoteCredits && <>
-                          {(detail || reason) && ' · '}
-                          <SourceCreditsBalance status={remoteCredits} />
                         </>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
                       </>;
                     })()}
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
-                    className={sourceRowClassName(source.off, !!reason || credits?.blocked === true)}
+                    className={sourceRowClassName(source.off, !!reason || quota?.blocked === true)}
                     trailing={
                       <div className="flex shrink-0 items-center gap-1">
                         {tasksBySource && (

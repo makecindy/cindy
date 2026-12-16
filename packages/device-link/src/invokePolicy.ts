@@ -6,6 +6,7 @@ import {
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   TASK_MIGRATION_RECEIVE_TIMEOUT_MS,
 } from './taskMigration.js';
+import { isOrcaRemoteWorkerWorktreeStatus, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from './orcaRemoteWorker.js';
 import type { InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
@@ -46,6 +47,7 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'git-context:mr-status',
   'maker:remote-resources:manifest',
   'maker:remote-resources:list',
+  'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
   'maker:usage:zhipu-coding-plan',
@@ -85,6 +87,8 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
 }
 
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
+  'device-link:subscribe',
+  'device-link:unsubscribe',
   'maker:create-session',
   CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:send',
@@ -133,6 +137,11 @@ export function isInteractiveInvoke(channel: string, args?: readonly unknown[]):
 }
 
 export type InvokePriority = 'interactive' | 'foreground' | 'background';
+
+export function isLatestHistoryRead(payload: InvokePayload): boolean {
+  return payload.channel === 'local-db:messages:view'
+    && (payload.args?.[1] as { before?: unknown } | undefined)?.before == null;
+}
 
 export function resolveInvokePriority(channel: string, backgroundHint?: boolean, args?: readonly unknown[]): InvokePriority {
   if (isInteractiveInvoke(channel, args)) return 'interactive';
@@ -300,7 +309,8 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
 ]);
 
 export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): boolean {
-  return isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
+  return (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL && isOrcaRemoteWorkerWorktreeStatus(args?.[0]))
+    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
 }
 
 export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number {

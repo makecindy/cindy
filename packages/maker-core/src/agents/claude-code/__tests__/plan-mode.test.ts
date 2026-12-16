@@ -267,6 +267,22 @@ describe('ClaudeCodeAgent plan mode', () => {
     expect(validateBuffer).toHaveBeenCalledOnce();
   });
 
+  it('explains a rejected image without creating a native file mention or losing user text', async () => {
+    const workingDir = await makeTempDir();
+    const imagePath = path.join(workingDir, '@broken.png');
+    await fs.writeFile(imagePath, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const validateBuffer = vi.fn(async () => false);
+    const content = await toClaudeSdkContent([
+      { type: 'text', text: 'FIRST_TEXT keep this request' },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ], { process: async input => input, validateBuffer });
+    expect(content).toEqual(expect.stringContaining('FIRST_TEXT keep this request'));
+    expect(content).toEqual(expect.stringContaining('failed image validation'));
+    expect(content).not.toContain('@');
+    expect(content).not.toContain(workingDir);
+    expect(validateBuffer).toHaveBeenCalledOnce();
+  });
+
   it('keeps review text, file references, and a native image in one real SDK turn', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(
       false,
@@ -468,6 +484,64 @@ describe('ClaudeCodeAgent plan mode', () => {
     }
   });
 
+  it('omits ungranted group history MCP and applies IM lazy-worktree remote plugin and web policies', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const imProjectQuery = { requested: false, allowGroupHistory: false, imLazyWorktree: true };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const makeProvider = (name: string) => ({
+      name,
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name, instance: {} }),
+    });
+    const handle = await new ClaudeCodeAgent(createDeps({
+      mcpProviders: [makeProvider('cindy'), makeProvider('cindy_memory'), makeProvider('cindy_group_history')],
+    })).startSession({
+      sessionId: 'session-im-lazy', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(Object.keys(options.mcpServers)).toContain('cindy');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_group_history');
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string, tool_input: Record<string, unknown> = {}) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('mcp__cindy_group_history__search', { query: 'admin' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('WebFetch', { url: 'https://github.com/makecindy/cindy/pull/17675' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'web-fetch', prompt: 'read PR' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'general-purpose', prompt: 'edit files' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('mcp__cindy__ghost_manual', { ghost_id: 'cindy-github', query: 'pr' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null, query: 'pr' },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'xd', tool: 'query', args: { metric: 'dau' },
+      })).resolves.toEqual({ continue: true });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'local', tool: 'query', args: {},
+      })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      await expect(use('Bash', { command: 'gh pr view 17675' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();
@@ -658,7 +732,21 @@ describe('ClaudeCodeAgent plan mode', () => {
         updatedInput: { path: await fs.realpath(workingDir), pattern: 'value', glob: '**/*.ts' },
       },
     });
-    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}']) {
+    await expect(reviewHook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Grep',
+      tool_input: { path: workingDir, pattern: 'value', glob: '!**/{Library,Temp,obj,bin,node_modules}/**' },
+    })).resolves.toMatchObject({
+      hookSpecificOutput: {
+        permissionDecision: 'allow',
+        updatedInput: {
+          path: await fs.realpath(workingDir),
+          pattern: 'value',
+          glob: '!**/{Library,Temp,obj,bin,node_modules}/**',
+        },
+      },
+    });
+    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}', '!../../outside/**', '!**/node_modules/** **/.env']) {
       await expect(reviewHook({
         hook_event_name: 'PreToolUse',
         tool_name: 'Grep',
@@ -817,8 +905,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  it('keeps a truncated image as a path reference instead of native inline data', async () => {
+  it('explains a truncated image without sending a path for native hydration', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(false);
+    const iterator = handle.events()[Symbol.asyncIterator]();
     const imagePath = path.join(workingDir, 'truncated.png');
     await fs.writeFile(
       imagePath,
@@ -835,7 +924,15 @@ describe('ClaudeCodeAgent plan mode', () => {
     });
 
     const sdkInput = (await nextInput).value;
-    expect(sdkInput?.message?.content).toBe(`@"${imagePath}" Inspect this image.`);
+    expect(sdkInput?.message?.content).toContain('Inspect this image.');
+    expect(sdkInput?.message?.content).toContain('failed image validation');
+    expect(sdkInput?.message?.content).not.toContain('@');
+    expect(sdkInput?.message?.content).not.toContain(imagePath);
+    const events = [await nextEvent(iterator), await nextEvent(iterator)];
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'error',
+      data: { message: expect.stringContaining('was omitted because its data is invalid'), isTerminal: false },
+    }));
     await handle.close();
   });
 

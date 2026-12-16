@@ -8,9 +8,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { acquireHostAdmission, AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutoverSocket } from '../host-cutover-launch';
-import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
+import { linuxCutoverPaths, linuxDesktopLaunchPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
 import * as bootIdentity from '../localDb/schemaMigrationBootIdentity';
-import { recoveryMessage, resolveRestart } from '../profileHandoverRecovery';
+import { showStartupErrorBox } from '../desktopStartupLifecycle';
+import { recoveryFailure, recoveryMessage, resolveRestart } from '../profileHandoverRecovery';
 
 let profile: string;
 beforeEach(() => { profile = realpathSync(mkdtempSync(join(tmpdir(), 'private-user-'))); });
@@ -27,6 +28,52 @@ async function launch(env: NodeJS.ProcessEnv = {}) {
   expect(authenticatedClientSingleton(profile, env)).toBeUndefined();
   return render(error);
 }
+
+it('starts a packaged Linux dev desktop without preparing a Host cutover', () => {
+  expect(linuxDesktopLaunchPaths(profile, 'dev', { handover: false })).toBeUndefined();
+  expect(() => linuxCutoverPaths(profile, 'dev')).toThrow(AdmissionError);
+});
+
+it.each([
+  { handover: true },
+  { handover: false, resetId: 'reset' },
+  { handover: false, result: 'attach' },
+  { handover: false, resetId: '' },
+  { handover: false, result: '' },
+])('refuses an explicit Linux dev handover request %j', request => {
+  expect(() => linuxDesktopLaunchPaths(profile, 'dev', request)).toThrow(AdmissionError);
+});
+
+it.each(['global', 'cn'])('still checks the existing Linux %s receipt on ordinary launch', region => {
+  expect(linuxDesktopLaunchPaths(profile, region, { handover: false })).toEqual(linuxCutoverPaths(profile, region));
+});
+
+it('rejects unrecognized Linux regions even on ordinary launch', () => {
+  expect(() => linuxDesktopLaunchPaths(profile, 'unknown', { handover: false })).toThrow(AdmissionError);
+});
+
+it.each([['REBOOT', 'WRITER_RESTART_REQUIRED'], ['OFFLINE', 'HOST_OFFLINE']] as const)(
+  'waits for Electron readiness before showing the Linux %s recovery dialog',
+  async (stage, key) => {
+    const ready = Promise.withResolvers<void>();
+    const showErrorBox = vi.fn();
+    const shown = showStartupErrorBox({ whenReady: () => ready.promise }, { showErrorBox }, render(recoveryFailure(stage)), 'linux');
+    expect(showErrorBox).not.toHaveBeenCalled();
+    ready.resolve();
+    await shown;
+    expect(showErrorBox).toHaveBeenCalledTimes(1);
+    expect(showErrorBox).toHaveBeenCalledWith('Cindy', expected(key, stage));
+  },
+);
+
+it.each(['darwin', 'win32'] as const)('shows the recovery dialog immediately on %s', async platform => {
+  const whenReady = vi.fn(async () => {});
+  const showErrorBox = vi.fn();
+  const shown = showStartupErrorBox({ whenReady }, { showErrorBox }, render(recoveryFailure('REBOOT')), platform);
+  expect(showErrorBox).toHaveBeenCalledWith('Cindy', expected('WRITER_RESTART_REQUIRED', 'REBOOT'));
+  expect(whenReady).not.toHaveBeenCalled();
+  await shown;
+});
 
 it('distinguishes an active writer from an unverifiable handover without printing diagnostic input', () => {
   const error = new AdmissionError('WRITER_STILL_RUNNING');

@@ -59,6 +59,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
   const ref = <T>(current: T) => ({ current });
   const listContentLength = ref<number | undefined>(undefined);
   const state = {
+    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined),
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
@@ -166,6 +167,17 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer));
 });
 afterEach(() => { setMobileDebugSink(undefined); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('notifies the session when the user drags the message list without history positioning', () => {
+  const h = harness();
+  const onUserScrollBegin = vi.fn();
+  h.state.onUserScrollBeginRef.current = onUserScrollBegin;
+  h.state.historyPositioningRef.current = false;
+
+  h.handleScrollBeginDrag(h.scrollEvent(1200));
+
+  expect(onUserScrollBegin).toHaveBeenCalledTimes(1);
+});
 
 describe('late native positioning after task reentry', () => {
   it.each(['touch', 'drag', 'momentum'] as const)('releases an interrupted %s when the task hides', (kind) => {

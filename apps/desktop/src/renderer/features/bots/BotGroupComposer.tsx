@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
+import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
 import { WinterFieldCap } from '@/components/xmas/WinterDecor';
 import {
   DropdownMenu,
@@ -27,7 +26,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
-import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import type { UseAttachmentsReturn } from '@/hooks/useAttachments';
@@ -67,9 +65,16 @@ import {
   type BotGroupMention,
   type BotGroupQuoteDisplay,
   type BotGroupQuoteView,
+  type BotGroupSlowmodeScope,
   type ChatServerResult,
   type ChatServerApi,
 } from '../../../shared/botGroupChat';
+import {
+  formatBotGroupSlowmodeDuration,
+  recordBotGroupSlowmodeLimit,
+  recordBotGroupSlowmodeSent,
+  useBotGroupSlowmodeCooldown,
+} from './botGroupSlowmode';
 import { BotGroupQuotePreview } from './BotGroupQuote';
 import {
   botGroupAttachmentSignature,
@@ -101,8 +106,8 @@ import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { botGroupInputElement, registerBotGroupMemberMention, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
-
-const BotGroupTextEditor = lazy(() => import('./BotGroupTextEditor').then(module => ({ default: module.BotGroupTextEditor })));
+import { BotGroupTextEditor } from './BotGroupTextEditor';
+import { botGroupListDoc } from './botGroupEditorText';
 
 const THREAD_ALL_ALIASES = ['所有人', 'all', 'everyone'] as const;
 
@@ -177,6 +182,9 @@ export function BotGroupComposer({
   disabled = false,
   topicMode = false,
   canPostTopic = true,
+  slowmodeSeconds = 0,
+  slowmodeScope,
+  slowmodeSelfLastSentAt = null,
   planState = null,
   divisionSteps = false,
   allowMentionAll = true,
@@ -208,6 +216,9 @@ export function BotGroupComposer({
   disabled?: boolean;
   topicMode?: boolean;
   canPostTopic?: boolean;
+  slowmodeSeconds?: number;
+  slowmodeScope?: BotGroupSlowmodeScope;
+  slowmodeSelfLastSentAt?: number | null;
   planState?: BotGroupComposerPlanState | null;
   divisionSteps?: boolean;
   allowMentionAll?: boolean;
@@ -234,10 +245,16 @@ export function BotGroupComposer({
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
   const savedDraft = threadAttempt?.sending ? undefined : getDraft(draftKey);
-  const [{ text, richText, initialPaste, foldRestoredValue }, setInput] = useState(() => {
+  const [{ text, richText, initialPaste, initialListSelection, foldRestoredValue }, setInput] = useState(() => {
     const text = botGroupDraftText(savedDraft?.text);
     const folded = isLongPasteText(text);
-    return { text, richText: folded, initialPaste: null as BotGroupInitialPaste | null, foldRestoredValue: folded };
+    return {
+      text,
+      richText: folded || Boolean(botGroupListDoc(text)),
+      initialPaste: null as BotGroupInitialPaste | null,
+      initialListSelection: null as { start: number; end: number } | null,
+      foldRestoredValue: folded,
+    };
   });
   const setText = (text: string) => setInput(current => current.text === text ? current : {
     ...current, text, initialPaste: text ? current.initialPaste : null, foldRestoredValue: false,
@@ -245,7 +262,8 @@ export function BotGroupComposer({
   const restoreDraftText = useCallback((text: string) => {
     const folded = isLongPasteText(text);
     setInput(current => current.text ? current : {
-      text, richText: current.richText || folded, initialPaste: null, foldRestoredValue: folded,
+      text, richText: current.richText || folded || Boolean(botGroupListDoc(text)),
+      initialPaste: null, initialListSelection: null, foldRestoredValue: folded,
     });
   }, []);
   const [error, setError] = useState('');
@@ -382,9 +400,16 @@ export function BotGroupComposer({
     if (topicMode && !thread && attachmentCount > previousAttachmentCount.current) setTopicComposerOpen(true);
     previousAttachmentCount.current = attachmentCount;
   }, [attachmentCount, thread, topicMode]);
+  const effectiveSlowmodeScope: BotGroupSlowmodeScope = slowmodeScope ?? (topicMode && !thread ? 'topic_post' : 'message');
+  const slowmodeCooldown = useBotGroupSlowmodeCooldown({
+    groupId,
+    scope: effectiveSlowmodeScope,
+    intervalSeconds: slowmodeSeconds,
+    selfLastSentAt: slowmodeSelfLastSentAt,
+  });
   const tooManyAttachments = attachmentCount > BOT_GROUP_ATTACHMENTS_MAX;
   const canSend =
-    !disabled && !voice.isBusy && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
+    !disabled && !voice.isBusy && !slowmodeCooldown.active && (trimmed.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
   const showStop = !voice.isBusy && !thread && canStop && running && trimmed.length === 0 && attachmentCount === 0;
 
   useEffect(() => {
@@ -480,7 +505,15 @@ export function BotGroupComposer({
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
       });
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
-      if (!result.ok) { fail(chatErrorKey(result.errorCode)); return; }
+      if (!result.ok) {
+        if (result.errorCode === 'SLOWMODE_LIMITED') {
+          const retryAt = result.retryAt ?? (result.retryAfterMs ? Date.now() + result.retryAfterMs : Date.now() + 5_000);
+          recordBotGroupSlowmodeLimit(groupId, result.slowmodeScope ?? 'message', retryAt);
+        }
+        fail(chatErrorKey(result.errorCode));
+        return;
+      }
+      recordBotGroupSlowmodeSent(groupId, 'message');
       const sentFiles = new Map(files.map(file => [file.id, file]));
       const keepFile = (file: AttachedFile) => {
         const sent = sentFiles.get(file.id);
@@ -598,6 +631,7 @@ export function BotGroupComposer({
       quote: sentQuote,
       files,
       attachmentScope,
+      slowmodeScope: effectiveSlowmodeScope,
       enqueueOperationId: attempt.enqueueOperationId,
       ...(attempt.editSource ? { editSource: attempt.editSource } : {}),
     });
@@ -651,13 +685,13 @@ export function BotGroupComposer({
     if (disabled || sendingRef.current) return;
     const pastedAttachments = splitPastedAttachments(event.clipboardData, filePathOf);
     if (addDraftAttachments(pastedAttachments.files, pastedAttachments.images)) { event.preventDefault(); return; }
-    if (sending || voice.isBusy) return;
+    if (sending || voice.isBusy || richText) return;
     const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
     const end = textareaRef.current?.selectionEnd ?? start;
-    const folds = !richText && isLongPasteText(pasted);
+    const folds = isLongPasteText(pasted);
     const next = text.slice(0, start) + pasted + text.slice(end);
-    const measured = richText || folds ? next.length : pasted.replace(/\r\n?/g, '\n').length + next.length - pasted.length;
+    const measured = folds ? next.length : pasted.replace(/\r\n?/g, '\n').length + next.length - pasted.length;
     const overLimit = thread && measured > BOT_GROUP_MESSAGE_MAX_CHARS;
     if (overLimit) toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS }));
     if (folds) {
@@ -690,13 +724,22 @@ export function BotGroupComposer({
     }
   };
 
+  const slowmodeHint = slowmodeCooldown.active
+    ? t(effectiveSlowmodeScope === 'topic_post' ? 'bots.groupChat.composer.slowmodeTopicCooldown' : 'bots.groupChat.composer.slowmodeCooldown', {
+        duration: formatBotGroupSlowmodeDuration(slowmodeCooldown.remainingSeconds, t),
+      })
+    : slowmodeSeconds > 0
+      ? t(effectiveSlowmodeScope === 'topic_post' ? 'bots.groupChat.composer.slowmodeTopicActive' : 'bots.groupChat.composer.slowmodeActive', {
+          duration: formatBotGroupSlowmodeDuration(slowmodeSeconds, t),
+        })
+      : null;
   const hint = !hasMembers
     ? t('bots.groupChat.composer.noMembers')
     : tooLong
       ? t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS })
       : tooManyAttachments
         ? t('bots.groupChat.composer.tooManyAttachments', { max: BOT_GROUP_ATTACHMENTS_MAX })
-        : null;
+        : slowmodeHint;
   const actionLabel = showStop
     ? t('bots.groupChat.composer.stop')
     : thread ? t('bots.groupChat.server.sendReply') : t('bots.send');
@@ -788,7 +831,7 @@ export function BotGroupComposer({
   if (!topicComposerExpanded) {
     return (
       <div data-bot-group-composer className={BOT_GROUP_COMPOSER_DOCK}>
-        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'flex items-center justify-start')}>
+        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'flex items-center justify-start gap-3')}>
           <button
             type="button"
             data-testid="bot-group-new-topic-button"
@@ -799,6 +842,11 @@ export function BotGroupComposer({
             <Plus size={15} strokeWidth={2.2} aria-hidden />
             <span>{t('bots.groupChat.composer.newTopic')}</span>
           </button>
+          {slowmodeHint ? (
+            <span data-testid="bot-group-slowmode-hint" className="min-w-0 truncate text-12 tabular-nums text-[var(--text-tertiary)]" aria-live="polite">
+              {slowmodeHint}
+            </span>
+          ) : null}
         </div>
       </div>
     );
@@ -829,7 +877,9 @@ export function BotGroupComposer({
         {aboveCard}
         {mention.list}
         <div ref={setWinterField} className="relative w-full">
-          <WinterFieldCap field={winterField} mascot={!thread} busy={running} />
+          <ComposerPetSlot scope={thread ? null : groupId} field={winterField} activity={running ? 'running' : error ? 'failed' : 'idle'}>
+            {active => <WinterFieldCap field={winterField} mascot={!active && !thread} busy={running} />}
+          </ComposerPetSlot>
           <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div
@@ -920,16 +970,18 @@ export function BotGroupComposer({
               onUpdate={sending ? noop : (id, update) => { onDraftEditing?.(); attachmentState.updateFile(id, update); }}
             />
           ) : null}
-          {richText ? <Suspense fallback={<Spinner size={16} data-bot-group-composer-loading={!disabled ? '' : undefined} />}><BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste} inputRef={textareaRef}
+          {richText ? <BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste}
+            initialListSelection={initialListSelection} inputRef={textareaRef}
             disabled={disabled} readOnly={sending || voice.isBusy} foldRestoredValue={foldRestoredValue && voice.displayText === text}
             label={thread ? t('bots.groupChat.server.replyPlaceholder') : t('bots.groupChat.composer.label')}
             placeholder={placeholder} maxLength={thread ? BOT_GROUP_MESSAGE_MAX_CHARS : undefined}
             onChange={(value, edit) => { mention.onChange(value, edit); groupMask?.participate(); }}
             onKeyDown={handleInputKeyDown} onPaste={handlePaste}
+            onPasteTooLong={() => toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS }))}
             onFocus={mention.textareaProps.onFocus} onBlur={mention.textareaProps.onBlur} onSelect={mention.textareaProps.onSelect}
             ariaProps={{ 'aria-autocomplete': mention.textareaProps['aria-autocomplete'],
               'aria-controls': mention.textareaProps['aria-controls'], 'aria-activedescendant': mention.textareaProps['aria-activedescendant'] }}
-          /></Suspense> : <textarea
+          /> : <textarea
             ref={element => { textareaRef.current = element; }}
             value={voice.displayText}
             rows={1}
@@ -939,7 +991,17 @@ export function BotGroupComposer({
             {...mention.textareaProps}
             readOnly={sending || voice.isBusy}
             placeholder={placeholder}
-            onChange={(event) => { mention.onChange(event.target.value); groupMask?.participate(); }}
+            onChange={event => {
+              const { value, selectionStart, selectionEnd } = event.currentTarget;
+              mention.onChange(value);
+              if (!mention.composingRef.current && !voice.isBusy && botGroupListDoc(value)) {
+                setInput(current => ({
+                  ...current, richText: true,
+                  initialListSelection: { start: selectionStart, end: selectionEnd },
+                }));
+              }
+              groupMask?.participate();
+            }}
             onPaste={handlePaste}
             onKeyDown={handleInputKeyDown}
             className={BOT_GROUP_COMPOSER_INPUT}
@@ -1002,7 +1064,7 @@ export function BotGroupComposer({
               </DropdownMenu>
               {footerStart?.(sending)}
               {groupMask && !thread && conversationKind !== 'direct' && <GroupMaskIndicator groupId={groupId} onTakeOver={() => textareaRef.current?.focus()} />}
-              <span className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" aria-live="polite">
+              <span data-testid={slowmodeHint && hint === slowmodeHint ? 'bot-group-slowmode-hint' : undefined} className="min-w-0 truncate text-12 tabular-nums text-[var(--text-tertiary)]" aria-live="polite">
                 {hint}
               </span>
             </div>
