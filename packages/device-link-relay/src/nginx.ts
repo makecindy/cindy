@@ -401,6 +401,7 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
           fallback = body.slice(old.open, old.end - 1);
           body = body.slice(0, old.start) + body.slice(old.end);
         }
+        body += `\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
         for (const d of [...parse('body', body)].reverse()) {
           const exempted = exemptRedirect(body, d, CHALLENGE_PATTERN);
           if (exempted === body && redirectsPlainHttp(d, files, main)) {
@@ -410,7 +411,7 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
           }
           body = exempted;
         }
-        return `${body}\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        return body;
       });
     }
     httpServer =
