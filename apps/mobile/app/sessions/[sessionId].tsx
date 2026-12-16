@@ -266,8 +266,9 @@ import {
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
+import { sessionOpenFor } from '@/debug/sessionOpen';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
-import { HistoryViewHandoff, historyAfter, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { HistoryViewHandoff, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
   consumePendingSideChatMenuAction,
@@ -1380,6 +1381,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return () => {
         messageScreenFocusedRef.current = false;
+        sessionOpenFor(deviceId, sessionId)?.leave();
         findRemoteHistoryView(deviceId, sessionId)?.setActive(false);
         const authority = messageAuthorityRef.current;
         messageAuthorityRef.current = null;
@@ -1394,6 +1396,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const active = nextState === 'active';
       messageAppActiveRef.current = active;
       if (!active) {
+        sessionOpenFor(deviceId, sessionId)?.leave();
         findRemoteHistoryView(deviceId, sessionId)?.setActive(false);
         const authority = messageAuthorityRef.current;
         messageAuthorityRef.current = null;
@@ -4452,9 +4455,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const isReopen = !options.replaceMessages
       && (historyView.view.getSnapshot().ready || storedMessagesAtStart.length > 0)
       && storedSessionAtStart !== null;
+    let earlyPage: Promise<void> | undefined;
     const prepareLinkAndSubscription = async () => {
       await retryRemoteSyncRead(syncRun, () => openLink(deviceId));
       if (subscriptionRetryIsStale()) return;
+      sessionOpenFor(deviceId, sessionId)?.linkOpened();
       let subscriptionAttemptVersion = syncReopenCoordinator.captureVersion();
       const sessionsReady = sessionsSubscriptionCoordinatorRef.current!.start({
         identity: subscriptionIdentityAtStart,
@@ -4466,8 +4471,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         },
       });
       const needsAck = (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null) === null;
-      await waitForCachedSubscription(syncRun, isReopen && needsAck, sessionsReady,
-        () => (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null) !== null);
+      const subscribed = () => (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null) !== null;
+      const turnStarted = storedSessionAtStart?.activeTurnStartedAt;
+      if (isReopen && needsAck && turnStarted && !subscriptionRetryIsStale() && messageAuthorityCurrent()) {
+        const snapshot = historyView.view.getSnapshot();
+        if (snapshot.ready && snapshot.stale && !snapshot.loading && !snapshot.error && historyView.view.isActive()
+          && turnStarted > historyViewEndMs(snapshot)) {
+          earlyPage = historyView.view.refresh();
+        }
+      }
+      await waitForCachedSubscription(syncRun, isReopen && needsAck, sessionsReady, subscribed);
     };
     const retryRead = <T,>(read: () => Promise<T>): Promise<T> => {
       let failedAtVersion: number | null = null;
@@ -4518,6 +4531,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setLoading(true);
     try {
       await prepareLinkAndSubscription();
+      sessionOpenFor(deviceId, sessionId)?.linkReady();
       reportSyncPhase('link-ready');
       if (syncRun.isStale() || !messageAuthorityCurrent()) return;
       const ackAtReadStart = getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null;
@@ -4540,11 +4554,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         readMetadata: () => retryRead(fetchSessionMetadata),
         isReopen,
         storedSession: storedSessionAtStart,
-        eager: !isReopen || pushRefresh || ackAtReadStart !== null || historyView.view.getSnapshot().ready,
+        eager: !isReopen || pushRefresh || ackAtReadStart !== null || historyView.view.getSnapshot().ready
+          || !remoteSessionStore.isSessionMessageWindowSynced(sessionId, storedSessionAtStart),
         isWindowSynced: (sessionMeta) => remoteSessionStore.isSessionMessageWindowSynced(sessionId, sessionMeta),
         readLatest: async () => {
           if (options.replaceMessages && historyView.view.getSnapshot().ready) historyView.view.reset();
-          await historyView.view.refresh(false, ackAtReadStart !== null);
+          if (earlyPage && ackAtReadStart === null) await earlyPage;
+          else await historyView.view.refresh(false, ackAtReadStart !== null);
           const viewState = historyView.view.getSnapshot();
           if (!viewState.error && viewState.ready) {
             usedHistoryView = true;
@@ -14078,6 +14094,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
+                    historyReceipt={historyView.snapshot.stale ? undefined : historyView.snapshot.readReceipt}
                     readingTailFresh={readingTailFresh}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}

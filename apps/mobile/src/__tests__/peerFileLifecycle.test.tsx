@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
-import { createDirectRuntimeBridge, parseFilePeerRequest } from "@cindy/device-link";
+import { createDirectRuntimeBridge, parseFilePeerRequest, readDeviceFile } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
 import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
@@ -527,6 +527,42 @@ it.each(["reset", "abort", "peer-closed"] as const)("respects %s during receive"
   await result;
   expect(closes()).toHaveLength(cause === "reset" ? 0 : 1);
   expect(state.commands.filter((c) => c.action === "close").map((c) => c.args[0])).toEqual([id]);
+});
+
+it("falls back once per image when the peer probe stalls, without opening a late stream", async () => {
+  const prepared = { size: 508321, mimeType: "image/png", transferRequired: true, ossKey: "" };
+  const fallback = vi.fn(async () => ({ ...prepared, transferRequired: false, ossKey: "fallback" }));
+  const start = Date.now();
+  const times: number[] = [];
+  state.rpc.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({
+    version: 1, streaming: true, streamTransport: true,
+  }), 29_927)));
+  const load = (url: string) => readDeviceFile({
+    prepare: async () => prepared,
+    peer: metadata => state.download("device", url, undefined, 1, metadata),
+    fallback,
+  }).then(result => { times.push(Date.now() - start); return result; });
+  const results = Promise.all([load("one.png"), load("two.png")]);
+  await vi.advanceTimersByTimeAsync(29_927);
+  expect(times).toEqual([5000, 5000]);
+  await expect(results).resolves.toMatchObject([{ ossKey: "fallback" }, { ossKey: "fallback" }]);
+  expect(fallback).toHaveBeenCalledTimes(2);
+  expect(state.rpc).toHaveBeenCalledOnce();
+  expect(() => state.rpc.mock.calls[0][3].preSend()).toThrow("FILE_PEER_CANCELLED");
+  expect(state.commands).toHaveLength(0);
+});
+
+it("releases a cancelled image probe immediately without penalizing the next read", async () => {
+  const abort = new AbortController();
+  const image = { size: 508321, mimeType: "image/png" };
+  state.rpc.mockImplementationOnce(() => new Promise(() => {}));
+  const cancelled = state.download("device", "one", abort.signal, 1, image);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state.rpc).toHaveBeenCalledOnce();
+  abort.abort();
+  await expect(cancelled).rejects.toThrow("FILE_PEER_CANCELLED");
+  await expect(state.download("device", "two", undefined, 2, image)).resolves.toBeTruthy();
+  expect(offers()).toHaveLength(1);
 });
 
 it("returns a cache hit without reserving space for another transfer", async () => {

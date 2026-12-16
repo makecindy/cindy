@@ -20,6 +20,8 @@ import {
   ImageLightbox,
   type ImageLightboxProps,
 } from "@/session/ImageLightbox";
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { startMessageImageOpen } from '@/session/messageImageOpen';
 import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 
 type Handler = (...args: any[]) => void;
@@ -1096,6 +1098,46 @@ describe('pending image gallery updates', () => {
 });
 
 describe('gallery prefetch boundaries', () => {
+  it('decodes the tapped image first and measures each displayed layer once without paths', async () => {
+    const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-image://private/${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    const calls: string[] = [];
+    const events: unknown[] = [];
+    setMobileDebugSink((_level, _scope, [event, fields]) => {
+      if (event === 'message image open') events.push(fields);
+    });
+    try {
+      runtime.renderPageIndex = 1;
+      await act(async () => { mount({
+        images, initialUrl: images[1].url, imageOpen: startMessageImageOpen(),
+        onResolveRemoteMedia: async media => {
+          if (!media.thumbnail) calls.push(media.url);
+          return { url: media.thumbnail ? 'file:///private/preview.png' : 'file:///private/full.png',
+            ossKey: '', mimeType: 'image/png', size: 100, expiresAt: '2099-01-01', previewable: true };
+        },
+      }); });
+      expect(calls).toEqual([images[1].url]);
+      const preview = runtime.nodes.get('message.imageLightboxPreviewLayer');
+      act(() => { preview.onDisplay(); preview.onDisplay(); });
+      const full = runtime.nodes.get('Image');
+      await act(async () => { full.onLoad({ source: { width: 1600, height: 900 } }); });
+      expect(calls).toEqual([images[1].url, images[0].url, images[2].url]);
+      expect(events).toHaveLength(2);
+      act(() => { full.onDisplay(); full.onDisplay(); });
+      expect(events).toEqual([
+        expect.objectContaining({ stage: 'tap' }),
+        expect.objectContaining({ stage: 'preview', elapsedMs: expect.any(Number) }),
+        expect.objectContaining({ stage: 'full', resolveMs: expect.any(Number), displayMs: expect.any(Number) }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain('private');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
   it('withdraws the gallery request on exit without requiring a session teardown', async () => {
     const url = 'xdt-image://cache/gallery.png';
     const image: ImageLightboxProps['images'][number] = { key: url, title: 'gallery', url,

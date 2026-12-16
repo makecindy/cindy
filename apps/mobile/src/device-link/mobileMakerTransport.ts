@@ -1103,6 +1103,7 @@ export function createMobileMakerTransport({
       } };
     };
     const trace = opts?.thumbnail ? 0 : nextFileTrace();
+    if (trace) opts?.onFileTrace?.(trace);
     const stage = <T>(
       name: string,
       run: () => Promise<T>,

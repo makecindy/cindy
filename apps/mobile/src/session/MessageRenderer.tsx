@@ -501,6 +501,8 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
+import { observeSessionTail } from '@/debug/sessionOpen';
+import { startMessageImageOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
   MermaidDiagramWebView,
@@ -770,6 +772,7 @@ export function MessageRenderer({
   items,
   itemsStructureKey,
   readingTail,
+  historyReceipt,
   readingTailFresh = true,
   onCopyMessageLink,
   onAddMessageToComposer,
@@ -863,6 +866,7 @@ export function MessageRenderer({
   pendingSendGroupKeys?: ReadonlySet<string>;
   itemsStructureKey?: unknown;
   readingTail?: HistoryReadingTail;
+  historyReceipt?: object;
   readingTailFresh?: boolean | (() => boolean);
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -1092,6 +1096,12 @@ export function MessageRenderer({
     [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
+  const tailKey = items.findLast(item => item.type !== 'pending_send' && item.type !== 'fork_origin')?.key;
+  useEffect(() => {
+    if (historyActive && historyPositioning && listRevealed) {
+      return observeSessionTail(remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility);
+    }
+  }, [historyActive, historyPositioning, listRevealed, remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility]);
   const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
     inputRange: [0, 1], outputRange: [1, 0],
   }), [initialRevealProgress]);
@@ -1242,12 +1252,15 @@ export function MessageRenderer({
     setSubagentDetailTarget(null);
   }, [sessionId, remoteDeviceId, accountGeneration]);
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
+  const imageOpen = useRef<MessageImageOpen | undefined>(undefined);
   const openPayload = useCallback((next: MessagePayload) => {
+    imageOpen.current = next.kind === 'media' && next.media.kind === 'image' ? startMessageImageOpen() : undefined;
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
     setPayload(next);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
+    imageOpen.current = next.kind === 'media' && next.media.kind === 'image' ? startMessageImageOpen() : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
       const item = listDataRef.current.find(
         (item) => item.key === sourceGroupKey,
@@ -3842,6 +3855,7 @@ export function MessageRenderer({
                               },
                             ]
                           : lightboxImages}
+          imageOpen={imageOpen.current}
           initialImageKey={initialLightboxImage?.key ?? payload.galleryImageKey}
           initialUrl={initialLightboxImage?.url ?? payload.media.url}
           onClose={closePayload}

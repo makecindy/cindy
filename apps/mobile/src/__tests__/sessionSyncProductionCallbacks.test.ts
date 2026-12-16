@@ -19,7 +19,8 @@ import {
   hasOlderMessagesAfterReopen,
   shouldKeepOlderMessagesAffordance,
 } from '@/session/messagePaging';
-import { HistoryViewController, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { sessionOpenFor } from '@/debug/sessionOpen';
+import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -122,7 +123,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     leavingMissingSession, isExplicitRemoteNotFoundError, isRestoringSession, confirmRestoredSession: vi.fn(),
     returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
-    mobileDebugLog: vi.fn(),
+    mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs,
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
     historyView: { snapshot: { ready: false }, view: { refresh: async (): Promise<void> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
@@ -247,6 +248,39 @@ describe('production session recovery callbacks', () => {
     await Promise.all(reads);
     expect(f.maker.getSession).toHaveBeenCalledTimes(1);
     expect(f.state.rows).toEqual(page.messages);
+  });
+
+  it.each([true, false])('shows a newer turn while waiting for ACK and only verifies after ACK (ack=%s)', async (ack) => {
+    vi.useFakeTimers();
+    const f = fixture(true);
+    const start = Date.parse(session.updatedAt) + 5000;
+    f.store.getSessions = () => [{ ...session, activeTurnStartedAt: start }];
+    const read = vi.fn(async () => ({ version: 1 as const, items: projectHistoryView([
+      { id: 'new', clientId: 'new', role: 'user', content: 'new', createdAt: new Date(start).toISOString() },
+    ], false), hasMore: false, nextCursor: null }));
+    const view = new HistoryViewController({ page: read, refreshOnResume: false,
+      details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+    await view.restoreCachedView(async () => ({
+      ...view.getSnapshot(), ready: true, items: projectHistoryView([
+        { id: 'old', clientId: 'old', role: 'user', content: 'old', createdAt: session.updatedAt },
+      ], false),
+    }));
+    f.bindings.historyView.view = view;
+    let identity: number | null = null;
+    f.bindings.waitForCachedSubscription = waitForCachedSubscription;
+    f.bindings.getSubscriptionIdentity = () => identity;
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:open');
+    const refresh = coordinator.request({ reason: 'passive-refresh' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(historyViewEndMs(view.getSnapshot())).toBe(start);
+    expect(f.maker.getSession).not.toHaveBeenCalled();
+    expect(f.state.readAck).toBeNull();
+    if (ack) identity = 12;
+    await vi.advanceTimersByTimeAsync(2000);
+    await refresh;
+    expect(read).toHaveBeenCalledTimes(ack ? 2 : 1);
+    expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
   });
 
   it('waits for current detail ACK before the cached reconnect read', async () => {
@@ -513,6 +547,22 @@ describe('production session recovery callbacks', () => {
     expect(f.state.rows).toEqual(page.messages);
     expect(f.state.older).toBe(true);
     expect(f.store.markSessionMessagesSynced).not.toHaveBeenCalled();
+  });
+
+  it('publishes an unverified cached window replacement without waiting for metadata', async () => {
+    vi.useFakeTimers();
+    const f = fixture(true);
+    const metadata = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(metadata.promise);
+    const refresh = f.sync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.state.rows).toEqual(page.messages);
+    expect(f.state.readAck).toBeNull();
+    expect(f.store.markSessionMessagesSynced).not.toHaveBeenCalled();
+    metadata.resolve(session);
+    await refresh;
+    expect(f.maker.listMessages).toHaveBeenCalledOnce();
+    expect(f.store.markSessionMessagesSynced).toHaveBeenCalledOnce();
   });
 
   it('restores pagination on unchanged reopen without waiting for a failed projection', async () => {

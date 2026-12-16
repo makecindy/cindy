@@ -3,7 +3,7 @@ import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
   bypassInvokeScheduling,
-  resolveInvokePriority,
+  isLatestHistoryRead, resolveInvokePriority,
   isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
@@ -2197,7 +2197,7 @@ export class DeviceLinkClient {
     });
     return (bypassInvokeScheduling(payload) ? send() : this.invokeScheduler.run(
       dst, priority,
-      slotBudgetMs, send, { channel: payload.channel, request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      slotBudgetMs, send, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
       options?.cancelBeforeWrite,
     ))
       .catch(logAdmissionError)

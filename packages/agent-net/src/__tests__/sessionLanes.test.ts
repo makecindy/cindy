@@ -488,6 +488,29 @@ function watchWorkerReads(caller: SessionPeer, path: 'direct' | 'relay', lane: S
   return { links, stalled, started };
 }
 
+it('keeps a foreground phone history head ahead of older pages and background prefetch on the same peer', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const { links } = watchWorkerReads(caller, 'relay');
+  const dispatched: string[] = [];
+  const pending = Array.from({ length: 12 }, (_, i) =>
+    links.invoke('peer', { channel: 'test:read', args: [i] }, 30_000));
+  for (const [label, before, background] of [
+    ['older', 'cursor', false], ['prefetch', undefined, true], ['visible', undefined, false],
+  ] as const) {
+    pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: [label, { before, lazyDetails: true }] },
+      30_000, { diagnosticSource: 'mobile', background, beforeDispatch: () => dispatched.push(label) }));
+  }
+  expect(dispatched).toEqual(['visible']);
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  expect(dispatched).toEqual(['visible', 'older', 'prefetch']);
+  links.stop();
+});
+
 it.each(['v2', 'v1', 'inline-fallback'] as const)('%s: stops watching a progressing read once, even across a worker', async mode => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const { caller, callee, bodies, requests, trickle, trickleFrame } = bodyPeers(mode);

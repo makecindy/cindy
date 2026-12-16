@@ -1,3 +1,4 @@
+import type { MessageImageOpen } from './messageImageOpen';
 import type { FilePeerPreview, FilePeerVideoCompat } from "@cindy/device-link";
 import { peerMediaUri, peerMediaExpiry, releasePeerMedia } from "@/device-link/peerFileRegistry";
 import { peerMediaPlayback } from '@/device-link/peerFileRegistry';
@@ -55,6 +56,7 @@ export interface MobileResolvedRemoteMedia {
 }
 
 export interface MobileRemoteMediaFetchOptions {
+  onFileTrace?: (trace: number) => void;
   playback?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
@@ -112,6 +114,7 @@ export type ResolveRemoteMediaFn = (
     signal?: AbortSignal;
     forceRefresh?: boolean;
     cachedOnly?: boolean;
+    imageOpen?: MessageImageOpen;
   },
 ) => Promise<MobileResolvedRemoteMedia>;
 

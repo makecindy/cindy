@@ -64,3 +64,28 @@ it('shows a group thumbnail from the phone after leaving and re-entering, scoped
   await (await enterGroup())(thumb);
   expect(h.fetch).toHaveBeenCalledTimes(2);
 });
+
+it('serves a lightbox original and its preview from disk with all transfer slots busy', async () => {
+  const first = await enterGroup();
+  const original = { ...thumb, url: 'xdt-image://group/cached.png', thumbnail: false };
+  const preview = { ...original, thumbnail: true };
+  const cachedPreview = await first(preview);
+  const cachedOriginal = await first(original);
+  leaveGroup();
+  const second = await enterGroup();
+  const resume = Promise.withResolvers<void>();
+  const block = async () => { await resume.promise; return { ossKey: '', mimeType: 'image/png', size: 3, inlineBase64: 'AAAA' }; };
+  h.fetch.mockClear().mockImplementationOnce(block).mockImplementationOnce(block);
+  const transfers = [1, 2].map(i => second({ ...thumb, url: `xdt-image://group/busy-${i}.png` }));
+  try {
+    const [small, large] = await Promise.all([
+      second(preview, { cachedOnly: true }), second(original, { front: true }),
+    ]);
+    expect([small.url, large.url]).toEqual([cachedPreview.url, cachedOriginal.url]);
+    expect(small.url).not.toBe(large.url);
+  } finally {
+    resume.resolve();
+    await Promise.all(transfers);
+  }
+  expect(h.fetch).toHaveBeenCalledTimes(2);
+});

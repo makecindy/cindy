@@ -609,3 +609,18 @@ describe('remoteMediaResolveQueue', () => {
     });
   });
 });
+
+it('joins an in-flight thumbnail for a preview without starting another request', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const thumb = { ...imageRequest('already-loading.png'), thumbnail: true };
+  const controller = new AbortController();
+  const row = queue.request(thumb, { signal: controller.signal }).catch(() => null);
+  const preview = queue.request(thumb, { cachedOnly: true });
+  controller.abort();
+  const hit = resolvedMedia('small.webp');
+  pending[0]!.resolve(hit);
+  await expect(preview).resolves.toBe(hit);
+  expect(await row).toBeNull();
+  expect(resolve).toHaveBeenCalledTimes(1);
+});

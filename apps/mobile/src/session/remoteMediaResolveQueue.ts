@@ -1,3 +1,4 @@
+import type { MessageImageOpen } from './messageImageOpen';
 import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import {
@@ -18,6 +19,7 @@ function requestKeyOf(media: RemoteMediaRequest): string {
 }
 
 export interface RemoteMediaResolveHooks {
+  imageOpen?: MessageImageOpen;
   onLocalCopy(media: MobileResolvedRemoteMedia): void;
 }
 
@@ -27,6 +29,7 @@ export interface RemoteMediaResolveQueueDeps {
     opts?: { skipCache?: boolean },
     hooks?: RemoteMediaResolveHooks,
   ): Promise<MobileResolvedRemoteMedia>;
+  lookupDiskImage?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
   now?(): number;
   onOrphanResolved?(media: MobileResolvedRemoteMedia): void;
@@ -43,6 +46,7 @@ export interface RemoteMediaRequestOptions {
   signal?: AbortSignal;
   forceRefresh?: boolean;
   cachedOnly?: boolean;
+  imageOpen?: MessageImageOpen;
 }
 
 export interface RemoteMediaResolveQueue {
@@ -64,6 +68,7 @@ interface QueueEntry {
     reject: (err: unknown) => void;
     signal?: AbortSignal;
     onAbort?: () => void;
+    imageOpen?: MessageImageOpen;
   }>;
   inFlight: boolean;
   skipCache: boolean;
@@ -167,10 +172,12 @@ export function createRemoteMediaResolveQueue(
       if (!entry || entry.inFlight || entry.waiters.length === 0) continue;
       entry.inFlight = true;
       inFlightCount += 1;
+      const imageOpen = entry.waiters.find(waiter => waiter.imageOpen)?.imageOpen;
+      imageOpen?.dequeued();
       void deps.resolve(
         entry.media,
         entry.skipCache ? { skipCache: true } : undefined,
-        { onLocalCopy: (local) => upgradeToLocalCopy(key, local) },
+        { imageOpen, onLocalCopy: (local) => upgradeToLocalCopy(key, local) },
       )
         .then((resolved) => {
           if (released) {
@@ -237,14 +244,29 @@ export function createRemoteMediaResolveQueue(
   function request(
     media: RemoteMediaRequest,
     opts: RemoteMediaRequestOptions = {},
+    checkedDisk = false,
   ): Promise<MobileResolvedRemoteMedia> {
     const key = requestKeyOf(media);
+    const { imageOpen } = opts;
     const cached = cache.get(key);
     if (cached && !opts.forceRefresh && isFresh(cached, now())) {
       touchCacheEntry(key, cached);
+      if (imageOpen) imageOpen.details.cache = 'memory';
       return Promise.resolve(cached);
     }
-    if (opts.cachedOnly) {
+    const existing = entries.get(key);
+    if (!checkedDisk && media.kind === 'image' && !opts.forceRefresh && !existing && !errorCache.has(key) && deps.lookupDiskImage &&
+      ((opts.cachedOnly && media.thumbnail) || (opts.front && !opts.cachedOnly && inFlightCount >= maxConcurrent))) {
+      return deps.lookupDiskImage(media).catch(() => null).then(hit => {
+        if (released || opts.signal?.aborted) throw abortError();
+        if (hit && !entries.has(key) && !cache.has(key) && !errorCache.has(key)) {
+          if (imageOpen) imageOpen.details.cache = 'disk';
+          return hit;
+        }
+        return request(media, opts, true);
+      });
+    }
+    if (opts.cachedOnly && !(media.kind === 'image' && media.thumbnail && existing?.inFlight && !opts.forceRefresh)) {
       if (opts.front) promoteQueued(key);
       return Promise.reject(new Error(i18n.t('composer.attachments.mediaCacheMiss')));
     }
@@ -272,7 +294,8 @@ export function createRemoteMediaResolveQueue(
       }
       if (opts.front) promoteQueued(key);
 
-      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal };
+      if (imageOpen && entry.inFlight) imageOpen.details.cache = 'shared';
+      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen };
       if (opts.signal) {
         waiter.onAbort = () => {
           const current = entries.get(key);

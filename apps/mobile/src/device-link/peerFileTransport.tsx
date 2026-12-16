@@ -422,6 +422,7 @@ export function PeerFileTransport() {
       liveView.current === viewKey &&
       available.current;
     let busy = false;
+    const imageProbeCooldown = createPeerTransferCooldown();
     const deviceGenerations = new Map<string, object>();
     const captureDevice = (device: string) => {
       const generation = deviceGenerations.get(device);
@@ -574,13 +575,14 @@ export function PeerFileTransport() {
       range?: FilePeerRange,
       preview?: NormalizedFilePeerPreview,
       videoCompat?: FilePeerVideoCompat,
-      requireStream?: () => boolean,
-      assertUploadCurrent?: () => void,
+      setup?: { image?: boolean; requireStream?: () => boolean; assertUploadCurrent?: () => void },
     ): Promise<LocalMedia | null> => {
+      const { image, requireStream, assertUploadCurrent } = setup ?? {};
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
       const trace = readTrace || nextFileTrace();
-      const remaining = cooldown.current.remaining(device);
+      const remaining = cooldown.current.remaining(device) ||
+        (image && connection?.device !== device ? imageProbeCooldown.remaining(device) : 0);
       if (remaining) {
         mobileDebugLog("debug", "files", "direct transfer skipped", {
           trace,
@@ -654,6 +656,39 @@ export function PeerFileTransport() {
         if (requireStream) return link.invoke<unknown>(device, FILE_PEER_CHANNEL, [request], { preSend: assertStreamSetup });
         return link.invoke<unknown>(device, FILE_PEER_CHANNEL, [request]);
       };
+      let probeTimedOut = false;
+      const probe = async () => {
+        if (!image) return invoke({ action: "caps" });
+        let pending = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let cancelProbe: (() => void) | undefined;
+        const preSend = () => {
+          if (!pending) throw new Error("FILE_PEER_CANCELLED");
+          assertStreamSetup();
+        };
+        try {
+          preSend();
+          const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              probeTimedOut = true;
+              reject(new Error("FILE_PEER_TIMEOUT"));
+            }, PROBE_BUDGET_MS);
+            cancelProbe = () => reject(new Error("FILE_PEER_CANCELLED"));
+            signal?.addEventListener("abort", cancelProbe, { once: true });
+          });
+          const result = await Promise.race([
+            link.invoke<unknown>(device, FILE_PEER_CHANNEL, [{ action: "caps" }], { preSend }),
+            deadline,
+          ]);
+          preSend();
+          imageProbeCooldown.success(device);
+          return result;
+        } finally {
+          pending = false;
+          clearTimeout(timer);
+          if (cancelProbe) signal?.removeEventListener("abort", cancelProbe);
+        }
+      };
       try {
         await link.openLink(device);
         if (!current() || signal?.aborted)
@@ -664,7 +699,7 @@ export function PeerFileTransport() {
         }
         if (!remote) {
           step = "caps";
-          const caps = (await invoke({ action: "caps" })) as {
+          const caps = (await probe()) as {
             version?: number;
             streaming?: boolean;
             attachments?: boolean;
@@ -1055,7 +1090,8 @@ export function PeerFileTransport() {
         if (!current() || signal?.aborted)
           throw new Error("FILE_PEER_CANCELLED");
         assertUploadCurrent?.();
-        if (step !== "open" && !(requireStream && !requireStream()))
+        if (probeTimedOut) imageProbeCooldown.fail(device);
+        else if (step !== "open" && !(requireStream && !requireStream()))
           cooldown.current.fail(device);
         return null;
       } finally {
@@ -1124,7 +1160,9 @@ export function PeerFileTransport() {
             }
             if (metadata && !normalizedPreview) await cache?.prune(device, cacheUrl, metadata.size).catch(() => false);
             check();
-            const result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat);
+            const result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat, {
+              image: !!normalizedPreview || /^image\//i.test(metadata?.mimeType ?? ""),
+            });
             if (result && active() && !signal?.aborted) {
               if (result.preview && normalizedPreview) {
                 await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, metadata, result).catch(() => undefined);
@@ -1224,8 +1262,7 @@ export function PeerFileTransport() {
                 undefined,
                 undefined,
                 undefined,
-                requireStream,
-                options?.assertCurrent,
+                { requireStream, assertUploadCurrent: options?.assertCurrent },
               );
               check();
               const active = connection;

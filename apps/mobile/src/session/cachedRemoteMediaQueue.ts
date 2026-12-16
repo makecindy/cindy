@@ -64,7 +64,26 @@ export function createCachedRemoteMediaQueue(
     else doDelete();
   };
 
+  const lookupImage = async (disk: RemoteMediaDiskCache, source: string, fallback?: string) => {
+    const hit = await disk.lookup(source).catch(() => null)
+      ?? (fallback ? await disk.lookup(fallback).catch(() => null) : null);
+    return hit ? {
+      url: hit.uri,
+      ossKey: '',
+      mimeType: hit.mimeType,
+      size: hit.size,
+      expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
+      previewable: hit.mimeType.startsWith('image/'),
+    } : null;
+  };
+
   const queue = createRemoteMediaResolveQueue({
+    lookupDiskImage: async media => {
+      const source = current().diskSource(media.url);
+      const disk = await sharedRemoteMediaDiskCache();
+      const hit = await lookupImage(disk, media.thumbnail ? 'thumb\u0000' + source : source);
+      return current().diskSource(media.url) === source ? hit : null;
+    },
     resolve: async (media, opts, hooks) => {
       const deps = current();
       const bareDiskSource = deps.diskSource(media.url);
@@ -72,23 +91,18 @@ export function createCachedRemoteMediaQueue(
       const diskSource = (media.thumbnail ? 'thumb\u0000' : '') + bareDiskSource;
       const diskCache = await sharedRemoteMediaDiskCache().catch(() => null);
       if (media.kind === 'image' && !opts?.skipCache && diskCache) {
-        const hit =
-              (await diskCache.lookup(diskSource).catch(() => null))
-          ?? (media.thumbnail ? await diskCache.lookup(bareDiskSource).catch(() => null) : null);
-        if (hit) {
-          return {
-            url: hit.uri,
-            ossKey: '',
-            mimeType: hit.mimeType,
-            size: hit.size,
-            expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
-            previewable: hit.mimeType.startsWith('image/'),
-          };
-        }
+        const hit = await lookupImage(diskCache, diskSource, media.thumbnail ? bareDiskSource : undefined);
+        if (hooks?.imageOpen) hooks.imageOpen.details.cache = hit ? 'disk' : 'miss';
+        if (hit) return hit;
       }
+      const imageOpen = hooks?.imageOpen;
       let retainedImage = false;
       const resolved = await resolveMobileRemoteMedia(media, {
-        fetchRemoteMedia: deps.fetchRemoteMedia,
+        fetchRemoteMedia: imageOpen
+          ? (url, options) => deps.fetchRemoteMedia(url, {
+              ...options, onFileTrace: trace => { imageOpen.details.trace = trace; },
+            })
+          : deps.fetchRemoteMedia,
         ...(diskCache ? { retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
           if (image.preview) throw new Error('IMAGE_PREVIEW_REJECTED_AS_ORIGINAL');
           const stored = await diskCache.store(bareDiskSource, image.url, image.mimeType, image.size);
