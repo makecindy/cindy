@@ -74,8 +74,8 @@ import {
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { DeviceLinkError, isSharedTaskPeer, SHARED_TASK_HOST_CHANNEL, type DeviceView, type PresenceSnapshot, type SharedTaskHostState } from '@cindy/device-link';
-import { useSharedTasks } from '@/device-link/useSharedTasks';
-import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole, type SharedHomeRow } from '@/session/sharedHomeGroup';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { splitSharedHomeGroup, type SharedHomeRole, type SharedHomeRow } from '@/session/sharedHomeGroup';
 import {
   Archive,
   ArchiveRestore,
@@ -647,7 +647,7 @@ export function MobileHome(props: MobileHomeProps) {
 }
 
 function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
-  const ownedSharedTasks = useSharedTasks();
+  const { tasks: ownedSharedTasks, sessions: ownedSharedSessions } = useContext(OwnedSharedTasksContext);
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
   const selectedWallpaper = useWallpaper(embedded ? 'effective' : 'app');
@@ -1047,7 +1047,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
   const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
-  const ownedSharedSessions = useMemo(() => indexOwnedSharedHomeSessions(ownedSharedTasks), [ownedSharedTasks]);
   useLayoutEffect(() => {
     if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
     publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
