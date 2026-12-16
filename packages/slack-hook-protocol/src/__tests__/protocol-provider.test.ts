@@ -6,8 +6,10 @@ import {
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_PROVIDER_X,
   HOOK_FEATURE_SESSION_PICKER,
+  HOOK_PROVIDERS,
   PROVIDER_BIND_STATES,
   makeBindStart,
   makeProviderBindCancel,
@@ -124,6 +126,11 @@ describe('provider feature negotiation constants', () => {
     expect(HOOK_FEATURE_PROVIDER_X).toBe('provider:x');
     expect(HOOK_FEATURE_PROVIDER_FEISHU).toBe('provider:feishu');
     expect(HOOK_FEATURE_PROVIDER_DISCORD).toBe('provider:discord');
+    expect(HOOK_FEATURE_PROVIDER_WECOM).toBe('provider:wecom');
+  });
+
+  it('keeps HOOK_PROVIDERS append-only with wecom last', () => {
+    expect(HOOK_PROVIDERS).toEqual(['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom']);
   });
 
   it('does not alter the legacy Slack bind.start payload', () => {
@@ -256,6 +263,58 @@ describe('provider.bind frames', () => {
         requestId: 'prefs-d-1',
         provider: 'discord',
         bindingId: 'binding-d',
+        scopeId: null,
+      }),
+    );
+  });
+
+  it('round-trips the wecom bind code attempt, confirmed binding and prefs', () => {
+    const wecomPending: ProviderBindStatusPayload = {
+      ...PENDING,
+      provider: 'wecom',
+      scopeId: 'bot-placeholder-1',
+      scopeName: 'Example Org Bot',
+      connectUrl: null,
+      bindCode: 'K7Q4-M2XD',
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    roundTrip(makeProviderBindStart({ requestId: 'request-w-1', provider: 'wecom' }));
+    roundTrip(makeProviderBindUpdate(wecomPending));
+    roundTrip(makeProviderBindState(wecomPending));
+    const update = makeProviderBindUpdate(wecomPending);
+    expectReject(
+      { ...update, payload: { ...wecomPending, bindCode: null } },
+      'connectUrl must be a safe HTTPS URL when state is pending',
+    );
+    expectReject(
+      { ...update, payload: { ...wecomPending, provider: 'discord' } },
+      'connectUrl must be a safe HTTPS URL when state is pending',
+    );
+    roundTrip(
+      makeProviderBindUpdate({
+        ...statusFor('failed'),
+        provider: 'wecom',
+        scopeId: null,
+        scopeName: null,
+        reason: 'wecom_bot_not_configured',
+      }),
+    );
+    roundTrip(
+      makeProviderBindState({
+        ...CONFIRMED,
+        provider: 'wecom',
+        principalId: 'member-placeholder-1',
+        scopeId: 'bot-placeholder-1',
+        scopeName: 'Example Org Bot',
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+    );
+    roundTrip(
+      makeProviderPrefsGet({
+        requestId: 'prefs-w-1',
+        provider: 'wecom',
+        bindingId: 'binding-w',
         scopeId: null,
       }),
     );

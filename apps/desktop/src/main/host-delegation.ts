@@ -16,11 +16,13 @@ import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
 import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
+import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
 }
 
 import { nativeWindowPublicKey } from './hostWindowRoleCore.js';
@@ -747,6 +749,7 @@ export interface HostEventBridgeInput {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
   readonly owner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly broadcast: (payload: unknown) => void;
   readonly onSettingsChanged?: (domain: string, value: unknown) => void;
@@ -778,13 +781,19 @@ export interface HostEventBridgeInput {
 export function startHostEventBridge(input: HostEventBridgeInput) {
   const client = createHostClient(input);
   async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
-    if (input.instanceId || !input.owner) return input.instanceId;
+    if (!input.expectedRelease && (input.instanceId || !input.owner)) return input.instanceId;
     const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
       protocol?: unknown; instanceId?: unknown;
     } | null;
     if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
       || !/^[a-zA-Z0-9-]{1,128}$/.test(reply.instanceId)) {
       throw new Error('Host attachment did not identify the event instance');
+    }
+    if (input.instanceId && reply.instanceId !== input.instanceId) {
+      throw new Error('Host attachment instance changed');
+    }
+    if (input.expectedRelease && !verifyHostAttachmentRelease(reply, input.expectedRelease)) {
+      throw new Error('Host attachment release mismatch');
     }
     return reply.instanceId;
   }

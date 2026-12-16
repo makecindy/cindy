@@ -27,6 +27,7 @@ import {
   AgentStartupResourcesReleasedError,
   isolatedBotProfile,
   resolveAllowedManagedSkills,
+  resolveMemoryScopeKey,
   snapshotManagedSkillGrants,
 } from '@cindy/maker-core';
 import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
@@ -69,6 +70,7 @@ import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeas
   trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
   captureSharedTaskAuthorizationCheck } from './providerShareTaskLocation.js';
 import { readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
+import { workingDirEquals } from '../../../shared/workingDir.js';
 
 export interface DeviceAgentServiceDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
@@ -238,6 +240,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     attempt: ReturnType<typeof registerPendingRemoteStart>, recoverLostHistoryGrant = true,
     reissuedHistory = false): Promise<AgentSessionHandle> => {
     const initialShareId = parseProviderShareAgentDeviceId(input.deviceId);
+    const shared = !!initialShareId || deps.isSharedProviderDevice?.(input.deviceId) === true;
     const pluginEngine = input.agentKind === 'acp';
     const agentKind: AgentKind = input.agentKind === 'acp' ? 'pi' : input.agentKind;
     const ownerScope = activeOwnerScopeKey();
@@ -259,6 +262,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (inheritsProjectMemory && (activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending())) {
         throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
       }
+      if (inheritsProjectMemory && (getRemoteLinkCloseEpoch(input.deviceId) !== initialRouteCloseEpoch
+        || deps.makerMemory()?.isEnabled() !== true)) {
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] Project memory access changed during startup');
+      }
       if (initialShareId && initialAccessEpoch !== undefined && (findReceivedShareForExecution(initialShareId)?.status !== 'active'
         || providerShareAccessEpoch(initialShareId) !== initialAccessEpoch || activeOwnerScopeKey() !== ownerScope
         || isAppSessionBoundaryPending())) {
@@ -267,7 +274,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     };
     requireCurrent();
     const opts: StartSessionOptions = { ...input.options };
-    if (opts.makerMemoryEnabled === undefined && opts.sessionId && !initialShareId && !isScopedPeer(input.deviceId)
+    if (opts.makerMemoryEnabled === undefined && opts.sessionId && !shared && !isScopedPeer(input.deviceId)
       && !opts[LOCAL_AGENT_CLIENT] && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned
       && !opts.makerMemoryScopeKey && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
       && opts.workspaceKind !== 'dialogue') {
@@ -275,6 +282,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         && (await opts.isNewMakerTask?.() === true || await deps.canInheritProjectMemory?.(opts.sessionId) === true);
       inheritsProjectMemory = opts.makerMemoryEnabled;
       requireCurrent();
+      if (inheritsProjectMemory && opts.projectDir && !workingDirEquals(opts.workingDir, opts.projectDir)) {
+        const [workScope, projectScope] = await Promise.all([
+          resolveMemoryScopeKey(opts.workingDir), resolveMemoryScopeKey(opts.projectDir),
+        ]);
+        requireCurrent();
+        inheritsProjectMemory = workingDirEquals(workScope, projectScope);
+        opts.makerMemoryEnabled = inheritsProjectMemory;
+        if (inheritsProjectMemory) opts.makerMemoryScopeKey = workScope;
+      }
     }
     await prepareRemoteMemorySnapshot(opts, deps.makerMemory, requireCurrent, log);
     const isolatedBot = isolatedBotProfile(opts.botRuntimeProfile);
@@ -295,8 +311,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       || pinned.shareIdentity !== shareIdentity)) {
       throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation is no longer available on this device.');
     }
-    const shared = deps.isSharedProviderDevice?.(input.deviceId) === true || !!parseProviderShareAgentDeviceId(input.deviceId);
-    const shareId = shared ? parseProviderShareAgentDeviceId(input.deviceId) : null;
+    const shareId = initialShareId;
     const pluginGroupAssigned = pluginEngine && !!sessionId && !!opts.providerId
       && !shared && !isScopedPeer(input.deviceId) && !opts[LOCAL_AGENT_CLIENT]
       && await deps.isPluginGroupAssigned?.(sessionId, input.deviceId, opts.providerId) === true;

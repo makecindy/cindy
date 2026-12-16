@@ -1,3 +1,4 @@
+import './nodeHelperFixtures.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -234,9 +235,8 @@ describe('OS service manager & NativeInputBridge', () => {
   });
 
   it('maps input on a negative-origin display, releases before EOF, and rejects unknown bounds (#15119)', async () => {
-    if (process.platform === 'win32') return;
     const logFile = path.join(tmpRoot, 'received-input.jsonl');
-    const helperBin = path.join(tmpRoot, 'mock-native-input');
+    const helperBin = path.join(tmpRoot, 'mock-native-input.fixture.cjs');
     await fs.writeFile(
       helperBin,
       `#!${process.execPath}
@@ -300,10 +300,9 @@ rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
   });
 
   it('checks darwin post-events permission, awaits ready handshake, and reports inject errors and timeouts', async () => {
-    if (process.platform === 'win32') return;
     const argsLog = path.join(tmpRoot, 'check-args.jsonl');
     const modeFile = path.join(tmpRoot, 'helper-mode.txt');
-    const helperBin = path.join(tmpRoot, 'mock-handshake-input');
+    const helperBin = path.join(tmpRoot, 'mock-handshake-input.fixture.cjs');
     await fs.writeFile(
       helperBin,
       `#!${process.execPath}
@@ -382,9 +381,8 @@ rl.on('line', () => {
   });
 
   it('releases remote-daemon control on inject ack error so the viewer can cleanly reacquire', async () => {
-    if (process.platform === 'win32') return;
     const modeFile = path.join(tmpRoot, 'service-helper-mode.txt');
-    const helperBin = path.join(tmpRoot, 'mock-service-input');
+    const helperBin = path.join(tmpRoot, 'mock-service-input.fixture.cjs');
     await fs.writeFile(
       helperBin,
       `#!${process.execPath}

@@ -128,7 +128,7 @@ export function answeredQuestionPreview(classification: AskUserCardClassificatio
     .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
     .join(' · ')
     .slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
-  const isOwn = classification.answeredBy?.kind !== 'shared_member';
+  const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
   return {
     preview,
     isOwn,

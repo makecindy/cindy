@@ -984,7 +984,11 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
       } catch { throw new WorkspaceResourceError(message); }
     };
     assertCurrent();
-    return { directory: redirect ?? workspacePath(ownerRoot, botId), assertCurrent };
+    return {
+      directory: redirect ?? workspacePath(ownerRoot, botId),
+      completedRedirect: receipt?.phase === 'completed' && !!redirect,
+      assertCurrent,
+    };
   } catch { throw new WorkspaceResourceError(message); }
 }
 
