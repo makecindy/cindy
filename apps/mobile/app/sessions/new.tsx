@@ -8621,7 +8621,10 @@ function NewSessionComposerInput({
     }),
     tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
     inputFocused: firstMessageInputFocused,
-    onHoldStart: handleHoldToTalkStart,
+    onHoldStart: () => {
+      composerPillOpen.finishOpening();
+      handleHoldToTalkStart();
+    },
     onAction: handleHoldToTalkAction,
     onShortPress: composerPillOpen.onCollapsedPress ?? (() => firstMessageInputRef.current?.focus()),
     hybridDriver: holdToTalkHybridDriver,

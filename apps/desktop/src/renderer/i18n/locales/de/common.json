@@ -14244,6 +14244,8 @@
         "stop": "Stoppen",
         "stopping": "Wird gestoppt…",
         "queued": "Wartet auf den Start…",
+        "replyTo": "Antwort an {{person}}",
+        "replyingTo": "Antwortet {{person}}",
         "stopMine": "Meine stoppen",
         "stopAll": "Alle stoppen",
         "stopAllHint": "Schließt Anfragen anderer Personen ein"
@@ -14622,7 +14624,6 @@
         "modelFallback": "Das ausgewählte Modell ist auf diesem Computer nicht verfügbar, daher antwortet diesmal {{model}}.",
         "modelFallbackUnnamed": "Das ausgewählte Modell ist auf diesem Computer nicht verfügbar, daher antwortet diesmal ein hier verfügbares Modell.",
         "earlierOmitted": "(Ältere Nachrichten ausgelassen)",
-        "actingFor": "{{name}} · für {{person}}",
         "checkout": {
           "preparing": "(Cindy) Das Projekt {{repo}} dieser Gruppe wird gerade in diesen Ordner auf diesem Computer heruntergeladen und sollte in wenigen Minuten bereit sein. Bis dahin kann der Ordner leer sein: Beantworte reine Gesprächsfragen sofort; Arbeit, die den Code braucht, erst wenn die Projektdateien da sind.",
           "gitMissing": "(Cindy) Das Projekt {{repo}} der Gruppe ist noch nicht auf diesem Computer: git ist hier nicht installiert. {{guide}} Danach @Cindy erneut, dann lädt Cindy das Projekt herunter und arbeitet darin.",
@@ -17832,7 +17833,6 @@
     "branchChip": {
       "label": "Branch",
       "loading": "Branches werden geladen…",
-      "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "loadFailed": "Branches konnten nicht geladen werden — zum Wiederholen klicken",
       "empty": "Keine Branches verfügbar. Zum Aktualisieren klicken",
       "currentTooltip": "Aktueller Branch",
@@ -17878,6 +17878,11 @@
       "cancel": "Abbrechen"
     },
     "pendingQueue": {
+      "steerWaiting": "Warte auf Bestätigung…",
+      "steerDelivered": "Im laufenden Durchgang zugestellt",
+      "steerTurn": "Als neuer Durchgang gesendet",
+      "steerQueued": "Noch in der Warteschlange. Bitte nicht erneut senden.",
+      "steerUnconfirmed": "Zustellung nicht bestätigt. Nachrichtenstatus prüfen.",
       "waitingForDevice": "Nicht gesendet · Wird gesendet, sobald der andere Computer wieder verbunden ist",
       "stopping": "Wird gestoppt",
       "queued": "In der Warteschlange",
@@ -18919,7 +18924,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Letztes Generierungsintervall. Ohne Tools und Wartezeiten.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Nicht zwischengespeicherte Eingaben plus alle Ausgaben dieses Durchlaufs. Cache-Lese- und Schreibvorgänge sind nicht enthalten."
     },
     "shareImage": {
       "entry": "Als Bild teilen",

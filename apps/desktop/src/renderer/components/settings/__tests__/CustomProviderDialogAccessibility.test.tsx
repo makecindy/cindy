@@ -521,6 +521,49 @@ async function renderNewImageGenerationReloadConfirmation(onSaved = vi.fn(), onC
 }
 
 describe('ProviderConnectionDialog accessibility', () => {
+  it.each(['pi', 'codex', 'claude-code'] as const)(
+    'preserves unspecified %s reasoning levels when refreshing an OpenAI-compatible connection', async agent => {
+      const id = 'gpt-6.3-astra';
+      const initial: CustomProviderConfig = {
+        id: 'reasoning-relay', name: 'Reasoning relay', auth: { method: 'none' },
+        runtimes: { [agent]: {
+          baseUrl: 'http://127.0.0.1:4000/v1', wireProtocol: 'openai-chat',
+          models: [
+            { id, name: 'Astra', reasoning: true },
+            { id: 'relay-chat', name: 'Relay', reasoning: true },
+            { id: 'explicit-empty', name: 'Fixed', reasoning: true, reasoningEfforts: [] },
+            { id: 'disabled', name: 'Disabled', reasoning: false },
+          ],
+        } },
+      };
+      const project = (config: CustomProviderConfig) => buildUserProvider(config, BUNDLED_CATALOG).models[agent]!;
+      const baseline = project(initial).find(model => model.id === id)!;
+      expect(baseline.efforts).toContain('high');
+      const transport = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ data: [
+        { id }, { id: 'relay-chat', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] },
+      ] })));
+      window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+      render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+      await waitForInitialDialogFocus();
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+      await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+      const [saved] = customProviderMocks.updateCustomProvider.mock.calls[0] as [CustomProviderConfig];
+      const models = project(saved);
+      expect(models.find(model => model.id === id)).toMatchObject({
+        efforts: baseline.efforts, defaultEffort: baseline.defaultEffort,
+      });
+      expect(models.find(model => model.id === 'relay-chat')?.efforts).toEqual(['low', 'high']);
+      for (const model of initial.runtimes[agent]!.models) {
+        const persisted = saved.runtimes[agent]!.models.find(row => row.id === model.id)!;
+        expect(persisted.reasoning).toBe(model.reasoning);
+        expect(persisted.reasoningEfforts).toEqual(model.reasoningEfforts);
+      }
+    },
+  );
+
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'preserves existing %s configuration when saving unchanged or renaming', async agent => {
       const initial: CustomProviderConfig = {
@@ -542,7 +585,8 @@ describe('ProviderConnectionDialog accessibility', () => {
             ...(agent === 'pi' ? { piApi: 'openai-responses' } : {}),
             route: { baseUrl: 'https://existing.example.test/independent?version=1',
               wireProtocol: 'openai-responses', requestPath: '/responses' } },
-          { id: 'inherited-model', name: 'Inherited model' }],
+          { id: 'inherited-model', name: 'Inherited model' },
+          { id: 'inherited-reasoning', name: 'Inherited levels', reasoning: true }],
         } },
       };
       const before = structuredClone(initial);

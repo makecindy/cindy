@@ -7188,6 +7188,71 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.composer.slowmode')).not.toBeNull();
   });
 
+  describe('topic lock through a paired computer', () => {
+    const hostTopicGroup = ({ management = true, canLock = true, locked = false, archived = false } = {}) => parseBotGroupChatData({
+      ...group({ messages: [] }),
+      serverBacked: true,
+      chatMode: 'topic',
+      supportsTopicMode: true,
+      supportsTopicLock: true,
+      ...(management ? { supportsTopicLockManagement: true } : {}),
+      ...(archived ? { archived: true } : {}),
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: canLock ? 'owner' : 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: canLock ? 'member' : 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        { id: 'host-root', sequence: 1, serverSequence: '1', kind: 'message', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', title: '待锁定的话题', content: '话题正文',
+          mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1, replyCount: 1,
+          ...(canLock ? { canLock: true } : {}), ...(locked ? { locked: true } : {}) },
+        { id: 'host-reply', sequence: 2, serverSequence: '2', kind: 'message', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', threadRootId: 'host-root', content: '已有回复',
+          mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [], createdAt: 2 },
+      ],
+    })!;
+    const lockAction = () => byId('botGroup.thread.context.host-root.action.lockTopic');
+
+    it('locks a topic from the long-press menu, keeps it retryable after a refusal and offers unlock after the receipt', async () => {
+      h.chat.act.mockRejectedValueOnce(Object.assign(new Error('TOPIC_LOCK_FORBIDDEN'), { code: 'INVALID_PARAMS' }));
+      await render(hostTopicGroup(), 'ready', undefined, 'mac');
+      await openTopicMenu('host-root');
+      expect(lockAction()?.textContent).toContain('groupChat.thread.lockTopic');
+      await act(async () => { lockAction()!.click(); });
+      await act(async () => {});
+      expect(h.chat.act).toHaveBeenLastCalledWith('lockTopic', { messageId: 'host-root', locked: true });
+      expect(h.alert.mock.lastCall?.slice(0, 1)).toEqual(['groupChat.errors.topicLockForbidden']);
+      expect(byId('botGroup.topicCard.lockedBadge')).toBeNull();
+
+      await openTopicMenu('host-root');
+      await act(async () => { lockAction()!.click(); });
+      await act(async () => {});
+      expect(h.chat.act).toHaveBeenCalledTimes(2);
+      expect(h.chat.act).toHaveBeenLastCalledWith('lockTopic', { messageId: 'host-root', locked: true });
+      const alerts = h.alert.mock.calls.length;
+
+      await render(hostTopicGroup({ locked: true }), 'ready', undefined, 'mac');
+      expect(byId('botGroup.topicCard.lockedBadge')).not.toBeNull();
+      await openTopicMenu('host-root');
+      expect(lockAction()?.textContent).toContain('groupChat.thread.unlockTopic');
+      await act(async () => { lockAction()!.click(); });
+      await act(async () => {});
+      expect(h.chat.act).toHaveBeenLastCalledWith('lockTopic', { messageId: 'host-root', locked: false });
+      expect(h.alert.mock.calls.length).toBe(alerts);
+    });
+
+    it.each([
+      ['an older computer without the declaration', { management: false }],
+      ['a member the computer did not allow to lock', { canLock: false }],
+      ['an archived group', { archived: true }],
+    ])('hides topic lock for %s', async (_case, options) => {
+      const data = hostTopicGroup(options);
+      expect(data.supportsTopicLock).toBe(true);
+      await render(data, 'ready', undefined, 'mac');
+      await openTopicMenu('host-root');
+      expect(lockAction()).toBeNull();
+      expect(h.chat.act).not.toHaveBeenCalledWith('lockTopic', expect.anything());
+    });
+  });
+
   it('shows self tag and @mention/unread badges on topic cards in topic mode', async () => {
     h.chat.server = true;
     h.chat.verified = true;

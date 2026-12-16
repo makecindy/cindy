@@ -14175,6 +14175,8 @@
         "stop": "止",
         "stopping": "方止…",
         "queued": "候始…",
+        "replyTo": "答 {{person}}",
+        "replyingTo": "方答 {{person}}",
         "stopMine": "止我所發",
         "stopAll": "盡止",
         "stopAllHint": "兼及他人所發"
@@ -14553,7 +14555,6 @@
         "modelFallback": "所擇之模不在此機，今以 {{model}} 應之。",
         "modelFallbackUnnamed": "所擇之模不在此機，今以本機可用之模應之。",
         "earlierOmitted": "（更早之言略之）",
-        "actingFor": "{{name}} · 代 {{person}}",
         "checkout": {
           "preparing": "（Cindy）此群之項目 {{repo}} 方載入此機今之目錄，數分即成。未成之前，目錄或空：但為言談，即答之；需用其碼者，待目錄有其文再為之。",
           "gitMissing": "（Cindy）此群之項目 {{repo}} 未至此機：此機未裝 git。{{guide}}裝畢，再 @Cindy，Cindy 自取項目而治之。",
@@ -17746,7 +17747,6 @@
     "branchChip": {
       "label": "分支",
       "loading": "方載分支…",
-      "empty": "暫無可選分支，點此重載",
       "loadFailed": "分支錄載入未成，點此再試",
       "empty": "暫無分支可擇，點此重整",
       "currentTooltip": "今之分支",
@@ -17792,6 +17792,11 @@
       "cancel": "罷"
     },
     "pendingQueue": {
+      "steerWaiting": "待回音…",
+      "steerDelivered": "已插言",
+      "steerTurn": "已另啟一輪",
+      "steerQueued": "尚在隊中，毋須重發。",
+      "steerUnconfirmed": "插言未明，請察消息。",
       "waitingForDevice": "尚未發，俟彼機復通乃發",
       "stopping": "方止",
       "queued": "方候",
@@ -18846,7 +18851,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "近一段生成之速，不計器具執行與等候。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "此輪未快取之輸入與全部輸出之和，不含快取讀寫。"
     },
     "shareImage": {
       "entry": "以圖分享",
