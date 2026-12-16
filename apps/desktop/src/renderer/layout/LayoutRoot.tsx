@@ -1072,11 +1072,37 @@ export function LayoutRoot({
   const [layout, setLayout] = useState<Layout>(
     () => window.electronAPI.layout.getStateSync().layout,
   );
+  const [scopedAnchorRevision, setScopedAnchorRevision] = useState(0);
+  const bumpScopedAnchor = useCallback(() => {
+    setScopedAnchorRevision((value) => value + 1);
+  }, []);
+  const scopedOtherPaneGeometryRef = useRef<
+    Partial<
+      Record<
+        Exclude<RightTabsWidthScope, 'default'>,
+        Record<
+          string,
+          {
+            pixels: number;
+            anchorWidth: number;
+            share: number;
+            preferredWidth: number | undefined;
+          }
+        >
+      >
+    >
+  >({});
+  const prevScopedWidthByScopeRef = useRef<
+    Partial<Record<Exclude<RightTabsWidthScope, 'default'>, number | undefined>>
+  >({});
   const lastResetLayoutRef = useRef<Layout | null>(null);
   useEffect(
     () =>
       window.electronAPI.layout.onChanged(({ layout: next, tabGroupResetToken }) => {
-        if (tabGroupResetToken) lastResetLayoutRef.current = next;
+        if (tabGroupResetToken) {
+          lastResetLayoutRef.current = next;
+          scopedOtherPaneGeometryRef.current = {};
+        }
         setLayout(next);
       }),
     [],
@@ -1136,6 +1162,7 @@ export function LayoutRoot({
     const roundedWidth = Math.round(width);
     if (rightTabsWidthScope !== 'default') {
       writeRightTabsPreferredWidth(rightTabsWidthScope, roundedWidth);
+      bumpScopedAnchor();
       return;
     }
     const latest = window.electronAPI.layout.getStateSync().layout;
@@ -1261,14 +1288,11 @@ export function LayoutRoot({
   );
 
   const [liveFractions, setLiveFractions] = useState<Record<string, number> | null>(null);
-  const [scopedAnchorRevision, setScopedAnchorRevision] = useState(0);
-  const bumpScopedAnchor = useCallback(() => {
-    setScopedAnchorRevision((value) => value + 1);
-  }, []);
   const lastHorizontalCommitRef = useRef<Layout | null>(null);
   const lastColumnCommitRef = useRef<Layout | null>(null);
   const handleRootDividerCommitted = useCallback((next: Layout) => {
     lastHorizontalCommitRef.current = next;
+    scopedOtherPaneGeometryRef.current = {};
     setLayout(next);
   }, []);
   const handleColumnDividerCommitted = useCallback((next: Layout) => {
@@ -1313,6 +1337,96 @@ export function LayoutRoot({
     }
     return count > 0 ? otherPanePixels : undefined;
   };
+  const saveScopedOtherPaneGeometry = (
+    scope: RightTabsWidthScope,
+    anchorWidth: number,
+    otherPanePixels: Record<string, number> | undefined,
+  ): void => {
+    if (scope === 'default' || !(anchorWidth > 0)) return;
+    if (!otherPanePixels) {
+      delete scopedOtherPaneGeometryRef.current[scope];
+      return;
+    }
+    const saved: Record<
+      string,
+      {
+        pixels: number;
+        anchorWidth: number;
+        share: number;
+        preferredWidth: number | undefined;
+      }
+    > = {};
+    let count = 0;
+    for (const entry of expansionEntries) {
+      if (containsChat(entry.node)) continue;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
+      const preferredWidth = entry.node.type === 'pane' ? entry.node.preferredWidth : undefined;
+      if (preferredWidth !== undefined) continue;
+      const pixels = otherPanePixels[entry.node.id];
+      if (pixels === undefined) continue;
+      saved[entry.node.id] = {
+        pixels,
+        anchorWidth,
+        share: entry.share,
+        preferredWidth,
+      };
+      count += 1;
+    }
+    if (count > 0) scopedOtherPaneGeometryRef.current[scope] = saved;
+    else delete scopedOtherPaneGeometryRef.current[scope];
+  };
+  const restoreScopedOtherPanePixels = (
+    scope: RightTabsWidthScope,
+    targetWidth: number,
+  ): Record<string, number> | undefined => {
+    if (scope === 'default' || !(targetWidth > 0)) return undefined;
+    const saved = scopedOtherPaneGeometryRef.current[scope];
+    if (!saved) return undefined;
+    const restored: Record<string, number> = {};
+    let count = 0;
+    for (const entry of expansionEntries) {
+      if (containsChat(entry.node)) continue;
+      if (entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs') continue;
+      const preferredWidth = entry.node.type === 'pane' ? entry.node.preferredWidth : undefined;
+      if (preferredWidth !== undefined) continue;
+      const record = saved[entry.node.id];
+      if (!record || !(record.anchorWidth > 0)) continue;
+      if (
+        Math.abs(record.share - entry.share) > 1e-6 ||
+        record.preferredWidth !== preferredWidth
+      ) {
+        continue;
+      }
+      restored[entry.node.id] =
+        Math.abs(targetWidth - record.anchorWidth) <= 1
+          ? record.pixels
+          : record.pixels * (targetWidth / record.anchorWidth);
+      count += 1;
+    }
+    return count > 0 ? restored : undefined;
+  };
+  if (rightTabsWidthScope !== 'default') {
+    if (
+      prevScopedWidthByScopeRef.current[rightTabsWidthScope] !== undefined &&
+      scopedRightTabsWidth === undefined
+    ) {
+      delete scopedOtherPaneGeometryRef.current[rightTabsWidthScope];
+    }
+    prevScopedWidthByScopeRef.current[rightTabsWidthScope] = scopedRightTabsWidth;
+  }
+  if (
+    rightTabsCollapsed &&
+    sidebarPresentation.frozenWidth !== undefined &&
+    widthAnchor.current !== null &&
+    widthAnchor.current.scope !== 'default' &&
+    Math.abs(sidebarPresentation.frozenWidth - widthAnchor.current.width) > 0.5
+  ) {
+    saveScopedOtherPaneGeometry(
+      widthAnchor.current.scope,
+      sidebarPresentation.frozenWidth,
+      captureOtherPanePixels(widthAnchor.current),
+    );
+  }
   const expandedWidth = sidebarPresentation.expandedWidth;
   if (expandedWidth === undefined) widthAnchor.current = null;
   else if (widthAnchor.current?.expansion !== expandedWidth) {
@@ -1323,6 +1437,7 @@ export function LayoutRoot({
       preferredWidth: scopedRightTabsWidth,
       anchorRevision: scopedAnchorRevision,
       width: expandedWidth,
+      otherPanePixels: restoreScopedOtherPanePixels(rightTabsWidthScope, expandedWidth),
     };
   } else if (widthAnchor.current.layout !== layout) {
     const prevAnchor = widthAnchor.current;
@@ -1352,16 +1467,28 @@ export function LayoutRoot({
         layout,
       };
     } else if (isColumnCommit && rootHorizontalUnchanged) {
+      const nextWidth = layoutRootRef.current?.getBoundingClientRect().width || expandedWidth;
+      const nextOtherPanePixels = captureOtherPanePixels(prevAnchor);
       widthAnchor.current = {
         layout,
         expansion: expandedWidth,
         scope: rightTabsWidthScope,
         preferredWidth: scopedRightTabsWidth,
         anchorRevision: scopedAnchorRevision,
-        width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
-        otherPanePixels: captureOtherPanePixels(prevAnchor),
+        width: nextWidth,
+        otherPanePixels: nextOtherPanePixels,
       };
+      if (prevAnchor.scope === rightTabsWidthScope && rightTabsWidthScope !== 'default') {
+        if (scopedRightTabsWidth === undefined && prevAnchor.preferredWidth !== undefined) {
+          delete scopedOtherPaneGeometryRef.current[rightTabsWidthScope];
+        } else {
+          saveScopedOtherPaneGeometry(rightTabsWidthScope, nextWidth, nextOtherPanePixels);
+        }
+      }
     } else {
+      if (isRootHorizontalCommit || isExplicitReset) {
+        scopedOtherPaneGeometryRef.current = {};
+      }
       const prevEntryById = new Map(prevRootEntries.map((entry) => [entry.node.id, entry]));
       widthAnchor.current = {
         layout,
@@ -1382,15 +1509,24 @@ export function LayoutRoot({
     widthAnchor.current.anchorRevision !== scopedAnchorRevision
   ) {
     const prevAnchor = widthAnchor.current;
+    const nextWidth = layoutRootRef.current?.getBoundingClientRect().width || expandedWidth;
+    const nextOtherPanePixels = captureOtherPanePixels(prevAnchor);
     widthAnchor.current = {
       layout,
       expansion: expandedWidth,
       scope: rightTabsWidthScope,
       preferredWidth: scopedRightTabsWidth,
       anchorRevision: scopedAnchorRevision,
-      width: layoutRootRef.current?.getBoundingClientRect().width || expandedWidth,
-      otherPanePixels: captureOtherPanePixels(prevAnchor),
+      width: nextWidth,
+      otherPanePixels: nextOtherPanePixels,
     };
+    if (prevAnchor.scope === rightTabsWidthScope && rightTabsWidthScope !== 'default') {
+      if (scopedRightTabsWidth === undefined && prevAnchor.preferredWidth !== undefined) {
+        delete scopedOtherPaneGeometryRef.current[rightTabsWidthScope];
+      } else {
+        saveScopedOtherPaneGeometry(rightTabsWidthScope, nextWidth, nextOtherPanePixels);
+      }
+    }
   }
   const anchoredWidth = widthAnchor.current?.width;
   const anchoredOtherPanePixels = widthAnchor.current?.otherPanePixels;
