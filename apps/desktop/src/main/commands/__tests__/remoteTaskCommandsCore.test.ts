@@ -49,6 +49,8 @@ it.each([true, false])('archive undo checks the original operation at restore.be
       },
       now: () => 30 * 86400000, notice: notice => { batch = notice.batchId; },
       warn: e => { throw e; }, yieldToUser: async () => {},
+      loadBotCreatedIds: async () => new Set(),
+      isUserTakenOver: async () => false,
     });
     await engine.check(true);
     expect(batch).toBeTruthy();
