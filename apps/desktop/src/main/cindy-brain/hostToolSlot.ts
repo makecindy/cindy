@@ -1,6 +1,8 @@
 import { declaredGhostHostToolGroups, GHOST_HOST_TOOL_GROUPS, type GhostHostToolGroup } from '@cindy/plugin-protocol';
 import { GHOST_PROVIDER_INFO_SERVER, GHOST_PROVIDER_INFO_TOOL, parseGhostProviderInfoRequest,
   type GhostProviderInfoRequest } from '@cindy/plugin-protocol';
+import { GHOST_MODEL_PROBE_SERVER, GHOST_MODEL_PROBE_TOOL, parseGhostModelProbeRequest,
+  type GhostModelProbeRequest, type GhostModelProbeResult } from '@cindy/plugin-protocol';
 import { projectProviderInfo, type ProviderInfoReading } from './providerInfoSlot.js';
 import type { ModelRegistry } from '@cindy/model-providers';
 import { MODEL_PRICES_SERVER, resolvePluginModelPrices, type PluginModelPriceOverrideSource } from './modelPricesSlot.js';
@@ -16,7 +18,7 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 
 export type PluginHostToolGhost = Pick<
   InstalledGhost,
-  'dir' | 'enabled' | 'approval' | 'manifest' | 'approvedControlPoints'
+  'dir' | 'enabled' | 'approval' | 'manifest' | 'approvedControlPoints' | 'taskCapabilityApproved'
 >;
 
 export interface PluginHostToolPorts {
@@ -41,6 +43,8 @@ export interface PluginHostToolPorts {
   modelRegistry?(): ModelRegistry | null;
   modelPriceOverrides?: PluginModelPriceOverrideSource;
   providerInfo?(query: GhostProviderInfoRequest): Promise<ProviderInfoReading | null>;
+  getModelProbeSignal?(id: string, callId: string, query: GhostModelProbeRequest): AbortSignal | null;
+  modelProbe?(query: GhostModelProbeRequest, signal: AbortSignal, assertAuthorized: () => void): Promise<GhostModelProbeResult>;
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
@@ -124,12 +128,13 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   const lifecycleCall = raw.server === LIFECYCLE_SERVER;
   const modelPricesCall = raw.server === MODEL_PRICES_SERVER;
   const providerInfoCall = raw.server === GHOST_PROVIDER_INFO_SERVER;
+  const modelProbeCall = raw.server === GHOST_MODEL_PROBE_SERVER;
   if (raw.type !== 'host-tool-request' || typeof raw.server !== 'string' || typeof raw.tool !== 'string'
     || ((!lifecycleCall && !modelPricesCall) && !TOOL_NAME_PATTERN.test(raw.tool))
     || !raw.args || typeof raw.args !== 'object' || Array.isArray(raw.args)
     || (raw.callId !== undefined && (typeof raw.callId !== 'string' || raw.callId.length === 0 || raw.callId.length > MAX_HOST_TOOL_CALL_ID_LEN))) return fail('INVALID_PARAMS');
   const callId = raw.callId;
-  if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !lifecycleCall && !modelPricesCall && !providerInfoCall && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
+  if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !lifecycleCall && !modelPricesCall && !providerInfoCall && !modelProbeCall && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
   const server = raw.server, tool = raw.tool;
   let args: Record<string, unknown>;
   try { args = JSON.parse(JSON.stringify(raw.args)); } catch { return fail('INVALID_PARAMS'); }
@@ -177,6 +182,31 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
       if (!reading) return fail('NOT_FOUND');
       const snapshot = projectProviderInfo(query, reading, new Date().toISOString());
       return { content: [{ type: 'text' as const, text: JSON.stringify(snapshot) }] };
+    } catch (error) {
+      return fail(!authorized() || (error instanceof Error && error.message === 'PERMISSION_DENIED')
+        ? 'PERMISSION_DENIED' : 'HOST_TOOL_FAILED');
+    }
+  }
+  if (modelProbeCall) {
+    const authorized = () => {
+      if (!pageCurrent() || !isOwnerCurrent()) return false;
+      const latest = ports.getGhost(id);
+      return isMatchingGhost(latest) && latest?.manifest.agent?.tasks === true && latest.taskCapabilityApproved === true && isOwnerCurrent();
+    };
+    if (!authorized()) return fail('PERMISSION_DENIED');
+    if (tool !== GHOST_MODEL_PROBE_TOOL) return fail('UNKNOWN_TOOL');
+    const query = parseGhostModelProbeRequest(args);
+    if (!query) return fail('INVALID_PARAMS');
+    if (!ports.modelProbe) return fail('HOST_NOT_READY');
+    const signal = callId && ports.getModelProbeSignal?.(id, callId, query);
+    if (!signal || signal.aborted) return fail('PERMISSION_DENIED');
+    try {
+      const result = await ports.modelProbe(query, signal, () => {
+        signal.throwIfAborted();
+        if (!authorized()) throw new Error('PERMISSION_DENIED');
+      });
+      if (signal.aborted || !authorized()) return fail('PERMISSION_DENIED');
+      return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
     } catch (error) {
       return fail(!authorized() || (error instanceof Error && error.message === 'PERMISSION_DENIED')
         ? 'PERMISSION_DENIED' : 'HOST_TOOL_FAILED');

@@ -3,7 +3,7 @@ import { PLUGIN_APPEARANCE_FIELDS, type PluginAppearanceField } from './appearan
 const EXTENDED_HOST_UI_POSITIONS = [
   'composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'composer.completion',
   'composer.attachment', 'sidebar.section',
-  'window.titlebar', 'workdir.menu', 'statusbar.trailing',
+  'window.titlebar', 'workdir.menu', 'statusbar.trailing', 'model-picker.row-action',
 ] as const;
 export const HOST_UI_POSITIONS = [
   'composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu',
@@ -179,11 +179,12 @@ export function parseGhostHostUi(
       } else if (!action(item)) return null;
       if ((item.position === 'message.body' || item.position === 'tool.body') &&
           (item.view === undefined || item.tool !== undefined || item.kind !== undefined && item.kind !== 'button')) return null;
-      if (['message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'window.titlebar', 'workdir.menu'].includes(String(item.position)) &&
+      if (['message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'window.titlebar', 'workdir.menu', 'model-picker.row-action'].includes(String(item.position)) &&
           item.kind !== undefined && item.kind !== 'button') return null;
       if (item.position === 'settings.section' && (item.view === undefined ||
           (raw.views as GhostHostUiView[]).find(view => view.id === item.view)?.scope === 'task')) return null;
       if (item.position === 'composer.completion' && (item.tool === undefined || !['/', '@'].includes(String(item.trigger)))) return null;
+      if (item.position === 'model-picker.row-action' && item.tool === undefined) return null;
       if (item.position === 'sidebar.section' && item.view === undefined) return null;
       if (item.position === 'composer.attachment') {
         if (item.tool === undefined || !object(item.accept) || !item.accept.extensions && !item.accept.mimeTypes) return null;
@@ -194,7 +195,7 @@ export function parseGhostHostUi(
       }
       if (item.presentation !== undefined && (!['sidebar', 'popover'].includes(String(item.presentation)) ||
           item.view === undefined || item.kind !== undefined && item.kind !== 'button' ||
-          ['message.body', 'tool.body', 'message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'window.titlebar'].includes(item.position as string))) return null;
+          ['message.body', 'tool.body', 'message.menu', 'session.menu', 'sidebar.navigation', 'settings.section', 'composer.completion', 'composer.attachment', 'sidebar.section', 'window.titlebar', 'model-picker.row-action'].includes(item.position as string))) return null;
       if (item.kind === 'select') {
         if (!Array.isArray(item.options) || !item.options.length || item.options.some(option =>
           !object(option) || !title(option.label) || typeof option.value !== 'string' || option.value.length > 256) ||

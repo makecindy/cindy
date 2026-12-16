@@ -297,7 +297,7 @@ export function registerMcpAppsIpc(
         const cleanup = (paths: string[]) => ownerId
           ? cleanupOwnedUnpersistedStagedChatAttachments({ ownerId, filePaths: paths }) : Promise.resolve();
         let controller: AbortController | undefined;
-        if (position === 'composer.completion' || position === 'composer.attachment') {
+        if (position === 'composer.completion' || position === 'composer.attachment' || position === 'model-picker.row-action') {
           if (typeof action.requestId !== 'string' || !action.requestId || action.requestId.length > 128) throw new Error('MCP_APP_INVALID_REQUEST');
           let calls = providerCalls.get(caller);
           if (!calls) { calls = new Map(); providerCalls.set(caller, calls); }
@@ -305,7 +305,9 @@ export function registerMcpAppsIpc(
           controller = new AbortController(); calls.set(action.requestId, controller);
         }
         try {
-          const timeout = AbortSignal.timeout(position === 'composer.completion' ? 2000 : 30 * 60_000);
+          const timeout = AbortSignal.timeout(
+            position === 'composer.completion' ? 2000 : position === 'model-picker.row-action' ? 60_000 : 30 * 60_000,
+          );
           const signal = controller ? AbortSignal.any([controller.signal, timeout]) : timeout;
           const owner = currentOwner();
           const scope = sessionId === null ? undefined : await assertSession(sessionId);
@@ -365,10 +367,37 @@ export function registerMcpAppsIpc(
                   file as { name: string; mimeType: string })) throw new Error('MCP_APP_INVALID_REQUEST');
             args.attachment = { name: file.name, size: file.size, mimeType: file.mimeType };
             attachmentBytes = Uint8Array.from(file.bytes);
+          } else if (position === 'model-picker.row-action') {
+            const input = action.input as { model?: Record<string, unknown> } | undefined;
+            const model = input?.model;
+            if (!model || typeof model !== 'object' || Array.isArray(model) || action.requestId === undefined) throw new Error('MCP_APP_INVALID_REQUEST');
+            const { providerId, modelId, agent, providerName, modelName, agentDeviceId, effort, fast, ...unknown } = model;
+            if (
+              Object.keys(unknown).length > 0 ||
+              typeof providerId !== 'string' || !providerId || providerId.length > 256 ||
+              typeof modelId !== 'string' || !modelId || modelId.length > 256 ||
+              typeof agent !== 'string' || !['claude-code', 'codex', 'pi', 'acp'].includes(agent) ||
+              (providerName !== undefined && (typeof providerName !== 'string' || providerName.length > 256)) ||
+              (modelName !== undefined && (typeof modelName !== 'string' || modelName.length > 256)) ||
+              (agentDeviceId !== undefined && (typeof agentDeviceId !== 'string' || !agentDeviceId || agentDeviceId.length > 128)) ||
+              (effort !== undefined && (typeof effort !== 'string' || !effort || effort.length > 64)) ||
+              (fast !== undefined && typeof fast !== 'boolean' && fast !== 'ultrafast')
+            ) throw new Error('MCP_APP_INVALID_REQUEST');
+            args.model = {
+              providerId,
+              modelId,
+              agent,
+              ...(providerName !== undefined ? { providerName } : {}),
+              ...(modelName !== undefined ? { modelName } : {}),
+              ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+              ...(effort !== undefined ? { effort } : {}),
+              ...(fast !== undefined ? { fast } : {}),
+            };
           } else if (action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
           signal.throwIfAborted();
           const result = await host.callPluginAction(caller, sessionId, { id: action.id, config: entry.config,
-            title: declaration.title, assertCurrent, ...(attachmentBytes ? { attachmentBytes } : {}) }, declaration.tool, args, signal);
+            title: declaration.title, assertCurrent,
+            ...(position === 'model-picker.row-action' ? { modelRowAction: true } : {}), ...(attachmentBytes ? { attachmentBytes } : {}) }, declaration.tool, args, signal);
           return position === 'composer.attachment'
             ? await preparePluginAttachmentResult(action.instanceId, result, { access: pluginFiles, stage, cleanup, assertCurrent, signal }) : result;
         } finally {

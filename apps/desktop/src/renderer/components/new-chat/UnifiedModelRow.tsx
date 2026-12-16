@@ -82,11 +82,15 @@ export function UnifiedModelRow({
   narrow = false,
   tabIndex = 0,
   position,
+  rowActions,
+  rowActionCount = 0,
 }: {
   measurementOnly?: boolean;
   narrow?: boolean;
   tabIndex?: number | undefined;
   position?: { index: number; total: number } | undefined;
+  rowActions?: ReactNode;
+  rowActionCount?: number;
   sourceLabel?: string;
   sourceNotice?: string | undefined;
   entry: UnifiedModelEntry | BoundPluginDisplayEntry;
@@ -437,12 +441,20 @@ export function UnifiedModelRow({
                 {showCustomize && customizeButton}
               </span>
             )}
+            {rowActions}
             {routeDetails}
           </>
         ) : (
           <>
             {onStar && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : starButton)}
             {showCustomize && (measurementOnly ? <span className="h-5 w-5 shrink-0" /> : customizeButton)}
+            {measurementOnly
+              ? rowActionCount > 0
+                ? Array.from({ length: rowActionCount }, (_, index) => (
+                    <span key={index} className="h-5 w-5 shrink-0" />
+                  ))
+                : null
+              : rowActions}
             {routeDetails}
           </>
         )}

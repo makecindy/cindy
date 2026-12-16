@@ -333,6 +333,7 @@ function cloneParsedGhostPackage(parsed: ParsedGhostPackage): ParsedGhostPackage
 }
 
 export interface InstalledGhostTargetFacts {
+  taskCapabilityApproved?: true;
   dir: string;
   instanceKey: string;
   enabled: boolean;
@@ -3377,6 +3378,7 @@ export class GhostManager {
         manifest: receipt.manifest,
         approval: { state: 'approved', revision: receipt.revision },
         ...approvedControlPointsProjection(receipt),
+        ...(receipt.taskCapabilityApproved === true ? { taskCapabilityApproved: true as const } : {}),
         namespaceState: record.namespaceState,
         ...(record.namespaceState === 'confirmed' || record.namespaceState === 'unconfirmed'
           ? { namespace: record.namespace } : {}),

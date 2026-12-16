@@ -363,6 +363,7 @@ async function requestCurrentPluginHostToolCall(id: string, payload: unknown, cu
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
     ...desktopPluginHostToolReaders,
+    getModelProbeSignal: (pluginId, callId, query) => getGhostPipeDispatcher().takeModelProbeSignal(pluginId, callId, query),
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
       const runtime = createHostToolRuntime(
@@ -1886,7 +1887,7 @@ export async function suspendAllGhosts(): Promise<void> {
   }
 }
 let ipcRegistered = false;
-type DesktopPluginHostToolReaders = Pick<PluginHostToolPorts, 'modelPriceOverrides' | 'providerInfo'>;
+type DesktopPluginHostToolReaders = Pick<PluginHostToolPorts, 'modelPriceOverrides' | 'providerInfo' | 'modelProbe'>;
 let desktopPluginHostToolReaders: DesktopPluginHostToolReaders = {};
 let panelGuestRegistrySingleton: GhostPanelGuestRegistry | null = null;
 function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
@@ -3131,6 +3132,7 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
       runtimeStateOf: (id) => getGhostRuntime().stateOf(id),
       spawn: (ghost) => getGhostRuntime().spawnForTool(ghost),
       sendToGhost: (ghostId, payload) => sendToGhostLogic(ghostId, payload),
+      cancelRowAction: (ghostId, callId) => sendToGhostLogic(ghostId, { type: 'tool-cancel', callId }),
       onActivity: noteGhostInteractiveActivity,
       prepareUsage: (ghost, callId, toolName, sessionId) => {
         const invocation = pluginInvocations.begin(installedGhostStoragePart(ghost), 'tool',

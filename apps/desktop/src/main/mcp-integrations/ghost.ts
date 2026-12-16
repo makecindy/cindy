@@ -2710,7 +2710,7 @@ function getCindyGhostsMcpDeps(
           },
         };
       }
-      const callId = randomUUID();
+      const callId = pageCall?.modelRowAction ? 'model-row:' + randomUUID() : randomUUID();
       let attachmentUrls = [...new Set(attachments ?? [])];
       const handoffDeclared = toolDeclaresHandoff(target, tool);
       let handoffPrepared: Extract<Awaited<ReturnType<typeof prepareHandoffAttachments>>, { ok: true }> | null = null;
@@ -2953,6 +2953,7 @@ function getCindyGhostsMcpDeps(
           ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
+          ...(pageCall?.modelRowAction ? { modelRowAction: true } : {}),
         });
         if (!result.ok) await discardHandoff();
         if (settingsCall) {

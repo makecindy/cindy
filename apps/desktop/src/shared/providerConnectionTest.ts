@@ -15,7 +15,7 @@ export interface ProviderConnectionProbeSpec {
   headers?: Record<string, string>;
 }
 export type ProviderConnectionTestInput = (
-  | { kind: 'saved'; providerId: string; agent: AgentKind }
+  | { kind: 'saved'; providerId: string; agent: AgentKind; modelId?: string; requireGeneration?: boolean }
   | { kind: 'adhoc'; spec: ProviderConnectionProbeSpec }
 ) & { requestId?: string; strategy?: 'auto' };
 export type ProviderConnectionTestRequest = ProviderConnectionTestInput | { kind: 'cancel'; requestId: string };

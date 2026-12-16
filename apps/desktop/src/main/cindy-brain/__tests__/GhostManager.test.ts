@@ -739,6 +739,8 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     if (selected.approval.state !== 'approved' || other.approval.state !== 'approved') throw new Error('fixture not approved');
     expect(await manager.approveTaskCapability(instanceId, other.approval.revision, () => true)).toBe(false);
     expect(await manager.approveTaskCapability(instanceId, selected.approval.revision, () => true)).toBe(true);
+    expect(manager.readInstalledInstanceTarget(instanceId)?.taskCapabilityApproved).toBe(true);
+    expect(manager.readInstalledInstanceTarget(installedGhostStoragePart(other))?.taskCapabilityApproved).toBeUndefined();
     expect(manager.list().find(ghost => installedGhostStoragePart(ghost) === instanceId)?.taskCapabilityApproved).toBe(true);
     expect(manager.list().find(ghost => installedGhostStoragePart(ghost) !== instanceId)?.taskCapabilityApproved).toBeUndefined();
   });

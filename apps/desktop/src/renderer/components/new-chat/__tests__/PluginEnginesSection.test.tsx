@@ -6,6 +6,13 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { toast } from '@/lib/toast';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const rowActions = vi.hoisted(() => vi.fn((): unknown[] => []));
+vi.mock('@/cindy-brain/PluginUiContributions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/cindy-brain/PluginUiContributions')>(),
+  usePluginUiModelPickerRowActions: rowActions,
+  readPluginUiEntries: rowActions,
+}));
+
 vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/contexts/AuthContext')>()),
   useOptionalAuthUser: () => null,
@@ -209,9 +216,9 @@ const showFavorites = () => {
   fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
 };
 
-function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines']) {
+function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines'], purpose: 'chat' | 'task-config' = 'chat', sshCodex?: React.ComponentProps<typeof ModelSelectorContent>['sshCodex']) {
   return render(
-    React.createElement(ModelSelectorContent, { purpose: 'chat',
+    React.createElement(ModelSelectorContent, { purpose,
       modelId: 'claude-opus-5',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -221,6 +228,7 @@ function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSele
       onUnifiedSelect: vi.fn(),
       vendorKey: 'cc',
       remoteAgent: undefined,
+      ...(sshCodex ? { sshCodex } : {}),
       ...(pluginEngines ? { pluginEngines } : {}),
     }),
   );
@@ -229,6 +237,70 @@ function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSele
 afterEach(() => {
   cleanup();
   resetModelFavoritesForTest();
+});
+
+it('only probes chat rows and their favorites without selecting the engine', async () => {
+  const onSelect = vi.fn();
+  const mcpApps = vi.fn().mockResolvedValue({ structuredContent: { status: 'ok' } });
+  vi.stubGlobal('electronAPI', { maker: { mcpApps } });
+  rowActions.mockReturnValue([{
+    instanceId: 'probe',
+    ghost: { dir: '/probe', approval: { state: 'approved', revision: '1' } },
+    contribution: { id: 'test', position: 'model-picker.row-action', title: 'Probe model', tool: 'probe' },
+  }]);
+  const picker = { engines: [leveled], active: null, onSelect };
+  try {
+    renderDraftPicker(picker, 'task-config');
+    showAllModels();
+    expect(document.querySelector('[data-plugin-engine-model]')).toBeTruthy();
+    expect(document.querySelector('[data-row-plugin-action]')).toBeNull();
+    cleanup();
+    addModelFavorite({ providerId: leveled.providerId, modelId: 'pro', agent: 'cc', effort: 'low' });
+    renderDraftPicker(picker);
+    showAllModels();
+    const group = screen.getByRole('group', { name: 'DeepSeek Harness' });
+    const trigger = within(group).getAllByRole('button', { name: 'Probe model' })[0]!;
+    await act(async () => { fireEvent.click(trigger); });
+    expect(mcpApps).toHaveBeenCalledWith(null, expect.objectContaining({
+      op: 'plugin-action', input: { model: expect.objectContaining({
+        agent: 'acp', providerId: leveled.providerId, modelId: 'pro', effort: 'high',
+      }) },
+    }));
+    showFavorites();
+    const favorites = screen.getByRole('group', { name: 'Favorites' });
+    await act(async () => { fireEvent.click(within(favorites).getByRole('button', { name: 'Probe model' })); });
+    expect(mcpApps.mock.calls.at(-1)?.[1].input.model.effort).toBe('low');
+    expect(onSelect).not.toHaveBeenCalled();
+  } finally {
+    rowActions.mockReturnValue([]);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('omits SSH Codex row tools while retaining local plugin engine row tools', () => {
+  rowActions.mockReturnValue([{
+    instanceId: 'probe',
+    ghost: { dir: '/probe', approval: { state: 'approved', revision: '1' } },
+    contribution: { id: 'test', position: 'model-picker.row-action', title: 'Probe model', tool: 'probe' },
+  }]);
+  try {
+    const provider: ProviderView = {
+      ...catalog[0]!, id: 'ssh-test', name: 'SSH test', agents: ['codex'],
+      routing: { codex: { upstream: 'https://api.example.test', authStrategy: 'api-key-header' } },
+      models: { codex: [{ id: 'ssh-sample', name: 'SSH Sample', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }] },
+    };
+    renderDraftPicker({ engines: [leveled], active: null, onSelect: vi.fn() }, 'chat', {
+      providers: [provider], status: 'ready', refresh: vi.fn(),
+    });
+    showAllModels();
+    const rows = screen.getAllByRole('option');
+    const codex = rows.filter(row => row.getAttribute('data-unified-anchor')?.includes('ssh-sample'));
+    expect(codex.length).toBeGreaterThan(0);
+    for (const row of codex) expect(row.querySelector('[data-row-plugin-action]')).toBeNull();
+    expect(screen.getByRole('group', { name: 'DeepSeek Harness' }).querySelector('[data-row-plugin-action]')).toBeTruthy();
+  } finally {
+    rowActions.mockReturnValue([]);
+  }
 });
 
 it('reads the selected computer once and discards a former account’s directory reply', async () => {

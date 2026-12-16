@@ -378,7 +378,8 @@ describe('GhostInstallConsentHost', () => {
   it('explains every currently supported position without exposing translation keys', () => {
     const texts = HOST_UI_POSITIONS.map(position => hostPermissionText({ contributions: [{ id: 'entry', title: 'Entry', position,
       ...(position === 'composer.completion' ? { tool: 'refresh', trigger: '/' as const } :
-        position === 'composer.attachment' ? { tool: 'refresh', accept: { extensions: ['.pdf'] } } : { view: 'board' }),
+        position === 'composer.attachment' ? { tool: 'refresh', accept: { extensions: ['.pdf'] } } :
+        position === 'model-picker.row-action' ? { tool: 'refresh' } : { view: 'board' }),
     }] }, 'contribution:entry'));
     expect(new Set(texts).size).toBe(HOST_UI_POSITIONS.length);
   });

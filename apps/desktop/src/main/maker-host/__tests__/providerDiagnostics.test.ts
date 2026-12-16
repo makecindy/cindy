@@ -685,6 +685,26 @@ it.each([
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it('requires generated output only for a saved provider model probe', async () => {
+  const providerId = 'saved-responses-model-probe';
+  const modelId = 'gpt-4.1-mini';
+  setCustomProviders([buildUserProvider({
+    id: providerId, name: providerId, auth: { method: 'apiKey' }, runtimes: {
+      codex: { baseUrl: 'https://provider.test/v1', wireProtocol: 'openai-responses',
+        models: [{ id: modelId, name: 'Mini' }] },
+    },
+  })]);
+  const failed = vi.fn<typeof fetch>(async () => fakeResponse(200, '{"status":"failed","output":[]}'));
+  const saved = { kind: 'saved' as const, providerId, agent: 'codex' as const };
+  await expect(testProviderConnection(saved, failed)).resolves.toMatchObject({ ok: true });
+  await expect(testProviderConnection({ ...saved, modelId, requireGeneration: true }, failed))
+    .resolves.toMatchObject({ ok: false, code: 'UPSTREAM_ERROR' });
+  const completed = vi.fn<typeof fetch>(async () => fakeResponse(200,
+    '{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"pong"}]}]}'));
+  await expect(testProviderConnection({ ...saved, modelId, requireGeneration: true }, completed))
+    .resolves.toMatchObject({ ok: true });
+});
+
 it('keeps billing holds per key and uses Retry-After only for rate limits', async () => {
   const [first, second] = ['limited-openai-one', 'limited-openai-two'];
   setCustomProviders([first!, second!].map(id => buildUserProvider({
@@ -2247,6 +2267,27 @@ describe.each([
   ['google-vertex', 'google-vertex', vertexAdapter, 'undici:request:create', 'undici:request:error'],
   ['amazon-bedrock', 'bedrock-converse-stream', bedrockAdapter, 'http.client.request.start', 'http.client.request.error'],
 ] as const)('SDK-owned transport certificate diagnostics: %s', (preset, api, adapter, startName, errorName) => {
+  it('propagates caller cancellation to the SDK transport', async () => {
+    const row = Object.values(PROVIDER_MODEL_CATALOG.providers).flat().find(row => row.execution.pi.api === api)!;
+    const fetcher = vi.fn<typeof fetch>();
+    const controller = new AbortController();
+    const sdk = vi.spyOn(adapter, 'streamSimple').mockImplementation((_model, _context, options = undefined) => ({
+      result: async () => {
+        controller.abort();
+        return { stopReason: options?.signal?.aborted ? 'aborted' : 'stop', content: [], model: row.id,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+      },
+    }) as never);
+    try {
+      await expect(testProviderConnection({ kind: 'adhoc', spec: { agent: 'pi', baseUrl: row.upstream,
+        modelId: row.id, api, catalogPresetId: preset, apiKey: 'fixture-key' } }, fetcher, controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(sdk).toHaveBeenCalledOnce();
+      expect(sdk.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally { sdk.mockRestore(); }
+  });
+
   it.each(['saved', 'adhoc'] as const)('preserves the %s probe code before SDK error conversion', async kind => {
     const row = Object.values(PROVIDER_MODEL_CATALOG.providers).flat().find(row => row.execution.pi.api === api)!;
     const fetcher = vi.fn<typeof fetch>(async () => { throw new Error('SDK must own its transport'); });

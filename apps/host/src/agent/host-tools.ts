@@ -11,7 +11,7 @@ import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.j
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost, type PluginHostToolPorts } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
@@ -62,7 +62,9 @@ interface Options {
   confirmations: ReturnType<typeof createHostConfirmations>;
   learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
+  modelProbe?: NonNullable<PluginHostToolPorts['modelProbe']>;
   getPluginPendingCallLookup?: () => {
+    takeModelProbeSignal?: NonNullable<PluginHostToolPorts['getModelProbeSignal']>;
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
   } | null;
@@ -353,6 +355,8 @@ export function createHostToolService(options: Options) {
       return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
+        getModelProbeSignal: (id, callId, query) => options.getPluginPendingCallLookup?.()?.takeModelProbeSignal?.(id, callId, query) ?? null,
+        ...(options.modelProbe ? { modelProbe: options.modelProbe } : {}),
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'

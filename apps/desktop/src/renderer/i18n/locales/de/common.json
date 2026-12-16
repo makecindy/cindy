@@ -10595,6 +10595,7 @@
             "session_header": "Aufgabenkopf",
             "statusbar": "Statusleiste",
             "statusbar_trailing": "rechter Bereich der Statusleiste",
+            "model-picker_row-action": "Modellauswahl-Zeilen",
             "message_actions": "Nachrichten-Aktionsleiste",
             "message_menu": "Mehr-Menü der Nachricht",
             "turn_footer": "Antwortfuß",

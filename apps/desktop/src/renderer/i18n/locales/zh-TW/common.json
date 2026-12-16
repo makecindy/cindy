@@ -10533,6 +10533,7 @@
             "session_header": "任務標題列",
             "statusbar": "狀態列",
             "statusbar_trailing": "狀態列右側",
+            "model-picker_row-action": "模型選擇器每列",
             "message_actions": "訊息操作列",
             "message_menu": "訊息更多選單",
             "turn_footer": "回覆底部",

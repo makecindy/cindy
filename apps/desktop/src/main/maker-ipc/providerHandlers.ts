@@ -298,7 +298,8 @@ function parseTestInput(input: unknown): ProviderTestInput | null {
   if (i.kind === 'saved') {
     if (typeof i.providerId !== 'string' || i.providerId.length === 0) return null;
     if (typeof i.agent !== 'string' || !VALID_AGENTS.includes(i.agent)) return null;
-    return { kind: 'saved', providerId: i.providerId, agent: i.agent as AgentKind, ...options };
+    if (i.modelId !== undefined && (typeof i.modelId !== 'string' || i.modelId.length === 0 || i.modelId.length > 256)) return null;
+    return { kind: 'saved', providerId: i.providerId, agent: i.agent as AgentKind, ...(i.modelId !== undefined ? { modelId: i.modelId } : {}), ...options };
   }
   if (i.kind === 'adhoc') {
     const s = i.spec;

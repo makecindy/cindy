@@ -222,6 +222,8 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
+export const usePluginUiModelPickerRowActions = (): readonly PluginUiEntry[] =>
+  useContext(DirectoryContext).get('model-picker.row-action') ?? NO_ENTRIES;
 
 export function PluginUiMessageMenuItem({ entry, sessionId, clientId, disabled, className, onSelect }: {
   entry: PluginUiEntry; sessionId: string | null; clientId?: string; disabled?: boolean;

@@ -1,3 +1,4 @@
+import { SessionModelRowActions } from './ModelRowPluginAction';
 import { ModelIconMark } from './ModelIconMark';
 export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
@@ -3370,6 +3371,7 @@ function ModelSelectorContentView({
             config={rawHomeSourceRouteConfig}
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
           >
+          <SessionModelRowActions enabled={purpose === 'chat'} excludeCodex={sshCodexActive} overlayClassName={overlayContentClassName}>
           <UnifiedModelPanel
             onQueryChange={setQuery}
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
@@ -3816,6 +3818,7 @@ function ModelSelectorContentView({
               },
             } : {})}
           />
+          </SessionModelRowActions>
           </MixedBalanceProvider>
           {!quickConfig && showProvidersEntry && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--model-dropdown-border)] px-3.5 py-2">
@@ -6053,6 +6056,7 @@ export function ModelSelector({
   );
 
   const content = pluginEngineSession && pluginEngineSessionActive ? (
+    <SessionModelRowActions enabled={purpose === 'chat'}>
     <PluginEngineSessionPanel
       picker={pluginEngineSession}
       disabled={switching || disabled}
@@ -6062,6 +6066,7 @@ export function ModelSelector({
       onPicked={() => setOpenWithoutAutoRefresh(false)}
       {...(quickConfig ? { widthClassName: UNIFIED_COMPOSER_PANEL_WIDTH_CLASS } : {})}
     />
+    </SessionModelRowActions>
   ) : (
     <>
       {showSourceWarning && (showStaleList || onReconnectSource) && !deviceId && (

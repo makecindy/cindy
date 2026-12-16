@@ -166,6 +166,7 @@ export interface PluginTaskServiceDeps {
   resolveImProjectPermission?(pluginId: string, project: string): Promise<Omit<PluginTaskProject, 'route'>>;
   resolveImProject?(pluginId: string, project: string, selectedRoute?: PluginTaskRoute): Promise<PluginTaskProject>;
   assertImProjectDispatch?(pluginId: string, project: string, task: PluginTaskView, granted?: GhostErrandPermissionMode): void;
+  bindModelRowTask?(pluginId: string, callId: string, route: PluginTaskRoute): AbortSignal | null;
   createSession(
     pluginId: string,
     taskId: string,
@@ -178,6 +179,7 @@ export interface PluginTaskServiceDeps {
     hidden?: boolean,
     targetContext?: PluginTaskCreateContext,
     permissionMode?: GhostErrandPermissionMode,
+    modelRowSignal?: AbortSignal,
   ): Promise<void>;
   assertHiddenTasksAllowed?(pluginId: string): void;
   setHidden?(taskId: string, hidden: boolean, assertAllowed: () => void): Promise<void>;
@@ -624,10 +626,19 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       pluginId: string,
       request: { requestKey: string; title?: string; autoTitle?: boolean; route?: PluginTaskRoute; permissionMode?: PluginTaskPermissionMode; isolatedWorkspace?: boolean; callId?: string; hidden?: boolean; imProject?: string; imOverride?: PluginImProjectOverride },
       targetContext?: PluginTaskCreateContext,
-    ) =>
-      completeOperation(() => lifecycle(pluginId, async () => {
+    ) => {
+      const isModelRowTask = !targetContext && request.hidden === true && request.isolatedWorkspace === true &&
+        request.callId?.startsWith('model-row:');
+      const modelRowSignal = isModelRowTask && request.callId && request.route
+        ? deps.bindModelRowTask?.(pluginId, request.callId, request.route) : undefined;
+      const assertModelRowActive = () => {
+        if (isModelRowTask && (!modelRowSignal || modelRowSignal.aborted))
+          fail('PERMISSION_DENIED', 'Model row action is no longer active or does not match the route');
+      };
+      return completeOperation(() => lifecycle(pluginId, async () => {
         deps.assertCurrent();
         targetContext?.assertCurrent();
+        assertModelRowActive();
         deps.assertAuthorized(pluginId);
         if (request.autoTitle === true ? request.title !== undefined : !request.title?.trim())
           return fail('INVALID_REQUEST', 'Supply a title or opt into automatic naming');
@@ -700,20 +711,23 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         let persistenceStarted = false;
         try {
           deps.assertCurrent();
-          const onPersistenceStarted = () => { assertRequestedPermission(); persistenceStarted = true; };
+          assertModelRowActive();
+          const onPersistenceStarted = () => { assertRequestedPermission(); assertModelRowActive(); persistenceStarted = true; };
           if (project || request.permissionMode !== undefined) {
             targetContext?.assertCurrent();
             await deps.createSession(pluginId, taskId, title, route, targetContext ? undefined : request.isolatedWorkspace,
               project ? projectRoute : request.route, onPersistenceStarted, targetContext ? undefined : request.callId,
-              hidden || undefined, targetContext, override?.permissionMode ?? project?.permissionMode ?? request.permissionMode);
+              hidden || undefined, targetContext, override?.permissionMode ?? project?.permissionMode ?? request.permissionMode, ...(modelRowSignal ? [modelRowSignal] as const : []));
           } else if (targetContext) {
             targetContext.assertCurrent();
             await deps.createSession(pluginId, taskId, title, route, undefined, request.route,
               onPersistenceStarted, undefined, undefined, targetContext);
           } else if (hidden) {
             assertHiddenTasksAllowed(pluginId);
-            await deps.createSession(pluginId, taskId, title, route, request.isolatedWorkspace, request.route,
-              onPersistenceStarted, request.callId, true);
+            const args = [pluginId, taskId, title, route, request.isolatedWorkspace, request.route,
+              onPersistenceStarted, request.callId, true] as const;
+            if (modelRowSignal) await deps.createSession(...args, undefined, undefined, modelRowSignal);
+            else await deps.createSession(...args);
           } else {
             await deps.createSession(pluginId, taskId, title, route, request.isolatedWorkspace, request.route,
               onPersistenceStarted, request.callId);
@@ -723,7 +737,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           throw error;
         }
         return exclusive(() => ownTask(pluginId, taskId));
-      })),
+      }));
+    },
     createPage: (pluginId: string, request: { requestKey: string; title: string; viewId: string }) =>
       completeOperation(() => lifecycle(pluginId, async () => {
         deps.assertCurrent();

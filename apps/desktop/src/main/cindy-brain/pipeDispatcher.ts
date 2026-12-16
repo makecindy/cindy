@@ -24,6 +24,7 @@ export interface PipeDispatcherDeps {
   getGhost(id: string, namespace?: string | null): InstalledGhost | null;
   runtimeStateOf(id: string): GhostRuntimeState;
   spawn(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }>;
+  cancelRowAction?(ghostId: string, callId: string): void;
   sendToGhost(ghostId: string, payload: GhostPipeToolCall): boolean | Promise<boolean>;
   ownerScope?: GhostOwnerScope;
   prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string): GhostCallUsageObserver | null;
@@ -67,6 +68,9 @@ interface PendingCall {
   deadlineAt: number;
   holds: number;
   lifetime: AbortController;
+  cancelRowAction?: () => void;
+  modelRowTarget?: Record<string, unknown>;
+  modelProbeStarted?: true;
   sourceSignal?: AbortSignal;
   cancellationBound?: boolean;
   detachAbort?: () => void;
@@ -199,6 +203,7 @@ export class GhostPipeDispatcher {
     recordUsage?: false;
     onProgress?: (progress: GhostToolProgress) => void;
     mailReaderOpened?: true;
+    modelRowAction?: true;
   }): Promise<GhostToolCallResult> {
     const { ghostId, namespace, tool, args } = request;
 
@@ -301,6 +306,11 @@ export class GhostPipeDispatcher {
         }
       };
       try {
+        if (request.modelRowAction && args.model && typeof args.model === 'object' && !Array.isArray(args.model)) {
+          entry.modelRowTarget = { ...args.model };
+          if (!this.getPendingCallSignal(storagePart, callId)) return;
+          entry.cancelRowAction = () => this.deps.cancelRowAction?.(storagePart, callId);
+        }
         const delivery = this.deps.sendToGhost(storagePart, payload);
         if (typeof delivery === 'boolean') delivered(delivery);
         else void delivery.then(delivered, () => delivered(false));
@@ -330,6 +340,30 @@ export class GhostPipeDispatcher {
       return null;
     }
     return entry.lifetime.signal;
+  }
+
+  modelRowTaskSignal(ghostId: string, callId: string, route: { providerId?: string | null; model?: string; agentKind?: string; agentDeviceId?: string }): AbortSignal | null {
+    const target = this.modelRowTarget(ghostId, callId);
+    if (!target || target.providerId !== route.providerId || target.modelId !== route.model ||
+      target.agentDeviceId !== route.agentDeviceId || (target.agent === 'claude-code' ? 'cc' : target.agent) !== route.agentKind) return null;
+    return this.getPendingCallSignal(ghostId, callId);
+  }
+
+  modelRowTarget(ghostId: string, callId: string): Readonly<Record<string, unknown>> | null {
+    const entry = this.pending.get(callId);
+    if (!entry?.modelRowTarget || entry.ghostId !== ghostId || entry.lifetime.signal.aborted ||
+      entry.sourceSignal?.aborted || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)) return null;
+    return entry.modelRowTarget;
+  }
+
+  takeModelProbeSignal(ghostId: string, callId: string, query: { providerId: string; modelId: string; agent: string }): AbortSignal | null {
+    const target = this.modelRowTarget(ghostId, callId);
+    const entry = this.pending.get(callId);
+    if (!target || !entry || entry.modelProbeStarted || target.agentDeviceId !== undefined ||
+      target.providerId !== query.providerId || target.modelId !== query.modelId || target.agent !== query.agent) return null;
+    const signal = this.getPendingCallSignal(ghostId, callId);
+    if (signal) entry.modelProbeStarted = true;
+    return signal;
   }
 
   getPendingCallSessionId(ghostId: string, callId: string): string | null {
@@ -416,6 +450,7 @@ export class GhostPipeDispatcher {
         this.noteUsageOutcome(entry, 'timed-out');
         entry.detachAbort?.();
         entry.lifetime.abort();
+        entry.cancelRowAction?.();
         this.deps.log?.warn('ghost tool call timed out', {
           ghostId: entry.ghostId,
           tool: entry.tool,
@@ -574,6 +609,7 @@ export class GhostPipeDispatcher {
     (this.deps.clearTimeoutFn ?? clearTimeout)(entry.timer);
     entry.detachAbort?.();
     entry.lifetime.abort();
+    if (outcome === 'cancelled') entry.cancelRowAction?.();
     this.deps.log?.info('ghost tool call completed', {
       ghostId: entry.ghostId,
       tool: entry.tool,

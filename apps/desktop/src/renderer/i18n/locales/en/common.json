@@ -10594,6 +10594,7 @@
             "session_header": "session header",
             "statusbar": "status bar",
             "statusbar_trailing": "right side of the status bar",
+            "model-picker_row-action": "model picker rows",
             "message_actions": "message action bar",
             "message_menu": "message menu",
             "turn_footer": "reply footer",

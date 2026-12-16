@@ -42,6 +42,37 @@ import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, 
 import { PLUGIN_SESSION_SOURCE_SQL } from '../../localDb/sessionQueries.js';
 import { sessionToCamel } from '../../localDb/mapper.js';
 
+it('rejects a cancelled row task after route resolution without creating a session', async () => {
+  const f = fixture();
+  const caller = new AbortController();
+  f.deps.assertHiddenTasksAllowed = () => {};
+  f.deps.bindModelRowTask = vi.fn(() => caller.signal);
+  f.deps.resolveRoute = vi.fn(async () => {
+    caller.abort();
+    return f.route;
+  });
+  const create = { requestKey: 'probe', title: 'Probe', route: f.route, hidden: true, isolatedWorkspace: true,
+    callId: 'model-row:test' };
+  await expect(f.service.create('p', create)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.deps.bindModelRowTask).toHaveBeenCalledWith('p', create.callId, create.route);
+  expect(f.deps.createSession).not.toHaveBeenCalled();
+  expect(f.tasks.size).toBe(0);
+});
+
+it('passes the verified row signal only to the corresponding hidden task', async () => {
+  const f = fixture();
+  const caller = new AbortController();
+  f.deps.assertHiddenTasksAllowed = () => {};
+  f.deps.bindModelRowTask = vi.fn(() => caller.signal);
+  const create = { requestKey: 'probe', title: 'Probe', route: f.route, hidden: true, isolatedWorkspace: true,
+    callId: 'model-row:test' };
+  await f.service.create('p', create);
+  expect(vi.mocked(f.deps.createSession).mock.calls[0]?.at(-1)).toBe(caller.signal);
+  await f.service.create('p', { ...create, requestKey: 'ordinary', callId: 'ordinary' });
+  expect(f.deps.bindModelRowTask).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(f.deps.createSession).mock.calls[1]?.at(-1)).toBe(true);
+});
+
 it('creates from shared IM settings and replays creation after those settings change', async () => {
   const f = fixture();
   const shared = { ...f.route, agentDeviceId: 'share:owner', effort: 'medium' };

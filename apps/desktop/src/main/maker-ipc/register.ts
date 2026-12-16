@@ -18804,10 +18804,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCurrent();
         if (workers.length || reservations.length) throw new PluginTaskError('TASK_BUSY', 'Register the team plan before creating Workers');
       },
-      createSession: async (pluginId, taskId, title, route, isolatedWorkspace, requestedRoute, onPersistenceStarted, callId, hidden, targetContext, permissionMode) => {
+      bindModelRowTask: (pluginId, callId, route) => getGhostPipeDispatcher().modelRowTaskSignal(pluginId, callId, route),
+      createSession: async (pluginId, taskId, title, route, isolatedWorkspace, requestedRoute, onPersistenceStarted, callId, hidden, targetContext, permissionMode, modelRowSignal) => {
         assertPlugin(pluginId);
         const cfg = getPluginTaskDefaults(pluginId);
         const configuredPermission = clampPluginTaskPermissionMode(cfg?.permissionMode);
+        let persistenceStarted = false;
         if (cfg && permissionMode !== undefined && !isPluginTaskPermissionAllowed(permissionMode, configuredPermission))
           throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
         const configurationIsCurrent = () => {
@@ -18849,17 +18851,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!configurationIsCurrent()) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin task configuration changed');
         await createPluginTaskSession({
           ghostId: pluginId, sessionId: taskId, title, ...route,
-          onPersistenceStarted,
+          onPersistenceStarted: () => {
+            onPersistenceStarted();
+            persistenceStarted = true;
+          },
           permissionMode: permissionMode ?? configuredPermission,
           ...(workingDir ? { workingDir } : {}),
           ...(hidden ? { hidden: true } : {}),
           shouldContinue: () => getCurrentDbClientSnapshot() === snapshot && isPluginTaskAuthorized(pluginId) && configurationIsCurrent()
+            && (persistenceStarted || !modelRowSignal?.aborted)
             && (!hidden || ghostDeclaresHiddenTasks(findGhostForInstanceId(pluginId)?.manifest)),
           notifySessionCreated: ({ sessionId, workdir }) => {
             if (pendingGroup && activeGroupId === pendingGroup.groupId) {
               modelGroupSessionStart.attach(sessionId, pendingGroup.token);
             }
-            notifyGhostSessionEvent('created', { sessionId, workdir });
+            if (!modelRowSignal) notifyGhostSessionEvent('created', { sessionId, workdir });
             if (!hidden) broadcastSessionCreated(sessionId);
           },
         });

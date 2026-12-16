@@ -1835,6 +1835,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
     },
     getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
+    modelProbe: (query, signal, assertAuthorized) => {
+      if (!providerConfig) throw new Error('HOST_NOT_READY');
+      return providerConfig.modelProbe(query, signal, assertAuthorized);
+    },
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
