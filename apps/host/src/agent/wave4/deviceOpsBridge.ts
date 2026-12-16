@@ -1,4 +1,3 @@
-import { SHARED_TASK_CAPABILITY } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createOrcaWorkerLifecycleCommands } from '../../../../desktop/src/main/maker-ipc/orcaWorkerLifecycleCore.js';
@@ -11,7 +10,7 @@ import { createAgentTerminationExecutor } from '../../assembly/agent-termination
 import { createDeviceTerminalExecutor } from '../../assembly/device-terminal-executor.js';
 import { orcaMemberOperations } from '../../assembly/orca-profile-operations.js';
 import { assertHostTaskOwner, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
-import { cutoverSharedTasks, type SharedTaskCutover } from '../shared-task-cutover.js';
+import { cutoverSharedTasks, type SharingTransfer } from '../shared-task-cutover.js';
 import { createTerminalDocumentHandoff, type TerminalHandoffPorts, type TerminalSource } from '../m10/terminalDocumentHandoff.js';
 import { bindCaptureTrafficSettlement } from '../m10/captureTrafficSettlement.js';
 import { current, captureWindow, captureDevice, createDeviceOperationOrigin, type OperationAuthority } from '../m10/deviceOperationOrigin.js';
@@ -71,7 +70,7 @@ export interface DeviceOpsPorts extends HostTaskWriteAdmissionDeps {
   approvedHook?: Parameters<typeof createScheduleHookAuthority>[0]['approvedHook'];
   captureReporter?(sender: object): ReturnType<Reporter[1]>;
   log?: Reporter[3];
-  sharedTasks?(): SharedTaskCutover | null;
+  sharedTasks?(): SharingTransfer | null;
 }
 
 function unavailable(): never {
@@ -348,48 +347,75 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
     const db = getCurrentDbClientSnapshot();
     const hold = p.profileHoldGeneration();
     if (!db || db.userId !== input.owner || db.client !== input.db) unavailable();
-    const { connection, credentials, network, client, owner: account } = input;
+    const { connection, credentials, network, owner: account, mode } = input;
+    const client = input.mode === 'borrowed' ? undefined : input.client;
+    const original = input.mode === 'borrowed' ? input.retirement : input.client.original;
+    if (!original) unavailable();
     const lease = p.admission();
-    const { ownerGeneration, dbEpoch, realm, deviceId } = client.original;
-    const generation = connection.generation(), serverRoot = network.serverRoot;
+    const { realm, deviceId } = original;
+    const ownerGeneration = input.ownerGeneration(), dbEpoch = input.dbEpoch();
+    let acquired: Lease | undefined;
+    const checkLoan = () => {
+      if (mode === 'borrowed' && (!lease || p.admission() !== lease || acquired && acquired !== lease ||
+          db.clientEpoch !== dbEpoch)) unavailable();
+    };
     const assertTransfer = () => {
+      checkLoan();
       lifetime.signal.throwIfAborted();
       const owner = p.readOwnerStamp();
       if (p.heldReason() || p.profileHoldGeneration() !== hold || p.isOwnerBoundaryPending() || owner.dataOwnerId !== account ||
-          owner.ownerGeneration !== input.client.original.ownerGeneration ||
+          owner.ownerGeneration !== ownerGeneration ||
           getCurrentDbClientSnapshot()?.client !== input.db) unavailable();
       p.assertWritable();
       input.assertTransfer();
     };
     assertTransfer();
     const assertOwner = () => {
+      checkLoan();
       input.assertOwner();
       if (input.connection !== connection || input.credentials !== credentials || input.network !== network ||
-          input.client !== client || input.owner !== account || db !== getCurrentDbClientSnapshot() ||
+          input.mode !== mode || input.mode !== 'borrowed' && input.client !== client ||
+          (input.mode === 'borrowed' ? input.retirement : input.client.original) !== original ||
+          input.ownerGeneration() !== ownerGeneration || input.dbEpoch() !== dbEpoch ||
+          input.owner !== account || input.profile !== profile || p.profileDir !== profile ||
+          input.deviceId !== deviceId || db !== getCurrentDbClientSnapshot() ||
           db.client !== input.db) unavailable();
       assertHostTaskOwner(p, { dataOwnerId: account, ownerGeneration });
     };
     const run = async () => {
-      let acquired: Lease | undefined;
-      const result = await cutoverSharedTasks({
+      const transfer: SharingTransfer = input.mode === 'borrowed' ? {
+        ...input, assertTransfer, assertOwner,
+        async borrow(check: () => void) {
+          const loan = await input.borrow(check);
+          acquired = loan.admission;
+          return { admission: acquired, releaseBorrow: loan.releaseBorrow.bind(loan) };
+        },
+      } : {
         ...input, assertTransfer, assertOwner,
         async acquire(check) {
           const admission = await input.acquire(check);
           acquired = admission;
           return admission;
         },
-      });
+      };
+      const result = await cutoverSharedTasks(transfer);
+      if (mode === 'borrowed') {
+        try {
+          assertTransfer();
+          result.assertRetained();
+          if (!acquired || acquired !== lease) unavailable();
+        } catch (error) {
+          await result.rollback();
+          throw error;
+        }
+      }
       shared = result;
       lifetime.signal.throwIfAborted();
       if (!lease || lease !== acquired) return;
       const retained = () => {
-        assertOwner();
+        result.assertRetained();
         if (lifetime.signal.aborted || shared !== result || opening || stopping ||
-            p.admission() !== lease || p.profileDir !== profile || input.profile !== profile ||
-            input.ownerGeneration() !== ownerGeneration || input.dbEpoch() !== dbEpoch ||
-            network.realm !== realm || network.serverRoot !== serverRoot || connection.generation() !== generation ||
-            connection.deviceId() !== deviceId || connection.owner !== account || connection.realm !== realm ||
-            !connection.hasCapability(SHARED_TASK_CAPABILITY)) unavailable();
+            p.admission() !== lease) unavailable();
         if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
         else lease.assertCurrent();
       };

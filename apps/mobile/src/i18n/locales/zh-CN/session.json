@@ -594,6 +594,7 @@
     "immediateHint": "开始任务前先准备好独立工作区。",
     "slowProjectHint": "这个项目准备较慢，建议按需创建。",
     "worktreeShortLabel": "worktree",
+    "branchAndWorkspace": "分支与工作区",
     "worktreeSourceBranch": "源分支",
     "selectWorktreeBranchA11y": "选择 worktree 源分支，当前 {{branch}}",
     "worktreeBranchesLoading": "正在读取分支…",

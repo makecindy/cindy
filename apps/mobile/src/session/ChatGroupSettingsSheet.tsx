@@ -462,8 +462,9 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
         ];
         const paused = !isActiveBotGroupMember(member);
         const orgInfo = !bot ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null)) : null;
+        const botOwner = bot && member.assistant !== true ? member.ownerName?.trim() : '';
         const meta = bot && member.assistant === true ? k(paused ? 'paused' : 'assistantHint') : bot
-          ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
+          ? `${botOwner ? k('companionOf', { name: botOwner }) : k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
           : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
         const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ')}
           disabled={!menu || busy} onPress={open} style={({ pressed }) => [styles.memberRow, pressed && menu && mobileInteractionStyles.pressed]}

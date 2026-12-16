@@ -26,10 +26,7 @@ export const KNOWN_BOT_GROUP_ALL_BOTS_LABELS = [
 
 export function botGroupMentionDisplayName(member: BotGroupMemberView): string {
   if (member.actorKind === 'human') return chatGroupHumanDisplayName(member);
-  const name = member.name.trim();
-  const owner = member.ownerName?.trim();
-  const suffix = owner ? ` (${owner})` : '';
-  return suffix && member.isOwned === false && !name.endsWith(suffix) ? `${name}${suffix}` : name;
+  return member.name.trim();
 }
 
 export interface BotGroupMentionPoint { x: number; y: number }

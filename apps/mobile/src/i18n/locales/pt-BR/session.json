@@ -598,6 +598,7 @@
     "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
     "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
     "worktreeShortLabel": "worktree",
+    "branchAndWorkspace": "Branch e espaço de trabalho",
     "worktreeSourceBranch": "Branch de origem",
     "selectWorktreeBranchA11y": "Selecione a branch de origem do worktree. Atual: {{branch}}",
     "worktreeBranchesLoading": "Carregando branches…",

@@ -594,6 +594,7 @@
     "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
     "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
     "worktreeShortLabel": "worktree",
+    "branchAndWorkspace": "Branch und Arbeitsbereich",
     "worktreeSourceBranch": "Quellbranch",
     "selectWorktreeBranchA11y": "Wähle den Quellbranch für den Worktree. Aktuell: {{branch}}",
     "worktreeBranchesLoading": "Branches werden geladen…",

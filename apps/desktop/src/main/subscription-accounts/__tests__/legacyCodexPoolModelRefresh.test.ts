@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   owner: 'owner-a:1',
   pools: {} as Partial<Record<SubscriptionProvider, SubscriptionPoolConfig>>,
   legacyCodex: {} as Record<string, string>,
+  placements: {} as Record<string, string>,
   bindings: new Map<string, { providerId: SubscriptionProvider; accountId: string; via?: string }>(),
   usage: vi.fn(),
   read: vi.fn(),
@@ -88,7 +89,7 @@ vi.mock('../apiKeyMembers.js', () => ({
 }));
 
 vi.mock('../placement.js', () => ({
-  accountProviderId: (kind: string) => kind,
+  accountProviderId: (kind: string, accountId: string) => h.placements[accountId] ?? kind,
   providerAccounts: <T extends { id: string }>(_kind: string, accounts: readonly T[]) => [...accounts],
   accountSiblings: <T extends { id: string }>(_kind: string, accounts: readonly T[]) => [...accounts],
   readMergedLegacyCodexAccountId: () => undefined,
@@ -163,6 +164,7 @@ const account = (id: string, paused = false) => ({ id, paused, limit: 4, weight:
 beforeEach(() => {
   h.pools = {};
   h.legacyCodex = {};
+  h.placements = {};
   h.bindings.clear();
   h.read.mockReset().mockImplementation(async (_provider: string, dir: string) => ({
     authenticated: true,
@@ -208,6 +210,25 @@ describe('pool-wide Codex model rediscovery with merged legacy accounts', () => 
 
     expect(h.refreshPoolCodexModelsSpy).toHaveBeenCalledWith(true, undefined);
     expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'codex-legacy' });
+  });
+
+  it('refreshes each native connection merged into a serving source when the built-in pool is disconnected', async () => {
+    h.pools.openai = {
+      strategy: 'order',
+      disconnected: true,
+      accounts: [account('default'), account('original'), account('imported'), account('inactive')],
+    };
+    h.legacyCodex = { original: 'openai-a', imported: 'openai-b', inactive: 'openai-c' };
+    h.placements = { default: 'openai-a', original: 'openai-a', imported: 'openai-a' };
+
+    const refreshed = await codexAgent().refreshLocalModels({ credentialMode: 'oauth-bearer' });
+
+    expect(refreshed).toBe(true);
+    expect(h.refreshPoolSpy).toHaveBeenCalledExactlyOnceWith('openai-a');
+    expect(h.refreshPoolCodexModelsSpy).toHaveBeenCalledExactlyOnceWith(true, undefined);
+    expect(h.nativeRefreshSpy).toHaveBeenCalledTimes(2);
+    expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'openai-a' });
+    expect(h.nativeRefreshSpy).toHaveBeenCalledWith({ credentialMode: 'oauth-bearer', providerId: 'openai-b' });
   });
 
   it('skips paused legacy Codex providers', async () => {

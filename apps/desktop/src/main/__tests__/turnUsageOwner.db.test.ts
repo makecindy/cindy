@@ -24,6 +24,9 @@ import { wireSessionToIpc } from '../maker-ipc/register.js';
 import { setImmediate } from 'node:timers/promises';
 import { getModelUsageSince } from '../localDb/dailyModelUsage.js';
 import { readAgentTodayUsage, recordModelTurnUsage } from '../usageBroadcaster.js';
+import { createRemoteAgentHandle, type RemoteAgentLink } from '../remote-agent/controller/proxyHandle.js';
+import { ExecutorWorkspace } from '../remote-agent/executor/workspace.js';
+import type { RemoteAgentRunClient } from '../remote-agent/controller/runClient.js';
 
 const noop = () => {};
 const logger = { trace: noop, debug: noop, info: noop, warn: noop, error: noop, fatal: noop, child: () => logger };
@@ -576,4 +579,261 @@ it.each(['claude-code', 'codex', 'pi'] as const)('isolates denied provider and g
     expect.soft(samples.reduce((total, row) => total + row.outputTokens, 0)).toBe(3);
   }
   expect(notice).toHaveBeenCalled();
+});
+
+it('records all remote Codex tokens across idle-reclaim reconnects when a legacy host resets segment IDs', async () => {
+  const { a } = await databases();
+  const id = randomUUID();
+  a.db
+    .prepare(
+      "INSERT INTO sessions(id,source,status,created_at,updated_at,agent_kind,model,agent_device_id) VALUES (?,'desktop','active',1,1,'codex','gpt-6.3-astra','share:remote-host')",
+    )
+    .run(id);
+  const started = {
+    id: 'codex-thread-1',
+    agentKind: 'codex' as const,
+    model: 'gpt-6.3-astra',
+    shadowDir: '',
+    methods: [],
+    state: {},
+  };
+  let activeRunId = 'run-1';
+  const makeClient = (runId: string) =>
+    ({
+      runId,
+      callWithId: async () => undefined,
+      call: async () => undefined,
+      close: async () => undefined,
+    }) as unknown as RemoteAgentRunClient;
+  const link: RemoteAgentLink = {
+    live: async () => makeClient(activeRunId),
+    ensure: async () => makeClient(activeRunId),
+    begin: () => () => undefined,
+    close: async () => undefined,
+  };
+  const controller = createRemoteAgentHandle({
+    link,
+    runId: activeRunId,
+    started,
+    workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+    recordApproval() {},
+    newId: randomUUID,
+    dispose: async () => undefined,
+  });
+  const session = new Session({
+    id,
+    agentKind: 'codex',
+    agentDeviceId: 'share:remote-host',
+    workDir: os.tmpdir(),
+    handle: controller.handle,
+    capabilities: { sameTurnSteer: { supported: true } } as never,
+    logger,
+    turnStallMs: 0,
+  });
+  wireSessionToIpc(session);
+  onTestFinished(async () => {
+    await session.close();
+  });
+
+  const beforeCodexToday = await codexTotal();
+  const dailySessionTokens = () =>
+    Number(a.db.prepare('SELECT COALESCE(SUM(tokens), 0) FROM daily_session_usage WHERE session_id=?').pluck().get(id));
+  const dailyModelTokens = () =>
+    Number(
+      a.db
+        .prepare(
+          "SELECT COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_create_tokens), 0) FROM daily_model_usage WHERE agent_kind='codex' AND model='gpt-6.3-astra'",
+        )
+        .pluck()
+        .get(),
+    );
+  const sessionTotalTokens = () =>
+    Number(a.db.prepare('SELECT COALESCE(total_token_usage, 0) FROM sessions WHERE id=?').pluck().get(id));
+
+  expect((await session.send('turn 1')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'account_usage',
+      source: 'codex',
+      data: {
+        type: 'codex/usage_receipt',
+        isSubagent: true,
+        usage: {
+          promptTokens: 180,
+          completionTokens: 20,
+          cachedTokens: 0,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex-child:0:1', inputTokens: 180, outputTokens: 20, cacheReadTokens: 0, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 100,
+          completionTokens: 50,
+          cachedTokens: 850,
+          cacheCreationTokens: 0,
+          segments: [
+            { id: 'codex:0:1', inputTokens: 40, outputTokens: 20, cacheReadTokens: 340, cacheCreateTokens: 0 },
+            { id: 'codex:0:2', inputTokens: 60, outputTokens: 30, cacheReadTokens: 510, cacheCreateTokens: 0 },
+          ],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(dailySessionTokens()).toBe(1200);
+    expect(dailyModelTokens()).toBe(1200);
+    expect(sessionTotalTokens()).toBe(1200);
+  });
+
+  expect((await session.send('turn 2')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'account_usage',
+      source: 'codex',
+      data: {
+        type: 'codex/usage_receipt',
+        usage: {
+          promptTokens: 50,
+          completionTokens: 10,
+          cachedTokens: 240,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex:0:3', inputTokens: 50, outputTokens: 10, cacheReadTokens: 240, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 110,
+          completionTokens: 30,
+          cachedTokens: 560,
+          cacheCreationTokens: 0,
+          segments: [
+            { id: 'codex:0:3', inputTokens: 50, outputTokens: 10, cacheReadTokens: 240, cacheCreateTokens: 0 },
+            { id: 'codex:0:4', inputTokens: 60, outputTokens: 20, cacheReadTokens: 320, cacheCreateTokens: 0 },
+          ],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(dailySessionTokens()).toBe(1900);
+    expect(dailyModelTokens()).toBe(1900);
+    expect(sessionTotalTokens()).toBe(1900);
+  });
+
+  activeRunId = 'run-2';
+  controller.onReconnected(started, activeRunId);
+  expect((await session.send('turn 3 after idle reclaim')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'account_usage',
+      source: 'codex',
+      data: {
+        type: 'codex/usage_receipt',
+        isSubagent: true,
+        usage: {
+          promptTokens: 120,
+          completionTokens: 30,
+          cachedTokens: 0,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex-child:0:1', inputTokens: 120, outputTokens: 30, cacheReadTokens: 0, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 80,
+          completionTokens: 20,
+          cachedTokens: 400,
+          cacheCreationTokens: 0,
+          segments: [
+            { id: 'codex:0:1', inputTokens: 30, outputTokens: 10, cacheReadTokens: 160, cacheCreateTokens: 0 },
+            { id: 'codex:0:2', inputTokens: 50, outputTokens: 10, cacheReadTokens: 240, cacheCreateTokens: 0 },
+          ],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(dailySessionTokens()).toBe(2550);
+    expect(dailyModelTokens()).toBe(2550);
+    expect(sessionTotalTokens()).toBe(2550);
+  });
+
+  activeRunId = 'run-3';
+  controller.onReconnected(started, activeRunId);
+  let turn4DoneDelivered = false;
+  const unsubscribeTurn4Done = session.onEvent((event) => {
+    if (event.type === 'done') turn4DoneDelivered = true;
+  });
+  onTestFinished(unsubscribeTurn4Done);
+  expect((await session.send('turn 4 terminal error with usage')).accepted).toBe(true);
+  controller.onEvent(
+    {
+      type: 'error',
+      source: 'codex',
+      data: {
+        isTerminal: true,
+        message: 'upstream interrupted',
+        usage: {
+          promptTokens: 20,
+          completionTokens: 5,
+          cachedTokens: 75,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex:0:1', inputTokens: 20, outputTokens: 5, cacheReadTokens: 75, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  controller.onEvent(
+    {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 20,
+          completionTokens: 5,
+          cachedTokens: 75,
+          cacheCreationTokens: 0,
+          segments: [{ id: 'codex:0:1', inputTokens: 20, outputTokens: 5, cacheReadTokens: 75, cacheCreateTokens: 0 }],
+        },
+      },
+    },
+    activeRunId,
+  );
+  await vi.waitFor(() => {
+    expect(turn4DoneDelivered).toBe(true);
+    expect(dailySessionTokens()).toBe(2650);
+    expect(dailyModelTokens()).toBe(2650);
+    expect(sessionTotalTokens()).toBe(2650);
+  });
+  await setImmediate();
+  expect(dailySessionTokens()).toBe(2650);
+  expect(dailyModelTokens()).toBe(2650);
+  expect(sessionTotalTokens()).toBe(2650);
+  expect((await codexTotal()) - beforeCodexToday).toBe(2650);
 });
