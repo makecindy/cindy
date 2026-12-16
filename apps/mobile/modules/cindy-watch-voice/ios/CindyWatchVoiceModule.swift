@@ -193,9 +193,7 @@ public class CindyWatchVoiceModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyWatchVoice")
 
-    Constants {
-      ["supported": WCSession.isSupported()]
-    }
+    Constant("supported") { WCSession.isSupported() }
 
     Events("reachability", "command", "audioFrame")
 

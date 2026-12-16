@@ -7,6 +7,7 @@ struct CindyWatchApp: App {
   @Environment(\.scenePhase) private var scenePhase
 
   var body: some Scene {
+    CindyWatchTaskNotificationScenes()
     WindowGroup {
       WatchRootView(controller: controller)
         .onOpenURL { url in

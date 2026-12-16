@@ -29,6 +29,7 @@ const LOCALIZATIONS = [
 const WATCH_SOURCES = [
   'CindyWatchApp.swift',
   'WatchTaskViews.swift',
+  'WatchTaskNotifications.swift',
   'WatchBriefing.swift',
   'WatchIntents.swift',
   'WatchResultReader.swift',
