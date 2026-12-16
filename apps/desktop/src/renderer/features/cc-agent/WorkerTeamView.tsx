@@ -766,13 +766,13 @@ export function WorkerTeamView({
           title={task || undefined}
           onClick={() => selectMember(id)}
         >
-          <span className={cn('flex min-w-0 items-start gap-1.5 text-13 font-medium leading-5', canRemove && 'pr-4')}>
+          <span className={cn('flex min-w-0 items-start gap-1.5 text-13 font-medium leading-[1.54]', canRemove && 'pr-4')}>
             <span className="inline-flex h-5 shrink-0 items-center"><TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} /></span>
             <span title={displayName} className="min-w-0 flex-1 break-keep [overflow-wrap:anywhere]">{displayName}</span>
             {permission && <span className="inline-flex h-5 shrink-0 items-center">
               <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />
             </span>}
-            {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11 leading-5">{status}</span>}
+            {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11 leading-[1.818]">{status}</span>}
             {!progress && (card.warning || card.error) && <span className="inline-flex h-5 shrink-0 items-center">
               <TriangleAlert size={13} className="text-[var(--warning-fg)]" aria-hidden />
             </span>}
