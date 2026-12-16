@@ -936,11 +936,8 @@ export class ExecutorWorkspace {
       quote: 'none' as 'none' | 'single' | 'double',
       innerQuote: 'none' as 'none' | 'single' | 'double',
       segmentStart: 0,
-      innerSegmentStart: 0,
       outerShell: 'none' as ShellPayloadKind,
-      innerShell: 'none' as ShellPayloadKind,
       outerHasSep: false,
-      innerHasSep: false,
       wordStart: 0,
       escaped: false,
       innerEscaped: false,
@@ -950,11 +947,8 @@ export class ExecutorWorkspace {
       cursor.quote = 'none';
       cursor.innerQuote = 'none';
       cursor.segmentStart = 0;
-      cursor.innerSegmentStart = 0;
       cursor.outerShell = 'none';
-      cursor.innerShell = 'none';
       cursor.outerHasSep = false;
-      cursor.innerHasSep = false;
       cursor.wordStart = 0;
       cursor.escaped = false;
       cursor.innerEscaped = false;
@@ -962,6 +956,7 @@ export class ExecutorWorkspace {
     const commandContext = (end: number): {
       quote: 'none' | 'single' | 'double';
       innerQuote: 'none' | 'single' | 'double';
+      outerShell: ShellPayloadKind;
       embeddedShellUnquoted: boolean;
       wordStart: number;
     } => {
@@ -972,17 +967,8 @@ export class ExecutorWorkspace {
         if (cursor.escaped) {
           cursor.escaped = false;
           if (dialect === 'bash' && cursor.quote === 'double' && char === '"') {
-            if (cursor.innerQuote === 'double') {
-              cursor.innerQuote = 'none';
-              cursor.innerShell = 'none';
-              cursor.innerHasSep = false;
-            } else if (cursor.innerQuote === 'none') {
-              cursor.innerQuote = 'double';
-              cursor.innerShell = cursor.outerShell !== 'none'
-                ? shellCommandQuoteKind(cursor.innerSegmentStart, i - 1)
-                : 'none';
-              cursor.innerHasSep = false;
-            }
+            if (cursor.innerQuote === 'double') cursor.innerQuote = 'none';
+            else if (cursor.innerQuote === 'none') cursor.innerQuote = 'double';
           }
           continue;
         }
@@ -1001,37 +987,27 @@ export class ExecutorWorkspace {
         }
         if (dialect === 'bash' && cursor.quote === 'none' && char === "'") {
           cursor.quote = 'single';
-          cursor.innerSegmentStart = i + 1;
           cursor.outerShell = shellCommandQuoteKind(cursor.segmentStart, i);
           cursor.innerQuote = 'none';
-          cursor.innerShell = 'none';
           cursor.outerHasSep = false;
-          cursor.innerHasSep = false;
           cursor.innerEscaped = false;
         } else if (cursor.quote === 'none' && char === '"') {
           cursor.quote = 'double';
-          cursor.innerSegmentStart = i + 1;
           cursor.outerShell = shellCommandQuoteKind(cursor.segmentStart, i);
           cursor.innerQuote = 'none';
-          cursor.innerShell = 'none';
           cursor.outerHasSep = false;
-          cursor.innerHasSep = false;
           cursor.innerEscaped = false;
         } else if (cursor.quote === 'single' && char === "'") {
           cursor.quote = 'none';
           cursor.outerShell = 'none';
           cursor.innerQuote = 'none';
-          cursor.innerShell = 'none';
           cursor.outerHasSep = false;
-          cursor.innerHasSep = false;
           cursor.innerEscaped = false;
         } else if (cursor.quote === 'double' && char === '"') {
           cursor.quote = 'none';
           cursor.outerShell = 'none';
           cursor.innerQuote = 'none';
-          cursor.innerShell = 'none';
           cursor.outerHasSep = false;
-          cursor.innerHasSep = false;
           cursor.innerEscaped = false;
         } else if (cursor.quote !== 'none') {
           if (cursor.quote === 'single') {
@@ -1053,46 +1029,21 @@ export class ExecutorWorkspace {
             }
           }
           if (cursor.quote === 'single' && char === '"') {
-            if (cursor.innerQuote === 'double') {
-              cursor.innerQuote = 'none';
-              cursor.innerShell = 'none';
-              cursor.innerHasSep = false;
-            } else if (cursor.innerQuote === 'none') {
-              cursor.innerQuote = 'double';
-              cursor.innerShell = cursor.outerShell !== 'none'
-                ? shellCommandQuoteKind(cursor.innerSegmentStart, i)
-                : 'none';
-              cursor.innerHasSep = false;
-            }
+            if (cursor.innerQuote === 'double') cursor.innerQuote = 'none';
+            else if (cursor.innerQuote === 'none') cursor.innerQuote = 'double';
           } else if (cursor.quote === 'double' && char === "'") {
-            if (cursor.innerQuote === 'single') {
-              cursor.innerQuote = 'none';
-              cursor.innerShell = 'none';
-              cursor.innerHasSep = false;
-            } else if (cursor.innerQuote === 'none' && opensInnerSingleQuote(i)) {
-              cursor.innerQuote = 'single';
-              cursor.innerShell = cursor.outerShell !== 'none'
-                ? shellCommandQuoteKind(cursor.innerSegmentStart, i)
-                : 'none';
-              cursor.innerHasSep = false;
-            }
-          } else if (/[\s;|&()<>]/.test(char)) {
-            if (cursor.innerQuote === 'none') {
-              cursor.outerHasSep = true;
-              if (/[;|&(\n]/.test(char)) cursor.innerSegmentStart = i + 1;
-            } else {
-              cursor.innerHasSep = true;
-            }
+            if (cursor.innerQuote === 'single') cursor.innerQuote = 'none';
+            else if (cursor.innerQuote === 'none' && opensInnerSingleQuote(i)) cursor.innerQuote = 'single';
+          } else if (cursor.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
+            cursor.outerHasSep = true;
           }
         }
       }
-      const embeddedShellUnquoted = cursor.innerQuote !== 'none'
-        ? (cursor.innerShell !== 'none' && cursor.innerHasSep)
-        : (cursor.outerShell !== 'none' && cursor.outerHasSep);
       return {
         quote: cursor.quote,
         innerQuote: cursor.innerQuote,
-        embeddedShellUnquoted,
+        outerShell: cursor.outerShell,
+        embeddedShellUnquoted: cursor.innerQuote === 'none' && cursor.outerShell !== 'none' && cursor.outerHasSep,
         wordStart: cursor.wordStart,
       };
     };
@@ -1107,6 +1058,29 @@ export class ExecutorWorkspace {
       return /[\s'"\x60$;&|<>(){}!*?[\]\\]/.test(value)
         ? "'" + value.replace(/'/g, "'\\''") + "'"
         : value;
+    };
+    const quoteForInnerShell = (
+      value: string,
+      shell: ShellPayloadKind,
+      innerContext: 'none' | 'single' | 'double',
+    ): string => {
+      if (shell === 'none') return value;
+      if (shell === 'posix') {
+        if (/^[A-Za-z0-9_./:-]+$/.test(value)) return value;
+        if (innerContext === 'single') return value.replace(/'/g, "'\\''");
+        if (innerContext === 'double') return value.replace(/[\\$\x60"]/g, '\\$&');
+        return /[\s'"\x60$;&|<>(){}!*?[\]\\]/.test(value)
+          ? "'" + value.replace(/'/g, "'\\''") + "'"
+          : value;
+      }
+      if (shell === 'powershell') {
+        if (innerContext === 'single') return value.replace(/'/g, "''");
+        if (innerContext === 'double') return value.replace(/[\x60$"]/g, '`$&');
+        return value.replace(/[\s'"\x60$;&|<>(){}[\]#*?@,]/g, '`$&');
+      }
+      const safe = value.replace(/%/g, '%%');
+      if (innerContext === 'double') return safe;
+      return /[\s"&|<>^]/.test(safe) ? '"' + safe.replace(/"/g, '\\"') + '"' : safe;
     };
     const inPathList = (index: number): boolean => {
       const { wordStart } = commandContext(index);
@@ -1134,7 +1108,7 @@ export class ExecutorWorkspace {
     for (let hit = nextAliasPrefix(command, 0, prefixes, undefined, commandBoundary); hit; hit = nextAliasPrefix(command, end, prefixes, undefined, commandBoundary)) {
       const { alias, index: start } = hit;
       const separator = alias.to.includes('\\') ? '\\' : '/';
-      const { quote: context, innerQuote, embeddedShellUnquoted } = commandContext(start);
+      const { quote: context, innerQuote, outerShell, embeddedShellUnquoted } = commandContext(start);
       const effectiveUnquoted = context === 'none' || embeddedShellUnquoted;
       const pathList = inPathList(start);
       const windowsPath = WINDOWS_PATH.test(command.slice(start, hit.end));
@@ -1162,7 +1136,11 @@ export class ExecutorWorkspace {
         }
       }
       const suffixSeparators = windowsPath && dialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
-      result += command.slice(end, start) + quote(alias.to.replace(/[\\/]+$/, ''), context)
+      const mappedBase = alias.to.replace(/[\\/]+$/, '');
+      const escapedBase = context !== 'none' && outerShell !== 'none'
+        ? quote(quoteForInnerShell(mappedBase, outerShell, innerQuote), context)
+        : quote(mappedBase, context);
+      result += command.slice(end, start) + escapedBase
         + command.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
       end = suffixEnd;
     }

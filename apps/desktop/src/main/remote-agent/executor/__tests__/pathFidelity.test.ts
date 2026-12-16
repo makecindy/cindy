@@ -387,8 +387,43 @@ describe('remote provider file paths', () => {
         .toBe(`bash -c 'python3 -c "print(\\"${localParent}\\")"'`);
       expect(workspace.mapCommand(`bash -c "python3 -c 'print(\\"${SHADOW} copy\\")'"`))
         .toBe(`bash -c "python3 -c 'print(\\"${localCopy}\\")'"`);
+      expect(workspace.mapCommand(`bash -c "bash -c \\"cat '${SHADOW} copy/marker.txt'\\""`))
+        .toBe(`bash -c "bash -c \\"cat '${localCopy}/marker.txt'\\""`);
       expect(workspace.mapCommand(`powershell -NoProfile -Command 'Write-Output "prefix \`"${SHADOW} copy\`""; Remove-Item "${PARENT}"'`))
         .toBe(`powershell -NoProfile -Command 'Write-Output "prefix \`"${localCopy}\`""; Remove-Item "${localParent}"'`);
+
+      const metacharWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: '/tmp/$(printf INJECTED)' }],
+      });
+      expect(metacharWorkspace.mapCommand(`bash -c 'printf "%s\\n" "/agent/project"'`))
+        .toBe(`bash -c 'printf "%s\\n" "/tmp/\\$(printf INJECTED)"'`);
+      expect(metacharWorkspace.mapCommand(`bash -c "printf '%s\\n' \\"/agent/project\\""`))
+        .toBe(`bash -c "printf '%s\\n' \\"/tmp/\\\\\\$(printf INJECTED)\\""`);
+      expect(metacharWorkspace.mapCommand(`bash -c "printf '%s\\n' '/agent/project'"`))
+        .toBe(`bash -c "printf '%s\\n' '/tmp/\\$(printf INJECTED)'"`);
+      expect(metacharWorkspace.mapCommand(`bash -c "printf '%s\\n' /agent/project"`))
+        .toBe(`bash -c "printf '%s\\n' '/tmp/\\$(printf INJECTED)'"`);
+      expect(metacharWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item "/tmp/\`$(printf INJECTED)"'`);
+
+      const apostropheWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: "/tmp/O'Neil" }],
+      });
+      expect(apostropheWorkspace.mapCommand(`bash -c "printf '%s\\n' '/agent/project'"`))
+        .toBe(`bash -c "printf '%s\\n' '/tmp/O'\\\\''Neil'"`);
+      expect(apostropheWorkspace.mapCommand(`powershell -Command "Remove-Item '/agent/project'"`))
+        .toBe(`powershell -Command "Remove-Item '/tmp/O''Neil'"`);
+      expect(apostropheWorkspace.mapCommand(`powershell -NoProfile -Command 'Remove-Item "/agent/project"'`))
+        .toBe(`powershell -NoProfile -Command 'Remove-Item "/tmp/O'\\''Neil"'`);
+
+      const spacedCmdWorkspace = new ExecutorWorkspace({
+        workingDir,
+        aliases: [{ from: '/agent/project', to: 'C:/Users/John Doe/parent' }],
+      });
+      expect(spacedCmdWorkspace.mapCommand(`cmd //c "rd /s /q /agent/project"`))
+        .toBe(`cmd //c "rd /s /q \\"C:/Users/John Doe/parent\\""`);
 
       const manyQuoted = 'echo ' + "'abcdefghij' ".repeat(4000) + SHADOW;
       const startedAt = performance.now();
