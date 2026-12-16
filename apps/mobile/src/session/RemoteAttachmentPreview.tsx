@@ -397,6 +397,7 @@ function RemoteAttachmentBody({
           </View>
         ) : kind === "video" && !nativeFailed ? (
           <NativeVideoPlayer
+            key={file.url}
             url={file.url}
             visible
             onError={() => setNativeFailed(true)}

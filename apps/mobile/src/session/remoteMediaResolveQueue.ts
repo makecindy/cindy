@@ -44,6 +44,7 @@ export interface RemoteMediaResolveQueueOptions {
 }
 
 export interface RemoteMediaRequestOptions {
+  onQueued?(promote: () => void): void;
   front?: boolean;
   prefetch?: boolean;
   signal?: AbortSignal;
@@ -223,24 +224,27 @@ export function createRemoteMediaResolveQueue(
       )
         .then((resolved) => {
           if (keyOf(entry.media) !== key) {
+            resolved.closeUnusedStream?.();
             if (entry.forcedFollowUp?.length) entry.waiters.push(...entry.forcedFollowUp);
             settleEntry(key, entry, null, abortError());
             return;
           }
+          if (released && entry.forcedFollowUp?.length) {
+            entry.waiters.push(...entry.forcedFollowUp);
+            entry.forcedFollowUp = undefined;
+          }
+          const abandoned = resolved.closeUnusedStream && entry.waiters.every(waiter => waiter.signal?.aborted);
+          if (abandoned) resolved.closeUnusedStream?.();
           if (released) {
-            if (entry.forcedFollowUp?.length) {
-              entry.waiters.push(...entry.forcedFollowUp);
-              entry.forcedFollowUp = undefined;
-            }
             deps.onOrphanResolved?.(resolved);
             settleEntry(key, entry, resolved);
             return;
           }
-          const prev = cache.get(key);
-          if (prev && prev.ossKey && prev.ossKey !== resolved.ossKey) {
-            retire(prev);
+          if (!abandoned) {
+            const prev = cache.get(key);
+            if (prev?.ossKey && prev.ossKey !== resolved.ossKey) retire(prev);
+            setCacheEntry(key, resolved);
           }
-          setCacheEntry(key, resolved);
           errorCache.delete(key);
           const followUp = entry.forcedFollowUp;
           entry.forcedFollowUp = undefined;
@@ -364,6 +368,11 @@ export function createRemoteMediaResolveQueue(
       } else {
         entry.waiters.push(waiter);
       }
+      if (!entry.inFlight && opts.onQueued) opts.onQueued(() => {
+        if (opts.signal?.aborted || entries.get(key) !== entry || entry.inFlight) return;
+        promoteQueued(key);
+        pump();
+      });
       pump();
     });
   }

@@ -49,6 +49,42 @@ async function flush(): Promise<void> {
 }
 
 describe('remoteMediaResolveQueue', () => {
+  it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const video = (url: string) => ({ kind: 'video' as const, url });
+    const first = queue.request(video('a'), { prefetch: true });
+    const next = queue.request(video('b'), { prefetch: true });
+    let promote!: () => void;
+    const tapped = queue.request(video('c'), { prefetch: true, onQueued: fn => { promote = fn; } });
+    expect(queue.stats()).toEqual({ queued: 2, inFlight: 1 });
+    promote();
+    promote();
+    expect(pending.map(entry => entry.media.url)).toEqual(['a', 'c']);
+    pending[1].resolve(resolvedMedia('c'));
+    pending[0].resolve(resolvedMedia('a'));
+    await Promise.all([first, tapped]);
+    await flush();
+    expect(pending.map(entry => entry.media.url)).toEqual(['a', 'c', 'b']);
+    pending[2].resolve(resolvedMedia('b'));
+    await next;
+  });
+
+  it.each([true, false])('releases a late stream only after all viewers leave (shared=%s)', async shared => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const controller = new AbortController();
+    const media = { kind: 'video' as const, url: 'xdt-video://cache/clip.mp4' };
+    const preview = queue.request(media, { prefetch: true, signal: controller.signal });
+    const viewer = shared ? queue.request(media, { front: true }) : undefined;
+    const result = resolvedMedia('clip', { ossKey: '', mimeType: 'video/mp4', closeUnusedStream: vi.fn() });
+    controller.abort();
+    pending[0].resolve(result);
+    await Promise.all([preview, viewer]);
+    expect(result.closeUnusedStream).toHaveBeenCalledTimes(shared ? 0 : 1);
+    expect(queue.peekFresh(media.url)).toBe(shared ? result : null);
+  });
+
   it('keys thumbnail and full-image requests for the same url separately', async () => {
     const { pending, resolve } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve });

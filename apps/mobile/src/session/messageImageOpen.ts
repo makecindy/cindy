@@ -1,7 +1,7 @@
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { nextFileTrace } from '@/debug/fileDiagnostics';
 
-export function startMessageImageOpen() {
+export function startMessageMediaOpen(kind: 'image' | 'video', prefetch = false) {
   const openId = nextFileTrace();
   const start = performance.now();
   const elapsed = () => Math.round(performance.now() - start);
@@ -9,25 +9,43 @@ export function startMessageImageOpen() {
   let ready: number | undefined;
   let done = false;
   let preview = false;
+  let firstFrame = false;
+  let tap: number | undefined;
+  let played = false, left = false;
   const details: {
     trace?: number;
     cache?: 'memory' | 'disk' | 'shared' | 'miss';
     queueMs?: number;
     resolveMs?: number;
   } = {};
-  function record(stage: 'tap' | 'preview' | 'full' | 'left' | 'failed') {
-    if (done || (stage === 'preview' && preview)) return;
-    if (stage === 'preview') preview = true;
-    if (stage === 'left' || stage === 'full') done = true;
+  function record(stage: 'tap' | 'preview' | 'full' | 'left' | 'failed' | 'prefetch' | 'firstFrame') {
+    if (stage === 'left') left = true;
+    if (done || (stage === 'preview' && preview) || (stage === 'tap' && tap !== undefined)
+      || (stage === 'firstFrame' && firstFrame)) return;
     const elapsedMs = elapsed();
-    mobileDebugLog('debug', 'files', 'message image open', {
+    if (stage === 'tap') tap = elapsedMs;
+    if (stage === 'firstFrame') firstFrame = true;
+    if (stage === 'preview') preview = true;
+    if (stage === 'left' || stage === 'full' || (firstFrame && tap !== undefined)) done = true;
+    mobileDebugLog('debug', 'files', kind === 'video' ? 'message video open' : 'message image open', {
       openId, stage, elapsedMs, requestAtMs: requested, ...details,
-      ...(stage === 'full' && ready !== undefined ? { displayMs: elapsedMs - ready } : {}),
+      ...(stage === 'tap' && firstFrame ? { frameBeforeTap: true } : {}),
+      ...(stage === 'firstFrame' && tap !== undefined ? { tapToFrameMs: elapsedMs - tap } : {}),
+      ...((stage === 'full' || stage === 'firstFrame') && ready !== undefined ? { displayMs: elapsedMs - ready } : {}),
     });
   }
-  record('tap');
+  record(prefetch ? 'prefetch' : 'tap');
   return {
+    openId,
     record,
+    playing() {
+      if (kind !== 'video' || played || left || tap === undefined) return;
+      played = true;
+      const elapsedMs = elapsed();
+      mobileDebugLog('debug', 'files', 'message video open', {
+        openId, stage: 'playing', elapsedMs, tapToPlayingMs: elapsedMs - tap, ...details,
+      });
+    },
     request() {
       requested = elapsed();
       ready = undefined;
@@ -44,4 +62,4 @@ export function startMessageImageOpen() {
   };
 }
 
-export type MessageImageOpen = ReturnType<typeof startMessageImageOpen>;
+export type MessageImageOpen = ReturnType<typeof startMessageMediaOpen>;

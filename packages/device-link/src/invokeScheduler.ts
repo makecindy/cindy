@@ -9,6 +9,7 @@ export interface InvokeDiagnostic {
   channel: string;
   request: string;
   latestHistory?: boolean;
+  playbackRead?: boolean;
   source?: 'renderer' | 'main' | 'mobile' | 'client';
 }
 
@@ -91,7 +92,7 @@ export class InvokeScheduler {
       ? (priority ? "background" : "foreground")
       : priority;
     const background = resolved === "background";
-    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL);
+    const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL || diagnostic?.playbackRead === true);
     const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);

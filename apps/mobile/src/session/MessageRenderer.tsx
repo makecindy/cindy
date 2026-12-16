@@ -502,7 +502,7 @@ import {
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
 import { observeSessionTail } from '@/debug/sessionOpen';
-import { startMessageImageOpen, type MessageImageOpen } from '@/session/messageImageOpen';
+import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
   MermaidDiagramWebView,
@@ -1254,13 +1254,15 @@ export function MessageRenderer({
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
   const imageOpen = useRef<MessageImageOpen | undefined>(undefined);
   const openPayload = useCallback((next: MessagePayload) => {
-    imageOpen.current = next.kind === 'media' && next.media.kind === 'image' ? startMessageImageOpen() : undefined;
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
     setPayload(next);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
-    imageOpen.current = next.kind === 'media' && next.media.kind === 'image' ? startMessageImageOpen() : undefined;
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
       const item = listDataRef.current.find(
         (item) => item.key === sourceGroupKey,

@@ -779,6 +779,7 @@ export const ImageLightbox = memo(function ImageLightbox({
             item.payload.media.kind === 'video' ? (
             <LightboxVideoPage
               active={index === activeIndex}
+              timing={index === activeIndex && index === initialIndex ? imageOpen : undefined}
               height={height}
               image={item}
               insetBottom={chromeBottom}
@@ -1858,6 +1859,7 @@ const LightboxPage = memo(function LightboxPage({
 
 const LightboxVideoPage = memo(function LightboxVideoPage({
   active,
+  timing,
   height,
   image,
   insetBottom,
@@ -1877,6 +1879,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom: number;
   insetTop: number;
   onRetry(image: MobileMessageGalleryImage): void;
+  timing?: MessageImageOpen;
   onSourceUnavailable(image: MobileMessageGalleryImage, source: MobileResolvedRemoteMedia, error: unknown): void;
   onToggleChrome(): void;
   previewUri: string | null;
@@ -1967,6 +1970,8 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
       />
     ) : (
       <NativeVideoPlayer
+        key={uri}
+        timing={timing}
         onError={handleNativeError}
         testID="message.imageLightboxVideoPlayer"
         url={uri}

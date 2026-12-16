@@ -21,7 +21,7 @@ import {
   type ImageLightboxProps,
 } from "@/session/ImageLightbox";
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
-import { startMessageImageOpen } from '@/session/messageImageOpen';
+import { startMessageMediaOpen } from '@/session/messageImageOpen';
 import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 
 type Handler = (...args: any[]) => void;
@@ -1112,7 +1112,7 @@ describe('gallery prefetch boundaries', () => {
     try {
       runtime.renderPageIndex = 1;
       await act(async () => { mount({
-        images, initialUrl: images[1].url, imageOpen: startMessageImageOpen(),
+        images, initialUrl: images[1].url, imageOpen: startMessageMediaOpen('image'),
         onResolveRemoteMedia: async media => {
           if (!media.thumbnail) calls.push(media.url);
           return { url: media.thumbnail ? 'file:///private/preview.png' : 'file:///private/full.png',

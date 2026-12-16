@@ -146,7 +146,8 @@ export function createCachedRemoteMediaQueue(
         ...(media.thumbnail ? { thumbnail: true } : {}),
         ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
       });
-      assertCurrent();
+      try { assertCurrent(); }
+      catch (error) { resolved.closeUnusedStream?.(); throw error; }
       if (resolved.inlineBase64 && diskCache) {
         return cacheInlineRemoteMedia(
           media.kind,

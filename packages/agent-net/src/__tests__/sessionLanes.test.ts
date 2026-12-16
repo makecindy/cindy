@@ -938,3 +938,26 @@ it('cleans up inboundLane when onRequest throws synchronously or rejects asynchr
   caller.dispose('done');
   callee.dispose('done');
 });
+
+it('admits playback despite blocked background work and leaves space for task reads', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const { links } = watchWorkerReads(caller, 'relay');
+  const pending = Array.from({ length: 4 }, () =>
+    links.invoke('peer', { channel: 'test:background', args: [] }, 30_000, { background: true }));
+  const dispatched: string[] = [];
+  for (let i = 0; i < 8; ++i) {
+    pending.push(links.invoke('peer', { channel: 'device-link:media:fetch', args: [{
+      prepareOnly: true, metadataOnly: true, playbackRange: { start: i, end: i, version: 'a'.repeat(64) },
+    }] }, 30_000, { beforeDispatch: () => dispatched.push(String(i)) }));
+  }
+  pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: ['task', { before: 'cursor' }] },
+    30_000, { beforeDispatch: () => dispatched.push('task') }));
+  expect(dispatched).toEqual(['0', '1', '2', '3', '4', '5', 'task']);
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  links.stop();
+});

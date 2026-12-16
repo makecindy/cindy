@@ -44,6 +44,7 @@ export interface MobileRemoteMediaPresignResult {
 
 export interface MobileResolvedRemoteMedia {
   isAvailable?(): boolean;
+  closeUnusedStream?(): void;
   protectLocalFile?(): () => void;
   url: string;
   ossKey: string;
@@ -58,6 +59,7 @@ export interface MobileResolvedRemoteMedia {
 export interface MobileRemoteMediaFetchOptions {
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
+  originalImage?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
@@ -110,6 +112,7 @@ export type ResolveRemoteMediaFn = (
     videoCompat?: FilePeerVideoCompat;
   },
   opts?: {
+    onQueued?(promote: () => void): void;
     front?: boolean;
     prefetch?: boolean;
     signal?: AbortSignal;
@@ -226,6 +229,7 @@ export async function resolveMobileRemoteMedia(
     throw new Error(i18n.t("composer.attachments.notFetchableMedia"));
   }
   const fetchOpts = {
+    ...(media.kind === 'image' && retainCopy && !opts?.thumbnail && !opts?.preview ? { originalImage: true } : {}),
     ...(media.kind === 'video' && opts?.stream !== false ? { playback: true } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
     ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
@@ -260,6 +264,7 @@ export async function resolveMobileRemoteMedia(
     url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
     previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
     isAvailable: () => playback.isOpen(),
+    closeUnusedStream: () => { if (consumers === 0) void playback.close(); },
     protectLocalFile: () => {
       const releaseIdleProtection = playback.retain?.();
       consumers++;
