@@ -643,12 +643,6 @@ export function registerDeepLinkProtocol(): void {
   }
 }
 
-/**
- * 本次启动显式指定了 --user-data-dir 时，Windows 协议入口（cindy:// 等）也要带上同一目录：
- * 否则点链接会以默认目录另起一个实例（单实例锁按 userData 区分），看到的是另一份数据。
- * Electron 在 Windows 上把 args 用空格直接拼进注册表命令、不加引号，所以这里自己加引号。
- * 其它平台由已运行的应用接收链接，不需要。
- */
 export function protocolLaunchArgs(
   argv: readonly string[],
   readUserDataDir: () => string,
@@ -658,6 +652,5 @@ export function protocolLaunchArgs(
   if (!argv.some(a => a === '--user-data-dir' || a.startsWith('--user-data-dir='))) return [];
   const dir = readUserDataDir();
   if (!dir || dir.includes('"')) return [];
-  // 结尾的反斜杠紧挨引号会被解析成转义引号（如 D:\），按 Windows 命令行规则加倍。
   return [`--user-data-dir="${dir.replace(/\\+$/, s => s + s)}"`];
 }
