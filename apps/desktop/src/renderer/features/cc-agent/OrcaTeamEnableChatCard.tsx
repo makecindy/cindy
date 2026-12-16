@@ -14,7 +14,7 @@ import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type T
 import { useWorkerProjection } from './hooks/workerProjectionStore';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
-export const OrcaTeamProgressViewContext = createContext<string | null>(null);
+export const OrcaTeamCardActionsContext = createContext<{ viewId: string | null } | null>(null);
 
 function MemberStatus({ member, progress, assignmentReceipt }: {
   member: TeamEnableMember;
@@ -71,7 +71,8 @@ function retryableFailures(run: TeamEnableRun) {
 
 function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const { t } = useTranslation();
-  const viewId = useContext(OrcaTeamProgressViewContext);
+  const actions = useContext(OrcaTeamCardActionsContext);
+  const viewId = actions?.viewId ?? null;
   const { queue } = run;
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   const { workers } = useWorkerProjection(snapshot.leadSessionId ?? undefined);
@@ -85,7 +86,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const allReady = ready === total;
   const status = running ? 'creating' : allReady ? 'finished' : ready > 0 ? 'partial' : 'incomplete';
   const title = t(run.appendTeam || run.single ? `orca.teamChatCard.append.${status}` : `orca.teamChatCard.${status}`);
-  const canRetry = retryableFailures(run).length > 0;
+  const canRetry = actions !== null && retryableFailures(run).length > 0;
   const leadComputer = run.canvas?.lead.computer;
   const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
   const leadRunsHere = leadComputer?.isCurrent ?? !run.leadDeviceId;

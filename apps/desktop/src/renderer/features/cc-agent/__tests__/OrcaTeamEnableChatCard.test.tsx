@@ -9,7 +9,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
-import { OrcaTeamEnableChatCard, OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { OrcaTeamEnableChatCard, OrcaTeamCardActionsContext } from '../OrcaTeamEnableChatCard';
 import { revalidateWorkersProjection } from '../hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
@@ -53,11 +53,11 @@ function LeadTimeline({ sessionId }: { sessionId: string }) {
     listener => makerChatStore.subscribe(sessionId, listener),
     () => makerChatStore.getSnapshot(sessionId),
   );
-  return <OrcaTeamProgressViewContext.Provider value={viewId}>
+  return <OrcaTeamCardActionsContext.Provider value={{ viewId }}>
     {snapshot.messages.map(row => row.systemCardType && (
       <SystemCard key={row.clientId} cardType={row.systemCardType} data={row.systemCardData} sessionId={sessionId} />
     ))}
-  </OrcaTeamProgressViewContext.Provider>;
+  </OrcaTeamCardActionsContext.Provider>;
 }
 
 beforeEach(async () => {
@@ -140,7 +140,7 @@ it('updates the same local card in the background and retries only a definite fa
   expect(persist).not.toHaveBeenCalled();
 });
 
-it('retries a failed member without a team view', async () => {
+it('retries without a team view only while the session allows card actions', async () => {
   const lead = 'lead-without-team-view';
   const enableFirst = vi.fn<() => Promise<OrcaMemberCreationResult>>()
     .mockResolvedValueOnce({
@@ -154,7 +154,18 @@ it('retries a failed member without a team view', async () => {
   }, draft, undefined, {})!;
   await run.queue.start();
 
-  render(<OrcaTeamEnableChatCard sessionId={lead} runId={run.id} />);
+  const card = <OrcaTeamEnableChatCard sessionId={lead} runId={run.id} />;
+  const { rerender } = render(
+    <OrcaTeamCardActionsContext.Provider value={{ viewId: null }}>{card}</OrcaTeamCardActionsContext.Provider>,
+  );
+  expect(screen.getByRole('button', { name: '重试创建失败的成员' })).toBeTruthy();
+
+  rerender(<OrcaTeamCardActionsContext.Provider value={null}>{card}</OrcaTeamCardActionsContext.Provider>);
+  expect(screen.getByText('已就绪 0 / 1 人')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试创建失败的成员' })).toBeNull();
+  expect(enableFirst).toHaveBeenCalledTimes(1);
+
+  rerender(<OrcaTeamCardActionsContext.Provider value={{ viewId: null }}>{card}</OrcaTeamCardActionsContext.Provider>);
   expect(screen.queryByRole('button', { name: '查看团队' })).toBeNull();
   const retry = screen.getByRole('button', { name: '重试创建失败的成员' });
   expect(retry.closest('header')).toBeTruthy();

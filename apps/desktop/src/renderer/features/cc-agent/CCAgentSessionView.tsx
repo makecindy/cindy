@@ -510,7 +510,7 @@ import { consumePendingRemoteCollab } from './remoteCollabHandoff';
 import { startNewTaskTeam } from './startNewTaskTeam';
 import { canShowOrcaLeadComposerTeam, OrcaLeadComposerTeam } from './OrcaLeadComposerTeam';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun, type OrcaTeamFirstRequest } from './OrcaTeamEnableDialog';
-import { OrcaTeamProgressViewContext } from './OrcaTeamEnableChatCard';
+import { OrcaTeamCardActionsContext } from './OrcaTeamEnableChatCard';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { createOrcaEnableRequest } from './orcaMemberCreation';
@@ -6800,8 +6800,13 @@ function CCAgentSessionContent({
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
+  const teamCardActionsEnabled = viewVisible && !readOnly && !remoteWritesBlocked;
+  const teamCardActions = useMemo(
+    () => teamCardActionsEnabled ? { viewId: teamProgressViewId } : null,
+    [teamCardActionsEnabled, teamProgressViewId],
+  );
   const messageStreamEl = (
-    <OrcaTeamProgressViewContext.Provider value={viewVisible && !readOnly && !remoteWritesBlocked ? teamProgressViewId : null}>
+    <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <SessionMessageStream
@@ -6899,7 +6904,7 @@ function CCAgentSessionContent({
     />
     </MessageReadAloudContext.Provider>
     </BotChatQuoteProvider>
-    </OrcaTeamProgressViewContext.Provider>
+    </OrcaTeamCardActionsContext.Provider>
   );
 
   const quickSend = useMemo<SessionQuickSend>(() => ({
