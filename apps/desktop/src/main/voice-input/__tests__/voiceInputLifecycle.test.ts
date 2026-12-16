@@ -292,6 +292,20 @@ describe('registered main dictation lifecycle (#6656)', () => {
     await vi.waitFor(() => expect(m.muted).toBe(false));
     expect(m.providers.at(-1)!.dispose).toHaveBeenCalledOnce();
   });
+  it('returns the original fallback error without duplicate IPC warnings', async () => {
+    const event = windowEvent();
+    const failure = new Error('SYSTEM_AUDIO_UNAVAILABLE', {
+      cause: Object.assign(new Error('private path'), { code: 'ERR_DLOPEN_FAILED' }),
+    });
+    m.setMuted.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    for (const recordingId of ['load-a', 'load-b']) {
+      expect(await invoke('mute-system-audio', event, { recordingId }))
+        .toEqual({ ok: false, error: 'SYSTEM_AUDIO_UNAVAILABLE' });
+    }
+    expect(m.logWarn.mock.calls).toEqual([
+      ['Windows host mute failed', { operation: 'hostMute', stage: 'fallback_load', code: 'DLOPEN_FAILED' }],
+    ]);
+  });
   it('does not log the detailed Windows helper failure a second time at the IPC boundary', async () => {
     const { WindowsMuteError } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
     m.restore.mockRejectedValueOnce(new WindowsMuteError());

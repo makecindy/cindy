@@ -261,3 +261,49 @@ it('does not accept a stale acknowledgement or fall back when reacquisition fail
   expect(audio.muteSystemOutputAndReadPrevious).not.toHaveBeenCalled();
   expect(audio.warn).not.toHaveBeenCalled();
 });
+
+it('classifies and throttles only allowlisted fallback load codes across guard instances', async () => {
+  const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
+  const { WindowsMuteHelperMissing } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1);
+  const attempt = async (cause: unknown) => {
+    const error = new Error('SYSTEM_AUDIO_UNAVAILABLE', { cause });
+    const guard = new SystemAudioMuteGuard(async () => { throw new WindowsMuteHelperMissing(); });
+    audio.muteSystemOutputAndReadPrevious.mockRejectedValueOnce(error);
+    await expect(guard.mute(1)).rejects.toBe(error);
+    expect(guard.hasPendingOrActiveMute).toBe(false);
+  };
+  for (const code of ['MODULE_NOT_FOUND', 'ENOENT', 'ERR_DLOPEN_FAILED', 'EPERM', 'EACCES', 'private-path']) {
+    await attempt(Object.assign(new Error('private stack\nprivate path'), { code }));
+  }
+  await attempt('private text');
+  await attempt({ get code() { throw new Error('private getter'); } });
+  clock.mockReturnValue(60_001);
+  await attempt({ code: 'MODULE_NOT_FOUND' });
+  expect(audio.warn.mock.calls).toEqual(
+    ['NOT_FOUND', 'DLOPEN_FAILED', 'ACCESS_DENIED', 'LOAD_FAILED', 'NOT_FOUND'].map(code => [
+      'Windows host mute failed', { operation: 'hostMute', stage: 'fallback_load', code },
+    ]),
+  );
+});
+
+it('keeps native endpoint failures distinct from loading, including retry and restore', async () => {
+  const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
+  const guard = new SystemAudioMuteGuard();
+  const unavailable = new Error('SYSTEM_AUDIO_UNAVAILABLE: private endpoint');
+  audio.muteSystemOutputAndReadPrevious.mockRejectedValueOnce(unavailable);
+  await expect(guard.mute(1)).rejects.toBe(unavailable);
+  await guard.mute(1);
+  const failed = new Error('Windows Core Audio: private failure');
+  audio.setSystemOutputMuted.mockRejectedValueOnce(failed).mockRejectedValueOnce(failed);
+  await expect(guard.restore(1)).rejects.toBe(failed);
+  await expect(guard.mute(2)).rejects.toBe(failed);
+  expect(guard.hasPendingOrActiveMute).toBe(true);
+  await guard.restoreAll();
+  expect(guard.hasPendingOrActiveMute).toBe(false);
+  expect(audio.warn.mock.calls).toEqual([
+    ['Windows host mute failed', { operation: 'hostMute', stage: 'fallback_apply', code: 'AUDIO_UNAVAILABLE' }],
+    ['Windows host mute failed', { operation: 'hostMute', stage: 'fallback_restore', code: 'NATIVE_FAILURE' }],
+    ['Windows host mute failed', { operation: 'hostMute', stage: 'fallback_apply', code: 'NATIVE_FAILURE' }],
+  ]);
+});

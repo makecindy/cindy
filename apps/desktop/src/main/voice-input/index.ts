@@ -110,7 +110,7 @@ import {
   resolveMicrophonePermissionSnapshot,
   type VoiceInputMicrophonePermissionCache,
 } from './permissions.js';
-import { WindowsMuteError } from '../../../../remote-daemon/src/platform/windowsMute.js';
+import { hasWindowsMuteDiagnostic } from '../../../../remote-daemon/src/platform/windowsMute.js';
 import { systemAudioMuteGuard } from './SystemAudioMuteGuard.js';
 import { VoiceInputOperationQueue } from './VoiceInputOperationQueue.js';
 import {
@@ -2533,7 +2533,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (!(error instanceof WindowsMuteError)) log.warn('system audio mute failed', { error: message });
+      if (!hasWindowsMuteDiagnostic(error)) log.warn('system audio mute failed', { error: message });
       await restoreSystemAudioForSender(event.sender.id, payload?.recordingId);
       return { ok: false, error: message };
     } finally {
@@ -2548,7 +2548,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (!(error instanceof WindowsMuteError)) log.warn('system audio restore failed', { error: message });
+      if (!hasWindowsMuteDiagnostic(error)) log.warn('system audio restore failed', { error: message });
       return { ok: false, error: message };
     } finally {
       maybeResumeVoiceConversationAfterDictation();
@@ -3145,7 +3145,7 @@ async function restoreSystemAudioForSender(webContentsId: number, recordingId?: 
   try {
     await releaseSystemAudioForSender(webContentsId, recordingId);
   } catch (error) {
-    if (!(error instanceof WindowsMuteError)) {
+    if (!hasWindowsMuteDiagnostic(error)) {
       log.warn('system audio restore failed', { error: error instanceof Error ? error.message : String(error) });
     }
   }

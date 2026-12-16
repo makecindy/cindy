@@ -6,6 +6,16 @@ export class WindowsMuteError extends Error {
   }
 }
 
+const reportedFallbackErrors = new WeakSet<Error>();
+
+export function markWindowsFallbackFailure(error: Error): void {
+  reportedFallbackErrors.add(error);
+}
+
+export function hasWindowsMuteDiagnostic(error: unknown): boolean {
+  return error instanceof WindowsMuteError || (error instanceof Error && reportedFallbackErrors.has(error));
+}
+
 const unavailable = () => new WindowsMuteError();
 export class WindowsMuteHelperMissing extends Error {
   constructor() {
@@ -21,9 +31,11 @@ type Launch = (
 ) => ChildProcessWithoutNullStreams;
 
 export type WindowsMuteFailure = (
-  stage: 'launch' | 'handshake' | 'apply' | 'active' | 'restore',
+  stage: 'launch' | 'handshake' | 'apply' | 'active' | 'restore'
+    | 'fallback_load' | 'fallback_apply' | 'fallback_restore',
   code: 'NOT_FOUND' | 'ACCESS_DENIED' | 'START_FAILED' | 'PIPE_ERROR' | 'TIMEOUT'
-    | 'INCOMPATIBLE' | 'INVALID_REPLY' | 'NATIVE_FAILURE' | 'UNEXPECTED_EXIT',
+    | 'INCOMPATIBLE' | 'INVALID_REPLY' | 'NATIVE_FAILURE' | 'UNEXPECTED_EXIT'
+    | 'DLOPEN_FAILED' | 'LOAD_FAILED' | 'AUDIO_UNAVAILABLE',
 ) => void;
 
 export function throttleWindowsMuteFailures(report: WindowsMuteFailure): WindowsMuteFailure {
