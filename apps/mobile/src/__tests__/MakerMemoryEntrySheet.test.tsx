@@ -96,7 +96,8 @@ vi.mock('@/session/CompanionSettingsRow', () => ({
   ),
 }));
 
-import { MakerMemoryEntrySheet } from '@/session/MakerMemoryEntrySheet';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearMakerMemoryEntryCache, MakerMemoryEntrySheet } from '@/session/MakerMemoryEntrySheet';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -125,6 +126,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  clearMakerMemoryEntryCache();
+  setMobileAuthOwner(null);
 });
 
 describe('MakerMemoryEntrySheet', () => {
@@ -482,5 +485,211 @@ describe('MakerMemoryEntrySheet', () => {
       { text: '删除', style: 'destructive' },
     ]);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('preserves a draft started on a cached memory before the initial revalidation resolves', async () => {
+    setMobileAuthOwner('acct-memory-cache', 'global');
+    const v1 = {
+      filename: 'cached_pref.md',
+      type: 'feedback' as const,
+      title: 'Cached Title',
+      description: 'Cached desc',
+      body: 'Cached original body',
+      updatedAt: '2026-04-01T10:00:00.000Z',
+    };
+    const target = { filename: v1.filename, title: v1.title, scope: 'user' as const };
+    let resolveRevalidate!: (value: unknown) => void;
+    let reads = 0;
+    const updates: Array<{ body: string; expectedUpdatedAt?: string }> = [];
+
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
+        reads += 1;
+        if (reads === 1) {
+          return {
+            effects: [],
+            result: { ok: true, value: { scopeKey: '__user__', scope: { scopeKey: '__user__', kind: 'user', count: 1 }, detail: v1 } },
+          };
+        }
+        return new Promise((resolve) => {
+          resolveRevalidate = resolve;
+        });
+      }
+      updates.push({ body: req.input.body, expectedUpdatedAt: req.input.expectedUpdatedAt });
+      return {
+        effects: [],
+        result: { ok: true, value: { ...v1, body: req.input.body, updatedAt: '2026-04-01T12:00:00.000Z' } },
+      };
+    });
+
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await settle();
+    expect(host.textContent).toContain('Cached original body');
+
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible={false} onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    expect(reads).toBe(2);
+    expect(host.textContent).toContain('Cached original body');
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Draft while revalidating');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    await act(async () => {
+      resolveRevalidate({
+        effects: [],
+        result: { ok: true, value: { scopeKey: '__user__', scope: { scopeKey: '__user__', kind: 'user', count: 1 }, detail: v1 } },
+      });
+    });
+    await settle();
+
+    const bodyAfter = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]');
+    expect(bodyAfter?.value).toBe('Draft while revalidating');
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).toBeNull();
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')!.click());
+    await settle();
+    expect(updates).toEqual([{ body: 'Draft while revalidating', expectedUpdatedAt: v1.updatedAt }]);
+    expect(host.textContent).toContain('Draft while revalidating');
+  });
+
+  it('surfaces a conflict without discarding a draft started during cached revalidation when remote changed', async () => {
+    setMobileAuthOwner('acct-memory-conflict', 'global');
+    const v1 = {
+      filename: 'cached_conflict.md',
+      type: 'feedback' as const,
+      title: 'Cached Title',
+      description: 'Cached desc',
+      body: 'Cached v1 body',
+      updatedAt: '2026-04-01T10:00:00.000Z',
+    };
+    const v2 = {
+      ...v1,
+      body: 'Desktop updated v2 body',
+      updatedAt: '2026-04-01T11:00:00.000Z',
+    };
+    const target = { filename: v1.filename, title: v1.title, scope: 'user' as const };
+    let resolveRevalidate!: (value: unknown) => void;
+    let reads = 0;
+    const updates: Array<{ body: string; expectedUpdatedAt?: string }> = [];
+
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
+        reads += 1;
+        if (reads === 1) {
+          return { effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: v1 } } };
+        }
+        return new Promise((resolve) => {
+          resolveRevalidate = resolve;
+        });
+      }
+      updates.push({ body: req.input.body, expectedUpdatedAt: req.input.expectedUpdatedAt });
+      return {
+        effects: [],
+        result: { ok: true, value: { ...v2, body: req.input.body, updatedAt: '2026-04-01T12:00:00.000Z' } },
+      };
+    });
+
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await settle();
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible={false} onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    expect(reads).toBe(2);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Local draft on cached');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    await act(async () => {
+      resolveRevalidate({ effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: v2 } } });
+    });
+    await settle();
+
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!.value).toBe('Local draft on cached');
+    expect(host.textContent).toContain('Desktop updated v2 body');
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).not.toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')?.disabled).toBe(true);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.keepMine"]')!.click());
+    await settle();
+    expect(updates).toEqual([{ body: 'Local draft on cached', expectedUpdatedAt: v2.updatedAt }]);
+  });
+
+  it('keeps an edit draft on transient revalidation failure and surfaces error on retry failure', async () => {
+    setMobileAuthOwner('acct-memory-error', 'global');
+    const v1 = {
+      filename: 'cached_error.md',
+      type: 'feedback' as const,
+      title: 'Cached Title',
+      description: 'Cached desc',
+      body: 'Cached body',
+      updatedAt: '2026-04-01T10:00:00.000Z',
+    };
+    const target = { filename: v1.filename, title: v1.title, scope: 'user' as const };
+    let rejectRevalidate!: (error: Error) => void;
+    let reads = 0;
+
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
+        reads += 1;
+        if (reads === 1) {
+          return { effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: v1 } } };
+        }
+        if (reads === 2) {
+          return new Promise((_resolve, reject) => {
+            rejectRevalidate = reject;
+          });
+        }
+        throw new Error('Network offline');
+      }
+      return { effects: [], result: { ok: false, code: 'PRECONDITION_FAILED', message: MAKER_MEMORY_CHANGED } };
+    });
+
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await settle();
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible={false} onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Draft survives error');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => rejectRevalidate(new Error('Transient timeout')));
+    await settle();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!.value).toBe('Draft survives error');
+
+    const back = Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Back')!;
+    await act(async () => back.click());
+    await act(async () => h.alert.mock.calls.at(-1)![2]![1]!.onPress());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.delete"]')!.click());
+    await act(async () => h.alert.mock.calls.at(-1)![2]![1]!.onPress());
+    await settle();
+    expect(host.textContent).toContain('devices.companionProfile.memoryLoadFailed');
   });
 });
