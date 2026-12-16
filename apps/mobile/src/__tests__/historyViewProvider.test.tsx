@@ -2339,22 +2339,42 @@ describe('Provider network recovery priority', () => {
     }
   });
 
-  it.each([true, false])('keeps an Agent-Net main connection on a physical route change (Agent-Net=%s)', async (agentNet) => {
+  it.each([
+    { enabled: true, encrypted: true, change: 'outage' },
+    { enabled: false, encrypted: false, change: 'outage' },
+    { enabled: false, encrypted: true, change: 'cellular' },
+    { enabled: false, encrypted: true, change: 'background' },
+  ])('recovers the actual primary on $change (enabled=$enabled, encrypted=$encrypted)', async ({ enabled, encrypted, change }) => {
     auth.deviceId = 'phone';
-    agentNetPrimary.socket = agentNet ? {} : null;
+    agentNetPrimary.socket = encrypted ? {} : null;
     agentNetNetworkChanged.mockClear();
     try {
-      await act(async () => { await setMobileAgentNetPreferences({ enabled: agentNet }); });
+      await act(async () => { await setMobileAgentNetPreferences({ enabled }); });
       const client = transport.clients.at(-1)!;
       const { createWebSocket } = client.options as { createWebSocket: (url: string, headers: Record<string, string>) => Promise<unknown> };
-      if (agentNet) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      if (encrypted) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      const next = change === 'outage' ? wifi : { ...wifi, type: 'CELLULAR' };
       await act(async () => {
         networkEvents.network(wifi);
-        networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
-        networkEvents.network(wifi);
+        if (change === 'background') {
+          networkEvents.state = 'background';
+          networkEvents.app('background');
+        }
+        if (change === 'outage') networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
+        networkEvents.network(next);
       });
-      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: agentNet });
-      if (agentNet) expect(agentNetNetworkChanged).toHaveBeenLastCalledWith({ routeChanged: true });
+      if (change === 'background') {
+        expect(agentNetNetworkChanged).not.toHaveBeenCalled();
+        expect(client.restartConnections).not.toHaveBeenCalled();
+        networkEvents.read.mockResolvedValueOnce(next);
+        await act(async () => {
+          networkEvents.state = 'active';
+          networkEvents.app('active');
+        });
+      }
+      await act(async () => networkEvents.network(next));
+      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: encrypted });
+      if (encrypted) expect(agentNetNetworkChanged).toHaveBeenCalledExactlyOnceWith({ routeChanged: true });
       else expect(agentNetNetworkChanged).not.toHaveBeenCalled();
     } finally {
       agentNetPrimary.socket = null;
