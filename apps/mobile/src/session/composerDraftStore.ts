@@ -40,6 +40,7 @@ export async function persistComposerDraftBeforeDetach(
     if (detachedDraftBackups.has(id) && draftSends.get(id)?.recovery) {
       throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
     }
+    if (clearedDocumentDrafts.has(id)) return;
     const document = documentDrafts.get(id) ?? before;
     await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document));
     guard();
@@ -62,7 +63,9 @@ export function persistWebComposerSendBeforeDetach(record: DurableOutboxRecord, 
       throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
     }
     const pending = { clientId: record.item.clientId, recovery: record, awaitingWebDetach: true as const };
-    const document = documentDrafts.get(id) ?? record.draftHandoff?.before ?? emptyComposerDocument();
+    const document = documentDrafts.get(id)
+      ?? (clearedDocumentDrafts.has(id) ? undefined : record.draftHandoff?.before)
+      ?? emptyComposerDocument();
     await AsyncStorage.setItem(documentStorageKeyForSession(id), serializeDraftDocument(id, document, pending));
     guard();
     draftSends.set(id, pending);

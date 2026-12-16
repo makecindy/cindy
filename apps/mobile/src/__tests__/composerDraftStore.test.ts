@@ -182,6 +182,41 @@ describe('composerDraftStore', () => {
     expect(await restarted.readComposerDocumentDraft('s1')).toEqual(next);
   });
 
+  it.each(['native', 'WebView'] as const)('keeps an explicit clear across an aborted %s detach and restart', async (input) => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const sessionId = `cleared-before-${input}-detach`;
+    const before = textComposerDocument('message A');
+    const cleared = emptyComposerDocument();
+    const guard = () => {};
+    drafts.saveComposerDocumentDraft(sessionId, before);
+    drafts.saveComposerDraft(sessionId, 'message A');
+    await drafts.flushComposerDraftWrites(sessionId);
+    drafts.saveComposerDocumentDraft(sessionId, cleared);
+    drafts.saveComposerDraft(sessionId, '');
+    await drafts.flushComposerDraftWrites(sessionId);
+
+    if (input === 'native') {
+      const release = await drafts.persistComposerDraftBeforeDetach(sessionId, before, guard);
+      release();
+    } else {
+      await drafts.persistWebComposerSendBeforeDetach({
+        accountId: 'account-a', deviceId: 'device-a',
+        item: { sessionId, clientId: 'send-a', text: 'message A' },
+        draftHandoff: { before, after: cleared, detached: true },
+      } as DurableOutboxRecord, guard);
+      await drafts.discardUnconfirmedWebComposerSend(sessionId, 'send-a', guard);
+    }
+    await drafts.flushComposerDraftWrites(sessionId);
+
+    // reset-modules: reopen with the on-disk draft after an unconfirmed detach
+    vi.resetModules();
+    const restarted = await import('@/session/composerDraftStore');
+    expect(await restarted.readComposerDocumentDraft(sessionId)).toEqual(input === 'native' ? null : cleared);
+    expect(await restarted.readComposerDraft(sessionId)).toBeNull();
+    expect(await restarted.readDetachedComposerSend(sessionId, 'account-a', 'device-a')).toBeUndefined();
+  });
+
   it.each([false, true])('restores only proven WebView separations after restart (detached=%s)', async (detached) => {
     const drafts = await import('@/session/composerDraftStore');
     const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');

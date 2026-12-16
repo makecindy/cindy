@@ -1273,16 +1273,19 @@ function readImmediateComposerDraftScope(
   sessionId: string,
   routeDraft: string | null,
 ): ImmediateComposerDraftScope {
-  const visibleText = readComposerDraftSync(sessionId) ?? routeDraft ?? '';
+  const storedDocument = readComposerDocumentDraftSync(sessionId);
+  const useRouteDraft = !!routeDraft && storedDocument?.nodes.length === 0;
+  const visibleText = (useRouteDraft ? routeDraft : readComposerDraftSync(sessionId)) || routeDraft || '';
   const quotes = getQuotes(sessionId);
   const ordered = resolveOrderedQuoteDraft(sessionId, visibleText, quotes);
-  const storedDocument = readComposerDocumentDraftSync(sessionId);
-  let document = storedDocument
-    ?? migrateLegacyComposerDraft(visibleText, quotes, ordered?.encodedBody);
-  if (storedDocument) {
+  let document: ComposerDocument;
+  if (storedDocument && !useRouteDraft) {
+    document = storedDocument;
     for (const quote of quotes) {
       document = appendComposerNode(document, { type: 'quote', quote });
     }
+  } else {
+    document = migrateLegacyComposerDraft(visibleText, quotes, ordered?.encodedBody);
   }
   return { document, ordered, quotes };
 }
@@ -4013,12 +4016,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       finished = true;
       const hydratedQuotes = [...getQuotes(sessionId)];
-      const fallbackText = storedDraft ?? routeDraft ?? '';
+      const useRouteDraft = !!routeDraft && storedDocument?.nodes.length === 0;
+      const fallbackText = (useRouteDraft ? routeDraft : storedDraft) || routeDraft || '';
       const ordered = resolveOrderedQuoteDraft(sessionId, fallbackText, hydratedQuotes);
       let nextDocument: ComposerDocument;
-      let draftEditedAt = storedDocument ? composerDraftEditedAt(storedDocument) : undefined;
+      let draftEditedAt = storedDocument && !useRouteDraft ? composerDraftEditedAt(storedDocument) : undefined;
       let hydratedQuotesIncluded = false;
-      if (storedDocument) {
+      if (storedDocument && !useRouteDraft) {
         nextDocument = storedDocument;
         for (const quote of immediateQuotes) {
           nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
