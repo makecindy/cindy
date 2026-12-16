@@ -52,5 +52,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   hint: { flex: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   empty: { padding: spacing.sm, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   retry: { minWidth: 44, minHeight: 44, paddingHorizontal: spacing.sm, justifyContent: 'center', alignItems: 'center' },
-  action: { color: colors.textPrimary, fontWeight: fontWeight.semibold, fontSize: typeScale.bodySmall },
+  action: { color: colors.textPrimary, fontWeight: fontWeight.semibold, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
 });

@@ -398,7 +398,7 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.border, paddingTop: spacing.xs,
     },
     queueAction: { maxWidth: '48%', minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
-    queueActionText: { color: colors.textPrimary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, textAlign: 'center' },
+    queueActionText: { color: colors.textPrimary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, lineHeight: lineHeight.caption, textAlign: 'center' },
     resumePill: {
       alignItems: 'center',
       backgroundColor: colors.cta,
