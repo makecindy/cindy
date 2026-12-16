@@ -1,5 +1,5 @@
 import { FileTypeIcon } from '@/components/FileTypeIcon';
-import { Pen, RefreshCw, X } from 'lucide-react-native';
+import { Clock, Pen, RefreshCw, X } from 'lucide-react-native';
 import { Image } from 'expo-image';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, PixelRatio, Pressable, StyleSheet, View } from 'react-native';
@@ -21,6 +21,7 @@ export interface ComposerAttachmentTrayProps {
   onRemovePending?: (localId: string) => void;
   onRetryPending?: (localId: string) => void;
   pastePlaceholderCount?: number;
+  sending?: boolean;
   removeDisabled?: boolean;
   removeDisabledReason?: string;
   testIDPrefix: string;
@@ -36,6 +37,7 @@ export function ComposerAttachmentTray({
   onRemovePending,
   onRetryPending,
   pastePlaceholderCount = 0,
+  sending = false,
   removeDisabled,
   removeDisabledReason,
   testIDPrefix,
@@ -44,6 +46,9 @@ export function ComposerAttachmentTray({
   const styles = useThemedStyles(makeTrayStyles);
   const { colors } = useTheme();
   if (attachments.length === 0 && pendingUploads.length === 0 && pastePlaceholderCount === 0) return null;
+  const pendingIndicator = (color: string) => sending
+    ? <Clock color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />
+    : <ActivityIndicator color={color} size="small" />;
   return (
     <View style={styles.tray} testID={`${testIDPrefix}.attachmentTray`}>
       {attachments.map((attachment) => {
@@ -135,7 +140,7 @@ export function ComposerAttachmentTray({
                 style={({ pressed }) => [styles.thumbBusyOverlay, pressed && styles.pressed]}
                 testID={`${testIDPrefix}.attachmentPendingPreviewButton`}
               >
-                <ActivityIndicator color={colors.swipeActionText} size="small" />
+                {pendingIndicator(colors.swipeActionText)}
               </Pressable>
             )}
           </View>
@@ -166,7 +171,7 @@ export function ComposerAttachmentTray({
               <RefreshCw color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.bold} />
             </Pressable>
           ) : (
-            <ActivityIndicator color={colors.textSecondary} size="small" />
+            pendingIndicator(colors.textSecondary)
           )}
           <FileTypeIcon name={pending.name} />
           <Text numberOfLines={1} style={styles.chipText}>
@@ -193,7 +198,7 @@ export function ComposerAttachmentTray({
           testID={`${testIDPrefix}.attachmentPastePlaceholder`}
         >
           <View style={[styles.thumbPressable, styles.pastePlaceholderBody]}>
-            <ActivityIndicator color={colors.textSecondary} size="small" />
+            {pendingIndicator(colors.textSecondary)}
           </View>
         </View>
       ))}

@@ -302,7 +302,7 @@ it.each(['confirming', 'failed'])('keeps new input untouched when send races a r
   let records = [record];
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
     sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork },
   };
@@ -329,7 +329,7 @@ it('keeps the composer document when cancellation begins during the native input
   const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     canUseComposer: true, currentSession: { id: 'task' }, status: 'online',
     holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
     beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend), createOutboxClientId: () => 'follow-up',
@@ -367,7 +367,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
   const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
     sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
@@ -562,10 +562,10 @@ it.each([true, false])('keeps a searched historical transcript read-only after v
 });
 
 it.each([true, false])('verifies the exact private-topic binding before enabling replies (%s)', async (matches) => {
-  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'old-main'; h.resourceThreadRootClientId = 'root-1';
   h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
   h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [{ id: 'topic-1', role: 'thread', status: 'active',
-    threadRoot: { rootSessionId: 'task-1', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
+    threadRoot: { rootSessionId: 'old-main', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
   await render(true);
   expect(result.ready).toBe(matches);
   expect(result.canCompose).toBe(matches);

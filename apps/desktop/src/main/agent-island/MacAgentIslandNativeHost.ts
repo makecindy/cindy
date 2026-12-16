@@ -44,6 +44,7 @@ const HELPER_RESTART_MAX_ATTEMPTS = 3;
 const HELPER_RESTART_BASE_DELAY_MS = 1_000;
 const HELPER_RESTART_MAX_DELAY_MS = 5_000;
 const HELPER_RESTART_HEALTHY_RESET_MS = 30_000;
+const UPDATE_COALESCE_INTERVAL_MS = 60;
 
 type NativeProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
@@ -156,6 +157,10 @@ export class MacAgentIslandNativeHost {
   private ready = false;
   private stdoutBuffer = '';
   private pendingUpdate: NativeUpdate | null = null;
+  private updateFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSentUpdateKey: string | null = null;
+  private lastSentUrgentSignature: string | null = null;
+  private lastSentUpdateAt = -Infinity;
   private pendingSounds: AgentIslandSoundChoice[] = [];
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartHealthyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -191,7 +196,7 @@ export class MacAgentIslandNativeHost {
       statesByDisplayId,
     };
     if (this.ready && this.child) {
-      this.flushPendingUpdate();
+      this.scheduleUpdateFlush();
       return true;
     }
     if (this.restartTimer) return true;
@@ -229,6 +234,7 @@ export class MacAgentIslandNativeHost {
     this.lifecycleToken += 1;
     this.clearRestartTimer();
     this.clearRestartHealthyTimer();
+    this.resetUpdateDeliveryState();
     this.restartAttempts = 0;
     this.pendingUpdate = null;
     this.pendingSounds.splice(0, this.pendingSounds.length);
@@ -288,6 +294,7 @@ export class MacAgentIslandNativeHost {
       this.child = child;
       this.ready = false;
       this.stdoutBuffer = '';
+      this.resetUpdateDeliveryState();
       this.clearPointerZones();
 
       let startTimer: ReturnType<typeof setTimeout> | null = null;
@@ -339,6 +346,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
           if (!child.killed) child.kill();
         }
@@ -357,6 +365,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
         }
         log.warn('native helper process error', { error: error.message });
@@ -374,6 +383,7 @@ export class MacAgentIslandNativeHost {
           this.child = null;
           this.ready = false;
           this.clearRestartHealthyTimer();
+          this.resetUpdateDeliveryState();
           this.clearPointerZones();
         }
         if (!settled) {
@@ -603,10 +613,48 @@ export class MacAgentIslandNativeHost {
     }
   }
 
+  private scheduleUpdateFlush(): void {
+    if (!this.ready || !this.child || !this.pendingUpdate) return;
+    const urgentSignature = buildUrgentTransitionSignature(this.pendingUpdate);
+    const isUrgentTransition = this.lastSentUrgentSignature !== null
+      && urgentSignature !== this.lastSentUrgentSignature;
+    const elapsedMs = Date.now() - this.lastSentUpdateAt;
+    if (isUrgentTransition || elapsedMs >= UPDATE_COALESCE_INTERVAL_MS) {
+      this.clearUpdateFlushTimer();
+      this.flushPendingUpdate();
+      return;
+    }
+    if (this.updateFlushTimer) return;
+    const delayMs = Math.max(0, UPDATE_COALESCE_INTERVAL_MS - elapsedMs);
+    this.updateFlushTimer = setTimeout(() => {
+      this.updateFlushTimer = null;
+      this.flushPendingUpdate();
+    }, delayMs);
+  }
+
+  private clearUpdateFlushTimer(): void {
+    if (!this.updateFlushTimer) return;
+    clearTimeout(this.updateFlushTimer);
+    this.updateFlushTimer = null;
+  }
+
+  private resetUpdateDeliveryState(): void {
+    this.clearUpdateFlushTimer();
+    this.lastSentUpdateKey = null;
+    this.lastSentUrgentSignature = null;
+    this.lastSentUpdateAt = -Infinity;
+  }
+
   private flushPendingUpdate(): void {
     if (!this.ready || !this.child || !this.pendingUpdate) return;
+    const update = this.pendingUpdate;
+    const dedupKey = buildNativeUpdateDedupKey(update);
+    if (dedupKey === this.lastSentUpdateKey) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(this.pendingUpdate)}\n`);
+      this.child.stdin.write(`${JSON.stringify(update)}\n`);
+      this.lastSentUpdateKey = dedupKey;
+      this.lastSentUrgentSignature = buildUrgentTransitionSignature(update);
+      this.lastSentUpdateAt = Date.now();
     } catch (error) {
       log.warn('failed to send native helper update', {
         error: error instanceof Error ? error.message : String(error),
@@ -709,6 +757,41 @@ export class MacAgentIslandNativeHost {
     }
     return { menuBar, panel, displayId };
   }
+}
+
+function normalizeDisplayStateForDedup(state: AgentIslandDisplayState): AgentIslandDisplayState {
+  const normalizedUpdatedAt = state.mode === 'expanded'
+    ? Math.floor(state.updatedAt / 1_000)
+    : 0;
+  if (normalizedUpdatedAt === state.updatedAt) return state;
+  return { ...state, updatedAt: normalizedUpdatedAt };
+}
+
+function buildNativeUpdateDedupKey(update: NativeUpdate): string {
+  const normalizedStatesByDisplayId = update.statesByDisplayId
+    ? Object.fromEntries(
+        Object.entries(update.statesByDisplayId).map(([displayId, state]) => [
+          displayId,
+          normalizeDisplayStateForDedup(state),
+        ]),
+      )
+    : undefined;
+  return JSON.stringify({
+    type: update.type,
+    state: normalizeDisplayStateForDedup(update.state),
+    frame: update.frame,
+    frames: update.frames,
+    statesByDisplayId: normalizedStatesByDisplayId,
+  });
+}
+
+function buildUrgentTransitionSignature(update: NativeUpdate): string {
+  const perDisplay = update.statesByDisplayId
+    ? Object.entries(update.statesByDisplayId)
+        .map(([id, state]) => `${id}:${state.visible}:${state.mode}:${state.notchStatus}`)
+        .join(',')
+    : '';
+  return `${update.state.visible}:${update.state.mode}:${update.state.notchStatus}|${perDisplay}`;
 }
 
 function parseNativeScreenMetrics(input: unknown): AgentIslandNativeScreenMetrics[] {

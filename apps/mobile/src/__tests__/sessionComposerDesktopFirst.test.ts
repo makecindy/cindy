@@ -35,6 +35,14 @@ describe('mobile session composer desktop-first surface', () => {
       + '            commandsRef={slashCommandsRef}');
   });
 
+  it('uses the same draft handoff for hardware Return and the send button', () => {
+    const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    expect(source).toMatch(/const submitComposer = \([)] => \{[^}]*void send\(\);/);
+    expect(source).toContain('onPress={submitComposer}');
+    expect(source).toMatch(/onHardwareSubmit: composerShowSendButton[^\n]*\n\s*\? submitComposer : undefined/);
+    expect(source).toContain('onHardwareSubmit={controls.onHardwareSubmit}');
+  });
+
   it('keeps local send and queue activity out of message grouping', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     expect(source).toContain('const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;');
@@ -356,10 +364,10 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('const COMPOSER_VOICE_OVERLAY_HORIZONTAL_PADDING');
     expect(source).toContain('const composerInputIsMultiline = composerResize.dragging');
     expect(source).toContain('const composerEffectiveContentHeight = composerInputContentHeight;');
-    expect(source).toContain('const composerInputMaxContentHeight = useMemo(() => {');
+    expect(source).toMatch(/const \{\s*showDecoration: showWinterCat,\s*composerChromeHeight,\s*autoMaxContentHeight: composerInputMaxContentHeight,\s*\}\s*=\s*resolveComposerHeightBudget\(/);
     expect(source).toContain('const statusReserve = voiceStatusVisible');
-    expect(source).toContain('const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;');
-    expect(source).toContain('Math.max(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT, availableHeight)');
+    expect(source).toMatch(/resolveComposerHeightBudget\(\{\s*composerMaxHeight: nativeShellLayout\.composerMaxHeight,[^}]*decorationHeight: winterCatVisible && canUseComposer \? winterCatPerchHeight \+ spacing\.xs : 0,/);
+    expect(source).toMatch(/const composerResize = useComposerResize\(\{[^}]*autoMaxContentHeight: composerInputMaxContentHeight,[^}]*\bcomposerChromeHeight,/);
     expect(source).toContain('const composerResize = useComposerResize({');
     expect(source).toContain('const composerInputVisibleHeight = composerResize.visibleContentHeight;');
     expect(source).toContain('const composerInputScrollEnabled = composerResize.scrollEnabled;');
@@ -402,7 +410,7 @@ describe('mobile session composer desktop-first surface', () => {
     const bottomPadding = source.slice(bottomPaddingStart, source.indexOf('testID="session.bottomContent"', bottomPaddingStart));
     expect(bottomPadding).toMatch(/^paddingBottom: sessionOperationLayout\.composerSlot === 'pending-interaction'\s*\n\s*\? 0\s*\n/);
     expect(bottomPadding).toMatch(/: insets\.bottom,\s*\n\s*\},/);
-    expect(source.match(/safeAreaBottomInset={insets\.bottom}/g)).toHaveLength(2);
+    expect(source.match(/safeAreaBottomInset={insets\.bottom}/g)).toHaveLength(3);
     expect(source).toContain('pointerEvents="box-none"\n            style={[');
     expect(source).toContain('nativeShellLayout.wideViewport && { maxWidth: nativeShellLayout.contentMaxWidth }');
     expect(source).toContain('sessionBottomContent: {');

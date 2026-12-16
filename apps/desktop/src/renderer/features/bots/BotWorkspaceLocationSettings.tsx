@@ -74,13 +74,12 @@ function badgeMetaForStatus(status: WorkspaceMigrationStatus): {
   Icon: LucideIcon;
   textClass: string;
 } {
-  const cancelledReturnWithAvailableTarget =
+  const cancelledWithAvailableTarget =
     status.phase === 'cancelled' &&
-    status.target === status.source &&
     Boolean(status.currentTarget) &&
     status.workspaceAvailable;
   if (
-    cancelledReturnWithAvailableTarget ||
+    cancelledWithAvailableTarget ||
     (status.phase === 'completed' && (status.currentTarget || !status.workspaceAvailable))
   ) {
     return status.workspaceAvailable

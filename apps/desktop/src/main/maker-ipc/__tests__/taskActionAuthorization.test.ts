@@ -392,6 +392,7 @@ describe('self rewind admission across its own Stop', () => {
     let running = true;
     let locked = false;
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async () => { throw new Error('unexpected send'); },
       steerToAgent: async () => {},
       abortSession: async () => { running = false; },

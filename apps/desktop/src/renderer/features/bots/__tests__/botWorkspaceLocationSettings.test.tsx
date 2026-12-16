@@ -224,7 +224,7 @@ describe('BotWorkspaceLocationSettings', () => {
         target: anotherExternal,
         currentTarget: external,
         availableAfterCancel: true,
-        badge: 'default',
+        badge: 'moved',
       },
       {
         move: 'a return whose current target became unavailable',
@@ -245,11 +245,16 @@ describe('BotWorkspaceLocationSettings', () => {
         phase: 'pending',
         canSchedule: true,
       };
-      const { api } = installApi({
+      const cancelled: WorkspaceMigrationStatus = {
+        ...pending,
+        phase: 'cancelled',
+        workspaceAvailable: availableAfterCancel,
+      };
+      const { api, openPath } = installApi({
         status: pending,
-        cancel: async () => ({ ...pending, phase: 'cancelled', workspaceAvailable: availableAfterCancel }),
+        cancel: async () => cancelled,
       });
-      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      const { unmount } = render(<BotWorkspaceLocationSettings botId="bot-1" />);
 
       const pendingCard = await screen.findByTestId('workspace-migration-pending');
       fireEvent.click(within(pendingCard).getByRole('button', {
@@ -263,6 +268,20 @@ describe('BotWorkspaceLocationSettings', () => {
         name: 'bots.homeFolder.workspaceLocation.fullPath',
       });
       expect(pathButton.getAttribute('title')).toBe(currentTarget ?? source);
+
+      unmount();
+      api.getStatus.mockResolvedValue(cancelled);
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      expect(await screen.findByText(`bots.homeFolder.workspaceLocation.status.${badge}`)).toBeTruthy();
+      expect(screen.queryByTestId('workspace-migration-pending')).toBeNull();
+      if (availableAfterCancel) {
+        fireEvent.click(screen.getByRole('button', {
+          name: 'bots.homeFolder.workspaceLocation.openTarget',
+        }));
+        expect(openPath).toHaveBeenCalledWith(currentTarget ?? source);
+      } else {
+        expect(screen.getByText('bots.homeFolder.workspaceLocation.unavailableTitle')).toBeTruthy();
+      }
     });
   });
 

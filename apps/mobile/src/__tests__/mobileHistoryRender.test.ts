@@ -371,6 +371,19 @@ describe('remote history preserves original folding', () => {
     }
   });
 
+  it('matches shifted rows by key when earlier messages appear during a reply', () => {
+    const question = row(2, 'user', 'Next question');
+    const live = { ...row(3, 'assistant', 'First token'), agentMeta: { isStreaming: true } };
+    const previous = buildMobileMessageRenderItems([question, live], { isSessionStreaming: true });
+    const next = buildMobileMessageRenderItems([
+      row(0, 'user', 'Earlier question'), row(1, 'assistant', 'Earlier answer'),
+      question, { ...live, content: 'First token and second token' },
+    ], { isSessionStreaming: true });
+    const items = reconcileMobileMessageRenderItems(previous, next);
+    expect(items[2]).toBe(previous[0]);
+    expect(items[3]).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
+  });
+
   it('reuses ready-history bodies across deltas and rebuilds edited or localized history', async () => {
     let reads = 0;
     const old = row(0, 'user', 'Earlier question');
@@ -391,9 +404,13 @@ describe('remote history preserves original folding', () => {
       return result;
     };
     const first = render(live);
+    const historyKey = first.items[0]!.key;
+    const readHistoryKey = vi.fn(() => historyKey);
+    Object.defineProperty(first.items[0]!, 'key', { get: readHistoryKey, enumerable: true });
     reads = 0;
     const next = render({ ...live, content: 'First token and second token' });
     expect(reads).toBe(0);
+    expect(readHistoryKey).not.toHaveBeenCalled();
     expect(next.items[0]).toBe(first.items[0]);
     expect(next.items.at(-1)).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
     render(live, 'zh-CN');

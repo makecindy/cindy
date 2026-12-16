@@ -35,7 +35,7 @@ import {
   fetchPrSummary,
   summarizeChecks,
 } from '../git-context/prSummary';
-import { PrFollowWatch, prStatusSignature } from '../git-context/prFollowWatch';
+import { PrFollowWatch, prStatusSignature, type PrFollowWatchDeps } from '../git-context/prFollowWatch';
 import { GithubReadTransport } from '../git-context/githubReadTransport';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization';
@@ -176,6 +176,35 @@ describe('PR summary', () => {
       .toMatchObject({ total: 3, failed: 1 });
     expect(summarizeChecks(rollup([run(1, 'CANCELLED', 7, 4), run(2, 'FAILURE', 7, 5), run(3, 'SUCCESS', 7, 5)])))
       .toMatchObject({ total: 3, passed: 2, failed: 1 });
+  });
+
+  it('reports the replacement PR workflow checks instead of stale cancelled draft jobs', () => {
+    const check = (databaseId: number, name: string, status: string, conclusion: string | null,
+      runNumber: number, suiteConclusion: string | null) => ({
+      __typename: 'CheckRun', databaseId, name, status, conclusion,
+      checkSuite: {
+        databaseId: runNumber,
+        conclusion: suiteConclusion,
+        app: { slug: 'github-actions' },
+        workflowRun: { event: 'pull_request', runNumber, workflow: { databaseId: 7 } },
+      },
+    });
+    expect(summarizeChecks({
+      totalCount: 5,
+      checkRunCountsByState: [
+        { state: 'CANCELLED', count: 2 }, { state: 'IN_PROGRESS', count: 1 },
+        { state: 'SKIPPED', count: 1 }, { state: 'FAILURE', count: 1 },
+      ],
+      statusContextCountsByState: [],
+      nodes: [
+        check(6, 'Deploy', 'COMPLETED', 'CANCELLED', 10, 'CANCELLED'),
+        check(1, "matrix.suite == 'shell' && 'Shell checks'", 'COMPLETED', 'CANCELLED', 10, 'CANCELLED'),
+        check(5, 'Shell checks', 'IN_PROGRESS', null, 11, null),
+        check(3, 'Deploy', 'COMPLETED', 'SKIPPED', 11, null),
+        check(4, 'Unit tests', 'COMPLETED', 'FAILURE', 11, null),
+      ],
+      pageInfo: { hasNextPage: false },
+    })).toEqual({ total: 3, passed: 0, pending: 1, skipped: 1, failed: 1 });
   });
 
   it('keeps one GraphQL request and reports truncated reviews as unknown', async () => {
@@ -569,6 +598,58 @@ describe('GitLab MR status', () => {
       reason: 'glab-not-logged-in',
       authExpired: true,
     });
+  });
+
+  it('broadcasts an unchanged GitLab recovery once after a real 401, without invalidating another MR', async () => {
+    const other = { ...q, prNumber: 8 };
+    const pushed = vi.fn();
+    const gate = createPrStatusBroadcastGate(pushed);
+    let rejected = false;
+    const service = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr: vi.fn(),
+      readGitlabToken: async () => ({ ok: true, token: 'fixture', authHeader: 'PRIVATE-TOKEN' }),
+      fetchGitlab: async (_, query, __, header) => {
+        expect(header).toBe('PRIVATE-TOKEN');
+        if (query.prNumber === q.prNumber && rejected) throw { status: 401 };
+        return remote({ state: 'closed', merged: true });
+      },
+      onObserved: gate.observe,
+    });
+    const refresh = () => service.getStatuses([q, other], { refresh: true });
+    await refresh();
+    expect(pushed).toHaveBeenCalledTimes(2);
+    rejected = true;
+    expect((await refresh())[0]).toMatchObject({ ok: false, authExpired: true });
+    expect(pushed).toHaveBeenCalledTimes(2);
+    rejected = false;
+    await service.getStatuses([q, other]);
+    expect(pushed).toHaveBeenCalledTimes(3);
+    await refresh();
+    expect(pushed).toHaveBeenCalledTimes(3);
+    expect(pushed).toHaveBeenLastCalledWith(expect.objectContaining({ ...q, ok: true, status: 'merged' }));
+  });
+
+  it.each(['PRIVATE-TOKEN', 'Authorization'] as const)('uses only %s for REST and optional GraphQL, tolerating summary 404', async header => {
+    const requests: Headers[] = [];
+    const status = await fetchGitlabMrStatus('fixture', q, async (url, init) => {
+      requests.push(new Headers(init?.headers));
+      return String(url).endsWith('/api/graphql')
+        ? new Response(null, { status: 404 })
+        : Response.json({ iid: 7, title: 'Fix', state: 'merged', source_branch: 'feature' });
+    }, header);
+    expect(status.merged).toBe(true);
+    expect(requests).toHaveLength(2);
+    for (const headers of requests) {
+      expect(headers.get('PRIVATE-TOKEN')).toBe(header === 'PRIVATE-TOKEN' ? 'fixture' : null);
+      expect(headers.get('Authorization')).toBe(header === 'Authorization' ? 'Bearer fixture' : null);
+    }
+  });
+
+  it('does not forward the plugin header to a redirect on another origin', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 302, headers: { location: 'https://other.example.com/' } }));
+    await expect(fetchGitlabMrStatus('fixture', q, fetch, 'PRIVATE-TOKEN')).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('keeps REST status and a scoped URL when optional summaries fail', async () => {
@@ -2346,6 +2427,39 @@ describe('PR follow watch', () => {
     expect(batchSpy.mock.calls[0]?.[1]).toHaveLength(PR_GRAPHQL_BATCH_MAX);
     expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
     expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('passes eligible busy PR work to the scheduler and retries the deferred model round when the Worker becomes idle', async () => {
+    const url = 'https://github.com/makecindy/cindy/pull/551';
+    const worker = schedule('worker-follow', url, { targetSessionId: 'worker' });
+    const ordinary = schedule('ordinary-follow', url, { targetSessionId: 'ordinary' });
+    const custom = schedule('custom-follow', url, { targetSessionId: 'custom' });
+    const busy = new Set(['worker', 'ordinary', 'custom']);
+    const canPrecheckBusyPrWatch = vi.fn<NonNullable<PrFollowWatchDeps['canPrecheckBusyPrWatch']>>(async task => task.id === 'worker-follow');
+    const runNow = vi.fn(async (_id: string) => ({ runId: 'precheck', deferred: true }));
+    const watch = new PrFollowWatch({
+      listActive: async () => [worker, ordinary, custom],
+      inflight: () => 0,
+      hasCapacity: () => true,
+      autoRunAllowed: () => true,
+      isSessionBusy: id => busy.has(id),
+      canPrecheckBusyPrWatch,
+      runNow,
+    });
+
+    try {
+      await watch.notify(url);
+      expect(canPrecheckBusyPrWatch.mock.calls.map(([task]) => task.id)).toEqual(['worker-follow', 'ordinary-follow', 'custom-follow']);
+      expect(runNow).toHaveBeenCalledExactlyOnceWith('worker-follow', { kind: 'watch', source: 'pr-status', detail: url }, worker, undefined);
+
+      runNow.mockResolvedValue({ runId: 'model', deferred: false });
+      busy.delete('worker');
+      watch.notifySessionIdle('worker');
+      await vi.waitFor(() => expect(runNow).toHaveBeenCalledTimes(2));
+      expect(runNow.mock.calls.map(call => call[0])).toEqual(['worker-follow', 'worker-follow']);
+    } finally {
+      watch.reset();
+    }
   });
 
   it('backs off repeated busy deferrals, wakes immediately on session idle, and stops looping on handled or grace-expired merged PRs', async () => {

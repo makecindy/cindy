@@ -15,6 +15,7 @@ export default {
     'src/renderer/components/settings/OtherModelSettings': 'export const OtherModelSettings = () => null;',
   },
   cases: {
+    privacy: { about: 'Hide account information with recent choices expanded and a quota node hovered' },
     default: { about: 'Smart routing → a provider with two accounts → back; its row in the route list → set the strategy on its page → back to that row; a route detail → one of its sources → back to the same detail' },
   },
   async ready(page) {
@@ -29,6 +30,65 @@ export default {
     await standalone('Anthropic').waitFor();
     await standalone('Antigravity').waitFor();
     await ui.capture('routing');
+
+    const privacy = page.getByTestId('routing-privacy');
+    const recent = page.locator('[data-model-groups-recent-toggle]');
+    const assertPrivate = async () => {
+      const visible = await page.evaluate(() => [
+        document.body.innerText,
+        ...Array.from(document.querySelectorAll('[title],[aria-label],input'))
+          .filter(item => item.getClientRects().length)
+          .flatMap(item => [item.title, item.getAttribute('aria-label'), item.value]),
+      ].join(' '));
+      assert.doesNotMatch(visible, /@example|demo-operator|\/Users\/alex/);
+    };
+    await routingPane.getByText(/note-operator@example\.com/).first().waitFor();
+    await recent.click();
+    await page.getByText('demo-operator', { exact: false }).first().waitFor();
+    await privacy.click();
+    await page.getByTestId('provider-list-scroll').waitFor({ state: 'detached' });
+    const accounts = page.locator('[data-model-group-node^="account:openai"]');
+    const alias = await accounts.first().locator('span.truncate').first().innerText();
+    assert.notEqual(alias, await accounts.nth(1).locator('span.truncate').first().innerText());
+    const recentChoices = page.getByTestId('model-groups-recent');
+    assert.ok((await recentChoices.innerText()).includes(alias));
+    assert.equal(await recentChoices.getByText('OpenAI', { exact: true }).count(), 1);
+    const mergedSource = page.locator('[data-model-group-node^="source:"]', { hasText: 'GPT-6-Sol · OpenAI' });
+    await mergedSource.waitFor();
+    await accounts.first().hover();
+    await assertPrivate();
+    assert.equal(await page.locator('[data-smart-routing-quota-tooltip]').count(), 0);
+    assert.match(await routingPane.innerText(), /Antigravity/);
+    await ui.capture('private-routing');
+    if (ui.case === 'privacy') return;
+    await cell('route:auto:openai').click();
+    const preview = page.getByTestId('private-route');
+    await preview.waitFor();
+    assert.equal(await preview.locator('input,[role="combobox"],[aria-haspopup]').count(), 0);
+    assert.ok((await preview.innerText()).includes(alias));
+    assert.match(await preview.innerText(), /GPT-6-Sol/);
+    await assertPrivate();
+    await ui.capture('private-detail');
+    const readsBeforeReturn = await page.evaluate(() => {
+      const fixture = window.providerSourcesFixture;
+      fixture.recordDecision();
+      return fixture.calls.decisionReads;
+    });
+    await privacy.click();
+    await page.getByTestId('model-groups-source-route').waitFor();
+    await page.getByTestId('provider-list-scroll').waitFor();
+    assert.match(await routingPane.innerText(), /work@example.com/);
+    assert.deepEqual(await page.evaluate(() => window.providerSourcesFixture.calls.commands), []);
+    await privacy.click();
+    await preview.getByRole('button').click();
+    await recentChoices.getByText('GPT-6-Luna', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.providerSourcesFixture.calls.decisionReads), readsBeforeReturn + 1);
+    assert.equal(await recentChoices.getByText('OpenAI', { exact: true }).count(), 2);
+    await assertPrivate();
+    await privacy.click();
+    await standalone('Anthropic').waitFor();
+    assert.match(await routingPane.innerText(), /note-operator@example\.com/);
+    await recent.click();
 
     await standalone('Anthropic').click();
     await back.waitFor();

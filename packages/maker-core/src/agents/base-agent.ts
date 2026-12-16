@@ -367,12 +367,25 @@ export interface CodexLocalCredentialModeSwitchContext {
 }
 
 export interface RefreshLocalModelsOptions {
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
+  signal?: AbortSignal;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   providerId?: string;
   credentialMode?: AgentCredentialMode;
   onSupportedModels?: (models: unknown[]) => void;
   throwOnError?: boolean;
   onModelsListed?: (models: readonly CodexModelListItem[]) => void | Promise<void>;
+}
+
+export function assertModelRefreshCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  options?.assertCurrent?.();
+}
+
+export function assertModelRefreshDeliveryCurrent(options?: RefreshLocalModelsOptions): void {
+  options?.signal?.throwIfAborted();
+  (options?.assertDeliveryCurrent ?? options?.assertCurrent)?.();
 }
 
 export interface ClaudeSubagentTaskRegistration {
@@ -775,6 +788,11 @@ export interface AgentDeps {
 
   needsCodexFastCatalog?: (providerId: string | null | undefined, modelId: string) => boolean;
 
+  resolveCodexModelSupportsAudioInput?: (
+    providerId: string | null | undefined,
+    modelId: string,
+  ) => boolean | null;
+
   resolveCodexThreadContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
@@ -1020,6 +1038,7 @@ export interface OneShotOptions {
   responseInstructions?: string;
   beforeDispatch?: (route?: { model?: string }) => boolean | Promise<boolean>;
   dispatchAdmitted?: () => boolean;
+  admitDefaultSubscription?: () => AbortSignal | undefined;
 }
 
 export type OneShotErrorReason = 'timeout' | 'auth' | 'network' | 'malformed';
@@ -1156,6 +1175,7 @@ export class TurnDispatchRejectedError extends Error {
   readonly diagnostic?:
     | 'pi-retry-history-frame-too-large'
     | 'pi-retry-history-unavailable'
+    | 'pi-retry-context-unavailable'
     | 'acp-image-prompt-too-large'
     | 'shared-turn-busy'
     | 'shared-turn-stopped';
@@ -1260,6 +1280,7 @@ export interface StartSessionOptions {
   sessionId?: string;
   sessionInstanceId?: string;
   isNewMakerTask?: () => Promise<boolean>;
+  startupSignal?: AbortSignal;
   workingDir: string;
   workspaceKind?: WorkspaceKind;
   projectDir?: string | null;
@@ -1302,6 +1323,17 @@ export interface StartSessionOptions {
   readOnlyTools?: true;
   imProjectQuery?: {
     requested: boolean;
+    allowGroupHistory?: boolean;
+    imLazyWorktree?: boolean;
+    snapshot?: {
+      commit: string;
+      activated?: boolean;
+      isOwnerTurn?(): boolean;
+      captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;
+      read(operation: string, args: Record<string, unknown>): Promise<string>;
+      document?(args: Record<string, unknown>, current: () => boolean): Promise<string>;
+      activate(signal: AbortSignal): Promise<void>;
+    };
     invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
   };
   reviewReadPaths?: string[];
@@ -1354,6 +1386,7 @@ export interface ModelRequestRoute {
 }
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
+  requestIdentity?: import('./shared/tool-lifecycle.js').ModelRequestIdentity;
   request?: Record<string, unknown>;
   retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   failure?: 'request-too-large';
@@ -1516,6 +1549,7 @@ export type AgentMcpSyncResult =
   | { status: 'unsupported' };
 
 export interface AgentSessionHandle {
+  setSubscriptionTurnGuard?(admit: () => AbortSignal | undefined): void;
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
   applyHostedRuntimeSelection?(
@@ -1677,10 +1711,12 @@ export interface AgentSessionHandle {
 
   previewRewindFiles?(userUuid: string): Promise<RewindFilesResult>;
 
+  readonly finalDispatchGuard?: boolean;
   commitRewindFiles?(
     userUuid: string,
     priorAssistantUuid: string,
     opts?: RewindCommitOptions,
+    beforeDispatch?: () => void,
   ): Promise<undefined | RewindCommitResult>;
 
   isTurnRunning?(): boolean;
@@ -1792,7 +1828,7 @@ export abstract class BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query });
+    return scanWorkspaceFileResources(opts.workingDir, opts.cap, { query: opts.query, signal: opts.signal });
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {

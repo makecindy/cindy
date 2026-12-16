@@ -355,10 +355,13 @@ export class MemoryStorage {
     return buildFilename(type, name);
   }
 
+  private static readonly indexAdmission = Symbol();
+
   async update(
     filename: string,
     expectedUpdatedAt: string,
     changes: Pick<WriteOptions, 'title' | 'description' | 'body'>,
+    canIndex?: () => boolean,
   ): Promise<MemoryRecord> {
     return this.mutate(async () => {
       const current = await this.checkVersion(filename, expectedUpdatedAt);
@@ -412,12 +415,14 @@ export class MemoryStorage {
         }
         this.beforeFileWrite?.();
         await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
-        this.beforeFileWrite?.();
+        if (!canIndex || canIndex()) this.beforeFileWrite?.();
         return this.read(filename);
       }
-      await this.writeFile({
-        ...changes, type: current.frontmatter.type, name: current.slug, mode: 'update',
-      }, filename);
+      const options = {
+        ...changes, type: current.frontmatter.type, name: current.slug, mode: 'update' as const,
+        [MemoryStorage.indexAdmission]: canIndex,
+      };
+      await this.writeFile(options, filename);
       return this.read(filename);
     });
   }
@@ -522,11 +527,8 @@ export class MemoryStorage {
     const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
     this.beforeFileWrite?.();
     await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
-    if (!this.nativeFileEdits) {
-      this.guardAfterMutation();
-      await this.rebuildIndexLocked();
-    }
-    this.beforeFileWrite?.();
+    const admission = (opts as WriteOptions & { [MemoryStorage.indexAdmission]?: () => boolean })[MemoryStorage.indexAdmission];
+    await this.finishMutation(admission);
 
     const result: WriteResult = { ok: true, filename };
     const detail = this.computeWarning(nextBody);
@@ -537,14 +539,14 @@ export class MemoryStorage {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string, canIndex?: () => boolean): Promise<void> {
     return this.mutate(async () => {
       if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
-      await this.deleteFile(filename);
+      await this.deleteFile(filename, canIndex);
     });
   }
 
-  private async deleteFile(filename: string): Promise<void> {
+  private async deleteFile(filename: string, canIndex?: () => boolean): Promise<void> {
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
     this.beforeFileWrite?.();
@@ -554,13 +556,24 @@ export class MemoryStorage {
       if (isENOENT(e)) throw new MemoryError('not-found', `${filename} 不存在`);
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);
     }
-    if (!this.nativeFileEdits) {
-      this.guardAfterMutation();
-      await this.rebuildIndexLocked();
-    } else if (filename === INDEX_FILENAME) {
-      this.indexCache = '';
+    if (this.nativeFileEdits && filename === INDEX_FILENAME) this.indexCache = '';
+    await this.finishMutation(canIndex);
+  }
+
+  private async finishMutation(canIndex?: () => boolean): Promise<void> {
+    try {
+      if (canIndex && !canIndex()) return this.markIndexDirty();
+      if (!this.nativeFileEdits) {
+        this.guardAfterMutation();
+        await this.rebuildIndexLocked();
+        this.derivedIndexDirty = false;
+      }
+      this.beforeFileWrite?.();
+    } catch (error) {
+      if (!canIndex) throw error;
+      this.markIndexDirty();
+      if (canIndex()) throw error;
     }
-    this.beforeFileWrite?.();
   }
 
   private guardAfterMutation(): void {
@@ -597,6 +610,7 @@ export class MemoryStorage {
       const trimmed = raw.trim();
       return !trimmed || trimmed.includes(LEGACY_EMPTY_INDEX_MARKER) ? '' : raw;
     }
+    if (this.derivedIndexDirty) return renderMemoryIndex(await this.list());
     if (this.indexCache !== null) return this.indexCache;
     try {
       this.indexCache = await fs.readFile(path.join(this.dir, INDEX_FILENAME), 'utf8');

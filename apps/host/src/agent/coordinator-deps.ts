@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import type { HostOrca } from './orca.js';
@@ -16,6 +17,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
@@ -76,6 +78,7 @@ export interface HostCoordinatorExecutor {
   send: Deps['sendToAgent'];
   steer: Deps['steerToAgent'];
   abort(sessionId: string, exclusiveReservation?: undefined, allowProfileHold?: false, assertAuthority?: () => void): Promise<void>;
+  closeRuntime(sessionId: string): Promise<unknown>;
   isRunning(sessionId: string): boolean;
   isSettling(sessionId: string): boolean;
   reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
@@ -84,7 +87,9 @@ export interface HostCoordinatorExecutor {
       (snapshots: Parameters<typeof prepareQueuedPromptSnapshot>[0]) => Promise<void>]
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
-  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string):
+  persistTerminalSendError(
+    sessionId: string, message: string, inputClientId?: string, actionRequired?: AcpActionRequiredDetails,
+  ):
     ReturnType<NonNullable<Deps['persistTerminalSendError']>>;
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
   onPersistedSendRejected(sessionId: string, message: string): void;
@@ -94,7 +99,7 @@ export interface HostCoordinatorContext {
   deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
-  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
+  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId' | 'modelFallbackAllowed' | 'rejectStartup'>;
   assertCurrent(): void;
   withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
@@ -200,6 +205,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
+    closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
     getObservedCurrentTurnTerminal: id => deps.getMaker()?.getSession(id)?.getObservedCurrentTurnTerminal?.(),
     reconcileTurnIdle: executor.reconcileIdle,
     getAgentKind: id => (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>,
@@ -263,13 +269,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (refreshed.agentReferences === undefined) delete item.agentReferences;
     },
     supersedeRetriedUserTurn: deps.supersedeRetriedUserTurn,
-    persistTerminalSendError: (id, message, attemptToken) => {
+    persistTerminalSendError: (id, message, attemptToken, actionRequired) => {
       if (attemptToken !== undefined) {
         ctx.autoResume.autoResumeBookkeeping.stashSuppressedError(id, { message }, attemptToken);
         return;
       }
       const recovery = ctx.coordinator().getProjection(id).recovery;
-      return executor.persistTerminalSendError(id, message, recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined);
+      const inputClientId = recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined;
+      return executor.persistTerminalSendError(id, message, inputClientId, actionRequired);
     },
     onPersistedSendRejected: (id, message, item, recovering) => {
       ctx.scheduleBridge().onPersistedSendRejected(id, message, item, recovering);
@@ -362,10 +369,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      publishUiSessionIntervention(id);
     },
     onAutomaticEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+      publishUiSessionIntervention(id);
     },
     getLastAssistantTranscriptUuid: id => executor.autoResumeHistory(id).getLastAssistantTranscriptUuid(id),
 
@@ -393,10 +402,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       });
     },
     onUsageLimitedTurnError: undefined,
+    onAutoResumeDispatchFailed: undefined,
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
+    onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
+    scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
     onSchedulerQueueHeadRetryClaim: undefined,
+    bindSchedulerRetryDispatch: undefined,
     onUserAction: (id) => {
       ctx.turnNotificationRegistry?.onUserAction(id);
     },

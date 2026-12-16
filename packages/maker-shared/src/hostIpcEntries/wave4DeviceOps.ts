@@ -1,0 +1,52 @@
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+
+const read = {
+  contractVersion: 1, audience: ['local'], nativeOnly: true, sender: 'trusted-app-renderer',
+  documentScope: 'connection', access: 'read',
+} as const;
+const write = { ...read, access: 'write' } as const;
+const text = { type: 'string' } as const;
+const nullable = { ...text, nullable: true } as const;
+const optional = { ...text, optional: true } as const;
+const bool = { type: 'boolean' } as const;
+const flag = { ...bool, optional: true } as const;
+const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties } as const);
+const array = (items: HostIpcSchema) => ({ type: 'array', items } as const);
+const android = object({ defaultDeviceSerial: nullable, adbPathOverride: nullable });
+const settings = object({ value: android, defaults: android, isCustomized: bool, customizedKeys: array(text) });
+const preparation = object({ supported: bool, ready: bool, platform: text, path: nullable, source: nullable, error: optional });
+const status = object({
+  adb_available: bool, adb_path: nullable, adb_path_source: { ...nullable, optional: true },
+  adb_preparation: { ...preparation, optional: true }, version: nullable,
+  devices: array(object({
+    device_serial: text, state: text, product: optional, model: optional, device: optional, transport_id: optional, usb: optional,
+  })),
+  default_device_serial: { ...nullable, optional: true }, configured_default_device_serial: { ...nullable, optional: true },
+  issue: { ...nullable, optional: true }, error: optional,
+});
+const dismiss = {
+  type: 'oneOf', variants: [
+    object({ kind: { ...text, enum: ['checklist-item'] }, id: { ...text, maxLength: 600 } }),
+    object({ kind: { ...text, enum: ['checklist', 'pending-offer'] } }),
+  ],
+} as const;
+const checklist = array(object({
+  id: text, kind: text, label: text, ref: optional, details: { ...array(text), optional: true },
+  done: flag, mcpCredentialsCopied: flag, providerConnectionCopied: flag, sshAddedUnverified: flag,
+}));
+const migration = object({
+  lastRun: { ...object({ sourceName: text, finishedAt: { type: 'number' }, checklist }), nullable: true },
+  pendingMigrationOffer: flag,
+});
+
+export const WAVE4_DEVICE_OPS_IPC = [
+  { ...write, channel: 'maker:android:prepare-adb', params: [], result: preparation },
+  { ...write, channel: 'maker:android:set-adb-path', params: [object({ adbPathOverride: nullable })], result: settings },
+  { ...write, channel: 'maker:android:set-default-device', params: [object({ defaultDeviceSerial: nullable })], result: settings },
+  { ...read, channel: 'maker:android:status', params: [], result: status },
+  { ...write, channel: 'setup-migration:dismiss', params: [dismiss], result: migration },
+  { ...read, channel: 'setup-migration:sources', params: [], result: array(object({
+    deviceId: text, name: text, platform: text, online: bool, lastSeenAt: nullable, unavailable: optional,
+  })) },
+  { ...write, channel: 'task-export-directory:reset', params: [], result: object({ path: nullable, exists: bool, unreadable: bool }) },
+] as const satisfies readonly HostIpcEntry[];

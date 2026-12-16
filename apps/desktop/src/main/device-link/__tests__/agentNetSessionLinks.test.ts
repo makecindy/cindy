@@ -567,16 +567,24 @@ describe('AgentNetSessionLinks', () => {
 
       received.length = 0;
       relay.dropFrames((env) => env.kind === 'invoke-result');
-      const [inFlightErrA, inFlightErrB] = await Promise.all([
-        sender.invoke('a-host', { channel: 'local-db:sessions:list', args: [99] }, 120).catch((e) => e),
-        sender.invoke('a-host', { channel: 'local-db:sessions:list', args: [99] }, 120).catch((e) => e),
-      ]);
+      const startReadsWithSameDeadline = () => {
+        const read = () => sender.invoke('a-host', { channel: 'local-db:sessions:list', args: [99] }, 120).catch((e: unknown) => e);
+        const startedAt = performance.now();
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(startedAt);
+        try {
+          return Promise.all([read(), read()]);
+        } finally {
+          clock.mockRestore();
+        }
+      };
+      const [inFlightErrA, inFlightErrB] = await startReadsWithSameDeadline();
       expect(inFlightErrA).toBeInstanceOf(DeviceLinkError);
       expect(inFlightErrB).toBeInstanceOf(DeviceLinkError);
       expect(inFlightErrA).not.toBeInstanceOf(DeviceLinkUnsentInvokeError);
       expect(inFlightErrA).not.toBe(inFlightErrB);
       expect((inFlightErrA as DeviceLinkError).code).toBe('INVOKE_TIMEOUT');
       expect((inFlightErrA as DeviceLinkError).inFlight).toBe(true);
+      expect(inFlightErrB).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
       expect(received).toEqual(['device-link:local-db:sessions:list:99']);
 
       await expect(

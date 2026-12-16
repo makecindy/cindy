@@ -382,26 +382,22 @@ function openPlain(file: string): Readable {
 }
 
 export async function copyNativeFile(source: string, target: string, check?: () => void): Promise<void> {
-  check?.();
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  if (!isZstdPath(source)) {
+  if (check || isZstdPath(source)) {
     check?.();
-    const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
-    try {
-      await fsp.copyFile(source, temp, fs.constants.COPYFILE_FICLONE);
-      check?.();
-      await fsp.rename(temp, target).catch(async (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EPERM' && error.code !== 'EEXIST') throw error;
-        check?.();
-        await fsp.rm(target, { force: true });
-        await fsp.rename(temp, target);
-      });
-    } finally {
-      await fsp.rm(temp, { force: true });
-    }
-    return;
+    return writeMigratedTranscript(openPlain(source), target, null, check);
   }
-  await writeMigratedTranscript(openPlain(source), target, null, check);
+  await fsp.mkdir(path.dirname(target), { recursive: true });
+  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    await fsp.copyFile(source, temp, fs.constants.COPYFILE_FICLONE);
+    await fsp.rename(temp, target).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPERM' && error.code !== 'EEXIST') throw error;
+      await fsp.rm(target, { force: true });
+      await fsp.rename(temp, target);
+    });
+  } finally {
+    await fsp.rm(temp, { force: true });
+  }
 }
 
 function retagThreadProvider(dbPath: string | null, threadId: string, modelProvider: string): void {

@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { ContextSheetGroup, ContextSheetRow } from './ContextSheet';
 import { detectComposerPluginTrigger, filterComposerPlugins } from './composerPlugins';
@@ -21,7 +22,8 @@ interface PluginCatalogOptions {
 
 function useComposerPluginCatalog({ deviceId, workingDir, enabled }: PluginCatalogOptions) {
   const { accountGeneration } = useAuth();
-  const { openLink, connectionEpoch } = useDeviceLink();
+  const { openLink } = useDeviceLinkActions();
+  const { connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
   const maker = useMobileMakerTransport(deviceId ?? '');
   const scope = JSON.stringify([accountGeneration, deviceId, workingDir ?? '', connectionEpoch]);
   const [retry, setRetry] = useState(0);

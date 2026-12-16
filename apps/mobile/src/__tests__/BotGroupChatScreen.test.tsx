@@ -46,6 +46,7 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   appStateListeners: new Set<(state: string) => void>(),
   screenReader: false,
+  reduceMotion: true,
   screenReaderListeners: new Set<(enabled: boolean) => void>(),
   closeSettings: null as null | (() => void),
   row: null as any,
@@ -169,7 +170,9 @@ vi.mock('react-native', () => {
         }
         if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
       },
-      style: { paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
+      style: { minHeight: Object.assign({}, ...[style].flat()).minHeight,
+        flexShrink: Object.assign({}, ...[style].flat()).flexShrink,
+        paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
         paddingLeft: [style].flat().filter(Boolean).findLast((item: any) => item.paddingLeft !== undefined)?.paddingLeft,
         paddingRight: [style].flat().filter(Boolean).findLast((item: any) => item.paddingRight !== undefined)?.paddingRight,
         opacity: [style].flat().filter(Boolean).findLast((item: any) => item.opacity !== undefined)?.opacity,
@@ -178,7 +181,7 @@ vi.mock('react-native', () => {
   return {
     PanResponder: { create: () => ({ panHandlers: {} }) },
     UIManager: {}, LayoutAnimation: { configureNext() {} },
-    View: box('div'), ScrollView: ({ ref, children, ...props }: any) => {
+    View: box('div'), Image: () => null, ScrollView: ({ ref, children, ...props }: any) => {
       h.scroll = props;
       h.scrolls[props.testID] = props;
       useImperativeHandle(ref, () => ({ scrollToEnd: h.scrollToEnd, scrollTo: h.scrollTo }));
@@ -278,7 +281,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2']
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -320,7 +323,8 @@ vi.mock('@/platform/chrome/NativePullDownMenu', () => ({
 }));
 vi.mock('@/components/AppText', () => ({
   MAX_FONT_SIZE_MULTIPLIER: 1.5,
-  Text: ({ children, testID, onPress, onLongPress, onTouchStart, style, accessibilityRole }: any) => el('span', {
+  Text: ({ children, testID, onPress, onLongPress, onTouchStart, style, accessibilityRole, accessibilityLabel }: any) => el('span', {
+    'aria-label': accessibilityLabel,
     'data-testid': testID,
     role: accessibilityRole,
     onClick: onPress,
@@ -511,7 +515,7 @@ vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useBotGroupSettingsM
   return { shown: management.group ?? source, ...management };
 }, useCloudGroupCandidates: () => ({ ...h.teammates, rows: h.cloudRows ?? h.teammates.rows.map(row => ({ id: row.item.ref.id, name: row.item.display.title, avatar: null })) }) }));
 
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true, getCachedReduceMotionEnabled: () => true }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => h.reduceMotion, getCachedReduceMotionEnabled: () => h.reduceMotion }));
 vi.mock('@/session/listDisclosureTransition', () => ({ DisclosureItem: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children) }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({
   FileBrowserSegmentedControl: ({ options, onChange, value }: any) => el('div', null, options.map((option: any) => el('button', {
@@ -529,6 +533,7 @@ import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
+import { HEADER_BLUR_FADE_OUTSIDE } from '@/session/edgeBlurMask';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -625,7 +630,7 @@ beforeEach(() => {
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
   h.appState = 'active'; h.appStateListeners.clear();
-  h.screenReader = false; h.screenReaderListeners.forEach(listener => listener(false));
+  h.screenReader = false; h.reduceMotion = true; h.screenReaderListeners.forEach(listener => listener(false));
   h.platform.OS = 'ios'; h.focused = true; h.inputFocused = false; h.keyboardVisible = false; h.keyboardAvoidingView = null; h.headerBlur = []; h.headerFade = []; h.screenOptions = [];
   h.insets = { top: 59, bottom: 34, left: 0, right: 0 };
   h.chat = { pending: [], reload: vi.fn(), act: vi.fn(async () => ({ effects: [] })), online: true };
@@ -857,7 +862,8 @@ describe('group timeline', () => {
     expect(hasActiveNativeModal()).toBe(true);
     expect(byId('botGroup.mention.identity')?.textContent).toContain('Cindy');
     expect(byId('botGroup.mention.identity')?.textContent).toContain('王悦 的伙伴');
-    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪 (王悦)');
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪');
+    expect(byId('botGroup.mention.identity')?.textContent).not.toContain('咪咪 (王悦)');
     expect(byId('botGroup.mention.identity')?.textContent).toContain('已暂停');
     expect(byId('botGroup.mention.identity')?.textContent).not.toContain('groupChat.');
     expect(h.chat.act).not.toHaveBeenCalled();
@@ -872,7 +878,8 @@ describe('group timeline', () => {
     expect(hasActiveNativeModal()).toBe(false);
     expect(node.textContent).toContain('@咪咪 看看这段正文');
     await act(async () => mention.click());
-    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪 (王悦)');
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪');
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('王悦 的伙伴');
     expect(JSON.parse(byId('mentionPopover')!.getAttribute('data-position')!)).toMatchObject({ x: 201, y: 406 });
   });
 
@@ -970,6 +977,7 @@ describe('group timeline', () => {
     await render();
     expect(h.keyboardAvoidingView).toMatchObject({ enabled: true, behavior: 'height' });
     expect(h.headerBlur).toEqual([]);
+    expect(byId('botGroup.timelineViewport')!.style.minHeight).toBe('');
   });
 
   it('floats the iOS header on the task header blur instead of an opaque band', async () => {
@@ -1136,6 +1144,7 @@ describe('group timeline', () => {
     const height = content === 'offline notice' ? CHAT_HEADER_MIN_HEIGHT + 24 : 44;
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(height);
+    expect(byId('botGroup.timelineViewport')!.style.minHeight).toBe(`${height + HEADER_BLUR_FADE_OUTSIDE}px`);
     expect(h.scroll.scrollIndicatorInsets.top).toBe(height);
     if (content === 'offline notice') { h.chat.online = true; h.chat.hostOffline = false; await screen(); }
     else await act(async () => shareSelectionStore.exit());
@@ -1849,6 +1858,22 @@ describe('group composer', () => {
     expect(h.row.collapsedOverflowText).toBe(long);
   });
 
+  it('submits once from the hardware keyboard without dismissing the focused group editor', async () => {
+    await render(group({ openPlan: null }));
+    await act(async () => h.row.onFocus());
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    await type('看看这张');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await act(async () => { h.row.onHardwareSubmit(); h.row.onHardwareSubmit(); });
+    expect(h.chat.act.mock.calls.filter(([action]: unknown[]) => action === 'send')).toHaveLength(1);
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '看看这张' }));
+    expect(h.row.value).toBe('');
+    expect(h.row.onHardwareSubmit).toBeUndefined();
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.keyboardDismiss).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('sends a quote and retains it after failure (direct server %s)', async server => {
     h.chat.server = server;
     const originalId = '11111111-1111-4111-8111-111111111111';
@@ -2252,6 +2277,25 @@ describe('group composer', () => {
     await type('@Me @阿布 hello');
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
+  });
+
+  it.each(['ios', 'android'] as const)('keeps Cindy selectable in a shrinkable topic mention list (%s)', async os => {
+    h.platform.OS = os;
+    h.chat.server = true;
+    const members = Array.from({ length: 8 }, (_, index) => ({
+      botId: index ? `bot-${index}` : 'cindy', name: index ? `Cindy (${index})` : 'Cindy',
+      actorKind: 'bot' as const, assistant: index === 0, status: 'active' as const, avatar: '', avatarColor: '',
+    }));
+    await render(group({ openPlan: null, serverBacked: true, assistantEnabled: true, members,
+      messages: [message('root', 1, { content: 'Topic' })] }), 'ready', 'root', '');
+    await type('@cin');
+    expect(node.querySelector('[data-testid^="botGroup.mention."]')).toBe(byId('botGroup.mention.cindy'));
+    for (const id of ['botGroup.composerContainer', 'botGroup.composer', 'botGroup.mentionPicker']) {
+      expect(byId(id)!.style.flexShrink).toBe('1');
+    }
+    await click('botGroup.mention.cindy');
+    expect(h.row.value).toBe('@Cindy ');
+    expect(byId('botGroup.mentionPicker')).toBeNull();
   });
 
   it('keeps mobile mention order across send confirmation and assistant switch changes', async () => {
@@ -4362,6 +4406,24 @@ describe('mobile group threads', () => {
     expect(payload.text).toBe('Continue here'); expect(payload.quote).toBeUndefined(); expect(payload.division).toBeUndefined();
   });
 
+  it.each(['standard', 'topic'] as const)('quotes a consecutive message in a %s thread without opening another topic', async chatMode => {
+    h.chat.server = true;
+    const answer = { threadRootId: rootId, authorKind: 'bot' as const, authorName: '咪咪', authorBotId: 'mimi' };
+    await render(threadGroup({ chatMode, messages: [rootMessage(), message('reply1', 2, { ...answer, content: 'First reply' }),
+      message('reply2', 3, { ...answer, content: 'Second reply' })] }), 'ready', rootId, '');
+    await openTopicMenu('reply2');
+    await click('botGroup.thread.context.reply2.action.quote');
+    expect(h.row.value).toBe('@咪咪 ');
+    await act(async () => h.row.onChangeText('@小满 Continue'));
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@小满 Continue', mentions: { all: false, botIds: ['xiaoman'] },
+      quote: expect.objectContaining({ messageId: 'reply2', excerpt: 'Second reply' }),
+    }));
+    expect(h.push).not.toHaveBeenCalled();
+    expect(byId('botGroup.cancelReply')).toBeNull();
+  });
+
   it('marks only displayed replies at the visible thread tail, never its root', async () => {
     h.chat.server = true;
     h.chat.markRead = vi.fn(async () => {});
@@ -4921,11 +4983,46 @@ it('locates unmounted rows and forgets their old content coordinates', async () 
   expect(byId('botGroup.row.first')).toBeNull();
   await act(async () => (byId('botGroup.row.target') as any).nativeLayout({ nativeEvent: { layout: { y: 1000, height: 100 } } }));
   expect(h.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ animated: false }));
-  expect(byId('botGroup.highlight.target')).toBeNull();
+  expect(byId('botGroup.highlight.target')).not.toBeNull();
   h.scrollToItem.mockClear(); h.scrollTo.mockClear();
   await act(async () => root.render(el(BotGroupChatScreen, { ...props, messageId: 'first' })));
   expect(h.scrollToItem).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ kind: 'message', value: first }), animated: false }));
   expect(h.scrollTo).not.toHaveBeenCalled();
+});
+
+it('restarts the locate highlight animation when locating the same message twice', async () => {
+  vi.useFakeTimers();
+  h.reduceMotion = false;
+  const { Animated } = await import('react-native');
+  const timing = vi.spyOn(Animated, 'timing');
+  const originalId = '22222222-2222-4222-8222-222222222222';
+  const quote = { messageId: originalId, authorName: '咪咪', authorKind: 'bot' as const, excerpt: '原文', attachmentCount: 0, attachmentName: null, sequence: 1 };
+  const data = group({
+    hasMoreBefore: false,
+    messages: [
+      message(originalId, 1, { authorBotId: 'mimi', authorName: '咪咪', content: '原文内容' }),
+      message('q-repeat', 2, { authorKind: 'user', content: '再次定位', quote }),
+    ],
+  });
+  await render(parseBotGroupChatData(data)!);
+  await act(async () => {
+    (byId('botGroup.row.' + originalId) as any).nativeLayout({ nativeEvent: { layout: { y: 120, height: 80 } } });
+  });
+  timing.mockClear();
+  await click('botGroup.quote');
+  expect(byId('botGroup.highlight.' + originalId)).not.toBeNull();
+  expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 1, duration: 200 }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 0, duration: 640 }));
+  timing.mockClear();
+  await click('botGroup.quote');
+  expect(byId('botGroup.highlight.' + originalId)).not.toBeNull();
+  expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 1, duration: 200 }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(byId('botGroup.highlight.' + originalId)).not.toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(byId('botGroup.highlight.' + originalId)).toBeNull();
+  timing.mockRestore();
 });
 
 it('reuses history date dividers across unrelated UI renders and invalidates for messages', async () => {
@@ -5141,6 +5238,23 @@ it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exist
 describe('main group timeline unread divider', () => {
   const inReadingTimeline = (testId: string) =>
     [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
+
+  it('shows a running thread from the latest snapshot while reading an earlier unread window', async () => {
+    const history = Array.from({ length: 50 }, (_, i) => message('old' + i, 201 + i, { serverSequence: String(201 + i) }));
+    Object.assign(h.chat, { server: true, verified: true, threadMeta: { shares: {}, readSeq: '200' },
+      loadReadingPage: vi.fn().mockResolvedValue({ messages: history, plans: [], next: '250' }) });
+    await render(group({
+      serverBacked: true, hasMoreBefore: true,
+      messages: [message('new-topic', 1101, { serverSequence: '1101', isSelf: true, content: 'Latest topic' })],
+      round: { status: 'running', canContinue: false, speakers: [
+        { botId: 'abu', sessionId: null, activity: 'reply', executionStatus: 'running', threadRootId: 'new-topic' },
+      ] },
+    }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.old0')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.new-topic')).toBeNull();
+    await click('botGroup.threadsButton');
+    expect(byId('botGroup.threadIndex.row.new-topic')?.querySelector('i[data-testid="spinner"]')).toBeTruthy();
+  });
 
   it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
@@ -5513,6 +5627,46 @@ describe('main group timeline unread divider', () => {
   });
 });
 
+it('refreshes a running topic before its first reply without leaking main group activity into other rows', async () => {
+  h.chat.server = true;
+  const topic = {
+    rootId: 'first', rootText: 'First reply', rootAuthorName: 'Jo', rootAuthorBotId: null,
+    replyCount: 0, participated: true, unread: { count: 0, mentioned: false }, lastReply: null,
+  };
+  const reply = { ...topic, replyCount: 1, lastReply: { authorName: 'Jo', text: 'release.pdf', createdAt: 100 } };
+  const listThreads = vi.fn().mockResolvedValueOnce({ threads: [], hasMore: false, nextBefore: null })
+    .mockResolvedValue({ threads: [reply], hasMore: false, nextBefore: null });
+  h.chat.listThreads = listThreads;
+  const speaker = { botId: 'abu', sessionId: null, activity: 'reply', executionStatus: 'running' } as const;
+  const show = (finished: boolean) => render(group({
+    serverBacked: true, supportsGroupThreadIndex: true,
+    messages: [message('first', 1, { isSelf: true, authorKind: 'user', authorName: 'Jo', content: 'First reply', replyCount: finished ? 1 : 0 })],
+    threads: [
+      ...(finished ? [reply] : []),
+      { ...topic, rootId: 'other', rootText: 'Other topic' },
+    ],
+    round: { status: 'running', canContinue: false, speakers: [
+      { ...speaker, threadRootId: null },
+      ...(finished ? [] : [{ ...speaker, threadRootId: 'first' }]),
+    ] },
+  }), 'ready', undefined, '');
+  await show(false);
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.first')?.querySelector('i[data-testid="spinner"]')).toBeTruthy();
+  expect(byId('botGroup.threadIndex.row.other')?.querySelector('i[data-testid="spinner"]')).toBeNull();
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.task.live.running');
+  expect(listThreads).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers();
+  await show(true);
+  expect(byId('botGroup.threadIndex.row.first')?.querySelector('i[data-testid="spinner"]')).toBeNull();
+  expect(listThreads).toHaveBeenCalledTimes(1);
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Jo · release.pdf');
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(listThreads).toHaveBeenCalledTimes(2);
+  expect(all('botGroup.threadIndex.row.first')).toHaveLength(1);
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Jo · release.pdf');
+});
+
 it('opens the in-group thread index sheet, filters tabs and search, and jumps to the mention message', async () => {
   h.chat.server = true;
   const threads = [
@@ -5560,7 +5714,10 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
   expect(byId('botGroup.threadIndex.row.root-mention')).not.toBeNull();
   expect(byId('botGroup.threadIndex.row.root-other')).toBeNull();
 
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Alice · @Me please verify');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('Bob · Updated notes');
   await click('botGroup.threadIndex.filter.all');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('Bob · Updated notes');
   expect(byId('botGroup.threadIndex.row.root-other')).not.toBeNull();
   expect(byId('botGroup.threadIndex.ref.issue.root-other')).not.toBeNull();
   expect(byId('botGroup.threadIndex.ref.pr.root-other')).not.toBeNull();
@@ -5827,7 +5984,7 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
   await click('botGroup.threadIndex.loadMore');
   expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
   expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).not.toBeNull();
-  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+  expect(byId('botGroup.threadIndex.row.root-m-p2')?.querySelector('[aria-label="groupChat.thread.newReplies(count=2)"]')?.textContent).toBe('2');
 
   vi.useFakeTimers();
   try {
@@ -5847,7 +6004,7 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
     });
     expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
     expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).toBeNull();
-    expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('groupChat.thread.newReplies');
+    expect(byId('botGroup.threadIndex.sheet')?.querySelector('[aria-label^="groupChat.thread.newReplies"]')).toBeNull();
 
     const newFollowRow = {
       rootId: 'root-m-new-follow',
@@ -6011,7 +6168,8 @@ it('preserves earlier unread mobile thread mentions and caps automatic 429 live 
   await click('botGroup.threadsButton');
   expect(byId('botGroup.threadIndex.row.root-mob-mention')).not.toBeNull();
   expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.mentioned');
-  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+  expect(byId('botGroup.threadIndex.row.root-mob-mention')?.querySelector('[aria-label="groupChat.thread.newReplies(count=1)"]')?.textContent).toBe('1');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('@Me latest');
 
   vi.useFakeTimers();
   try {
@@ -6958,6 +7116,7 @@ describe('Topic Mode interactive UI flows', () => {
       chatMode: 'standard',
       replyMode: 'all',
       supportsTopicMode: true,
+      supportsBotReplyInThread: true, revision: 1,
       members: [
         { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
       ],
@@ -6969,6 +7128,8 @@ describe('Topic Mode interactive UI flows', () => {
     await click('botGroup.settings.manage');
 
     expect(byId('botGroup.settings.topicPostPermission')).toBeNull();
+    await click('botGroup.settings.botReplyInThread');
+    expect(act).toHaveBeenCalledWith('update', { botReplyInThread: true });
     await click('botGroup.settings.topicMode');
     expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({
       title: 'groupChat.settings.topicModeSwitchTitle',
@@ -6980,5 +7141,128 @@ describe('Topic Mode interactive UI flows', () => {
     h.management = { group: topicGroup, editable: true, loading: false, reason: 'editable', act, refresh: vi.fn() };
     await render(topicGroup, 'ready', undefined, '');
     expect(byId('botGroup.settings.topicPostPermission')).not.toBeNull();
+    expect(byId('botGroup.settings.botReplyInThread')).toBeNull();
+  });
+
+  it('renders legacy boundary divider, locked topic read-only unlock bar, and slowmode controls on Mobile', async () => {
+    h.chat.server = true;
+    const mixedGroup = group({
+      serverBacked: true,
+      chatMode: 'topic',
+      chatModeChangedSeq: '2',
+      supportsTopicMode: true,
+      supportsSlowmode: true,
+      supportsTopicLock: true,
+      slowmodeSeconds: 30,
+      topicPostSlowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'member', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('old-1', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', content: '切换前普通消息' }),
+        message('root-locked', 2, { serverSequence: '2', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', title: '已结案话题', content: '锁定内容', locked: true, canLock: true, replyCount: 1 }),
+        message('reply-1', 3, { serverSequence: '3', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', threadRootId: 'root-locked', content: '已有回复' }),
+      ],
+    });
+    await render(mixedGroup, 'ready', undefined, '');
+
+    expect(byId('botGroup.chatModeDivider')).not.toBeNull();
+    expect(byId('botGroup.topicCard.lockedBadge')).not.toBeNull();
+    expect(all('botGroup.topicCard')).toHaveLength(1);
+
+    await render(mixedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(byId('botGroup.composer')).toBeNull();
+    await click('botGroup.topicRootLocked.unlock');
+    expect(h.chat.act).toHaveBeenCalledWith('lockTopic', { messageId: 'root-locked', locked: false });
+
+    const memberGroup = {
+      ...mixedGroup,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human' as const, role: 'member' as const, isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' as const },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human' as const, role: 'owner' as const, name: 'Leo', avatar: '', avatarColor: '', status: 'active' as const },
+      ],
+    };
+    await render(memberGroup, 'ready', undefined, '');
+    expect(byId('botGroup.composer.slowmode')).not.toBeNull();
+  });
+
+  it('shows self tag and @mention/unread badges on topic cards in topic mode', async () => {
+    h.chat.server = true;
+    h.chat.verified = true;
+    const room = 'mobile-topic-card-badges';
+    const selfTopic = message('topic-self', 1, {
+      authorKind: 'user',
+      isSelf: true,
+      authorName: '我',
+      authorBotId: 'u-self',
+      title: 'My Topic',
+      content: 'Topic body',
+      replyCount: 2,
+      threadUnread: { count: 2, mentioned: true, latest: 5 },
+    });
+    const peerTopic = message('topic-peer', 2, {
+      authorKind: 'user',
+      isSelf: false,
+      authorName: 'Peer',
+      authorBotId: 'u-peer',
+      content: 'Peer topic',
+      replyCount: 0,
+    });
+    const data = group({
+      id: room,
+      serverBacked: true,
+      supportsPersonalMask: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      messages: [selfTopic, peerTopic],
+      hasMoreBefore: false,
+      plans: [],
+      openPlan: null,
+    });
+    await render(data, 'ready', undefined, '', room);
+    expect(byId('botGroup.topicCard.selfTag')?.textContent).toBe('groupChat.mask.catchup.me');
+    expect(byId('botGroup.topicCard.unreadMention')?.textContent).toContain('groupChat.thread.mentioned');
+    expect(byId('botGroup.topicCard.unreadCount')?.textContent).toContain('groupChat.thread.newReplies');
+  });
+
+  it('keeps the @mention floating hint persistent in topic mode until explicitly dismissed', async () => {
+    vi.useFakeTimers();
+    h.chat.server = true;
+    h.chat.verified = true;
+    const room = 'mobile-topic-mention-persist';
+    const selfTopic = message('topic-self', 1, {
+      authorKind: 'user',
+      isSelf: true,
+      authorName: '我',
+      authorBotId: 'u-self',
+      title: 'My Topic',
+      content: 'Topic body',
+      replyCount: 2,
+      threadUnread: { count: 2, mentioned: true, latest: 5 },
+    });
+    const mention = { messageId: 'm-reply', threadRootId: selfTopic.id, sequence: '5', authorName: 'Peer', text: '@我 请看回复' };
+    h.chat.act.mockImplementation(async (action: string) => {
+      if (action === 'mask-mentions') return { result: { mentions: [mention], hasMore: false } };
+      return { ok: true };
+    });
+    const data = group({
+      id: room,
+      serverBacked: true,
+      supportsPersonalMask: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      messages: [selfTopic],
+      hasMoreBefore: false,
+      plans: [],
+      openPlan: null,
+    });
+    await render(data, 'ready', undefined, 'mac', room);
+    expect(byId('botGroup.mentionHint')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(byId('botGroup.mentionHint')).not.toBeNull();
+    await click('botGroup.mentionsDismiss');
+    expect(byId('botGroup.mentionHint')).toBeNull();
   });
 });

@@ -40,6 +40,10 @@ export function supportsCodexNativeTurnFork(userAgent: string | undefined): bool
   return supportsCodexForkExcludeTurns(userAgent);
 }
 
+export function supportsCodexLocalAudioInput(userAgent: string | undefined): boolean {
+  return codexUserAgentAtLeast(userAgent, [0, 177, 0]);
+}
+
 export function supportsCodexPersistentEffort(userAgent: string | undefined): boolean {
   return codexUserAgentAtLeast(userAgent, [0, 177, 0]);
 }

@@ -32,6 +32,9 @@ export interface PersistedProvisioningEntry {
   workingDir: string;
   dispatcherSessionId?: string;
   sourceRef?: string;
+  onDemand?: true;
+  agentKind?: string;
+  sparseProfile?: string;
   name?: string;
   status: 'provisioning' | 'failed';
   stage?: WorktreeProvisioningStage;
@@ -62,6 +65,9 @@ export interface HandoffProvisioningPorts {
     workingDir: string;
     dispatcherSessionId?: string;
     sourceRef?: string;
+    onDemand?: true;
+    agentKind?: string;
+    sparseProfile?: string;
     signal: AbortSignal;
     assertWriteAllowed?: () => void;
     onStageChange: (stage: WorktreeProvisioningStage) => void;
@@ -79,7 +85,7 @@ export interface HandoffProvisioningPorts {
 
 export type BeginProvisioningOutcome =
   | { state: 'ready'; meta: WorktreeMeta; staleBaseReason?: string }
-  | { state: 'failed'; message: string }
+  | { state: 'failed'; message: string; cancelled?: true }
   | { state: 'provisioning'; snapshot: WorktreeProvisioningSnapshot };
 
 export type RetryProvisioningResult =
@@ -91,6 +97,7 @@ interface ActiveAttempt {
   ownerToken: object | null;
   handedOffToBackground: boolean;
   cancelled: boolean;
+  orphanDiscarded?: boolean;
   yieldedToOtherOwner?: boolean;
   bound?: boolean;
   assertCurrent?: () => void;
@@ -246,6 +253,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             ? { dispatcherSessionId: item.dispatcherSessionId }
             : {}),
           ...(typeof item.sourceRef === 'string' ? { sourceRef: item.sourceRef } : {}),
+          ...(item.onDemand === true && typeof item.agentKind === 'string' ? { onDemand: true as const, agentKind: item.agentKind } : {}),
+          ...(typeof item.sparseProfile === 'string' ? { sparseProfile: item.sparseProfile } : {}),
           ...(typeof item.name === 'string' ? { name: item.name } : {}),
           status: item.status,
           ...(item.stage === 'queued' || item.stage === 'creating' ? { stage: item.stage } : {}),
@@ -456,6 +465,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           workingDir: entry.workingDir,
           dispatcherSessionId: entry.dispatcherSessionId,
           sourceRef: entry.sourceRef,
+          ...(entry.onDemand ? { onDemand: true, agentKind: entry.agentKind } : {}),
+          ...(entry.sparseProfile ? { sparseProfile: entry.sparseProfile } : {}),
           signal: controller.signal,
           ...(assertCurrent ? { assertWriteAllowed: assertCurrent } : {}),
           onStageChange: (stage) => {
@@ -505,6 +516,16 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
       if (!attempt.handedOffToBackground) {
         attempt.fastOutcome = result;
+        if (attempt.cancelled && result.ok && !attempt.yieldedToOtherOwner && !attempt.orphanDiscarded) {
+          attempt.orphanDiscarded = true;
+          await ports
+            .discardOrphanWorktree(
+              entry.sessionId,
+              result.meta.path,
+              ...optionalAdmission(attempt.assertCurrent),
+            )
+            .catch(() => undefined);
+        }
         return;
       }
       try {
@@ -562,15 +583,25 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       workingDir: string;
       dispatcherSessionId?: string;
       sourceRef?: string;
+      onDemand?: true;
+      agentKind?: string;
+      sparseProfile?: string;
       fastWaitMs?: number;
       assertCurrent?: () => void;
       shouldAbortBeforeLock?: () => boolean;
+      callerSignal?: AbortSignal;
       reconcileExistingRegistration?: boolean;
     }): Promise<BeginProvisioningOutcome> {
       ensureLoadedFromDisk();
       input.assertCurrent?.();
+      if (input.callerSignal?.aborted) {
+        return { state: 'failed', cancelled: true, message: 'Worktree provisioning aborted by caller' };
+      }
       const queueBusy = await ports.isQueueBusy(input.baseRepo).catch(() => false);
       input.assertCurrent?.();
+      if (input.callerSignal?.aborted) {
+        return { state: 'failed', cancelled: true, message: 'Worktree provisioning aborted by caller' };
+      }
       if (input.shouldAbortBeforeLock?.()) {
         return { state: 'failed', message: 'Worktree provisioning aborted before lock' };
       }
@@ -658,6 +689,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         workingDir: input.workingDir,
         ...(input.dispatcherSessionId ? { dispatcherSessionId: input.dispatcherSessionId } : {}),
         ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
+        ...(input.onDemand ? { onDemand: true, agentKind: input.agentKind } : {}),
+        ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
         status: 'provisioning',
         stage: queueBusy ? 'queued' : 'creating',
         startedAt: now(),
@@ -670,20 +703,62 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       ports.setProvisioningLock(input.sessionId, true);
 
       const attempt = launchAttempt(entry, false, input.assertCurrent, true);
+      const callerSignal = input.callerSignal;
 
       if (waitMs > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let onCallerAbort: (() => void) | undefined;
         try {
-          await Promise.race([
+          const racers: Array<Promise<void>> = [
             attempt.promise,
             new Promise<void>((resolve) => {
               timer = setTimeout(resolve, waitMs);
               timer.unref?.();
             }),
-          ]);
+          ];
+          if (callerSignal) {
+            racers.push(
+              new Promise<void>((resolve) => {
+                if (callerSignal.aborted) {
+                  resolve();
+                  return;
+                }
+                onCallerAbort = () => resolve();
+                callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+              }),
+            );
+          }
+          await Promise.race(racers);
         } finally {
           if (timer !== undefined) clearTimeout(timer);
+          if (callerSignal && onCallerAbort) {
+            callerSignal.removeEventListener('abort', onCallerAbort);
+          }
         }
+      }
+
+      if (callerSignal?.aborted) {
+        attempt.cancelled = true;
+        if (activeAttempts.get(input.sessionId) === attempt) {
+          activeAttempts.delete(input.sessionId);
+        }
+        attempt.controller.abort(new Error('Worktree provisioning aborted by caller'));
+        entries.delete(input.sessionId);
+        foreignEntries.delete(input.sessionId);
+        persistToDisk();
+        ports.setProvisioningLock(input.sessionId, false);
+        emitChange(input.sessionId, null);
+        if (attempt.fastOutcome?.ok && !attempt.orphanDiscarded) {
+          attempt.orphanDiscarded = true;
+          await ports
+            .discardOrphanWorktree(
+              input.sessionId,
+              attempt.fastOutcome.meta.path,
+              ...optionalAdmission(input.assertCurrent),
+            )
+            .catch(() => undefined);
+        }
+        return { state: 'failed', cancelled: true, message: 'Worktree provisioning aborted by caller' };
       }
 
       if (attempt.fastOutcome) {

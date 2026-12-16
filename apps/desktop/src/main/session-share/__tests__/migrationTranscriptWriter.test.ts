@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { migrationNativeContext } from '../migrationNativeContext';
 import { writeMigratedTranscript } from '../migrationTranscriptWriter';
+import { pinDirectory } from '../../utils/pinnedDirectory';
 
 const original = '12345678-1234-4234-a234-123456789012';
 let dir = '';
@@ -121,5 +122,34 @@ describe('writeMigratedTranscript', () => {
     ).rejects.toThrow('MIGRATION_OWNER_CHANGED');
     expect(checks).toBe(2);
     expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('writes transcripts into existing and nested directories anchored by pinDirectory while rejecting symlink children', async () => {
+    const physical = fs.realpathSync.native(dir);
+    const pin = pinDirectory(physical, physical, { allowChildChanges: true });
+    try {
+      const direct = path.join(pin.path, 'existing.jsonl');
+      await writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), direct, null, () => {});
+      expect(fs.readFileSync(path.join(physical, 'existing.jsonl'), 'utf8')).toBe(`${ccRow}\n`);
+
+      const nested = path.join(pin.path, 'nested', 'created.jsonl');
+      await writeMigratedTranscript(chunked(Buffer.from(`${codexMeta}\n`), 5), nested, null, () => {});
+      expect(fs.readFileSync(path.join(physical, 'nested', 'created.jsonl'), 'utf8')).toBe(`${codexMeta}\n`);
+
+      if (process.platform !== 'win32') {
+        const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-transcript-symlink-'));
+        try {
+          fs.symlinkSync(outside, path.join(physical, 'link'));
+          await expect(
+            writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(pin.path, 'link', 'escaped.jsonl'), null, () => {}),
+          ).rejects.toThrow('Transcript directory changed');
+          expect(fs.readdirSync(outside)).toEqual([]);
+        } finally {
+          fs.rmSync(outside, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      pin.close();
+    }
   });
 });

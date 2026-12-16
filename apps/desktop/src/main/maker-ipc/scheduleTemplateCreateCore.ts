@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { applyTemplateParams, BUILTIN_TEMPLATES, type CreateScheduleInput } from '@cindy/maker-scheduler';
 import { assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 
 export const templateCreateChannel = 'maker:schedule:create-from-template';
 type Check = () => void;
@@ -43,16 +44,16 @@ export function captureTemplateDocument(sender: NodeJS.EventEmitter | undefined,
   let state = windows.get(sender);
   if (!state) {
     const document = { generation: 0, navigating: false };
-    sender.on('did-start-navigation', (detail, _url, inPlace, mainFrame) => {
+    onWebContentsEvent(sender, 'did-start-navigation', (detail, _url, inPlace, mainFrame) => {
       if ((detail.isMainFrame ?? mainFrame) && !(detail.isSameDocument ?? inPlace)) {
         document.generation++;
         document.navigating = true;
       }
     });
-    sender.on('did-stop-loading', () => { document.navigating = false; });
-    sender.on('did-navigate', () => { document.generation++; document.navigating = false; });
-    sender.on('render-process-gone', () => { document.generation++; document.navigating = true; });
-    sender.on('destroyed', () => { document.generation++; document.navigating = true; });
+    onWebContentsEvent(sender, 'did-stop-loading', () => { document.navigating = false; });
+    onWebContentsEvent(sender, 'did-navigate', () => { document.generation++; document.navigating = false; });
+    onWebContentsEvent(sender, 'render-process-gone', () => { document.generation++; document.navigating = true; });
+    onWebContentsEvent(sender, 'destroyed', () => { document.generation++; document.navigating = true; });
     windows.set(sender, document);
     state = document;
   }

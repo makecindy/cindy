@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { mapCodexModelsToCatalog } from '../codexModelMapping.js';
 
 import {
   BUNDLED_CATALOG,
@@ -732,6 +733,32 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.imageModels).toEqual([]);
     expect(xai?.videoModels).toEqual([]);
+  });
+
+  it('keeps persistent exclusive to Codex when projecting subscription models', () => {
+    setActiveCatalog(structuredClone(BUNDLED_CATALOG));
+    const shared = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+    const entries = [
+      { slug: 'gpt-6.3-astra', declared: 'medium', codex: 'high', claude: 'high' },
+      { slug: 'fixture-astra', declared: 'persistent', codex: 'persistent', claude: 'high' },
+      { slug: 'fixture-standard', declared: 'medium', codex: 'medium', claude: 'medium' },
+    ] as const;
+    setDiscoveredCodexModels(mapCodexModelsToCatalog({
+      models: entries.map(({ slug, declared }) => ({
+        slug, visibility: 'list', supported_in_api: true,
+        supported_reasoning_levels: [...shared, 'persistent'].map(effort => ({ effort })),
+        default_reasoning_level: declared,
+      })),
+    }));
+    const models = getActiveCatalog().providers.find(p => p.id === 'openai')!.models;
+    for (const { slug, codex, claude } of entries) {
+      expect(models.codex?.find(m => m.id === slug)).toMatchObject({
+        efforts: [...shared, 'persistent'], defaultEffort: codex,
+      });
+      expect(models['claude-code']?.find(m => m.id === `chatgpt/${slug}`)).toMatchObject({
+        efforts: shared, defaultEffort: claude,
+      });
+    }
   });
 
   it('bridge 投影保留上游声明的 max/ultra,由实际通道能力控制传参', () => {

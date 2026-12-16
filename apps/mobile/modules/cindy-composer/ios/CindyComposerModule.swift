@@ -6,6 +6,8 @@ public class CindyComposerModule: Module {
     Name("CindyComposer")
     Constant("available") { true }
     Constant("keyboardRecovery") { true }
+    Constant("hardwareSubmit") { true }
+    Constant("caretPosition") { true }
     View(CindyComposerView.self) {
       Events("onDocumentChange", "onSelectionChange", "onFocusChange", "onContentHeight", "onScrollEdge", "onPasteText", "onPasteImages")
       Prop("document") { (view: CindyComposerView, value: [String: Any]) in view.apply(value) }
@@ -21,6 +23,7 @@ public class CindyComposerModule: Module {
       Prop("chipColor") { (view: CindyComposerView, value: UIColor) in view.chipColor = value; view.updateStyle() }
       Prop("inputLabel") { (view: CindyComposerView, value: String) in view.editor.accessibilityLabel = value }
       Prop("inputHint") { (view: CindyComposerView, value: String) in view.editor.accessibilityHint = value }
+      Prop("trackCaretPosition") { (view: CindyComposerView, value: Bool) in view.trackCaretPosition = value }
       Prop("inputID") { (view: CindyComposerView, value: String) in view.editor.accessibilityIdentifier = value }
       AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }
       AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }
@@ -43,6 +46,44 @@ public class CindyComposerModule: Module {
         return true
       }
     }
+    View(ComposerKeyboardScope.self) {
+      ViewName("KeyboardScope")
+      Events("onHardwareSubmit")
+    }
+  }
+}
+
+final class ComposerKeyboardScope: ExpoView {
+  let onHardwareSubmit = EventDispatcher()
+
+  private lazy var submitCommands = [UIKeyModifierFlags(), .command].map { flags in
+    let command = UIKeyCommand(input: "\r", modifierFlags: flags, action: #selector(submit))
+    command.wantsPriorityOverSystemBehavior = true
+    return command
+  }
+
+  override var keyCommands: [UIKeyCommand]? {
+    (super.keyCommands ?? []) + submitCommands
+  }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(submit) { return readyEditor(in: self) != nil }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  private func readyEditor(in view: UIView) -> UITextView? {
+    if let text = view as? UITextView, text.isFirstResponder, text.isEditable, text.markedTextRange == nil {
+      return text
+    }
+    for child in view.subviews {
+      if let editor = readyEditor(in: child) { return editor }
+    }
+    return nil
+  }
+
+  @objc private func submit() {
+    guard readyEditor(in: self) != nil else { return }
+    onHardwareSubmit([:])
   }
 }
 
@@ -111,6 +152,7 @@ final class ComposerTextView: UITextView {
 final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerDelegate {
   let onDocumentChange = EventDispatcher()
   let onSelectionChange = EventDispatcher()
+  var trackCaretPosition = false
   let onFocusChange = EventDispatcher()
   let onContentHeight = EventDispatcher()
   let onScrollEdge = EventDispatcher()
@@ -430,7 +472,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     guard !applying else { return }
     revision += 1
     onDocumentChange(["document": ["version": 1, "nodes": documentNodes()], "revision": revision])
-    emitSelection()
+    emitSelection(typing: true)
     measure()
     if editor.markedTextRange == nil, let value = deferred { deferred = nil; apply(value) }
   }
@@ -443,8 +485,18 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     lastScrollEdge = (top, bottom)
     onScrollEdge(["atTop": top, "atBottom": bottom])
   }
-  func emitSelection() {
-    onSelectionChange(["start": editor.selectedRange.location, "end": NSMaxRange(editor.selectedRange), "revision": revision])
+  func emitSelection(typing: Bool = false) {
+    var event: [String: Any] = ["start": editor.selectedRange.location, "end": NSMaxRange(editor.selectedRange), "revision": revision]
+    if trackCaretPosition, editor.isFirstResponder, let window = editor.window,
+       let range = editor.selectedTextRange, range.isEmpty {
+      let rect = editor.caretRect(for: range.end)
+      if !rect.isNull, !rect.isInfinite, editor.bounds.intersects(rect) {
+        let caret = editor.convert(CGPoint(x: rect.midX, y: rect.midY), to: window)
+        event["caret"] = ["x": caret.x, "y": caret.y]
+        event["typing"] = typing
+      }
+    }
+    onSelectionChange(event)
   }
   func textViewDidBeginEditing(_ textView: UITextView) {
     focusHeldForPresentation = false

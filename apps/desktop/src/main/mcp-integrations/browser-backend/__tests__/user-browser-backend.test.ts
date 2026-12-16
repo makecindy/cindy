@@ -1596,6 +1596,86 @@ describe('automatic browser startup', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('wakes a macOS browser with only offscreen or minimized windows after reconnect grace', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.77' });
+      fake.responses.set('open', (payload) => ({ ok: true, tabId: 12, url: payload.url }));
+      const startBrowser = vi.fn(async () => {
+        setTimeout(() => clients.push('client-aaaaaaaa'), 200);
+      });
+      const inspectBrowserState = vi.fn(async () => ({
+        running: true,
+        hasWindow: true,
+        hasVisibleWindow: false,
+      }));
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        startBrowser,
+        inspectBrowserState,
+        reconnectWaitMs: 1_000,
+        startupWaitMs: 2_000,
+        logger,
+      });
+
+      const pending = b.call({ action: 'open', url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(startBrowser).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await pending).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith(
+        'user-browser running with no visible windows; waking browser in background',
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports the host device name and window probe details when skipping launch on a visible browser', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl({ clients: [] });
+      const startBrowser = vi.fn(async () => {});
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const b = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        getDeviceName: () => 'Dash的Mac Studio',
+        startBrowser,
+        inspectBrowserState: async () => ({
+          running: true,
+          hasWindow: true,
+          hasVisibleWindow: true,
+        }),
+        reconnectWaitMs: 500,
+        logger,
+      });
+
+      expect(await b.call({ action: 'status' })).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          deviceName: 'Dash的Mac Studio',
+          message: expect.stringContaining('当前任务电脑（Dash的Mac Studio）'),
+        },
+      });
+
+      const pending = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await pending;
+      expect(result).toMatchObject({
+        ok: false,
+        errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+        message: expect.stringContaining('当前任务电脑（Dash的Mac Studio）：检测到用户浏览器已在运行'),
+      });
+      expect(startBrowser).not.toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalledWith(
+        'user-browser already running while extension disconnected; skipping launch',
+        { hasWindow: true, hasVisibleWindow: true, hadConnected: false },
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
   it('enforces a cooldown after a timed-out launch and resets once an extension connects', async () => {
     vi.useFakeTimers();
     try {

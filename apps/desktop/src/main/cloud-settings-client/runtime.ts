@@ -7,7 +7,6 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { CindyAuthClient } from '@cindy/auth-client';
 import { getResolvedMainLocale } from '../i18n.desktop';
@@ -15,6 +14,7 @@ import * as auth from '../authManager';
 import { getClientEndpointForRealm } from '../clientEndpointsService';
 import { isAppSessionBoundaryPending, onAppSessionInvalidated, peekCommittedAppSession } from '../appSessionState';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { CLOUD_CLIENT_CHANNELS } from '../../shared/cloudSettingsClient';
 import { createCloudSettingsService } from './service';
 import { cloudSettingsClientHandlers } from './ipc';
@@ -26,7 +26,8 @@ import {
   cloudLoginDispatchSchema,
   cloudLoginHandleSchema,
 } from '../../shared/cloudInstanceLogin';
-import { createCloudLoginDocumentCore, type LoginDocument } from './cloudLoginDocumentCore';
+import { createCloudLoginWindowAdapter, type CloudLoginWindowSource } from '../host-window-adapters/m8CloudLoginWindow.js';
+import type { LoginDocument } from './cloudLoginDocumentCore';
 import { assertLoginSendCurrent } from './login';
 import { CloudLoginWindow } from './login-window';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -69,6 +70,8 @@ function identity(): CloudClientIdentity | null {
 }
 let registered = false;
 let loginWindow: CloudLoginWindow | undefined;
+let nativeLogin: (CloudLoginWindowSource & { document(event: IpcMainInvokeEvent): LoginDocument }) | undefined;
+export const getNativeCloudLoginWindow = () => nativeLogin;
 export const cloudLoginWindowLifecycle = {
   setLocale: (locale: SupportedLocale) => loginWindow?.setLocale(locale),
   reset: () => loginWindow?.reset(),
@@ -130,9 +133,9 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
         service.invalidate(sender.id);
         loginWindow?.retireSender(sender);
       };
-      sender.once('destroyed', invalidate);
-      sender.on('render-process-gone', invalidate);
-      sender.on('did-start-navigation', (details, _url, same, main) => {
+      onceWebContentsEvent(sender, 'destroyed', invalidate);
+      onWebContentsEvent(sender, 'render-process-gone', invalidate);
+      onWebContentsEvent(sender, 'did-start-navigation', (details, _url, same, main) => {
         if ((details?.isMainFrame ?? main) && !(details?.isSameDocument ?? same)) invalidate();
       });
     }
@@ -153,48 +156,34 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
     });
   }
   if (windowDeps) {
-    const opening = new AsyncLocalStorage<ReturnType<typeof caller>>();
     const manager = new CloudLoginWindow({
       ...windowDeps,
       ownerKey: () => identity()?.key,
       invalidate: id => service.invalidate(id),
-      retired: () => core.invalidate(),
+      retired: () => adapter.invalidate(),
     });
     loginWindow = manager;
-    const openerFor = (doc: LoginDocument) => {
-      const opener = doc as ReturnType<typeof caller>;
-      opener.assertCurrent();
-      if (!windowDeps.isOpenSender(opener.sender)) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
-      return opener;
-    };
-    const core = createCloudLoginDocumentCore({
-      login: deps,
+    const adapter = createCloudLoginWindowAdapter<WebContents>({
+      login: deps, manager, isOpener: windowDeps.isOpenSender,
       attemptFetch: (url, init) => { assertLoginSendCurrent(); return net.fetch(url as string, init); },
-      assertOpener: openerFor,
-      captureAuthority() {
-        const key = identity()?.key, stamp = admission, opener = opening.getStore();
+      revision: sender => revisions.get(sender) ?? 0,
+      authority() {
+        const key = identity()?.key, stamp = admission;
         const check = () => {
-          opener?.assertCurrent();
           if (!key || identity()?.key !== key || stamp !== admission) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
         };
         return { assertCurrent: check, assertWritable: check };
       },
-      async candidates(_device, check) {
-        const rows = await service.instanceList({ id: opening.getStore()!.id, assertCurrent: check });
+      async candidates(opener, check) {
+        const rows = await service.instanceList({ id: opener.id, assertCurrent: check });
         check();
         return rows.map(({ deviceId, name, ordinal, loginRequired }) => ({ deviceId, name, ordinal, loginRequired: !!loginRequired }));
       },
-      nextGeneration: () => manager.nextGeneration(),
-      show(target, generation) {
-        const opener = opening.getStore()!;
-        const sender = manager.present(opener.sender, target, generation, opener.assertCurrent);
-        return { id: sender.id, revision: revisions.get(sender) ?? 0, assertCurrent: () => manager.assertCurrent(sender, generation) };
-      },
-      focus: () => manager.focus(),
-      ready: doc => { manager.controller.markRendererReady((doc as ReturnType<typeof caller>).sender); },
-      hide: () => manager.reset(),
-      completed: opener => openerFor(opener).sender.send(CLOUD_LOGIN_WINDOW.completed),
+      completed: sender => sender.send(CLOUD_LOGIN_WINDOW.completed),
     });
+    const document = (event: IpcMainInvokeEvent) => adapter.identify(event.sender, caller(event));
+    nativeLogin = { document, forDocument: adapter.forDocument };
+    const actions = (event: IpcMainInvokeEvent) => adapter.forDocument(document(event));
     const epoch = z.strictObject({ generation: z.number().int().nonnegative() });
     function windowHandler<S extends z.core.$ZodType>(
       channel: string,
@@ -213,20 +202,16 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
         }
       });
     }
-    function openFrom(event: IpcMainInvokeEvent, deviceId: string) {
-      const opener = caller(event);
-      return opening.run(opener, () => core.open(opener, deviceId));
-    }
     windowHandler(CLOUD_LOGIN_WINDOW.open, cloudInstanceTargetSchema, (e, input) =>
-      openFrom(e, input.deviceId),
+      actions(e).open(input.deviceId),
     );
     for (const key of ['state', 'ready', 'presented'] as const) {
       windowHandler(CLOUD_LOGIN_WINDOW[key], z.strictObject({}), (e) => {
         manager.assertSender(e.sender);
-        const doc = caller(e);
+        const login = actions(e);
         const state = manager.state();
         if (state.target) {
-          if (key === 'ready') return core.ready(doc);
+          if (key === 'ready') return login.ready();
           manager.assertCurrent(e.sender, state.generation);
         } else if (key === 'ready') manager.controller.markRendererReady(e.sender);
         if (key === 'presented') manager.controller.markPresentationReady(e.sender);
@@ -235,16 +220,16 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
     }
     windowHandler(CLOUD_LOGIN_WINDOW.close, epoch, (e, input) => {
       manager.assertSender(e.sender);
-      if (input.generation === manager.state().generation) core.close(caller(e), input.generation);
+      if (input.generation === manager.state().generation) actions(e).close(input.generation);
     });
-    windowHandler(CLOUD_LOGIN_WINDOW.start, epoch, (e, input) => core.start(caller(e), input.generation));
+    windowHandler(CLOUD_LOGIN_WINDOW.start, epoch, (e, input) => actions(e).start(input.generation));
     windowHandler(
       CLOUD_LOGIN_WINDOW.end,
       epoch.extend(cloudLoginHandleSchema.shape).strict(),
       (e, input) => {
         if (manager.isSuperseded(e.sender, input.generation)) return;
         manager.assertCurrent(e.sender, input.generation);
-        return core.end(caller(e), input.generation, input.handle);
+        return actions(e).end(input.generation, input.handle);
       },
     );
     for (const key of ['poll', 'dispatch'] as const) {
@@ -254,10 +239,10 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
           : epoch.extend(cloudLoginDispatchSchema.shape).strict();
       windowHandler(CLOUD_LOGIN_WINDOW[key], schema, async (e, input) => {
         manager.assertCurrent(e.sender, input.generation);
-        const doc = caller(e);
+        const login = actions(e);
         return 'action' in input
-          ? core.dispatch(doc, input.generation, input.handle, cloudLoginActionSchema.parse(input.action))
-          : core.poll(doc, input.generation, input.handle);
+          ? login.dispatch(input.generation, input.handle, cloudLoginActionSchema.parse(input.action))
+          : login.poll(input.generation, input.handle);
       });
     }
   }
@@ -271,6 +256,7 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
     }
   });
   app.once('before-quit', () => {
+    nativeLogin = undefined;
     loginWindow?.destroy();
     offBoundary();
     off();

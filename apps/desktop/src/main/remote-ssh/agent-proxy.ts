@@ -120,10 +120,12 @@ export async function getRemoteAgentProxyEnvUppercase(
 }
 
 export async function killRemoteCodexDaemon(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'id' | 'exec'>,
+  current?: () => void,
 ): Promise<{ ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string }> {
-  await invalidateRemoteCodexMcpDaemonEnv(host.id);
+  await invalidateRemoteCodexMcpDaemonEnv(host.id, current);
   try {
+    current?.();
     const result = await stopProxyCodexDaemon(host);
     if (result.exitCode !== 0) {
       const detail = result.stderr.trim().slice(0, 200);
@@ -132,11 +134,12 @@ export async function killRemoteCodexDaemon(
     }
     return { ok: true };
   } catch (err) {
+    current?.();
     const detail = String((err as Error).message ?? err);
     log.warn('failed to kill remote codex daemon (exec error)', { hostId: host.id, error: detail });
     return { ok: false, reason: 'pkill_failed', detail };
   } finally {
-    await invalidateRemoteCodexMcpDaemonEnv(host.id);
+    await invalidateRemoteCodexMcpDaemonEnv(host.id, current);
   }
 }
 

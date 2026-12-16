@@ -1,4 +1,12 @@
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
+export {
+  registerAiVirtualDisplayTools,
+  GET_AI_VIRTUAL_DISPLAY_TOOL,
+  START_AI_VIRTUAL_DISPLAY_TOOL,
+  STOP_AI_VIRTUAL_DISPLAY_TOOL,
+  MOVE_WINDOW_TO_AI_VIRTUAL_DISPLAY_TOOL,
+  type AiVirtualDisplayToolCallbacks,
+} from './ai_virtual_display.js';
 export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
 export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
@@ -35,6 +43,11 @@ export {
   type SessionMessageDelivery,
   type SessionSteerFallbackReason,
 } from './send_to_session.js';
+export {
+  createSendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicatorOptions,
+} from './sendToSessionCreateIdempotency.js';
 export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
@@ -290,6 +303,7 @@ export type {
   ListWorkdirsArgs,
   ListSessionsArgs,
   GetMessagesArgs,
+  CompanionCloudHistoryFailure,
   SearchChatHistoryArgs,
   SearchChatHistoryHit,
   SearchChatHistoryContextMessage,

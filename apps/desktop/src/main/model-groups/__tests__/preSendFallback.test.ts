@@ -181,6 +181,38 @@ describe('smart routing pre-send fallback', () => {
     },
   );
 
+  it.each([
+    { providerId: 'openai-key', agentDeviceId: null, accountId: undefined, rebuild: true },
+    { providerId: 'openai', agentDeviceId: 'share:publisher', accountId: undefined, rebuild: true },
+    { providerId: 'openai', agentDeviceId: null, accountId: 'named-account', rebuild: true },
+    { providerId: 'openai', agentDeviceId: null, accountId: undefined, rebuild: false },
+  ])('rebuilds a local subscription run only when its source changes (%j)', async previous => {
+    const selection = { type: 'route' as const, id: 'subscription-model-choice' };
+    const current = { agentKind: 'codex' as const, providerId: previous.providerId, model: 'previous-model',
+      agentDeviceId: previous.agentDeviceId, accountId: previous.accountId };
+    bindingsState.binding = { selection, pickedKey: modelGroupCandidateKey(current), at: Date.now() };
+    const target = { agentKind: 'codex' as const, providerId: 'openai', model: 'next-model', agentDeviceId: null };
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({ ...current, source: 'plugin', sdkSessionId: 'previous-thread' }),
+      evaluateTurnRouting: async () => ({ action: 'switch' as const, cause: 'preflight-unavailable' as const,
+        selection, groupName: 'Route', fromLabel: 'From', toLabel: 'To', target,
+        crossEngine: false, crossLocation: previous.agentDeviceId !== null }),
+      applySameEngineRoute, performCrossSwitch, commitRoutePick: () => {}, usesLocalSubscriptionAccounts: () => true,
+    }, 'routed-subscription-task');
+    expect(result.switched).toBe(true);
+    if (previous.rebuild) {
+      expect(performCrossSwitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        accountChanges: true, providerId: 'openai', agentDeviceId: null, skipBootstrap: true,
+      }));
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    } else {
+      expect(applySameEngineRoute).toHaveBeenCalledOnce();
+      expect(performCrossSwitch).not.toHaveBeenCalled();
+    }
+  });
+
   it('returns immediately for an unbound local task when the remote directory is offline', async () => {
     const locations = vi.fn(() => new Promise<never>(() => {}));
     const runtime = createModelGroupRuntime({

@@ -37,24 +37,127 @@ const name = 'cindy-macos-desktop-capture';
 const FRAME_MS = 3000;
 const RESTART_BACKOFF_MS = [250, 500, 1000, 2000] as const;
 const CAPTURE_SHUTDOWN_MS = 6000;
-function stopCaptureProcess(child: ChildProcessWithoutNullStreams): void {
+const CAPTURE_DRAIN_FORCE_KILL_MS = 2500;
+const CAPTURE_DRAIN_KILL_CONFIRM_MS = 1500;
+const WINDOW_PHOTO_TIMEOUT_MS = 5000;
+const WINDOW_PHOTO_TEXT_LIMIT = 4_200_000;
+
+interface DrainingMacScProcess {
+  exited: Promise<void>;
+  forceKill: () => void;
+}
+
+const exitedChildren = new WeakSet<ChildProcessWithoutNullStreams>();
+const childExitPromises = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
+const macScDraining = new Set<DrainingMacScProcess>();
+let activeMacScCapture: NativeDesktopCapture | null = null;
+let macScQueue: Promise<void> = Promise.resolve();
+let nextWindowPhotoId = 1;
+
+function hasChildExited(child: ChildProcessWithoutNullStreams): boolean {
+  return child.exitCode != null || child.signalCode != null || exitedChildren.has(child);
+}
+
+function trackChildExit(child: ChildProcessWithoutNullStreams): Promise<void> {
+  const existing = childExitPromises.get(child);
+  if (existing) return existing;
+  if (hasChildExited(child)) {
+    exitedChildren.add(child);
+    const resolved = Promise.resolve();
+    childExitPromises.set(child, resolved);
+    return resolved;
+  }
+  const promise = new Promise<void>((resolve) => {
+    const done = () => {
+      exitedChildren.add(child);
+      child.off('exit', done);
+      child.off('close', done);
+      child.off('error', done);
+      resolve();
+    };
+    child.once('exit', done);
+    child.once('close', done);
+    child.once('error', done);
+  });
+  childExitPromises.set(child, promise);
+  return promise;
+}
+
+function registerDrainingMacScProcess(child: ChildProcessWithoutNullStreams): Promise<void> {
+  const exited = trackChildExit(child);
+  if (process.platform !== 'darwin' || hasChildExited(child)) return exited;
+  const entry: DrainingMacScProcess = {
+    exited,
+    forceKill: () => {
+      if (!hasChildExited(child)) child.kill('SIGKILL');
+    },
+  };
+  macScDraining.add(entry);
+  void exited.finally(() => {
+    macScDraining.delete(entry);
+  });
+  return exited;
+}
+
+async function raceWithTimeout(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = await Promise.race([
+    work.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), ms);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  return !timedOut;
+}
+
+async function drainMacScProcesses(): Promise<boolean> {
+  while (macScDraining.size > 0) {
+    const entries = Array.from(macScDraining);
+    const exited = Promise.all(entries.map((entry) => entry.exited));
+    if (await raceWithTimeout(exited, CAPTURE_DRAIN_FORCE_KILL_MS)) continue;
+    for (const entry of entries) entry.forceKill();
+    if (!(await raceWithTimeout(exited, CAPTURE_DRAIN_KILL_CONFIRM_MS))) return false;
+  }
+  return true;
+}
+
+async function withMacScGate<T>(work: () => Promise<T>): Promise<T> {
+  let release!: () => void;
+  const previous = macScQueue;
+  macScQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
+function stopCaptureProcess(
+  child: ChildProcessWithoutNullStreams,
+  trackMacSc = false,
+): Promise<void> {
+  const exited = trackMacSc ? registerDrainingMacScProcess(child) : trackChildExit(child);
   if (process.platform !== 'darwin') {
     child.stdin.destroy();
     child.kill();
-    return;
+    return exited;
   }
-  if (child.exitCode != null || child.signalCode != null) return;
-  const timer = setTimeout(() => child.kill('SIGKILL'), CAPTURE_SHUTDOWN_MS);
+  if (hasChildExited(child)) return exited;
+  const timer = setTimeout(() => {
+    if (!hasChildExited(child)) child.kill('SIGKILL');
+  }, CAPTURE_SHUTDOWN_MS);
   timer.unref();
-  const closed = () => {
+  void exited.finally(() => {
     clearTimeout(timer);
-    child.off('exit', closed);
-    child.off('close', closed);
-  };
-  child.once('exit', closed);
-  child.once('close', closed);
+  });
   child.stdout.resume();
   child.stdin.end();
+  return exited;
 }
 let building: Promise<string> | null = null;
 async function binary(): Promise<string> {
@@ -121,36 +224,41 @@ async function binary(): Promise<string> {
   return building;
 }
 
-export async function photographMacWindow(
+async function photographMacWindowStandalone(
+  executable: string,
   displayId: string,
   windowId: number,
 ): Promise<Buffer | null> {
-  if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId)) return null;
-  if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > 0xffff_ffff) return null;
-  const executable = await binary();
-  return new Promise((resolve) => {
-    const child = spawn(
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = spawn(
       executable,
       [displayId, 'cursor-overlay', '30', '0.9', '2800', '3000000', `window:${windowId}`],
       { stdio: 'pipe' },
     );
+  } catch {
+    return null;
+  }
+  const exited = trackChildExit(child);
+  return new Promise((resolve) => {
     let text = '';
     let done = false;
     const finish = (jpeg: Buffer | null) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      stopCaptureProcess(child);
+      stopCaptureProcess(child, true);
       resolve(jpeg);
     };
-    const timer = setTimeout(() => finish(null), 5000);
+    void exited.finally(() => finish(null));
+    const timer = setTimeout(() => finish(null), WINDOW_PHOTO_TIMEOUT_MS);
     child.stderr.resume();
     child.stdin.on('error', () => undefined);
     child.on('error', () => finish(null));
     child.on('exit', () => finish(null));
     child.stdout.on('data', (chunk: Buffer) => {
       text += chunk.toString('ascii');
-      if (text.length > 4_200_000) return finish(null);
+      if (text.length > WINDOW_PHOTO_TEXT_LIMIT) return finish(null);
       const end = text.indexOf('\n');
       if (end < 0) return;
       try {
@@ -164,6 +272,51 @@ export async function photographMacWindow(
     });
     child.stdin.write('f');
   });
+}
+
+async function runMacWindowPhoto(
+  displayId: string,
+  windowId: number,
+  allowRetry: boolean,
+): Promise<Buffer | null> {
+  if (activeMacScCapture) {
+    const reused = await activeMacScCapture.captureWindowPhoto(windowId);
+    if (reused !== 'retry') return reused;
+    if (!allowRetry) return null;
+    return runMacWindowPhoto(displayId, windowId, false);
+  }
+  let fallbackToActive: NativeDesktopCapture | null = null;
+  const result = await withMacScGate(async () => {
+    if (activeMacScCapture) {
+      fallbackToActive = activeMacScCapture;
+      return null;
+    }
+    const executable = await binary();
+    if (activeMacScCapture) {
+      fallbackToActive = activeMacScCapture;
+      return null;
+    }
+    if (!(await drainMacScProcesses())) return null;
+    if (activeMacScCapture) {
+      fallbackToActive = activeMacScCapture;
+      return null;
+    }
+    return photographMacWindowStandalone(executable, displayId, windowId);
+  });
+  if (!fallbackToActive) return result;
+  const reused = await (fallbackToActive as NativeDesktopCapture).captureWindowPhoto(windowId);
+  if (reused !== 'retry') return reused;
+  if (!allowRetry) return null;
+  return runMacWindowPhoto(displayId, windowId, false);
+}
+
+export async function photographMacWindow(
+  displayId: string,
+  windowId: number,
+): Promise<Buffer | null> {
+  if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId)) return null;
+  if (!Number.isSafeInteger(windowId) || windowId <= 0 || windowId > 0xffff_ffff) return null;
+  return runMacWindowPhoto(displayId, windowId, true);
 }
 
 function formatX11CaptureDisplay(
@@ -299,13 +452,11 @@ export class NativeDesktopCapture {
     this.stop();
     this.excludedWindows = next;
   }
-  private onlyWindow = '';
+  private onlyWindow: number | null = null;
   setWindow(id: number | null): void {
-    const next =
-      id && Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff ? `window:${id}` : '';
-    if (next === this.onlyWindow) return;
+    if (id === this.onlyWindow) return;
     this.stop();
-    this.onlyWindow = next;
+    this.onlyWindow = id;
   }
   get privacyReady(): boolean {
     return !!this.excludedWindows && this.confirmedExclusion === this.excludedWindows;
@@ -316,17 +467,119 @@ export class NativeDesktopCapture {
     overlay = true,
   ): Promise<void> {
     if (process.platform !== 'darwin' && !(process.platform === 'linux' && isX11Desktop())) return;
+    const excluded = this.excludedWindows;
     this.stop();
-    const frame = await this.frame(display, overlay, settings);
-    if (!frame || !this.privacyReady) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    const prep = Symbol();
+    this.preparing = prep;
+    const attempt = async (): Promise<void> => {
+      const frame = await this.frame(display, overlay, settings);
+      if (!frame || !this.privacyReady) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    };
+    try {
+      try {
+        await attempt();
+      } catch (error) {
+        if (
+          process.platform !== 'darwin' ||
+          !(error instanceof Error) ||
+          error.message !== 'DESKTOP_VIDEO_UNAVAILABLE' ||
+          this.preparing !== prep ||
+          !excluded ||
+          this.excludedWindows !== excluded
+        ) {
+          throw error;
+        }
+        await attempt();
+      }
+    } finally {
+      if (this.preparing === prep) this.preparing = null;
+    }
   }
   private windows: WindowsDesktopConnection | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
+  private childUsesMacSc = false;
+  private preparing: symbol | null = null;
   private display = '';
   private config = '';
   private generation = 0;
   private busy = false;
   private cancel: ((error?: Error) => void) | null = null;
+  private stdoutBuffer = '';
+  private frameLineLimit = 0;
+  private onFrameLine: ((line: string) => void) | null = null;
+  private onStdoutData: ((chunk: Buffer) => void) | null = null;
+  private photoWaiters = new Map<
+    number,
+    { resolve: (value: Buffer | null | 'retry') => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
+  captureWindowPhoto(windowId: number): Promise<Buffer | null | 'retry'> {
+    const child = this.child;
+    if (
+      process.platform !== 'darwin' ||
+      !child ||
+      !this.childUsesMacSc ||
+      hasChildExited(child) ||
+      !child.stdin.writable ||
+      child.stdin.writableEnded
+    ) {
+      return Promise.resolve('retry');
+    }
+    const reqId = nextWindowPhotoId++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const entry = this.photoWaiters.get(reqId);
+        if (!entry) return;
+        this.photoWaiters.delete(reqId);
+        resolve(null);
+      }, WINDOW_PHOTO_TIMEOUT_MS);
+      timer.unref?.();
+      this.photoWaiters.set(reqId, { resolve, timer });
+      try {
+        child.stdin.write(`w ${reqId} ${windowId}\n`);
+      } catch {
+        clearTimeout(timer);
+        this.photoWaiters.delete(reqId);
+        resolve('retry');
+      }
+    });
+  }
+
+  private handlePhotoLine(line: string): void {
+    if (line.length > WINDOW_PHOTO_TEXT_LIMIT) {
+      const match = line.slice(0, 48).match(/^\{"photo":(\d+),/);
+      const id = match ? Number(match[1]) : Number.NaN;
+      const waiter = Number.isSafeInteger(id) ? this.photoWaiters.get(id) : undefined;
+      if (waiter) {
+        this.photoWaiters.delete(id);
+        clearTimeout(waiter.timer);
+        waiter.resolve(null);
+      }
+      return;
+    }
+    try {
+      const value = JSON.parse(line) as { photo?: unknown; jpeg?: unknown };
+      if (typeof value.photo !== 'number' || !Number.isSafeInteger(value.photo)) return;
+      const waiter = this.photoWaiters.get(value.photo);
+      if (!waiter) return;
+      this.photoWaiters.delete(value.photo);
+      clearTimeout(waiter.timer);
+      const jpeg =
+        typeof value.jpeg === 'string' && isStrictBase64Chars(value.jpeg) ? value.jpeg : '';
+      waiter.resolve(jpeg ? Buffer.from(jpeg, 'base64') : null);
+    } catch {
+    }
+  }
+
+  private clearPhotoWaiters(result: null | 'retry'): void {
+    if (!this.photoWaiters.size) return;
+    const waiters = Array.from(this.photoWaiters.values());
+    this.photoWaiters.clear();
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(result);
+    }
+  }
 
   frame(
     display: string,
@@ -345,6 +598,15 @@ export class NativeDesktopCapture {
     settings?: RemoteDesktopVideoSettings,
     request?: { unchanged: true; keyframe?: boolean },
   ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null> {
+    const windowId = this.onlyWindow;
+    if (
+      windowId !== null &&
+      (process.platform !== 'darwin' ||
+        !overlay ||
+        !Number.isSafeInteger(windowId) ||
+        windowId <= 0 ||
+        windowId > 0xffff_ffff)
+    ) return null;
     const profile = desktopVideoProfile(settings);
     const fps = desktopVideoFramerate(settings);
     if (process.platform === 'win32') {
@@ -381,7 +643,12 @@ export class NativeDesktopCapture {
         return generation === this.generation && jpeg.length <= 240000 && isStrictBase64Chars(jpeg)
           ? jpeg
           : null;
-      } catch {
+      } catch (error) {
+        log.warn('Windows native capture failed', {
+          display,
+          overlay,
+          error: error instanceof Error ? error.message : String(error),
+        });
         if (generation === this.generation) this.stop();
         return null;
       } finally {
@@ -403,7 +670,6 @@ export class NativeDesktopCapture {
     )
       return null;
     if (this.busy) return null;
-    if (this.onlyWindow && (linux || !overlay)) return null;
     if (this.display && this.display !== display) this.stop();
     const restartDelay = this.child ? 0 : this.retryAt - Date.now();
     if (restartDelay > 0 && request && !request.keyframe) return null;
@@ -416,62 +682,115 @@ export class NativeDesktopCapture {
       }
       const cold = !this.child;
       if (!this.child) {
-        const x11Display = x11 ? await resolveX11CaptureDisplay(display) : null;
-        if (x11 && !x11Display) return null;
-        const gnomeOutput = gnome ? await gnomeMonitor(display) : null;
-        const output =
-          linux && !x11 && !gnome && display !== WAYLAND_DISPLAY_ID
-            ? await linuxMonitor(display)
-            : null;
-        const executable = gnome ? await resolveGnomeCaptureBinary() : await binary();
-        if (generation !== this.generation) return null;
-        const quality = profile.jpegQuality;
-        const args = linux
-          ? [
-              overlay ? 'cursor-overlay' : 'video',
-              String(
-                x11Display?.scale ??
-                  gnomeOutput?.scale ??
-                  output?.scale ??
-                  screen.getAllDisplays()[0]?.scaleFactor ??
-                  1,
-              ),
-              String(Math.round(quality * 100)),
-              ...(x11Display
-                ? [x11Display.output]
-                : gnomeOutput
-                  ? [display]
-                  : output
-                    ? [output.name]
-                    : []),
-            ]
-          : [
-              display,
-              overlay
-                ? this.options.encodeOnRequest
-                  ? 'cursor-overlay-demand'
-                  : 'cursor-overlay'
-                : this.options.encodeOnRequest
-                  ? 'video-demand'
-                  : 'video',
-              String(fps),
-              String(quality),
-              String(profile.physicalMaxEdge),
-              String(profile.maxFrameBytes),
-            ];
-        if (!linux && this.onlyWindow) args.push(this.onlyWindow);
-        else if (!linux && this.excludedWindows) args.push(this.excludedWindows);
-        else if (x11Display && this.excludedWindows) args.push(`exclude:${this.excludedWindows}`);
-        const child = spawn(executable, args, { stdio: 'pipe' });
-        this.child = child;
-        this.display = display;
-        this.config = config;
+        const usesMacSc = !linux && Boolean(windowId || this.excludedWindows);
+        const startChild = async (): Promise<ChildProcessWithoutNullStreams | null> => {
+          if (generation !== this.generation) return null;
+          const x11Display = x11 ? await resolveX11CaptureDisplay(display) : null;
+          if (x11 && !x11Display) return null;
+          const gnomeOutput = gnome ? await gnomeMonitor(display) : null;
+          const output =
+            linux && !x11 && !gnome && display !== WAYLAND_DISPLAY_ID
+              ? await linuxMonitor(display)
+              : null;
+          const executable = gnome ? await resolveGnomeCaptureBinary() : await binary();
+          if (generation !== this.generation) return null;
+          if (usesMacSc) {
+            if (!(await drainMacScProcesses())) throw new Error('DESKTOP_CAPTURE_DRAIN_TIMEOUT');
+            if (generation !== this.generation) return null;
+          }
+          const quality = profile.jpegQuality;
+          const args = linux
+            ? [
+                overlay ? 'cursor-overlay' : 'video',
+                String(
+                  x11Display?.scale ??
+                    gnomeOutput?.scale ??
+                    output?.scale ??
+                    screen.getAllDisplays()[0]?.scaleFactor ??
+                    1,
+                ),
+                String(Math.round(quality * 100)),
+                ...(x11Display
+                  ? [x11Display.output]
+                  : gnomeOutput
+                    ? [display]
+                    : output
+                      ? [output.name]
+                      : []),
+              ]
+            : [
+                display,
+                overlay
+                  ? this.options.encodeOnRequest
+                    ? 'cursor-overlay-demand'
+                    : 'cursor-overlay'
+                  : this.options.encodeOnRequest
+                    ? 'video-demand'
+                    : 'video',
+                String(fps),
+                String(quality),
+                String(profile.physicalMaxEdge),
+                String(profile.maxFrameBytes),
+              ];
+          if (windowId !== null) args.push(`window:${windowId}`);
+          else if (!linux && this.excludedWindows) args.push(this.excludedWindows);
+          else if (x11Display && this.excludedWindows) args.push(`exclude:${this.excludedWindows}`);
+          const child = spawn(executable, args, { stdio: 'pipe' });
+          trackChildExit(child);
+          this.child = child;
+          this.childUsesMacSc = usesMacSc;
+          this.stdoutBuffer = '';
+          this.frameLineLimit = 0;
+          this.onFrameLine = null;
+          if (usesMacSc) activeMacScCapture = this;
+          this.display = display;
+          this.config = config;
+          return child;
+        };
+        const child = usesMacSc ? await withMacScGate(startChild) : await startChild();
+        if (!child) return null;
         child.stderr.resume();
+        const onStdoutData = (chunk: Buffer) => {
+          if (this.child !== child) return;
+          this.stdoutBuffer += chunk.toString('ascii');
+          const bufferLimit = () =>
+            Math.max(
+              this.frameLineLimit,
+              this.photoWaiters.size > 0 || this.stdoutBuffer.startsWith('{"photo":')
+                ? WINDOW_PHOTO_TEXT_LIMIT
+                : 0,
+            );
+          let end = this.stdoutBuffer.indexOf('\n');
+          if (end < 0) {
+            const limit = bufferLimit();
+            if (limit > 0 && this.stdoutBuffer.length > limit) this.teardown(false);
+            return;
+          }
+          while (end >= 0) {
+            const line = this.stdoutBuffer.slice(0, end);
+            this.stdoutBuffer = this.stdoutBuffer.slice(end + 1);
+            if (line.startsWith('{"photo":')) {
+              this.handlePhotoLine(line);
+            } else {
+              if (this.frameLineLimit > 0 && line.length + 1 > this.frameLineLimit) {
+                this.teardown(false);
+                return;
+              }
+              this.onFrameLine?.(line);
+              if (this.child !== child) return;
+            }
+            end = this.stdoutBuffer.indexOf('\n');
+          }
+          const tailLimit = bufferLimit();
+          if (tailLimit > 0 && this.stdoutBuffer.length > tailLimit) this.teardown(false);
+        };
+        this.onStdoutData = onStdoutData;
+        child.stdout.on('data', onStdoutData);
         child.stdin.on('error', () => {
-          if (this.child === child) this.stop();
+          if (this.child === child) this.teardown(false);
         });
         child.on('error', () => {
-          if (this.child === child) this.stop();
+          if (this.child === child) this.teardown(false);
         });
         child.on('exit', (code) => {
           if (this.child !== child) return;
@@ -487,17 +806,17 @@ export class NativeDesktopCapture {
               code === 3 ? 'DESKTOP_SCREEN_PERMISSION_REQUIRED' : 'DESKTOP_VIDEO_UNAVAILABLE',
             ),
           );
-          this.stop();
+          this.teardown(true);
         });
       }
       const child = this.child;
+      if (!child) return null;
       const frameBytes = !linux ? profile.maxFrameBytes : 1_000_000;
       const jpegLimit = Math.ceil(frameBytes / 3) * 4;
       const textLimit = jpegLimit + 166_664;
+      this.frameLineLimit = textLimit;
       return await new Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>(
         (resolve, reject) => {
-          const chunks: Buffer[] = [];
-          let size = 0;
           const finish = (
             frame: string | NativeCaptureFrame | NativeUnchangedFrame | null,
             error?: Error,
@@ -507,20 +826,12 @@ export class NativeDesktopCapture {
               this.failures = 0;
             }
             clearTimeout(timer);
-            child.stdout.off('data', receive);
+            if (this.onFrameLine === receive) this.onFrameLine = null;
             this.cancel = null;
             if (error) reject(error);
             else resolve(frame);
           };
-          const receive = (chunk: Buffer) => {
-            chunks.push(chunk);
-            size += chunk.length;
-            if (size > textLimit) {
-              this.stop();
-              return;
-            }
-            if (chunk[chunk.length - 1] !== 0x0a) return;
-            const text = Buffer.concat(chunks, size).toString('ascii');
+          const receive = (text: string) => {
             if (overlay || !linux) {
               try {
                 const value = JSON.parse(text) as {
@@ -578,12 +889,11 @@ export class NativeDesktopCapture {
               }
               return;
             }
-            const jpeg = text.slice(0, -1);
-            if (!isStrictBase64Chars(jpeg)) {
+            if (!isStrictBase64Chars(text)) {
               this.stop();
               return;
             }
-            finish(generation === this.generation ? jpeg : null);
+            finish(generation === this.generation ? text : null);
           };
           const waitMs = cold ? REMOTE_DESKTOP_OFFER_BUDGET.captureReadyMs : FRAME_MS;
           const timer = setTimeout(() => {
@@ -592,7 +902,7 @@ export class NativeDesktopCapture {
             this.stop();
           }, waitMs);
           this.cancel = (error) => finish(null, error);
-          child.stdout.on('data', receive);
+          this.onFrameLine = receive;
           child.stdin.write('f');
         },
       );
@@ -601,23 +911,38 @@ export class NativeDesktopCapture {
     }
   }
 
-  stop(): void {
+  private teardown(preservePreparing: boolean): void {
     clearX11CaptureDisplayCache();
     this.confirmedExclusion = '';
+    if (!preservePreparing) this.preparing = null;
     this.generation++;
     this.windows?.close();
     this.windows = null;
     this.cancel?.();
     this.cancel = null;
+    this.onFrameLine = null;
+    this.stdoutBuffer = '';
+    this.frameLineLimit = 0;
     const child = this.child;
+    const usedMacSc = this.childUsesMacSc;
+    const onStdoutData = this.onStdoutData;
     this.child = null;
+    this.childUsesMacSc = false;
+    this.onStdoutData = null;
+    if (activeMacScCapture === this) activeMacScCapture = null;
     this.display = '';
     this.busy = false;
     this.lastJpeg = '';
     this.lastCursor = null;
     this.pictureVersion = this.deliveredVersion = 0;
+    this.clearPhotoWaiters('retry');
     if (child) {
-      stopCaptureProcess(child);
+      if (onStdoutData) child.stdout.off('data', onStdoutData);
+      stopCaptureProcess(child, usedMacSc);
     }
+  }
+
+  stop(): void {
+    this.teardown(false);
   }
 }

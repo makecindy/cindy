@@ -20,6 +20,7 @@ export type PrivacyInputWatcher = (
 
 const WAKE_INTERVAL_MS = 8_000;
 export const PRIVACY_REARM_INTERVAL_MS = 30_000;
+export const PRIVACY_CONFIRM_TIMEOUT_MS = 30_000;
 
 const log = createLogger('remote-desktop:privacy');
 
@@ -68,6 +69,7 @@ export class PrivacyScreen {
       nonActivating?: boolean;
       heldInput?: () => void;
       failed?: () => void | Promise<void>;
+      confirmTimeoutMs?: number;
     } = {},
   ) {}
   private async disconnect(
@@ -102,6 +104,9 @@ export class PrivacyScreen {
     let resumeInput: (() => Promise<void>) | undefined;
     const dialogAbort = new AbortController();
     const cancelDialog = () => dialogAbort.abort();
+    const timeoutMs = this.options.confirmTimeoutMs ?? PRIVACY_CONFIRM_TIMEOUT_MS;
+    let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
       resumeInput = await this.suspendInput();
       if (generation !== this.generation || !this.monitor) return;
@@ -112,6 +117,13 @@ export class PrivacyScreen {
       app.focus({ steal: true });
       window.focus();
       window.once('closed', cancelDialog);
+      if (timeoutMs > 0) {
+        confirmTimer = setTimeout(() => {
+          timedOut = true;
+          dialogAbort.abort();
+        }, timeoutMs);
+        confirmTimer.unref?.();
+      }
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: t('privacyExit.title'),
@@ -122,17 +134,27 @@ export class PrivacyScreen {
         signal: dialogAbort.signal,
         noLink: true,
       });
+      if (confirmTimer) {
+        clearTimeout(confirmTimer);
+        confirmTimer = undefined;
+      }
+      if (!window.isDestroyed()) window.removeListener('closed', cancelDialog);
       if (response === 1 && generation === this.generation && !dialogAbort.signal.aborted) {
         resumeInput = undefined;
         await this.disconnect(generation);
       }
     } catch (error) {
-      log.warn('privacy exit confirmation failed', error);
-      if (generation === this.generation) {
-        resumeInput = undefined;
-        await this.lost(generation);
+      if (dialogAbort.signal.aborted && generation === this.generation) {
+        if (timedOut) log.info('privacy exit confirmation timed out');
+      } else {
+        log.warn('privacy exit confirmation failed', error);
+        if (generation === this.generation) {
+          resumeInput = undefined;
+          await this.lost(generation);
+        }
       }
     } finally {
+      if (confirmTimer) clearTimeout(confirmTimer);
       if (!window.isDestroyed()) window.removeListener('closed', cancelDialog);
       if (generation === this.generation) {
         try {

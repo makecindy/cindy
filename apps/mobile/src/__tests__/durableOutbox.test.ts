@@ -2102,6 +2102,18 @@ it.each([true, false])('revalidates a tapped companion message in the background
   expect(release).toHaveBeenCalledOnce();
 });
 
+it('retains a topic binding across restart and passes it to the delivery gate', async () => {
+  const { store, storage, deps } = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  const thread = { rootSessionId: 'main', rootClientId: 'root' };
+  await store.add({ ...message(), resourceRef, thread });
+  const restarted = createDurableOutbox(storage); await restarted.activate('alice');
+  const validateResource = vi.fn(async () => {});
+  await createDurableOutboxDelivery({ ...deps, store: restarted, validateResource }).run();
+  expect(validateResource).toHaveBeenCalledWith(expect.objectContaining({ thread }), resourceRef);
+  expect(deps.enqueue).toHaveBeenCalledOnce();
+});
+
 it('does not drop the resource gate when its persisted identity is corrupt', async () => {
   const storage = disk();
   const store = createDurableOutbox(storage); await store.activate('alice');
@@ -2782,6 +2794,194 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     unsubscribeOther();
   });
 
+  it.each(['before', 'during'] as const)('uses a pushed user row %s a stale history read after a lost reply', async timing => {
+    const { store, deps } = await setup();
+    await store.add(message());
+    deps.enqueue.mockRejectedValueOnce(new Error('lost reply'));
+    let observed = false;
+    const runner = createDurableOutboxDelivery({ ...deps, observedHistory: () => observed });
+    await runner.run();
+    expect(store.getSnapshot()[0]?.state).toBe('confirming');
+    observed = timing === 'before';
+    deps.history.mockImplementation(async () => {
+      observed = true;
+      return false;
+    });
+    runner.wake('mac-a');
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.history).toHaveBeenCalledTimes(timing === 'before' ? 0 : 1);
+  });
+
+  it('rotates slow history checks by client identity as the due list changes', async () => {
+    const { store, deps } = await setup();
+    for (const client of ['a', 'b', 'c']) {
+      await store.add({ ...message(client), state: 'host-owned', retrySafe: true });
+    }
+    const checks: string[] = [];
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      history: async record => {
+        checks.push(record.item.clientId);
+        now += 6_000;
+        if (checks.length === 6) runner.stop();
+        return false;
+      },
+    });
+    try {
+      await runner.run();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(checks).toEqual(['a', 'b', 'c', 'a', 'b', 'c']);
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    } finally {
+      runner.stop();
+      clock.mockRestore();
+    }
+  });
+
+  it('allows a fresh manual retry immediately but backs off the same waiting retry during history scans', async () => {
+    const { store, deps } = await setup();
+    const retry = { ...message('retry', 'other'), enqueueStarted: true, retryAfterConfirmedMiss: true as const };
+    await store.add(retry);
+    let waits = 0;
+    const stalled = deferred<boolean>();
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      sessionPolicy: async record => {
+        if (record.item.clientId !== 'retry') return 'deliver';
+        if (++waits > 4) runner.stop();
+        return 'wait';
+      },
+      history: async () => stalled.promise,
+    });
+    await runner.run();
+    expect(waits).toBe(1);
+    const failed = await store.update(store.getSnapshot()[0]!, { state: 'failed' });
+    await store.update(failed, { state: 'queued' });
+    for (const client of ['a', 'b']) await store.add({ ...message(client), state: 'host-owned', retrySafe: true });
+    const running = runner.run();
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(waits).toBe(2);
+      await runner.run();
+      expect(waits).toBe(2);
+      runner.wake('mac-a');
+      await runner.run();
+      expect(waits).toBe(3);
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    } finally {
+      runner.stop();
+      stalled.resolve(false);
+      await running;
+    }
+  });
+
+  it('keeps a delivery slot for new sends while old history reads stall across scans', async () => {
+    const { store, deps, runner } = await setup();
+    for (const client of ['older', 'old']) {
+      await store.add({ ...message(client), state: 'host-owned', retrySafe: true });
+    }
+    const stalled = deferred<boolean>();
+    deps.history.mockImplementation(() => stalled.promise);
+    const running = runner.run();
+    try {
+      await vi.waitFor(() => expect(deps.history).toHaveBeenCalled());
+      await runner.run();
+      await store.add({ ...message('new'), deviceId: 'mac-b' });
+      await runner.run();
+      expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['new']);
+      expect(deps.history).toHaveBeenCalledOnce();
+    } finally {
+      stalled.resolve(true);
+      await running;
+    }
+    await vi.waitFor(() => expect(deps.cleanup).toHaveBeenCalledTimes(2));
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(['new']);
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    runner.stop();
+  });
+
+  it('reports one history confirmation when local cache persistence trails server history', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'host-owned', retrySafe: true });
+    deps.history.mockResolvedValue(true);
+    const trace = vi.fn();
+    let cached = false;
+    const runner = createDurableOutboxDelivery({ ...deps, trace, cacheHistory: async () => cached });
+    await runner.run();
+    expect(store.getSnapshot()[0]?.historyConfirmed).toBe(true);
+    cached = true;
+    runner.wake('mac-a');
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(trace.mock.calls.filter(([name]) => name === 'send history confirmed')).toHaveLength(1);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('remembers recovery during a failed attempt without duplicating it or waking another device', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message('a', 's-a'), deviceId: 'dev-a' });
+    await store.add({ ...message('b', 's-b'), deviceId: 'dev-b' });
+    const calls: string[] = [];
+    const trace = vi.fn();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const delivery = createDurableOutboxDelivery({
+      ...deps, trace,
+      retryable: () => true,
+      projection: async record => {
+        calls.push(record.deviceId);
+        await pending;
+        throw new DeviceLinkError('DEVICE_OFFLINE', 'offline');
+      },
+    });
+    const running = delivery.run();
+    await vi.waitFor(() => expect(calls).toEqual(['dev-a', 'dev-b']));
+    delivery.wake('dev-a');
+    delivery.wake('dev-a');
+    await delivery.run();
+    expect(calls).toHaveLength(2);
+    release();
+    await running;
+    await vi.waitFor(() => expect(calls).toEqual(['dev-a', 'dev-b', 'dev-a']));
+    expect(trace).toHaveBeenCalledWith('send attempt failed', expect.objectContaining({
+      phase: 'projection', phaseMs: expect.any(Number),
+    }));
+    await delivery.run();
+    expect(calls).toHaveLength(3);
+    delivery.stop();
+  });
+
+  it('does not lose a device wake while persisting a retryable failure with a free slot', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message('a', 's-a'), deviceId: 'dev-a' });
+    const pending = store.update.bind(store);
+    let release!: () => void;
+    const written = new Promise<void>(resolve => { release = resolve; });
+    let writing = false;
+    vi.spyOn(store, 'update').mockImplementation(async (record, patch) => {
+      if (patch.error === 'offline') {
+        writing = true;
+        await written;
+      }
+      return pending(record, patch);
+    });
+    deps.projection.mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'offline'));
+    const delivery = createDurableOutboxDelivery(deps);
+    const running = delivery.run();
+    await vi.waitFor(() => expect(writing).toBe(true));
+    delivery.wake('dev-a');
+    await delivery.run();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    release();
+    await running;
+    await vi.waitFor(() => expect(deps.enqueue).toHaveBeenCalledOnce());
+    delivery.stop();
+  });
+
   it('device-scoped wake(deviceId) clears backoff only for the recovered device', async () => {
     const { store, deps } = await setup();
     const recA = { ...message('m-a', 'sess-a'), deviceId: 'dev-a' };
@@ -2931,8 +3131,11 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
       ...record,
       item: { ...record.item, clientId: 'm-legacy', sessionId: 'sess-legacy' },
     });
+    const fallbackTrace = vi.fn();
     const legacyFallback = createDurableOutboxDelivery({
       store: legacyStore,
+      trace: fallbackTrace,
+      sessionPolicy: async () => 'deliver' as const,
       isCurrent: () => true,
       canRun: () => true,
       createSessionAndEnqueue: vi.fn(async () => ({ kind: 'unsupported' as const })),
@@ -2955,6 +3158,10 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
 
     await legacyFallback.run();
     await vi.waitFor(() => expect(legacyStore.getSnapshot()[0]?.state).toBe('host-owned'));
+    expect(fallbackTrace).toHaveBeenCalledWith('send accepted', expect.objectContaining({
+      atomicFallback: expect.any(Number), lookupSession: expect.any(Number),
+      createSession: expect.any(Number), policy: expect.any(Number), enqueue: expect.any(Number),
+    }));
     expect(createMissingSession).toHaveBeenCalledOnce();
     expect(enqueue).toHaveBeenCalledOnce();
   });

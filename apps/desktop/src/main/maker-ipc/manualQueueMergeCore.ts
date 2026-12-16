@@ -7,12 +7,9 @@ import { LOCAL_TASK_ACTION_INPUT_AUTH, TASK_ACTION_INPUT_GUARD } from './taskAct
 export function mergeManualQueueContent(items: readonly AgentInputQueuedMessage[]): AgentInputQueuedMessage | null {
   const first = items[0];
   if (!first || items.some(item => !canManuallyMergePair(first, item) || !sameQueueBatchDispatchOptions(first, item) ||
-    Boolean(first.chatMessage.quotesEncoded) !== Boolean(item.chatMessage.quotesEncoded) ||
-    Boolean(first.voiceDictation) !== Boolean(item.voiceDictation) || item[HOST_ONLY_AGENT_PREFIX] || queuedAppMessageGuard(item) || Object.hasOwn(item, TASK_ACTION_INPUT_GUARD) ||
-    Object.hasOwn(item, LOCAL_TASK_ACTION_INPUT_AUTH) || item.feishuCardReply || item.waitingForRemoteAccount ||
-    item.supersedesUserClientId || item.bypassGhostHooks || item.expiresAtMs !== undefined || item.sessionRefs?.length ||
-    item.agentReferences?.length || item.contextFiles?.length || item.trustedSessionReferenceContexts?.length ||
-    item.chatMessage.pastedTextRanges?.length || item.chatMessage.slashCommandRanges?.length)) return null;
+    item[HOST_ONLY_AGENT_PREFIX] || queuedAppMessageGuard(item) || Object.hasOwn(item, TASK_ACTION_INPUT_GUARD) ||
+    Object.hasOwn(item, LOCAL_TASK_ACTION_INPUT_AUTH) || item.feishuCardReply ||
+    item.contextFiles?.length || item.trustedSessionReferenceContexts?.length)) return null;
 
   const files = items.flatMap(item => item.files ?? []);
   const images = items.flatMap(item => item.chatMessage.images ?? []);

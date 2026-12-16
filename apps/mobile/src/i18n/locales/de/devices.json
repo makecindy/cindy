@@ -137,10 +137,30 @@
       "recheckA11y": "Erneut nach Updates suchen",
       "checkFailed": "Update-Prüfung fehlgeschlagen.",
       "listBadgeA11y": "Cindy auf {{name}} auf {{version}} aktualisieren",
+      "noAvailableNow": "Im aktuellen Kanal ist kein installierbares Update verfügbar",
+      "verifiedAt": "Geprüft am {{time}}",
+      "checkAgain": "Nach Updates suchen",
+      "unsupported": "Dieser Computer unterstützt keine Remote-Update-Prüfung.",
+      "legacyChannel": "Dieser Computer konnte die neueste Version im aktuellen Kanal nicht prüfen.",
+      "downloadedTitle": "Version {{version}} heruntergeladen",
+      "computerOffline": "Der Computer ist offline. Prüfe erneut, sobald er wieder verbunden ist.",
+      "restartUnverified": "Die Version nach dem Neustart konnte nicht bestätigt werden. Prüfe erneut, sobald der Computer wieder verbunden ist.",
+      "installUnverified": "Die Installation konnte nicht bestätigt werden. Prüfe am Zielcomputer, ob eine Systemabfrage oder manuelle Installation erforderlich ist.",
+      "idleInstall": "Updates bei Inaktivität installieren",
+      "windowStart": "Startzeit",
+      "anyTime": "Jederzeit im Leerlauf",
+      "windowDuration": "Dauer",
+      "windowHours_one": "{{count}} Stunde",
+      "windowHours_other": "{{count}} Stunden",
+      "desktopTimeZone": "Computer-Zeitzone: {{zone}}",
+      "savingPolicy": "Wird gespeichert und auf dem Computer geprüft…",
+      "policyUnverified": "Die gespeicherten Einstellungen konnten nicht bestätigt werden. Prüfe den Computer und versuche es erneut.",
       "confirm": {
         "title": "Cindy auf „{{name}}“ aktualisieren?",
         "description": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Gerät neu gestartet. Die Fernverbindung wird kurz unterbrochen.",
         "busyWarning": "Auf diesem Gerät laufen Aufgaben oder Hintergrundarbeiten. Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
+        "interruptionHint": "Der Neustart kann laufende Arbeiten unterbrechen. Hintergrundbefehle und laufende Generierungen werden möglicherweise beendet.",
+        "localPermissionHint": "Wenn das System eine Berechtigung anfordert, muss sie am Zielcomputer bestätigt werden.",
         "linuxPermissionHint": "Bei verwalteten Linux-Installationen ist auf dem Zielcomputer ggf. ein Systempasswort erforderlich.",
         "windowsPermissionHint": "Bei Installationen in einem geschützten Ordner ist auf dem Zielcomputer ggf. eine Systemberechtigung erforderlich.",
         "action": "Jetzt aktualisieren"
@@ -294,9 +314,12 @@
         "never": "Noch nie online",
         "unknown": "Letzter Onlinezeitpunkt unbekannt",
         "justNow": "Gerade eben online",
-        "minutesAgo": "Vor {{count}} Minuten online",
-        "hoursAgo": "Vor {{count}} Stunden online",
-        "daysAgo": "Vor {{count}} Tagen online",
+        "minutesAgo_one": "Vor {{count}} Minute online",
+        "minutesAgo_other": "Vor {{count}} Minuten online",
+        "hoursAgo_one": "Vor {{count}} Stunde online",
+        "hoursAgo_other": "Vor {{count}} Stunden online",
+        "daysAgo_one": "Vor {{count}} Tag online",
+        "daysAgo_other": "Vor {{count}} Tagen online",
         "onDate": "Zuletzt online: {{date}}"
       }
     },
@@ -1059,7 +1082,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MRs",
-    "prMrCount_other": "{{count}} PRs"
+    "prMrCount_other": "{{count}} PRs",
+    "pin": "Oben anheften",
+    "unpin": "Lösen",
+    "pinned": "Angeheftet",
+    "pinFailed": "Das Anheften des Freundes konnte nicht geändert werden."
   },
   "companionProfile": {
     "avatar": "Avatar",
@@ -1145,7 +1172,10 @@
       "discord": "Discord"
     },
     "voice": "Sprachanruf",
-    "wallpaper": "Hintergrundbild"
+    "wallpaper": "Hintergrundbild",
+    "keepLocalProject": "Lokalen Projektordner und Automatisierungen behalten",
+    "deleteDescriptionPurge": "Entfernt {{name}}, trennt Gruppenchats und externe IM-Kanäle und löscht den lokalen Ordner, Automatisierungen, Chatverlauf und Worktrees. Dies kann nicht rückgängig gemacht werden.",
+    "deleteDescriptionKeepProject": "Entfernt {{name}} und trennt Gruppenchats sowie externe IM-Kanäle, behält aber den lokalen Ordner, Dateien und Automatisierungen als reguläres Projekt."
   },
   "companionImport": {
     "title": "Freund importieren",
@@ -1282,7 +1312,12 @@
     "switchConflict": "Der Hauptcomputer von {{name}} wurde bereits geändert, daher wurde nichts verschoben",
     "homeOutdated": "Auf dem Hauptcomputer „{{device}}“ läuft eine ältere Cindy-Version. Aktualisiere sie oder ändere dort den Hauptcomputer",
     "homeUnreachable": "„{{device}}“ ist nicht erreichbar. Der Computer muss online sein und „Geräten mit demselben Konto erlauben, diesen Computer zu steuern“ muss aktiviert sein",
-    "sendUnreachable": "Deine Nachricht hat den Hauptcomputer „{{device}}“ nicht erreicht; er ist möglicherweise offline. Du kannst auf einem anderen Computer fortfahren."
+    "sendUnreachable": "Deine Nachricht hat den Hauptcomputer „{{device}}“ nicht erreicht; er ist möglicherweise offline. Du kannst auf einem anderen Computer fortfahren.",
+    "deleteAction": "Freund löschen",
+    "deleteTitle": "„{{name}}“ löschen?",
+    "deleteConfirm": "Freund löschen",
+    "deleteDescriptionPurge": "Entfernt {{name}} sofort und trennt Gruppenchats sowie externe IM-Kanäle. Sobald der ursprüngliche Computer wieder online ist, werden der lokale Ordner, Automatisierungen, Chatverlauf und Worktrees im Hintergrund gelöscht.",
+    "deleteDescriptionKeepProject": "Entfernt {{name}} sofort und trennt Gruppenchats sowie externe IM-Kanäle. Sobald der ursprüngliche Computer wieder online ist, werden der lokale Ordner, Dateien und Automatisierungen im Hintergrund als reguläres Projekt behalten."
   },
   "sessionImport": {
     "search": "Aufgaben oder Ordner suchen",

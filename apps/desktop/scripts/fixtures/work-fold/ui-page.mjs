@@ -11,6 +11,10 @@ export default {
   real: 'MessageStream and its message locator, shared work-run grouping and process fold, WorkGroupBlock summary, rhythm bar with phase cards, overview line and headless current group, Markdown, theme and i18n',
   notCovered: 'Full CCAgentSessionView, live streaming updates, remote Host lines, #msg= navigation and the mobile renderer',
   cases: {
+    'automation-repeat': { about: 'Back-to-back automation runs keep each request aligned with its own work' },
+    'automation-long': { about: 'A narrow conversation with a long automation name keeps every stage visible', viewport: { width: 320, height: 720 } },
+    automation: { about: 'Completed automation with independent request and work disclosures' },
+    'automation-live': { about: 'Automation with a live timer and full-width work preview' },
     default: { about: 'Running: finished phases fold under one working line; the current narration and live steps stay below' },
     completed: { about: 'Completed: one worked line with the rhythm bar, the answer directly below; a phase card on hover, the failed step on click, the overview line as legend' },
     stopped: { about: 'Stopped without an answer: the last narration and group stay out of the fold' },
@@ -20,6 +24,19 @@ export default {
   },
   async check(page, ui) {
     const summary = page.locator('[data-work-summary]');
+    if (ui.case === 'automation-repeat') {
+      const sources = page.getByTestId('automation-request-pill');
+      const timers = page.locator('.work-group-title');
+      assert.equal(await sources.count(), 3);
+      assert.equal(await timers.count(), 3);
+      for (let i = 0; i < 3; i++) {
+        const source = await sources.nth(i).boundingBox();
+        const timer = await timers.nth(i).boundingBox();
+        assert.ok(Math.abs(source.y + source.height / 2 - timer.y - timer.height / 2) < 1);
+        assert.ok(source.x + source.width <= timer.x);
+      }
+      return;
+    }
     if (ui.case === 'generated-image') {
       const picture = page.locator('img[src^="data:image/svg+xml"]');
       await picture.first().waitFor({ state: 'visible' });
@@ -39,6 +56,42 @@ export default {
     assert.equal(await summary.count(), 1);
     assert.ok(await summary.locator('.work-rhythm-beat').count() >= 2);
     assert.equal(await summary.locator('.work-rhythm-beat[data-error]').count(), 1);
+    if (ui.case.startsWith('automation')) {
+      const source = page.getByTestId('automation-request-pill');
+      const status = summary.locator('button[data-scroll-disclosure-header]').first();
+      const a = await source.boundingBox();
+      const b = await status.boundingBox();
+      assert.ok(Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 1 && a.x + a.width <= b.x);
+      if (ui.case === 'automation-long') {
+        const rhythm = summary.locator('[data-work-rhythm]');
+        const failure = rhythm.locator('.work-rhythm-beat[data-error]');
+        const bar = await rhythm.boundingBox();
+        const beat = await failure.boundingBox();
+        assert.ok(await rhythm.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        const statusLabel = status.locator('.work-group-title');
+        assert.ok(bar.width >= beat.width && beat.x >= bar.x && beat.x + beat.width <= bar.x + bar.width);
+        assert.ok(await statusLabel.evaluate((el) => el.scrollWidth <= el.clientWidth));
+        await rhythm.locator('[data-failed]').click();
+        await summary.locator('[data-located] [data-message-client-id="build-1"]').waitFor({ state: 'visible' });
+        await ui.capture('failed-step');
+        return;
+      }
+      const name = source.locator('.automation-name');
+      assert.equal(await name.innerText(), 'PR #18522');
+      assert.ok(await name.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await source.click();
+      await page.getByTestId('automation-request-body').waitFor({ state: 'visible' });
+      await source.click();
+      await status.click();
+      await summary.locator('[data-work-rhythm-overview]').waitFor({ state: 'visible' });
+      assert.equal(await source.getAttribute('aria-expanded'), 'false');
+      const overview = await summary.locator('[data-work-rhythm-overview]').boundingBox();
+      const stream = await page.locator('.msg-stream-items').boundingBox();
+      assert.ok(overview.x >= stream.x && overview.x - stream.x <= 14);
+      assert.ok(Math.abs(overview.x + overview.width - stream.x - stream.width) < 1);
+      await ui.capture('work');
+      return;
+    }
     if (ui.case === 'focus') {
       const narration = summary.locator('[data-message-client-id="note-1"]');
       const highlightedNarration = narration.and(summary.locator('[class*="bg-[var(--surface-hover)]"]'));
