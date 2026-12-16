@@ -21,7 +21,12 @@ import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
-import { attachAdoptedDesktop, authenticatedClientSingleton } from './host-cutover-launch.js';
+import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
+import {
+  applyAttachedClientElectronPaths,
+  prepareAttachedClientDataDir,
+  type AttachedClientDataLayout,
+} from './attachedClientDataCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
@@ -35,7 +40,7 @@ import { initializeInstanceConfig } from './instance-runtime/config.js';
 import { configureIsolatedDevDeviceName } from './device-link/deviceName.js';
 import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 import { configureLinuxPasswordStore } from './linuxPasswordStore.js';
-import { configureGpuRenderingPolicy } from './gpuRenderingPolicy.js';
+import { configureGpuRenderingPolicy, readPersistedGpuRenderingPolicy } from './gpuRenderingPolicy.js';
 import { registerGpuCompositingBroadcast } from './gpuCompositingBroadcast.js';
 import { recognizeLinuxDebDesktopName } from './linuxDesktopName.js';
 import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxInstallation.js';
@@ -118,6 +123,7 @@ async function startDesktop(): Promise<void> {
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
+  let attachedClientData: AttachedClientDataLayout | null = null;
   try {
     const resetId = process.argv.find(value => value.startsWith('--reset-host-handover='))?.slice('--reset-host-handover='.length);
     let managedAttach = false;
@@ -148,6 +154,18 @@ async function startDesktop(): Promise<void> {
       if (linuxPaths && linuxTarget) {
         if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
         app.setPath('userData', linuxTarget);
+      } else {
+        attachedClientData = prepareAttachedClientDataDir({
+          appDataDir: app.getPath('appData'),
+          profileDir: source,
+          region: CURRENT_CINDY_REGION,
+          platform: process.platform,
+          sameDirectoryCutover: true,
+          expectedScope: cutoverScope(source),
+        });
+        if (attachedClientData && readPersistedGpuRenderingPolicy(attachedClientData.root, false)) {
+          earlyGpuPolicy = configureGpu(false, attachedClientData.root);
+        }
       }
     }
   } catch (error) {
@@ -235,7 +253,7 @@ async function startDesktop(): Promise<void> {
 
   setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
-  const profileDir = devFlags.userDataDirOverride ?? app.getPath('userData');
+  const profileDir = attachedClientData?.root ?? devFlags.userDataDirOverride ?? app.getPath('userData');
   initLogger({
     isPackaged: app.isPackaged,
     userDataDir: profileDir,
@@ -388,6 +406,9 @@ async function startDesktop(): Promise<void> {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+  if (attachedClientData) {
+    applyAttachedClientElectronPaths(app, attachedClientData);
+  }
   configureWindowsDirectoryPin(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'tools/windows-directory-pin/directory_pin.node'));
   configureWindowsAtomicRename({
     packagedBinary: app.isPackaged ? path.join(process.resourcesPath, 'tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : undefined,
@@ -407,6 +428,7 @@ async function startDesktop(): Promise<void> {
     platform: process.platform,
     resourcesPath: process.resourcesPath,
     homeDir: app.getPath('home'),
+    ...(attachedClientData ? { forbiddenProfileDir: attachedClientData.profileDir } : {}),
   });
 
   async function dispatch(): Promise<void> {

@@ -16,6 +16,7 @@ import {
   runClaudeCliLogin,
   runClaudeCliLongLivedToken,
 } from '../maker-host/claude-native-cli.desktop.js';
+import { claudeCliPlanUsageStartedAt } from '../maker-host/claude-native-cli.js';
 import type { ClaudeLongLivedTokenSource } from '@cindy/maker-core/claude-cli-login-status';
 import { parseClaudeOAuthUsageResponse } from '../../shared/claudeSubscriptionUsage.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
@@ -200,13 +201,28 @@ export async function readNativeCodexAccountAndRateLimits(
   };
 }
 
-export async function readNativeAccountUsage(provider: SubscriptionProvider, directory: string) {
+export interface NativeAccountUsageRead {
+  claudeUsage?: ReturnType<typeof parseClaudeOAuthUsageResponse>;
+  probeStartedAt?: number;
+  codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
+  codexCredits?: ReturnType<typeof codexCredits>;
+  codexResetCreditExpiries?: number[];
+  codexPlan?: string;
+}
+
+export async function readNativeAccountUsage(
+  provider: SubscriptionProvider,
+  directory: string,
+): Promise<NativeAccountUsageRead> {
   if (provider === 'anthropic') {
     const usage = await readClaudeCliPlanUsage(
       directory === path.join(homedir(), '.claude') ? undefined : directory,
     );
+    const probeStartedAt = claudeCliPlanUsageStartedAt(usage);
+    const claudeUsage = usage ? parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now()) : null;
     return {
-      claudeUsage: usage ? parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now()) : null,
+      claudeUsage,
+      ...(claudeUsage && probeStartedAt !== undefined ? { probeStartedAt } : {}),
     };
   }
   const rateLimits = await codexAccountRpc(directory, 'account/rateLimits/read', {}) as {

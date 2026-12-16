@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
@@ -21,7 +21,7 @@ const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
     'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed',
-    'notifyRemoteLinkClosed'].includes(node.name?.text ?? ''));
+    'notifyRemoteLinkClosed', 'retainGuardedProviderShareInvoke'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -35,6 +35,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     parseProviderSharePeer, providerShareHostPeer,
     isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
+    findReceivedShare: () => null, canCancelCrossRegionInvokeBeforeWrite: () => false,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
@@ -59,6 +60,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     openLinkInFlight: new Map(),
     invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
     linkedShareUpgrade: null,
+    pendingShareSwitches: new Map<string, Set<symbol>>(),
     transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
     ensureOnlineForRequest: async () => {},
     isScopedPeer: () => false,
@@ -72,7 +74,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
   };
-  return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed };')(...Object.values(dependencies));
+  return new Function(...Object.keys(dependencies), compiled + '; return { remoteInvoke, remoteBackgroundInvoke, closeRemoteLink, onRemoteLinkClosed, retainGuardedProviderShareInvoke };')(...Object.values(dependencies));
 }
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
@@ -185,6 +187,80 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
 
 const sharePeer = providerShareHostPeer('share', 'host');
 const receivedShare = { shareId: 'share', hostDeviceId: 'host', status: 'active', hostOnline: true, standbyOnline: true };
+
+it('blocks migration for the exact share without registering a transport request', () => {
+  const cancelOnPeer = vi.fn(() => true);
+  const deviceLink = new DeviceLinkClient({
+    getWsUrl: () => 'ws://fixture.invalid',
+    getToken: async () => null,
+    getHello: () => ({ deviceName: 'fixture', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    createWebSocket: () => { throw new Error('The fixture has no sockets'); },
+  });
+  const onProgress = vi.fn();
+  const offProgress = deviceLink.onPeerSendProgress(onProgress);
+  const pendingShareSwitches = new Map<string, Set<symbol>>();
+  const notePeerDrained = vi.fn();
+  const { retainGuardedProviderShareInvoke } = loadAdapters({
+    findReceivedShare: () => receivedShare,
+    client: Object.assign(deviceLink, { canCancelInvokeBeforeWrite: cancelOnPeer }),
+    pendingShareSwitches, linkedShareUpgrade: { notePeerDrained },
+  });
+  try {
+    const first = retainGuardedProviderShareInvoke('share');
+    expect(first).toBeTypeOf('function');
+    expect(cancelOnPeer).toHaveBeenCalledExactlyOnceWith(sharePeer);
+    const second = retainGuardedProviderShareInvoke('share');
+    expect([...pendingShareSwitches.keys()]).toEqual([sharePeer]);
+    expect(deviceLink.hasPendingRequestsTo(sharePeer)).toBe(false);
+    cancelOnPeer.mockReturnValue(false);
+    expect(retainGuardedProviderShareInvoke('share')).toBeUndefined();
+    first();
+    first();
+    expect(pendingShareSwitches.has(sharePeer)).toBe(true);
+    expect(notePeerDrained).not.toHaveBeenCalled();
+    second();
+    expect(pendingShareSwitches.has(sharePeer)).toBe(false);
+    expect(notePeerDrained).toHaveBeenCalledExactlyOnceWith(sharePeer);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(deviceLink.hasPendingRequestsTo(sharePeer)).toBe(false);
+  } finally {
+    offProgress();
+  }
+});
+
+it('accepts a shared open reply after its write deadline has passed', async () => {
+  let expired = false;
+  const assertBeforeWrite = vi.fn(() => {
+    if (expired) throw new Error('The switch offer has expired');
+  });
+  const authorityAfterWrite = vi.fn();
+  const requireActive = () => { if (expired) authorityAfterWrite(); };
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, payload, _timeout, options) => {
+    expect(payload.args?.[0]).toMatchObject({ op: 'open' });
+    options?.beforeDispatch?.();
+    options?.onRequestWritten?.();
+    expired = true;
+    options?.beforeDispatch?.();
+    return { ok: true, result: {} };
+  });
+  const remoteBackgroundInvoke = loadBackgroundInvoke({ getReceivedShares: () => [receivedShare], client: { invoke } });
+  const client = new RemoteAgentRunClient(randomUUID(), {
+    invoke: remoteAgentInvoker(sharePeer, remoteBackgroundInvoke),
+    register: (run: RemoteAgentRunClient) => run.onData(Buffer.from('{"t":"started","handle":{"id":"replacement"}}\n'), false),
+    unregister() {},
+  } as unknown as RemoteAgentPoller, {
+    onEvent() {}, onState() {}, onWs() {}, onClosed() {}, onRequest: async () => ({ type: 'callback', value: null }),
+  }, randomUUID);
+  await expect(client.open('claude-code', { sessionId: 'fixture' }, requireActive, undefined, true, {
+    signal: new AbortController().signal,
+    assertCurrent: assertBeforeWrite,
+  })).resolves.toEqual({ id: 'replacement' });
+  expect(assertBeforeWrite).toHaveBeenCalledOnce();
+  expect(authorityAfterWrite).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+  client.abandon('fixture-complete');
+});
+
 const standbyCatalog = { providers: [{ id: 'shared', agents: ['codex'], routing: {}, source: 'user',
   models: { codex: [{ id: 'model', name: 'Model', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high', supportsFastMode: true }] } }] };
 
@@ -570,13 +646,16 @@ it.each(['first-listing', 'recovery', 'unsubscribed', 'closed', 'closed and disa
 });
 
 
-it.each(['closed', 'ready'] as const)('only retries on an existing link (%s)', async state => {
+it.each(['closed', 'ready', 'delegated'] as const)('only retries on an existing embedded link (%s)', async state => {
   const wait = vi.fn();
   const open = vi.fn();
   const invoke = vi.fn(async () => ({ ok: true, result: 'sent' }));
+  const daemonInvoke = vi.fn();
   const run = loadBackgroundInvoke({
     ensureOnlineForRequest: wait, openRemoteLink: open,
-    client: { invoke, isLinkReady: () => state === 'ready', needsLinkRecovery: () => state === 'closed' },
+    isDelegatedToLiveDaemon: () => state === 'delegated',
+    invokeOutboundViaRemoteDaemon: daemonInvoke,
+    client: { invoke, isLinkReady: () => state !== 'closed', needsLinkRecovery: () => state === 'closed' },
   });
   const signal = new AbortController().signal;
   const result = run('host', 'maker:remote-agent:v1', [{ op: 'call', method: 'setModel' }], { cancelBeforeWrite: signal });
@@ -587,6 +666,7 @@ it.each(['closed', 'ready'] as const)('only retries on an existing link (%s)', a
     await expect(result).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
     expect(invoke).not.toHaveBeenCalled();
   }
+  expect(daemonInvoke).not.toHaveBeenCalled();
   expect(wait).not.toHaveBeenCalled();
   expect(open).not.toHaveBeenCalled();
 });

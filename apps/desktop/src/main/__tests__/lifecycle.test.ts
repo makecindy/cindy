@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { EventEmitter } from 'node:events';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 
 const scanFork = vi.hoisted(() => vi.fn());
 const electronPaths = vi.hoisted(() => ({ userData: '' }));
@@ -244,7 +245,7 @@ describe('runQuitDisposers', () => {
         if (mode === 'retire') throw refused;
       });
       const deps = {
-        onQuit, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
+        onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
         hasManagedRetirement: () => mode !== 'legacy',
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },
