@@ -241,17 +241,17 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   override init() {
     super.init()
     isForeground = WKApplication.shared().applicationState == .active
-    reloadStandaloneStatus()
-    hydrateCompanionsFromStandaloneCache()
-    hydrateTasks()
-    wireAudioCallbacks()
-    wireStandaloneCallbacks()
-    #if DEBUG
+    #if DEBUG && targetEnvironment(simulator)
     if let scenario = Self.previewScenario {
       loadPreview(scenario)
       return
     }
     #endif
+    reloadStandaloneStatus()
+    hydrateCompanionsFromStandaloneCache()
+    hydrateTasks()
+    wireAudioCallbacks()
+    wireStandaloneCallbacks()
     activateSession()
   }
 
@@ -502,7 +502,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     ))
   }
 
-  #if DEBUG
+  #if DEBUG && targetEnvironment(simulator)
   static let previewScenario: String? = {
     let arguments = ProcessInfo.processInfo.arguments
     guard let index = arguments.firstIndex(of: "-CindyWatchPreview"), index + 1 < arguments.count else { return nil }
@@ -526,15 +526,22 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       row("photos", "给旅行照片分类", "Sort the travel photos", "running", "已分好 320 张，还剩 80 张", "Sorted 320 photos, 80 left"),
       row("trip", "比较三个周末行程", "Compare three weekend trips", "idle", "推荐莫干山，车程最短，天气也最好", "Moganshan is closest with the best weather"),
     ].compactMap(Self.parseSessionItem)
+    let risky = scenario == "risky" || scenario == "risky-permissions"
     _ = approvalQueue.replace(with: [CindyWatchApprovalCardModel(
       requestId: "preview-approval", sessionId: "report", deviceId: "preview-mac",
-      sessionTitle: chinese ? "整理本周周报" : "Prepare the weekly report", hostName: "Mac mini", toolName: scenario == "risky" ? "SendMail" : "Read",
-      title: scenario == "risky" ? (chinese ? "发送邮件？" : "Send this email?") : (chinese ? "读取周报文件？" : "Read the weekly report?"),
-      detail: scenario == "risky" ? "mail" : (chinese ? "/Documents/周报.md" : "/Documents/weekly-report.md"), canAlwaysAllow: false,
-      requiresPhone: scenario == "risky"
+      sessionTitle: chinese ? "整理本周周报" : "Prepare the weekly report", hostName: "Mac mini", toolName: risky ? "SendMail" : "Read",
+      title: risky ? (chinese ? "发送邮件？" : "Send this email?") : (chinese ? "读取周报文件？" : "Read the weekly report?"),
+      detail: risky ? "mail" : (chinese ? "/Documents/周报.md" : "/Documents/weekly-report.md"), canAlwaysAllow: false,
+      requiresPhone: risky
     )])
     publishApprovalQueue()
-    publishComplicationSnapshot()
+    switch scenario {
+    case "dispatch": beginDispatch()
+    case "confirm": beginDispatch(NSLocalizedString("watch.phrase.summary", comment: ""))
+    case "permissions", "risky-permissions": showApprovalSheet = true
+    case "trip", "photos": selectedSession = sessions.first { $0.id == scenario }
+    default: break
+    }
   }
   #endif
 

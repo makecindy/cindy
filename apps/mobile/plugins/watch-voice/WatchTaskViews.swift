@@ -24,7 +24,11 @@ private struct WatchPrivacyShield: ViewModifier {
   @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
   func body(content: Content) -> some View {
-    content.redacted(reason: isLuminanceReduced || scenePhase != .active ? .privacy : [])
+    let obscured = isLuminanceReduced || scenePhase != .active
+    content
+      .opacity(obscured ? 0 : 1)
+      .accessibilityHidden(obscured)
+      .allowsHitTesting(!obscured)
   }
 }
 
@@ -83,18 +87,24 @@ struct WatchTaskHomeView: View {
       .navigationDestination(item: $controller.selectedSession) { session in
         WatchTaskDetailView(controller: controller, session: session).watchPrivacyShield()
       }
-      .sheet(isPresented: $controller.showDispatch) { WatchDispatchView(controller: controller).watchSheet() }
-      .sheet(isPresented: $controller.showCallScreen) { WatchVoiceCallView(controller: controller).watchSheet() }
-      .sheet(isPresented: $controller.showApprovalSheet) { WatchApprovalListView(controller: controller).watchSheet() }
-      .sheet(isPresented: $showDevices) { WatchDevicesView(controller: controller).watchSheet() }
-      .sheet(isPresented: $showSettings) {
-        NavigationStack { WatchSettingsView(controller: controller) }.watchSheet()
-      }
-      .sheet(isPresented: $showBriefing) {
-        NavigationStack { WatchBriefingView(controller: controller).privacySensitive() }.watchSheet()
-      }
+    }
+    .sheet(isPresented: $controller.showDispatch) { WatchDispatchView(controller: controller).watchSheet() }
+    .sheet(isPresented: $controller.showCallScreen) { WatchVoiceCallView(controller: controller).watchSheet() }
+    .sheet(isPresented: $controller.showApprovalSheet) { WatchApprovalListView(controller: controller).watchSheet() }
+    .sheet(isPresented: $showDevices) { WatchDevicesView(controller: controller).watchSheet() }
+    .sheet(isPresented: $showSettings) {
+      NavigationStack { WatchSettingsView(controller: controller) }.watchSheet()
+    }
+    .sheet(isPresented: $showBriefing) {
+      NavigationStack { WatchBriefingView(controller: controller).privacySensitive() }.watchSheet()
     }
     .watchPrivacyShield()
+    #if DEBUG && targetEnvironment(simulator)
+    .onAppear {
+      if WatchVoiceController.previewScenario == "briefing" { showBriefing = true }
+      if WatchVoiceController.previewScenario == "devices" { showDevices = true }
+    }
+    #endif
   }
 
   private var dispatchSection: some View {
