@@ -279,13 +279,13 @@ function LocationProbe() {
   return <div data-testid="location-probe">{`${location.pathname}${location.search}`}</div>;
 }
 
-it('shows scrollable recent active tasks default unchecked, opens ready imported task on finish, and deep-links companion rows', async () => {
+it.each(['reply', 'progress-first'])('opens the ready imported task and deep-links companion rows (%s)', async (order) => {
   mock.balance.mockResolvedValue(null);
   let progressListener: ((view: unknown) => void) | undefined;
   let candidatesExhausted = false;
-  const startMock = vi.fn(async (keys: string[]) => ({
+  const completed = (keys: string[]) => ({
     requestId: 'req-1',
-    status: 'completed' as const,
+    status: 'done' as const,
     startedAt: Date.now(),
     finishedAt: Date.now(),
     items: keys.map((key, idx) => ({
@@ -300,7 +300,13 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
       issue: null,
       sessionId: `sess-${idx + 1}`,
     })),
-  }));
+  });
+  const startMock = vi.fn(async (keys: string[]) => {
+    const done = completed(keys);
+    if (order === 'reply') return done;
+    progressListener?.(done);
+    return { ...done, status: 'running', finishedAt: null, items: [] };
+  });
   const candidates = Array.from({ length: 12 }, (_, idx) => ({
     key: `claude:task-${idx + 1}`,
     source: 'claude' as const,
@@ -372,6 +378,9 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
   });
   expect(startMock).toHaveBeenCalledWith(['claude:task-1']);
   expect(progressListener).toBeTypeOf('function');
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
+  act(() => progressListener?.({ ...completed([]), status: 'running', finishedAt: null }));
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
 
   act(() => parkFirstRunGuide());
   candidatesExhausted = true;

@@ -123,7 +123,7 @@ export const imBotSettings = defineSettings({
   },
   cindyWecom: {
     id: 'imBot.cindy.wecom',
-    isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
+    isVisible: (context) => context.mode === 'cloud' && showCindyGroup(context) && context.officialWecomVisible === true,
     fallbackTargetId: 'im-bot-apps',
     tab: 'im-bot',
     targetId: 'cindy-im-wecom',
