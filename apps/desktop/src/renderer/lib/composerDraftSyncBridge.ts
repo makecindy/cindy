@@ -516,7 +516,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (legacy?.deviceId !== deviceId) return;
     const prefix = adapter.getOwnerPrefix();
     if (key !== `${prefix}${localKey}`) return;
-    clearMigratedComposerDraft(key, legacy.updatedAt);
+    retireHostPersistence(key, localKey, legacy.updatedAt);
     legacyRemoteDeviceByKey.delete(key);
   }
 
@@ -1366,7 +1366,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         (snapshot.pendingClear && snapshot.pendingClear.clearedAt >= legacyDraft.updatedAt);
       if (legacyDraft && hasCurrentText) {
         legacy.delete(localKey);
-        clearMigratedComposerDraft(key, legacyDraft.updatedAt);
+        retireHostPersistence(key, localKey, legacyDraft.updatedAt);
       }
       if (snapshot.revision > 0) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, snapshot.revision));
@@ -1846,13 +1846,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied && res.draft) observeLiveHostDraft(revKey, res.revision);
-      if (res.applied && res.draft?.text === plain && JSON.stringify(docFromDraftRecord(res.draft)) === richKey) {
+      const confirmedEmpty = !res.draft && plain.trim().length === 0;
+      if (confirmedEmpty || (res.applied && res.draft?.text === plain && JSON.stringify(docFromDraftRecord(res.draft)) === richKey)) {
         confirmStaging?.();
         const imported = failedLocalImports.get(key);
         if (imported) retireHostPersistence(key, localKey, imported.updatedAt);
         confirmedEdits.set(key, editAtDispatch);
       }
-      if (res.applied || (!res.draft && plain.trim().length === 0)) {
+      if (res.applied || confirmedEmpty) {
         rememberSyncedText(revKey, res.revision, plain, richKey);
       } else if (res.draft) {
         applyRecord(res.draft, 'setText');
@@ -1860,7 +1861,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     } catch (err) {
       if (target.kind === 'local' && missingHostDraftHandler(err) &&
           isRequestOwnerCurrent(ownerAtStart, generation, localOwner) && isClearEpochCurrent(key, clearEpochAtStart)) {
-        updateMissingHostDraft(key, textDoc);
+        if (!remoteSessionDeviceFor(localKey, key)) updateMissingHostDraft(key, textDoc);
       }
       log.debug('pushText failed', { localKey, error: String(err) });
     } finally {
