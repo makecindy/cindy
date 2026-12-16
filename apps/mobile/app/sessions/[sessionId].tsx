@@ -28,7 +28,7 @@ import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import type { ViewInstance, ScrollViewInstance } from 'react-native';
 import { useTaskListBack } from '@/utils/useTaskListBack';
 import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
-import { ComposerAttachmentPreview } from "@/session/ComposerAttachmentPreview";
+import { ComposerAttachmentPreview, shouldSuspendAndroidDraftPdfPreview } from "@/session/ComposerAttachmentPreview";
 import { snapshotRichAnswerValues } from '@/session/RichAnswer';
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
 import { deviceDisplayName } from '@/device-link/deviceName';
@@ -13972,7 +13972,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             attachments={attachments}
             images={composerGalleryImages}
             selectedId={composerPreviewAttachmentId}
-            suspendPdfPreview={Platform.OS === 'android' && !liveScreensFocused}
+            suspendPdfPreview={shouldSuspendAndroidDraftPdfPreview(Platform.OS, liveScreensFocused)}
             annotation={composerAnnotations.trayAnnotation}
             resolveRemoteMedia={resolveRemoteMedia}
             onClose={() => setComposerPreviewAttachmentId(null)}

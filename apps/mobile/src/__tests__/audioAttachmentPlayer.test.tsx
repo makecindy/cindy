@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
-import { readFileSync } from 'node:fs';
-import { URL } from 'node:url';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioAttachmentPlayer } from '@/session/AudioAttachmentPlayer';
 import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
-import { ComposerAttachmentPreview } from '@/session/ComposerAttachmentPreview';
+import { ComposerAttachmentPreview, shouldSuspendAndroidDraftPdfPreview } from '@/session/ComposerAttachmentPreview';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 import type { RemoteSerializedAttachment } from '@/session/types';
@@ -351,9 +349,6 @@ describe('Android task draft PDF route lifecycle', () => {
   const pdf = { ...resultMeta, url: 'data:application/pdf;base64,JVBERg==', mimeType: 'application/pdf' };
   const onClose = vi.fn();
   const annotation = { submitLabel: 'Keep annotation', onSubmit() {} };
-  const routeSource = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
-  const caller = routeSource.match(/<ComposerAttachmentPreview[\s\S]*?\/>/)?.[0];
-  if (!caller) throw new Error('Missing task draft preview caller');
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     runtime.os = 'android';
@@ -372,11 +367,15 @@ describe('Android task draft PDF route lifecycle', () => {
   ) {
     await act(async () => root.render(<ComposerAttachmentPreview attachments={[draft]}
       images={annotate ? [annotatedImage] : []} selectedId={draft.id} onClose={onClose} annotation={annotation}
-      resolveRemoteMedia={lookup} suspendPdfPreview={runtime.os === 'android' && !focused} />));
+      resolveRemoteMedia={lookup} suspendPdfPreview={shouldSuspendAndroidDraftPdfPreview(runtime.os, focused)} />));
   }
 
-  it('wires task focus to PDF suspension only on Android', () => {
-    expect(caller).toContain("suspendPdfPreview={Platform.OS === 'android' && !liveScreensFocused}");
+  it('suspends the draft PDF only when an Android task loses focus', () => {
+    expect(shouldSuspendAndroidDraftPdfPreview('android', false)).toBe(true);
+    expect(shouldSuspendAndroidDraftPdfPreview('android', true)).toBe(false);
+    expect(shouldSuspendAndroidDraftPdfPreview('ios', false)).toBe(false);
+    expect(shouldSuspendAndroidDraftPdfPreview('ios', true)).toBe(false);
+    expect(shouldSuspendAndroidDraftPdfPreview('web', false)).toBe(false);
   });
 
   it('releases the pending Android PDF renderer when the task blurs and reopens the unchanged draft on refocus', async () => {

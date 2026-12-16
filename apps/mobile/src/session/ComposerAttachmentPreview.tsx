@@ -9,6 +9,10 @@ import type { MobileMessageGalleryImage } from "./messageGallery";
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from "./remoteMedia";
 import type { RemoteSerializedAttachment } from "./types";
 
+export function shouldSuspendAndroidDraftPdfPreview(platform: string, taskFocused: boolean): boolean {
+  return platform === "android" && !taskFocused;
+}
+
 export function ComposerAttachmentPreview({
   attachments,
   images,
