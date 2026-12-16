@@ -916,7 +916,7 @@ function FilePreviewPage({
       <TextPreviewPage
         key={JSON.stringify([
           maker.fileBrowser.cacheScope, deviceId, sshMediaContext?.remoteHostId, sshMediaContext?.sessionId,
-          workdir, item.relPath,
+          workdir, item.relPath, item.mtimeMs, item.sizeBytes,
         ])}
         cacheScope={maker.fileBrowser.cacheScope}
         deviceId={deviceId}
@@ -1361,7 +1361,7 @@ function TextPreviewPage({
   } | null>(null);
   const cacheable = !!workdir;
   const [state, setState] = useState<TextPreviewState>(() => {
-    const cached = cacheable ? getCachedPreviewText(cacheScope, workdir, item.relPath, item.mtimeMs, deviceId) : null;
+    const cached = cacheable ? getCachedPreviewText(cacheScope, workdir, item.relPath, item.mtimeMs, deviceId, item.sizeBytes) : null;
     return cached
       ? {
           status: 'ready',
@@ -1418,7 +1418,7 @@ function TextPreviewPage({
           truncated: res.data.truncated === true,
           content: richKind ? content : undefined,
         };
-        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId);
+        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
         completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })
