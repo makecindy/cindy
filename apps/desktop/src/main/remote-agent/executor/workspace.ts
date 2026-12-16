@@ -1295,15 +1295,31 @@ export class ExecutorWorkspace {
         let i = inQuoted ? index + 1 : index;
         while (i < text.length) {
           const ch = text[i];
-          if (ch === "'" || ch === '"') {
-            if (text[i + 1] === ch) {
+          if (ch === '\\') {
+            if (text[i + 1] === '\n') {
               i += 2;
               continue;
             }
-            if (text[i + 1] === '/') return true;
-            return ch === '"' && (text[i + 1] === '$' || text[i + 1] === '\x60');
+            if (text[i + 1] === '\r' && text[i + 2] === '\n') {
+              i += 3;
+              continue;
+            }
+            return text[i + 1] === '/';
           }
-          if (ch === '\\' && text[i + 1] === '/') return true;
+          if (ch === "'" || ch === '"') {
+            let j = i + 1;
+            if (ch === '"') {
+              while (text[j] === '\\' && (text[j + 1] === '\n' || (text[j + 1] === '\r' && text[j + 2] === '\n'))) {
+                j += text[j + 1] === '\n' ? 2 : 3;
+              }
+            }
+            if (text[j] === ch) {
+              i = j + 1;
+              continue;
+            }
+            if (text[j] === '/') return true;
+            return ch === '"' && (text[j] === '$' || text[j] === '\x60');
+          }
           if (/[\s/;|&()<>$\x60*?[{]/.test(ch)) return true;
           if (ch === listSeparator && inPathList(start)) return true;
           return false;
