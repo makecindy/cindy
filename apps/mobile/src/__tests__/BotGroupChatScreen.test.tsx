@@ -171,6 +171,8 @@ vi.mock('react-native', () => {
         if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
       },
       style: { minHeight: Object.assign({}, ...[style].flat()).minHeight,
+        maxHeight: Object.assign({}, ...[style].flat()).maxHeight,
+        overflow: Object.assign({}, ...[style].flat()).overflow,
         flexShrink: Object.assign({}, ...[style].flat()).flexShrink,
         paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
         paddingLeft: [style].flat().filter(Boolean).findLast((item: any) => item.paddingLeft !== undefined)?.paddingLeft,
@@ -7041,6 +7043,62 @@ describe('Topic Mode interactive UI flows', () => {
     }));
     expect(byId('botGroup.composer.titleInput')).toBeNull();
     expect(byId('botGroup.composer.newTopic')).not.toBeNull();
+  });
+
+  async function layoutTopicCard(width: number, height: number) {
+    const card = byId('botGroup.message.press.resize')!;
+    const content = Array.from(card.querySelectorAll('div')).find(node =>
+      (node as any).nativeLayout && node.textContent?.includes('Tablet topic body'));
+    expect(content).toBeDefined();
+    await act(async () => (content as any).nativeLayout({ nativeEvent: { layout: { width, height } } }));
+    return content!;
+  }
+
+  function resizableTopicGroup() {
+    return group({
+      serverBacked: true, chatMode: 'topic', supportsTopicMode: true, topicPostPermission: 'all',
+      messages: [message('resize', 1, { authorKind: 'user', isSelf: true, content: 'Tablet topic body '.repeat(24) })],
+    });
+  }
+
+  it.each([false, true])('removes stale topic controls when an Android tablet pane widens (expanded: %s)', async expanded => {
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    const initialWindow = h.window;
+    onTestFinished(() => { h.window = initialWindow; });
+    const data = resizableTopicGroup();
+    const resize = async (width: number, height: number) => {
+      h.window = { ...initialWindow, width, height: 800 };
+      await render(data, 'ready', undefined, '');
+      return layoutTopicCard(width - 80, height);
+    };
+    await resize(420, 320);
+    expect(byId('botGroup.topicCard.expand')).not.toBeNull();
+    if (expanded) await click('botGroup.topicCard.expand');
+    await resize(1080, 144);
+    expect(byId('botGroup.topicCard.expand')).toBeNull();
+    expect(byId('botGroup.topicCard.collapse')).toBeNull();
+    const body = await resize(420, 320);
+    expect(byId(expanded ? 'botGroup.topicCard.collapse' : 'botGroup.topicCard.expand')).not.toBeNull();
+    expect(body.style.maxHeight).toBe('');
+    expect(body.parentElement?.style.maxHeight).toBe(expanded ? '' : '220px');
+    expect(body.parentElement?.style.overflow).toBe(expanded ? '' : 'scroll');
+    if (expanded) await click('botGroup.topicCard.collapse');
+    await resize(710, 240);
+    expect(byId('botGroup.topicCard.expand')).toBeNull();
+    expect(byId('botGroup.topicCard.collapse')).toBeNull();
+  });
+
+  it.each(['android', 'ios'])('retains the topic threshold and manual controls on a %s phone', async platform => {
+    h.platform.OS = platform;
+    h.chat.server = true;
+    await render(resizableTopicGroup(), 'ready', undefined, '');
+    await layoutTopicCard(310, 240);
+    expect(byId('botGroup.topicCard.expand')).toBeNull();
+    await layoutTopicCard(310, 241);
+    await click('botGroup.topicCard.expand');
+    await click('botGroup.topicCard.collapse');
+    expect(byId('botGroup.topicCard.expand')).not.toBeNull();
   });
 
   it('shows read-only managers-only notice to ordinary members in topic mode', async () => {
