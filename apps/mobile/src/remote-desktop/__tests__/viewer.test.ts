@@ -127,6 +127,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
   const videoFrames = new Map<number, () => void>();
   let id = 0;
   const video = Object.assign(elements.video, {
+    currentTime: 0,
     videoWidth: 1920,
     videoHeight: 1080,
     readyState: 2,
@@ -140,7 +141,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     cancelVideoFrameCallback: (key: number) => videoFrames.delete(key),
   });
   const dataChannel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close() {} };
+  let peer: Peer;
   class Peer {
+    constructor() { peer = this; }
+    onconnectionstatechange?: () => void;
     connectionState = 'connected';
     localDescription = { sdp: "offer" };
     createDataChannel() {
@@ -208,6 +212,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     bgDraws,
     bgClear: bgContext.clearRect,
     videoFrames,
+    connection: (state: string) => {
+      peer.connectionState = state;
+      peer.onconnectionstatechange!();
+    },
     playVideo: () => {
       const config = messages.findLast((m) => m.type === "iceConfig");
       windowListeners.message({
@@ -220,7 +228,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
       videoFrames.clear();
       pending.forEach((fn) => fn());
     },
-    timeupdate: () => listeners["video:timeupdate"]({}),
+    timeupdate: () => {
+      video.currentTime += 1;
+      listeners["video:timeupdate"]({});
+    },
     send: (message: object) =>
       windowListeners.message({ data: JSON.stringify(message) }),
     flush: () => intervals.forEach((fn) => fn()),
@@ -1864,6 +1875,31 @@ describe("remote desktop network status layer", () => {
 });
 
 describe("remote desktop three-segment backdrop", () => {
+  it.each([true, false])("waits for fresh media after transport reconnects (frame callbacks: %s)", (callback) => {
+    const client = viewer(true, callback);
+    client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+    client.send({ type: "control", enabled: true });
+    client.playVideo();
+    client.videoFrame();
+    client.frame();
+    client.frame();
+    const streams = () => client.messages.filter((message) => message.type === "streaming");
+    expect(streams()).toHaveLength(1);
+    client.connection("disconnected");
+    const release = client.messages.findLast((message) => message.type === "input");
+    client.send({ type: "ack", epoch: "video", sequence: release?.sequence });
+    client.connection("connected");
+    client.send({ type: "events", events: [{ kind: "text", text: "stale" }] });
+    expect.soft(client.dataChannel.send).not.toHaveBeenCalled();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(1);
+    if (callback) client.videoFrame();
+    else client.timeupdate();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(2);
+  });
   it.each([true, false])(
     "only repaints live video on media progress (frame callbacks: %s)",
     (callback) => {

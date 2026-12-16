@@ -34,6 +34,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var timer: Timer?
   private var iceTimer: Timer?
   private var disconnectTimer: Timer?
+  private var recoveryTimer: Timer?
   private var statsTimer: Timer?
   private struct StatsSample {
     var id: String
@@ -292,7 +293,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     guard !stopped else { return }
     stopped = true
     pendingViewChallenge = nil
-    for task in [timer, iceTimer, disconnectTimer, statsTimer] { task?.invalidate() }
+    for task in [timer, iceTimer, disconnectTimer, recoveryTimer, statsTimer] { task?.invalidate() }
     if let sink { track?.remove(sink) }
     sink?.onFrame = nil
     sink = nil
@@ -313,6 +314,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           peer?.connectionState == .connected, let channel, channel.readyState == .open,
           channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
           let events = message["events"] as? [[String: Any]], events.count <= 64,
+          (disconnectTimer == nil && recoveryTimer == nil) || events.allSatisfy({ $0["kind"] as? String == "release" }),
           let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
           data.count <= 32_768 else { return false }
     return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
@@ -442,13 +444,20 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       else if newState == .disconnected {
         self.resetStats()
         guard self.disconnectTimer == nil else { return }
+        self.recoveryTimer?.invalidate()
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
         self.timer?.invalidate()
-        self.disconnectTimer?.invalidate()
-        self.disconnectTimer = nil
-        if self.frameReady { self.post("streaming") }
+        if let disconnectTimer = self.disconnectTimer {
+          disconnectTimer.invalidate()
+          self.disconnectTimer = nil
+          if self.frameReady {
+            self.recoveryTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in
+              self?.fail("disconnected")
+            }
+          }
+        }
       }
     }
   }
@@ -465,8 +474,10 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in
         guard let self, !self.stopped else { return }
-        guard self.onFrame(frame) else { return }
-        if !self.frameReady {
+        guard self.disconnectTimer == nil, self.onFrame(frame) else { return }
+        if !self.frameReady || self.recoveryTimer != nil {
+          self.recoveryTimer?.invalidate()
+          self.recoveryTimer = nil
           self.frameReady = true
           self.diagnose("first-frame")
           self.post("videoFrameReady")

@@ -442,6 +442,7 @@ export function RemoteDesktopSession({
   const connecting = useRef(false);
   const ready = useRef(false);
   const streaming = useRef(false);
+  const waitingForRecoveryFrame = useRef(false);
   const mediaAttempt = useRef<string | null>(null);
   const rtcDiagnosticThrottle = useRef(createRtcDiagnosticThrottle());
   const receiveWindow = useRef({
@@ -848,7 +849,8 @@ export function RemoteDesktopSession({
       void request<{ editable: boolean }>({ op: "editableClick", ...fieldTap })
         .then((result) => {
           if (valid && result?.editable === true && active.current === current &&
-              current.controlling && !viewOnlyRef.current && focusedRef.current &&
+              current.controlling && !waitingForRecoveryFrame.current &&
+              !viewOnlyRef.current && focusedRef.current &&
               AppState.currentState === "active") {
             setFullKeys(false);
             setKeyboard(true);
@@ -1010,7 +1012,13 @@ export function RemoteDesktopSession({
     [request, send, t, abandonChannelRequests, deviceId, videoRoute],
   );
   const inputAllowed = (controlling: boolean) =>
-    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay;
+    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay && !waitingForRecoveryFrame.current;
+  const suspendMediaInput = () => {
+    if (waitingForRecoveryFrame.current) return;
+    waitingForRecoveryFrame.current = true;
+    setFieldTap(null);
+    send({ type: "control", enabled: false, release: true });
+  };
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
@@ -1182,6 +1190,7 @@ export function RemoteDesktopSession({
       if (previous) pendingMediaOffers.current.delete(previous);
       mediaAttempt.current = null;
       viewerMedia.reset();
+      waitingForRecoveryFrame.current = false;
       videoRoute.rebuild();
       streaming.current = false;
       receiveWindow.current = {
@@ -2282,6 +2291,7 @@ export function RemoteDesktopSession({
         break;
       case "reconnecting":
         if (viewerMedia.matches(message.attemptId)) {
+          suspendMediaInput();
           setNetwork(null);
           setStatus("reconnecting");
         }
@@ -2491,7 +2501,7 @@ export function RemoteDesktopSession({
         break;
       case "streaming":
       case "framePresented": {
-        const waiting = viewerMedia.waitingForDisplay;
+        const waiting = viewerMedia.waitingForDisplay || waitingForRecoveryFrame.current;
         if (message.type === "streaming") {
           if (!viewerMedia.streaming(message.attemptId)) return;
           if (NativeRemoteDesktopView)
@@ -2507,6 +2517,7 @@ export function RemoteDesktopSession({
           timing.current?.("screenshot-presented");
           if (waiting) setStatus("compatibility");
         }
+        waitingForRecoveryFrame.current = false;
         setFrameReady(true);
         if (waiting && canSwitchDisplay())
           send({ type: "control", enabled: inputAllowed(current.controlling) });
@@ -2515,6 +2526,7 @@ export function RemoteDesktopSession({
       case "fallback": {
         const reason = viewerMedia.fallbackReason(message);
         if (!viewerMedia.fallback(message)) return;
+        if (streaming.current) suspendMediaInput();
         if ((videoRoute.current ?? connectionRouteRef.current) === "direct")
           mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
             reason: remoteDesktopAttemptEndReason(reason),
@@ -2583,7 +2595,8 @@ export function RemoteDesktopSession({
         break;
       }
       case "fieldTap": {
-        if (caps?.editableClick && canInput && !keyboard && Number.isSafeInteger(message.sequence))
+        if (caps?.editableClick && canInput && inputAllowed(current.controlling) &&
+            !keyboard && Number.isSafeInteger(message.sequence))
           setFieldTap({ lease: current.lease, sequence: message.sequence as number });
         break;
       }
