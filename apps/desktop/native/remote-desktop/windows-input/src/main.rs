@@ -9,6 +9,7 @@ use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 mod desktop;
 mod mute;
+mod editable;
 mod selection;
 mod privacy;
 mod verify;
@@ -195,6 +196,17 @@ fn main() {
             }
             return;
         }
+        Some(flag @ ("--editable-check" | "--editable-at")) => {
+            let check = flag == "--editable-check";
+            let answer = match (check, editable::run(check)) {
+                (true, Ok(true)) => "editable-v1",
+                (false, Ok(true)) => "editable",
+                (false, Err(())) => std::process::exit(2),
+                _ => "other",
+            };
+            let _ = write_line(answer);
+            return;
+        }
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
             let _ = write_line("locked");
@@ -270,6 +282,7 @@ fn main() {
     });
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
+    let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
         let _ = write_line(&format!("error input_desktop {status}"));
@@ -295,6 +308,9 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
+        let check_button = report_desktop
+            && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0)
+            && selection::require_normal_desktop().is_ok();
         for e in events {
             if desktop.bind() != Ok(false) {
                 break 'input;
@@ -373,7 +389,12 @@ fn main() {
         if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
-        if !write_line("ok") {
+        let reply = if check_button && selection::require_normal_desktop().is_ok() {
+            "ok normal-desktop"
+        } else {
+            "ok"
+        };
+        if !write_line(reply) {
             break;
         }
     }

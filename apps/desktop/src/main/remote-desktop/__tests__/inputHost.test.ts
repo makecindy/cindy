@@ -191,6 +191,28 @@ describe('native input lifecycle', () => {
     },
   );
 
+  it('binds the Windows click to the physical pixels sent to the input service', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const convert = vi.spyOn(screen, 'dipToScreenPoint').mockReturnValue({ x: -72, y: 311 });
+    const connection = { request: vi.fn(async () => 'ok\n'), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+    const host = new DesktopInputHost(vi.fn());
+    const record = vi.spyOn(host.windowsEditable, 'record');
+    const events = [true, false].map((down) => ({
+      kind: 'button' as const, button: 0 as const, down, x: 0.2, y: 0.71,
+    }));
+    try {
+      await host.start('1');
+      expect(await host.input(events)).toBe(true);
+      const mapped = events.map((event) => ({ ...event, x: -72, y: 311 }));
+      expect(record).toHaveBeenCalledExactlyOnceWith('1', events, mapped);
+      expect(connection.request).toHaveBeenCalledExactlyOnceWith(JSON.stringify(mapped));
+    } finally {
+      convert.mockRestore();
+      await host.release();
+    }
+  });
+
   it('retains Windows ownership until queued text and native release are acknowledged', async () => {
     vi.useFakeTimers();
     Object.defineProperty(process, 'platform', { value: 'win32' });
