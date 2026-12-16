@@ -1210,6 +1210,20 @@ describe('pending image gallery updates', () => {
 });
 
 describe('gallery prefetch boundaries', () => {
+  it('withdraws the gallery request on exit without requiring a session teardown', async () => {
+    const url = 'xdt-image://cache/gallery.png';
+    const image: ImageLightboxProps['images'][number] = { key: url, title: 'gallery', url,
+      payload: { kind: 'media', title: 'gallery', body: '', media: { kind: 'image', url, previewable: false } } };
+    const signals: AbortSignal[] = [];
+    await act(async () => { mount({ images: [image], initialUrl: url, onResolveRemoteMedia: async (_media, options) => {
+      if (options?.signal) signals.push(options.signal);
+      return new Promise<never>(() => {});
+    } }); });
+    expect(signals.map(signal => signal.aborted)).toEqual([false]);
+    await act(async () => root.render(null));
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
   it.each([0, 1])('promotes the last selected image %i ahead of background work without downloading it twice', async (selected) => {
     const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>((key) => ({ key, title: key, url: `xdt-image://cache/${key}.png`,
       payload: { kind: 'media', title: key, body: '', media: { kind: 'image', url: `xdt-image://cache/${key}.png`, previewable: false } },
@@ -2198,7 +2212,7 @@ describe("chrome toggle, loading and video pages", () => {
     expect(resolver.mock.calls).toHaveLength(callsWhileLoading);
     expect(runtime.nodes.get('message.imageLightboxRetryButton').disabled).toBe(true);
     expect(preview().style[1].current.transform[4].scale).toBe(2.5);
-    expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), { front: true, forceRefresh: true });
+    expect(resolver).toHaveBeenLastCalledWith(expect.objectContaining({ url }), { front: true, forceRefresh: true, signal: expect.any(AbortSignal) });
     await act(async () => { fail(new Error('still offline')); });
     expect(preview().source.uri).toBe('file:///thumb.png');
     expect(runtime.nodes.get('message.imageLightboxRetryButton').disabled).toBe(false);

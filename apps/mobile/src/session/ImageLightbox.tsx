@@ -418,7 +418,14 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [isAnnotating, prewarmAnnotation]);
 
   const imageErrorRetryUsedRef = useRef<Set<string>>(new Set());
-  const resolvingImagesRef = useRef(new Set<string>());
+  const resolvingImagesRef = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const requests = resolvingImagesRef.current;
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, []);
   const resolveMapRef = useRef(resolveMap);
   resolveMapRef.current = resolveMap;
   const listRef = useRef<FlatList<MobileMessageGalleryImage>>(null);
@@ -447,24 +454,29 @@ export const ImageLightbox = memo(function ImageLightbox({
       }
       return;
     }
-    if (!forceRefresh && current && current.status !== 'error') return;
-    resolvingImagesRef.current.add(key);
+    if (!forceRefresh && current?.status === 'ready') return;
+    const request = new AbortController();
+    resolvingImagesRef.current.set(key, request);
     setResolveMap((prev) => {
       return { ...prev, [key]: { status: 'loading', media: prev[key]?.media,
         sourceUnavailable: prev[key]?.sourceUnavailable } };
     });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable },
-      { front, forceRefresh },
+      { front, forceRefresh, signal: request.signal },
     )
       .then((resolved) => {
+        if (request.signal.aborted) return;
         setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: resolved } }));
       })
       .catch((error: unknown) => {
+        if (request.signal.aborted) return;
         setResolveMap((prev) => ({ ...prev, [key]: { status: 'error', error, media: prev[key]?.media,
           sourceUnavailable: prev[key]?.sourceUnavailable } }));
       })
-      .finally(() => resolvingImagesRef.current.delete(key));
+      .finally(() => {
+        if (resolvingImagesRef.current.get(key) === request) resolvingImagesRef.current.delete(key);
+      });
     if (!forceRefresh && !resolveOpaqueSource) {
       void onResolveRemoteMedia(
         { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: true },

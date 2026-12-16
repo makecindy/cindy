@@ -151,6 +151,25 @@ afterEach(async () => {
 });
 
 describe('MobileOutboxBridge idle streaming guard', () => {
+  it('parks unsent failed and suspended records but resumes for retries and settlement', async () => {
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    const run = async (options: Record<string, unknown>) => {
+      await act(async () => {
+        h.records = [{ id: 'r', accountId: 'fixture-account', deviceId: 'd', item: { sessionId: 's' }, state: 'queued', ...options }];
+        h.outboxListeners.forEach(listener => listener());
+      });
+      h.deliveryRun.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      return h.deliveryRun.mock.calls.length;
+    };
+    expect(await run({ state: 'failed', enqueueStarted: false })).toBe(0);
+    expect(await run({ suspended: true })).toBe(0);
+    expect(await run({})).toBe(2);
+    expect(await run({ state: 'failed', enqueueStarted: true })).toBe(2);
+    expect(await run({ state: 'failed', cancelRequested: true })).toBe(2);
+    expect(await run({ state: 'failed', cleanupOutcome: 'cancelled' })).toBe(2);
+  });
+
   it('parks the watchdog when empty, restarts on enqueue and stops after drain', async () => {
     await act(async () => root.render(createElement(MobileOutboxBridge)));
     h.deliveryRun.mockClear();
