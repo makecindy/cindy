@@ -178,6 +178,50 @@ export class QueuedAttachmentOwnershipRegistry {
     return owner?.parts.flatMap(part => part.receipt ? [part.receipt] : []) ?? [];
   }
 
+  getReceiptsForRefs(
+    sessionId: string,
+    clientId: string,
+    refs: ReadonlySet<string>,
+    preferredOwnerId?: string | null,
+  ): QueuedAttachmentReceipt[] {
+    const client = this.ownership.get(sessionId)?.get(clientId);
+    if (!client || refs.size === 0) return [];
+    const receipts: QueuedAttachmentReceipt[] = [];
+    const seen = new Set<string>();
+    const collect = (owner: QueuedAttachmentOwnership | undefined) => {
+      if (!owner) return;
+      for (const part of owner.parts) {
+        if (!part.receipt || ![...part.refs].some((ref) => refs.has(ref))) continue;
+        const key = part.receipt.kind === 'media'
+          ? `media:${part.receipt.url}:${part.receipt.refId}`
+          : `cache:${part.receipt.url}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        receipts.push(part.receipt);
+      }
+    };
+    if (preferredOwnerId) collect(client.owners.get(preferredOwnerId));
+    if (client.currentOwnerId && client.currentOwnerId !== preferredOwnerId) {
+      collect(client.owners.get(client.currentOwnerId));
+    }
+    for (const [ownerId, owner] of client.owners) {
+      if (ownerId === preferredOwnerId || ownerId === client.currentOwnerId) continue;
+      collect(owner);
+    }
+    return receipts;
+  }
+
+  hasReferencedPart(
+    sessionId: string,
+    clientId: string,
+    ownerId: string,
+    isReferenced: (ref: string) => boolean,
+  ): boolean {
+    const owner = this.ownership.get(sessionId)?.get(clientId)?.owners.get(ownerId);
+    if (!owner) return false;
+    return owner.parts.some((part) => [...part.refs].some(isReferenced));
+  }
+
   markPersistenceStarted(sessionId: string, clientId: string): void {
     const clientOwnership = this.ownership.get(sessionId)?.get(clientId);
     if (!clientOwnership) return;
@@ -285,15 +329,44 @@ export class QueuedAttachmentOwnershipRegistry {
     return this.discardWhere(sessionId, clientId, (ownerId) => ownerId !== keepOwnerId);
   }
 
-  discardSuperseded(sessionId: string, clientId: string): Promise<void> {
+  discardSuperseded(
+    sessionId: string,
+    clientId: string,
+    isProtected?: (ref: string) => boolean,
+  ): Promise<void> {
     const clientOwnership = this.ownership.get(sessionId)?.get(clientId);
-    const currentOwnerId = clientOwnership?.currentOwnerId ?? null;
-    return this.discardWhere(
-      sessionId,
-      clientId,
-      (ownerId) =>
-        ownerId !== currentOwnerId && clientOwnership?.owners.get(ownerId)?.accepted === true,
-    );
+    if (!clientOwnership) return Promise.resolve();
+    const currentOwnerId = clientOwnership.currentOwnerId ?? null;
+    if (!isProtected) {
+      return this.discardWhere(
+        sessionId,
+        clientId,
+        (ownerId) =>
+          ownerId !== currentOwnerId && clientOwnership.owners.get(ownerId)?.accepted === true,
+      );
+    }
+    const cleanups: QueuedAttachmentCleanup[] = [];
+    for (const [ownerId, owner] of [...clientOwnership.owners]) {
+      if (ownerId === currentOwnerId || !owner.accepted) continue;
+      if (owner.persistenceInFlight) {
+        owner.discardRequested = true;
+        continue;
+      }
+      const keptParts = owner.parts.filter((part) => [...part.refs].some(isProtected));
+      const droppedParts = owner.parts.filter((part) => !keptParts.includes(part));
+      if (keptParts.length > 0) {
+        owner.parts = keptParts;
+        cleanups.push(...droppedParts.map((part) => part.cleanup));
+        continue;
+      }
+      clientOwnership.owners.delete(ownerId);
+      cleanups.push(...localCleanups(owner));
+      if (owner.cleanupAfterDurable && !owner.durableBoundaryReached) {
+        cleanups.push(owner.cleanupAfterDurable);
+      }
+    }
+    this.prune(sessionId, clientId);
+    return this.runCleanups(sessionId, clientId, cleanups);
   }
 
   discardSpecific(sessionId: string, clientId: string, ownerId: string): Promise<void> {

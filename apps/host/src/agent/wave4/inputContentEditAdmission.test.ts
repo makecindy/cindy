@@ -7,7 +7,11 @@ import test, { type TestContext } from 'node:test';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
-import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot } from '../../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import {
+  loadAgentInputQueueSnapshot,
+  loadAgentInputQueueSnapshotState,
+  saveAgentInputQueueSnapshot,
+} from '../../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
@@ -78,7 +82,12 @@ async function setup(t: TestContext) {
     }),
   }, () => state.hold);
   assert.ok(occupancy.admission);
-  const lease = occupancy.admission;
+  const baseLease = occupancy.admission;
+  let activeLease = baseLease;
+  const rotateLease = () => {
+    activeLease = { ...baseLease, assertCurrent: () => baseLease.assertCurrent() };
+    return activeLease;
+  };
   configureAppDataDir(dir);
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', 'A', true);
@@ -98,7 +107,11 @@ async function setup(t: TestContext) {
   const hooks = {
     readSession: async (_id: string) => {},
     materialize: async (_id: string, _item: AgentInputQueuedMessage) => {},
+    beforePersist: async (_id: string) => {},
     afterPersist: async (_id: string) => {},
+    onPersistMessage: (_id: string) => {},
+    onCleanup: (_filePath: string) => {},
+    onCleanupAfterAcceptance: (_filePath: string) => {},
   };
   let stagedSeq = 0;
   let materializeCalls = 0;
@@ -111,13 +124,16 @@ async function setup(t: TestContext) {
       await hooks.readSession(id);
       return { ...baseRow, id, workingDir: dir, source: sessionSources.get(id) ?? 'desktop' };
     },
-    persistMessage: async () => {},
+    persistMessage: async (id: string) => {
+      hooks.onPersistMessage(id);
+    },
     readAuthorizationHistory: async () => [],
     sent() {},
     admitLocalRoute: async () => {},
-    sessionControlAdmission: { profile, current: () => lease },
+    sessionControlAdmission: { profile, current: () => activeLease },
     loadQueueSnapshot: loadAgentInputQueueSnapshot,
     persistQueueSnapshot: async (...args: Parameters<typeof saveAgentInputQueueSnapshot>) => {
+      await hooks.beforePersist(args[0]);
       await saveAgentInputQueueSnapshot(...args);
       await hooks.afterPersist(args[0]);
     },
@@ -127,20 +143,45 @@ async function setup(t: TestContext) {
         new Set((item.files ?? []).map((file) => file.url).filter((url): url is string => typeof url === 'string')),
       materialize: async (id: string, item: AgentInputQueuedMessage, check: () => void) => {
         materializeCalls += 1;
-        if (!item.files?.length) return { item };
+        const pendingFiles = (item.files ?? []).filter((file) => typeof file.url !== 'string' || !file.url.startsWith(stageDir));
+        if (!pendingFiles.length) return { item };
         check();
-        const filePath = path.join(stageDir, `${id}-${++stagedSeq}.bin`);
-        await fs.writeFile(filePath, `staged:${item.text}`);
+        const createdPaths: string[] = [];
+        const materializedParts: {
+          refs: string[];
+          cleanup: () => Promise<void>;
+          receipt: { kind: 'cache'; url: string };
+        }[] = [];
+        const files = await Promise.all((item.files ?? []).map(async (file) => {
+          if (typeof file.url === 'string' && file.url.startsWith(stageDir)) return file;
+          const filePath = path.join(stageDir, `${id}-${++stagedSeq}.bin`);
+          await fs.writeFile(filePath, `staged:${item.text}:${file.name}`);
+          createdPaths.push(filePath);
+          materializedParts.push({
+            refs: [filePath],
+            cleanup: async () => {
+              await fs.rm(filePath, { force: true });
+              hooks.onCleanup(filePath);
+            },
+            receipt: { kind: 'cache', url: `xdt-image://${path.basename(filePath)}` },
+          });
+          return { ...file, url: filePath };
+        }));
         await hooks.materialize(id, item);
-        const cleanup = async () => {
-          await fs.rm(filePath, { force: true });
+        const cleanupAll = async () => {
+          await Promise.all(createdPaths.map(async (filePath) => {
+            await fs.rm(filePath, { force: true });
+            hooks.onCleanup(filePath);
+          }));
         };
-        const files = item.files.map((file) => ({ ...file, url: filePath }));
         return {
           item: { ...item, files },
-          cleanupBeforeAcceptance: cleanup,
-          cleanupLocalMaterialization: cleanup,
-          materializedParts: [{ refs: [filePath], cleanup }],
+          cleanupBeforeAcceptance: cleanupAll,
+          cleanupLocalMaterialization: cleanupAll,
+          cleanupAfterAcceptance: async () => {
+            for (const filePath of createdPaths) hooks.onCleanupAfterAcceptance(filePath);
+          },
+          materializedParts,
         };
       },
       prepareUserMessage: async (_id: string, text: string) => text,
@@ -168,8 +209,8 @@ async function setup(t: TestContext) {
   const ports: SessionWriteRuntimePorts = {
     queue: () => queue as unknown as ReturnType<SessionWriteRuntimePorts['queue']>,
     orca: () => orca,
-    lease: () => lease,
-    assertWritable: () => lease.assertCurrent(),
+    lease: () => activeLease,
+    assertWritable: () => activeLease.assertCurrent(),
     holdGeneration: () => state.generation + queue.profileHoldGeneration(),
     documentRole: (id) => (windows.has(id) ? 'main' : null),
     captureDocument: confirmations.captureDocument,
@@ -242,6 +283,10 @@ async function setup(t: TestContext) {
     return (await loadAgentInputQueueSnapshot(id))[0];
   }
 
+  async function storedState(id: string) {
+    return loadAgentInputQueueSnapshotState(id);
+  }
+
   async function stagedFiles() {
     return (await fs.readdir(stageDir)).sort();
   }
@@ -275,6 +320,7 @@ async function setup(t: TestContext) {
     stageDir,
     state,
     db,
+    maker,
     queue,
     hooks,
     sessionSources,
@@ -284,8 +330,10 @@ async function setup(t: TestContext) {
     seed,
     writeMoveRecord,
     stored,
+    storedState,
     stagedFiles,
     retire,
+    rotateLease,
   };
 }
 
@@ -570,4 +618,801 @@ test('hold suspend/resume, committed receipt delivery, retired window receipt lo
     ),
     { code: 'PERMISSION_DENIED' },
   );
+});
+
+function pendingFile(id: string, name: string) {
+  return {
+    id,
+    name,
+    path: name,
+    ext: '.txt',
+    size: 12,
+    category: 'text' as const,
+    mimeType: 'text/plain',
+    url: `pending://${name}`,
+  };
+}
+
+test('transient snapshot persistence failure retains edited attachments for retry and settles ownership through dispatch', async (t) => {
+  const f = await setup(t);
+  const replaceId = 'transient-replace';
+  await f.seed(replaceId);
+  const seeded = (await f.stored(replaceId))!;
+  const afterA = await f.call('one').actions.queue().updateContent(replaceId, 'head', {
+    ...seeded,
+    text: 'with-a',
+    persistedContent: 'with-a',
+    files: [pendingFile('f-a', 'a.txt')],
+  });
+  const fileA = afterA.pendingQueue[0]?.files?.[0];
+  assert.ok(fileA?.url);
+  const fileAName = path.basename(fileA.url);
+  assert.deepEqual(await f.stagedFiles(), [fileAName]);
+
+  let failPersist = true;
+  f.hooks.beforePersist = async (sid) => {
+    if (sid === replaceId && failPersist) {
+      throw new Error('disk full');
+    }
+  };
+  await assert.rejects(
+    f.call('one').actions.queue().updateContent(replaceId, 'head', {
+      ...afterA.pendingQueue[0]!,
+      text: 'with-b',
+      persistedContent: 'with-b',
+      files: [pendingFile('f-b', 'b.txt')],
+    }),
+    /disk full/,
+  );
+  failPersist = false;
+  f.hooks.beforePersist = async () => {};
+  const duringFailure = await f.stagedFiles();
+  assert.equal(duringFailure.length, 2);
+  assert.ok(duringFailure.includes(fileAName));
+  const fileBName = duringFailure.find((name) => name !== fileAName)!;
+  assert.ok(fileBName);
+  assert.equal((await f.stored(replaceId))?.text, 'with-a');
+
+  await f.queue.resume(replaceId, { resumeExecution: false });
+  const savedAfterRetry = (await f.stored(replaceId))!;
+  assert.equal(savedAfterRetry.text, 'with-b');
+  assert.equal(path.basename(savedAfterRetry.files?.[0]?.url ?? ''), fileBName);
+  assert.deepEqual(await f.stagedFiles(), [fileBName]);
+
+  const persisted = Promise.withResolvers<void>();
+  f.hooks.onPersistMessage = (sid) => {
+    if (sid === replaceId) persisted.resolve();
+  };
+  await f.queue.resume(replaceId);
+  await persisted.promise;
+  f.hooks.onPersistMessage = () => {};
+  await f.queue.flushQueueSnapshots(replaceId);
+  assert.deepEqual(await f.stagedFiles(), [fileBName]);
+
+  const keepAddId = 'transient-keep-add';
+  await f.seed(keepAddId);
+  const keepSeed = (await f.stored(keepAddId))!;
+  const keepA = await f.call('one').actions.queue().updateContent(keepAddId, 'head', {
+    ...keepSeed,
+    text: 'keep-a',
+    persistedContent: 'keep-a',
+    files: [pendingFile('f-ka', 'ka.txt')],
+  });
+  const keepFileA = keepA.pendingQueue[0]!.files![0]!;
+  let failKeep = true;
+  f.hooks.beforePersist = async (sid) => {
+    if (sid === keepAddId && failKeep) {
+      throw new Error('disk full keep');
+    }
+  };
+  await assert.rejects(
+    f.call('one').actions.queue().updateContent(keepAddId, 'head', {
+      ...keepA.pendingQueue[0]!,
+      text: 'keep-a-and-b',
+      persistedContent: 'keep-a-and-b',
+      files: [keepFileA, pendingFile('f-kb', 'kb.txt')],
+    }),
+    /disk full keep/,
+  );
+  failKeep = false;
+  f.hooks.beforePersist = async () => {};
+  await f.queue.resume(keepAddId, { resumeExecution: false });
+  const savedKeep = (await f.stored(keepAddId))!;
+  assert.equal(savedKeep.files?.length, 2);
+  const expectedKeepNames = [fileBName, ...savedKeep.files!.map((file) => path.basename(file.url!))].sort();
+  assert.deepEqual(await f.stagedFiles(), expectedKeepNames);
+});
+
+test('invalidated edit and delayed lease rotation discard uncommitted attachments while preserving committed ones', async (t) => {
+  const f = await setup(t);
+  const invalidId = 'invalidated-keep-committed';
+  await f.seed(invalidId);
+  const seeded = (await f.stored(invalidId))!;
+  const withA = await f.call('one').actions.queue().updateContent(invalidId, 'head', {
+    ...seeded,
+    text: 'committed-a',
+    persistedContent: 'committed-a',
+    files: [pendingFile('f-a', 'a.txt')],
+  });
+  const fileA = withA.pendingQueue[0]!.files![0]!;
+  const fileAName = path.basename(fileA.url!);
+  assert.deepEqual(await f.stagedFiles(), [fileAName]);
+
+  const origExec = f.db.exec;
+  const trap = t.mock.method(f.db, 'exec', (...args: Parameters<typeof origExec>) => {
+    if (args[0].includes('insert into "agent_input_queue_snapshots"') && JSON.stringify(args[1]).includes('late-inv')) {
+      const records = path.join(ownerScopedPath('task-copies'), 'records');
+      nativeFs.mkdirSync(records, { recursive: true });
+      nativeFs.writeFileSync(path.join(records, 'move-invalid-commit.json'), JSON.stringify({
+        kind: 'outgoing',
+        move: true,
+        stage: 'complete',
+        sessionId: invalidId,
+        targetDeviceId: 'dev-target',
+        targetDeviceName: 'Target',
+        targetSessionId: 'remote-inv',
+      }));
+      const bumped = new Date(Date.now() + 90_000);
+      nativeFs.utimesSync(records, bumped, bumped);
+    }
+    return origExec(...args);
+  });
+  try {
+    await assert.rejects(
+      f.call('one').actions.queue().updateContent(invalidId, 'head', {
+        ...withA.pendingQueue[0]!,
+        text: 'late-inv',
+        persistedContent: 'late-inv',
+        files: [fileA, pendingFile('f-b', 'b.txt')],
+      }),
+      { code: 'PRECONDITION_FAILED' },
+    );
+  } finally {
+    trap.mock.restore();
+  }
+  assert.deepEqual(await f.stagedFiles(), [fileAName]);
+  await f.queue.resume(invalidId, { resumeExecution: false });
+  assert.equal(f.queue.projection(invalidId).pendingQueue[0]?.text, 'committed-a');
+  assert.deepEqual(await f.stagedFiles(), [fileAName]);
+
+  const rotatedId = 'transient-then-lease-rotate';
+  await f.seed(rotatedId);
+  const rotSeed = (await f.stored(rotatedId))!;
+  const rotA = await f.call('one').actions.queue().updateContent(rotatedId, 'head', {
+    ...rotSeed,
+    text: 'rot-a',
+    persistedContent: 'rot-a',
+    files: [pendingFile('f-ra', 'ra.txt')],
+  });
+  const rotFileA = rotA.pendingQueue[0]!.files![0]!;
+  const rotFileAName = path.basename(rotFileA.url!);
+  let failRot = true;
+  f.hooks.beforePersist = async (sid) => {
+    if (sid === rotatedId && failRot) {
+      throw new Error('disk full rot');
+    }
+  };
+  await assert.rejects(
+    f.call('one').actions.queue().updateContent(rotatedId, 'head', {
+      ...rotA.pendingQueue[0]!,
+      text: 'rot-b',
+      persistedContent: 'rot-b',
+      files: [pendingFile('f-rb', 'rb.txt')],
+    }),
+    /disk full rot/,
+  );
+  failRot = false;
+  f.hooks.beforePersist = async () => {};
+  assert.equal((await f.stagedFiles()).length, 3);
+  f.rotateLease();
+  await f.queue.resume(rotatedId, { resumeExecution: false });
+  assert.equal(f.queue.projection(rotatedId).pendingQueue[0]?.text, 'rot-a');
+  assert.deepEqual(await f.stagedFiles(), [fileAName, rotFileAName].sort());
+});
+
+test('chained edits, remove after transient failure, and non-updated edits clean up attachment ownership cleanly', async (t) => {
+  const f = await setup(t);
+
+  const chainKeepId = 'chain-keep';
+  await f.seed(chainKeepId);
+  const seed1 = (await f.stored(chainKeepId))!;
+  const withA = await f.call('one').actions.queue().updateContent(chainKeepId, 'head', {
+    ...seed1,
+    text: 'a',
+    persistedContent: 'a',
+    files: [pendingFile('f-1a', '1a.txt')],
+  });
+  let fail1 = true;
+  f.hooks.beforePersist = async (sid) => {
+    if (sid === chainKeepId && fail1) {
+      throw new Error('transient-1');
+    }
+  };
+  await assert.rejects(
+    f.call('one').actions.queue().updateContent(chainKeepId, 'head', {
+      ...withA.pendingQueue[0]!,
+      text: 'b',
+      persistedContent: 'b',
+      files: [pendingFile('f-1b', '1b.txt')],
+    }),
+    /transient-1/,
+  );
+  fail1 = false;
+  f.hooks.beforePersist = async () => {};
+  const inMemoryB = f.queue.projection(chainKeepId).pendingQueue[0]!;
+  assert.equal(inMemoryB.text, 'b');
+  const fileB = inMemoryB.files![0]!;
+  const afterC = await f.call('one').actions.queue().updateContent(chainKeepId, 'head', {
+    ...inMemoryB,
+    text: 'b-and-c',
+    persistedContent: 'b-and-c',
+    files: [fileB, pendingFile('f-1c', '1c.txt')],
+  });
+  const keptBC = afterC.pendingQueue[0]!.files!.map((file) => path.basename(file.url!)).sort();
+  assert.equal(keptBC.length, 2);
+  assert.deepEqual(await f.stagedFiles(), keptBC);
+
+  const chainDropId = 'chain-drop';
+  await f.seed(chainDropId);
+  const seed2 = (await f.stored(chainDropId))!;
+  let fail2 = true;
+  f.hooks.beforePersist = async (sid) => {
+    if (sid === chainDropId && fail2) {
+      throw new Error('transient-2');
+    }
+  };
+  await assert.rejects(
+    f.call('one').actions.queue().updateContent(chainDropId, 'head', {
+      ...seed2,
+      text: 'temp-b',
+      persistedContent: 'temp-b',
+      files: [pendingFile('f-2b', '2b.txt')],
+    }),
+    /transient-2/,
+  );
+  fail2 = false;
+  f.hooks.beforePersist = async () => {};
+  await f.call('one').actions.queue().updateContent(chainDropId, 'head', {
+    ...f.queue.projection(chainDropId).pendingQueue[0]!,
+    text: 'no-files',
+    persistedContent: 'no-files',
+    files: [],
+  });
+  assert.deepEqual(await f.stagedFiles(), keptBC);
+
+  const removeId = 'transient-then-remove';
+  await f.seed(removeId);
+  const seed3 = (await f.stored(removeId))!;
+  let fail3 = true;
+  f.hooks.beforePersist = async (sid) => {
+    if (sid === removeId && fail3) {
+      throw new Error('transient-3');
+    }
+  };
+  await assert.rejects(
+    f.call('one').actions.queue().updateContent(removeId, 'head', {
+      ...seed3,
+      text: 'will-remove',
+      persistedContent: 'will-remove',
+      files: [pendingFile('f-3b', '3b.txt')],
+    }),
+    /transient-3/,
+  );
+  fail3 = false;
+  f.hooks.beforePersist = async () => {};
+  const removedCleanup = Promise.withResolvers<void>();
+  f.hooks.onCleanup = (filePath) => {
+    if (path.basename(filePath).startsWith(`${removeId}-`)) removedCleanup.resolve();
+  };
+  await f.queue.remove(removeId, 'head');
+  await f.queue.flushQueueSnapshots(removeId);
+  await removedCleanup.promise;
+  f.hooks.onCleanup = () => {};
+  assert.deepEqual(await f.stagedFiles(), keptBC);
+
+  const notUpdatedId = 'not-updated-removed';
+  await f.seed(notUpdatedId);
+  const seed4 = (await f.stored(notUpdatedId))!;
+  const notUpdatedCleanup = Promise.withResolvers<void>();
+  f.hooks.onCleanup = (filePath) => {
+    if (path.basename(filePath).startsWith(`${notUpdatedId}-`)) notUpdatedCleanup.resolve();
+  };
+  f.hooks.materialize = async (sid) => {
+    if (sid === notUpdatedId) {
+      f.queue.orcaCoordinator().remove(notUpdatedId, 'head');
+    }
+  };
+  const result = await f.call('one').actions.queue().updateContent(notUpdatedId, 'head', {
+    ...seed4,
+    text: 'ignored-after-remove',
+    persistedContent: 'ignored-after-remove',
+    files: [pendingFile('f-4b', '4b.txt')],
+  });
+  f.hooks.materialize = async () => {};
+  await notUpdatedCleanup.promise;
+  f.hooks.onCleanup = () => {};
+  assert.equal(result.pendingQueue.length, 0);
+  assert.deepEqual(await f.stagedFiles(), keptBC);
+});
+
+test('revert to earlier committed attachment, concurrent remove during commit, and shutdown retry preserve committed files', async (t) => {
+  await t.test('revert-b-to-a-preserves-a', async (st) => {
+    const f = await setup(st);
+    const id = 'revert-b-to-a';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-a', 'a.txt')],
+    });
+    const fileA = withA.pendingQueue[0]!.files![0]!;
+    const fileAName = path.basename(fileA.url!);
+
+    let failB = true;
+    f.hooks.beforePersist = async (sid) => {
+      if (sid === id && failB) throw new Error('transient-b');
+    };
+    await assert.rejects(
+      f.call('one').actions.queue().updateContent(id, 'head', {
+        ...withA.pendingQueue[0]!,
+        text: 'b',
+        persistedContent: 'b',
+        files: [pendingFile('f-b', 'b.txt')],
+      }),
+      /transient-b/,
+    );
+    failB = false;
+    f.hooks.beforePersist = async () => {};
+
+    const reverted = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...f.queue.projection(id).pendingQueue[0]!,
+      text: 'back-to-a',
+      persistedContent: 'back-to-a',
+      files: [fileA],
+    });
+    assert.equal(reverted.pendingQueue[0]?.text, 'back-to-a');
+    assert.equal(path.basename((await f.stored(id))?.files?.[0]?.url ?? ''), fileAName);
+    assert.deepEqual(await f.stagedFiles(), [fileAName]);
+  });
+
+  await t.test('concurrent-remove-does-not-delete-committed-edit-before-remove-commits', async (st) => {
+    const f = await setup(st);
+    const id = 'concurrent-remove-commit';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const editGate = gate();
+    const removeGate = gate();
+    let persistCount = 0;
+    f.hooks.beforePersist = async (sid) => {
+      if (sid !== id) return;
+      persistCount += 1;
+      if (persistCount === 1) await editGate.wait();
+      if (persistCount === 2) await removeGate.wait();
+    };
+    const editPromise = f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'edited-before-remove',
+      persistedContent: 'edited-before-remove',
+      files: [pendingFile('f-e', 'e.txt')],
+    });
+    await editGate.entered;
+    f.queue.orcaCoordinator().remove(id, 'head');
+    editGate.release();
+    await removeGate.entered;
+    const saved = (await f.stored(id))!;
+    assert.equal(saved.text, 'edited-before-remove');
+    const savedFile = path.basename(saved.files?.[0]?.url ?? '');
+    assert.deepEqual(await f.stagedFiles(), [savedFile]);
+    removeGate.release();
+    await editPromise;
+    await f.queue.flushQueueSnapshots(id);
+    assert.equal(await f.stored(id), undefined);
+  });
+
+  await t.test('shutdown-drains-retry-before-discarding-pending-edit', async (st) => {
+    const f = await setup(st);
+    const id = 'shutdown-retry-edit';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-sa', 'sa.txt')],
+    });
+    let calls = 0;
+    const firstGate = gate();
+    f.hooks.beforePersist = async (sid) => {
+      if (sid !== id) return;
+      calls += 1;
+      if (calls === 1) {
+        await firstGate.wait();
+        throw new Error('transient-before-shutdown');
+      }
+    };
+    const editPromise = f.call('one').actions.queue().updateContent(id, 'head', {
+      ...withA.pendingQueue[0]!,
+      text: 'b-on-shutdown',
+      persistedContent: 'b-on-shutdown',
+      files: [pendingFile('f-sb', 'sb.txt')],
+    });
+    await firstGate.entered;
+    const disposePromise = f.queue.dispose();
+    firstGate.release();
+    await assert.rejects(editPromise, /transient-before-shutdown/);
+    await disposePromise;
+    const saved = (await f.stored(id))!;
+    assert.equal(saved.text, 'b-on-shutdown');
+    const savedFile = path.basename(saved.files?.[0]?.url ?? '');
+    assert.deepEqual(await f.stagedFiles(), [savedFile]);
+  });
+
+  await t.test('reuse-a-while-b-retry-commits-during-materialize', async (st) => {
+    const f = await setup(st);
+    const id = 'reuse-a-during-materialize';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-a', 'a.txt')],
+    });
+    const fileA = withA.pendingQueue[0]!.files![0]!;
+    const fileAName = path.basename(fileA.url!);
+
+    let persistCall = 0;
+    const retryGate = gate();
+    f.hooks.beforePersist = async (sid) => {
+      if (sid !== id) return;
+      persistCall += 1;
+      if (persistCall === 1) throw new Error('transient-b');
+      if (persistCall === 2) await retryGate.wait();
+    };
+    await assert.rejects(
+      f.call('one').actions.queue().updateContent(id, 'head', {
+        ...withA.pendingQueue[0]!,
+        text: 'b',
+        persistedContent: 'b',
+        files: [pendingFile('f-b', 'b.txt')],
+      }),
+      /transient-b/,
+    );
+    await retryGate.entered;
+
+    f.hooks.materialize = async (sid) => {
+      if (sid === id) {
+        retryGate.release();
+        await f.queue.flushQueueSnapshots(id);
+      }
+    };
+    const withAC = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...f.queue.projection(id).pendingQueue[0]!,
+      text: 'a-and-c',
+      persistedContent: 'a-and-c',
+      files: [fileA, pendingFile('f-c', 'c.txt')],
+    });
+    f.hooks.materialize = async () => {};
+    f.hooks.beforePersist = async () => {};
+
+    const saved = (await f.stored(id))!;
+    assert.equal(saved.text, 'a-and-c');
+    const savedNames = (saved.files ?? []).map((file) => path.basename(file.url ?? '')).sort();
+    assert.equal(savedNames.length, 2);
+    assert.ok(savedNames.includes(fileAName));
+    assert.deepEqual(await f.stagedFiles(), savedNames);
+
+    const dispatched = Promise.withResolvers<void>();
+    f.hooks.onPersistMessage = () => dispatched.resolve();
+    await f.queue.resume(id);
+    await dispatched.promise;
+    await f.queue.flushQueueSnapshots(id);
+    assert.deepEqual(await f.stagedFiles(), savedNames);
+    assert.equal(withAC.pendingQueue[0]?.text, 'a-and-c');
+  });
+
+  await t.test('invalidated-revert-releases-protected-a', async (st) => {
+    const f = await setup(st);
+    const id = 'invalidated-revert-a';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-a', 'a.txt')],
+    });
+    const fileA = withA.pendingQueue[0]!.files![0]!;
+
+    let persistCall = 0;
+    const retryGate = gate();
+    const revertGate = gate();
+    f.hooks.beforePersist = async (sid) => {
+      if (sid !== id) return;
+      persistCall += 1;
+      if (persistCall === 1) throw new Error('transient-b');
+      if (persistCall === 2) await retryGate.wait();
+      if (persistCall === 3) await revertGate.wait();
+    };
+    await assert.rejects(
+      f.call('one').actions.queue().updateContent(id, 'head', {
+        ...withA.pendingQueue[0]!,
+        text: 'b',
+        persistedContent: 'b',
+        files: [pendingFile('f-b', 'b.txt')],
+      }),
+      /transient-b/,
+    );
+    await retryGate.entered;
+
+    const revertStarted = Promise.withResolvers<void>();
+    f.hooks.readSession = async (sid) => {
+      if (sid === id) revertStarted.resolve();
+    };
+    const revertCall = f.call('one');
+    const revertPromise = revertCall.actions.queue().updateContent(id, 'head', {
+      ...f.queue.projection(id).pendingQueue[0]!,
+      text: 'back-to-a',
+      persistedContent: 'back-to-a',
+      files: [fileA],
+    });
+    await revertStarted.promise;
+    f.hooks.readSession = async () => {};
+    retryGate.release();
+    await revertGate.entered;
+    f.retire('one');
+    revertGate.release();
+    await assert.rejects(revertPromise);
+    f.hooks.beforePersist = async () => {};
+
+    const savedB = (await f.stored(id))!;
+    assert.equal(savedB.text, 'b');
+    const fileBName = path.basename(savedB.files?.[0]?.url ?? '');
+    assert.deepEqual(await f.stagedFiles(), [fileBName]);
+
+    await f.queue.resume(id, { resumeExecution: false });
+    await f.queue.flushQueueSnapshots(id);
+    assert.deepEqual(await f.stagedFiles(), [fileBName]);
+
+    const dispatched = Promise.withResolvers<void>();
+    f.hooks.onPersistMessage = () => dispatched.resolve();
+    await f.queue.resume(id);
+    await dispatched.promise;
+    await f.queue.flushQueueSnapshots(id);
+    assert.deepEqual(await f.stagedFiles(), [fileBName]);
+  });
+
+  await t.test('snapshot-excluded-remote-exec-bg-edit-preserves-attachment', async (st) => {
+    const f = await setup(st);
+    const id = 'snapshot-excluded-edit';
+    await f.seed(id);
+    await f.queue.remove(id, 'head');
+    await f.queue.flushQueueSnapshots(id);
+
+    const bgClientId = 'remote-exec-bg:example';
+    await f.queue.enqueue(id, { clientId: bgClientId, text: 'bg-before' });
+    const queued = f.queue.projection(id).pendingQueue.find((row: AgentInputQueuedMessage) => row.clientId === bgClientId)!;
+    assert.ok(queued);
+
+    const updated = await f.call('one').actions.queue().updateContent(id, bgClientId, {
+      ...queued,
+      text: 'bg-after',
+      persistedContent: 'bg-after',
+      files: [pendingFile('f-bg', 'bg.txt')],
+    });
+    const edited = updated.pendingQueue.find((row) => row.clientId === bgClientId)!;
+    const bgFileName = path.basename(edited.files?.[0]?.url ?? '');
+    assert.ok(bgFileName.startsWith(`${id}-`));
+    assert.deepEqual(await f.stagedFiles(), [bgFileName]);
+
+    const dispatched = Promise.withResolvers<void>();
+    f.hooks.onPersistMessage = () => dispatched.resolve();
+    await f.queue.resume(id);
+    await dispatched.promise;
+    await f.queue.flushQueueSnapshots(id);
+    assert.deepEqual(await f.stagedFiles(), [bgFileName]);
+  });
+
+  await t.test('failed-edit-after-message-persistence-failure-preserves-retryable-attachment', async (st) => {
+    const f = await setup(st);
+    const id = 'retryable-after-msg-persist-fail';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-ra', 'ra.txt')],
+    });
+    const fileA = withA.pendingQueue[0]!.files![0]!;
+    const fileAName = path.basename(fileA.url!);
+
+    const failedPersist = Promise.withResolvers<void>();
+    f.hooks.onPersistMessage = () => {
+      failedPersist.resolve();
+      throw new Error('user-message-persist-failed');
+    };
+    await f.queue.resume(id);
+    await failedPersist.promise;
+    await f.queue.flushQueueSnapshots(id);
+    f.hooks.onPersistMessage = () => {};
+
+    f.hooks.readSession = async (sid) => {
+      if (sid === id) throw new Error('read-session-failed');
+    };
+    await assert.rejects(
+      f.call('one').actions.queue().updateContent(id, 'head', {
+        ...withA.pendingQueue[0]!,
+        text: 'edit-that-fails-read',
+        persistedContent: 'edit-that-fails-read',
+        files: [fileA],
+      }),
+      /read-session-failed/,
+    );
+    f.hooks.readSession = async () => {};
+
+    assert.deepEqual(await f.stagedFiles(), [fileAName]);
+
+    const dispatched = Promise.withResolvers<void>();
+    f.hooks.onPersistMessage = () => dispatched.resolve();
+    await f.queue.retryLastError(id);
+    await dispatched.promise;
+    await f.queue.flushQueueSnapshots(id);
+    assert.deepEqual(await f.stagedFiles(), [fileAName]);
+  });
+
+  await t.test('replacement-attachment-receipts-persisted-across-retry', async (st) => {
+    const f = await setup(st);
+    const id = 'receipts-across-retry';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-a', 'a.txt')],
+    });
+    const fileAUrl = withA.pendingQueue[0]!.files![0]!.url!;
+    assert.deepEqual(
+      (await f.storedState(id)).items[0]?.ownedAttachmentReceipts,
+      [{ kind: 'cache', url: `xdt-image://${path.basename(fileAUrl)}` }],
+    );
+
+    let persistCall = 0;
+    const retryGate = gate();
+    f.hooks.beforePersist = async (sid) => {
+      if (sid !== id) return;
+      persistCall += 1;
+      if (persistCall === 1) throw new Error('transient-b');
+      if (persistCall === 2) await retryGate.wait();
+    };
+    await assert.rejects(
+      f.call('one').actions.queue().updateContent(id, 'head', {
+        ...withA.pendingQueue[0]!,
+        text: 'b',
+        persistedContent: 'b',
+        files: [pendingFile('f-b', 'b.txt')],
+      }),
+      /transient-b/,
+    );
+    await retryGate.entered;
+    retryGate.release();
+    await f.queue.flushQueueSnapshots(id);
+    f.hooks.beforePersist = async () => {};
+
+    const savedB = (await f.storedState(id)).items[0]!;
+    const fileBUrl = savedB.files?.[0]?.url ?? '';
+    assert.notEqual(fileBUrl, fileAUrl);
+    assert.deepEqual(savedB.ownedAttachmentReceipts, [{ kind: 'cache', url: `xdt-image://${path.basename(fileBUrl)}` }]);
+    assert.deepEqual(await f.stagedFiles(), [path.basename(fileBUrl)]);
+  });
+
+  await t.test('markDurable-only-triggers-committed-owner-not-later-uncommitted-edit', async (st) => {
+    const f = await setup(st);
+    const id = 'mark-durable-committed-only';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-a', 'a.txt')],
+    });
+    const durableCleanups: string[] = [];
+    f.hooks.onCleanupAfterAcceptance = (filePath) => {
+      durableCleanups.push(path.basename(filePath));
+    };
+
+    let persistCall = 0;
+    const retryGate = gate();
+    const editCGate = gate();
+    f.hooks.beforePersist = async (sid) => {
+      if (sid !== id) return;
+      persistCall += 1;
+      if (persistCall === 1) throw new Error('transient-b');
+      if (persistCall === 2) await retryGate.wait();
+      if (persistCall === 3) await editCGate.wait();
+    };
+    await assert.rejects(
+      f.call('one').actions.queue().updateContent(id, 'head', {
+        ...withA.pendingQueue[0]!,
+        text: 'b',
+        persistedContent: 'b',
+        files: [pendingFile('f-b', 'b.txt')],
+      }),
+      /transient-b/,
+    );
+    await retryGate.entered;
+
+    const editCMaterialized = Promise.withResolvers<void>();
+    f.hooks.materialize = async (sid) => {
+      if (sid === id) editCMaterialized.resolve();
+    };
+    const editCPromise = f.call('one').actions.queue().updateContent(id, 'head', {
+      ...f.queue.projection(id).pendingQueue[0]!,
+      text: 'c',
+      persistedContent: 'c',
+      files: [pendingFile('f-c', 'c.txt')],
+    });
+    await editCMaterialized.promise;
+    f.hooks.materialize = async () => {};
+
+    retryGate.release();
+    await editCGate.entered;
+
+    const savedB = (await f.stored(id))!;
+    const fileBName = path.basename(savedB.files?.[0]?.url ?? '');
+    assert.deepEqual(durableCleanups, [fileBName]);
+
+    editCGate.release();
+    await editCPromise;
+    f.hooks.beforePersist = async () => {};
+    const savedC = (await f.stored(id))!;
+    const fileCName = path.basename(savedC.files?.[0]?.url ?? '');
+    assert.deepEqual(durableCleanups, [fileBName, fileCName]);
+    assert.deepEqual(await f.stagedFiles(), [fileCName]);
+  });
+
+  await t.test('repeated-failed-edits-retire-superseded-uncommitted-files', async (st) => {
+    const f = await setup(st);
+    const id = 'repeated-failed-edits';
+    await f.seed(id);
+    const seeded = (await f.stored(id))!;
+    const withA = await f.call('one').actions.queue().updateContent(id, 'head', {
+      ...seeded,
+      text: 'a',
+      persistedContent: 'a',
+      files: [pendingFile('f-a', 'a.txt')],
+    });
+    const fileAName = path.basename(withA.pendingQueue[0]!.files![0]!.url!);
+
+    let failPersist = true;
+    f.hooks.beforePersist = async (sid) => {
+      if (sid === id && failPersist) throw new Error('disk-full');
+    };
+    for (const label of ['b', 'c', 'd', 'e']) {
+      await assert.rejects(
+        f.call('one').actions.queue().updateContent(id, 'head', {
+          ...f.queue.projection(id).pendingQueue[0]!,
+          text: label,
+          persistedContent: label,
+          files: [pendingFile(`f-${label}`, `${label}.txt`)],
+        }),
+        /disk-full/,
+      );
+      const latestFileName = path.basename(f.queue.projection(id).pendingQueue[0]!.files![0]!.url!);
+      assert.deepEqual(await f.stagedFiles(), [fileAName, latestFileName].sort());
+    }
+
+    failPersist = false;
+    f.hooks.beforePersist = async () => {};
+    await f.queue.resume(id, { resumeExecution: false });
+    await f.queue.flushQueueSnapshots(id);
+    const saved = (await f.stored(id))!;
+    assert.equal(saved.text, 'e');
+    const savedFileName = path.basename(saved.files?.[0]?.url ?? '');
+    assert.deepEqual(await f.stagedFiles(), [savedFileName]);
+  });
 });

@@ -111,6 +111,8 @@ export interface HostCoordinatorContext {
   sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): void;
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
+  getQueueAttachmentReceipts?: Deps['getQueueAttachmentReceipts'];
+  onAttachmentSettledOrFailed?(sessionId: string, clientId: string): void;
   acceptedCallbacks: ReturnType<typeof createQueuedAcceptedCallbacks>;
   schedulePreparations: Parameters<typeof runSchedulerQueuedPreparation>[1];
   scheduleDiscardWatchers: Map<string, SchedulerQueuedPromptObserver>;
@@ -218,7 +220,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
     loadQueueSnapshot: ctx.loadQueueSnapshot,
-    getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
+    getQueueAttachmentReceipts: (id, clientId) => ctx.getQueueAttachmentReceipts
+      ? ctx.getQueueAttachmentReceipts(id, clientId)
+      : ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
     restoreQueueAttachments: ctx.restoreQueueAttachments,
     restoreLocalTaskActionGuard: (id, _item, auth, loadedSnapshot) =>
       createRestoredLocalTaskActionDeliveryGuard(id, auth, {
@@ -235,9 +239,15 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
-    onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
+    onUserMessagePersisted: (id, item) => {
+      ctx.onAttachmentSettledOrFailed?.(id, item.clientId);
+      void ctx.attachmentOwnership.settleDurable(id, item.clientId);
+    },
     onUserMessagePersistenceFailed: (id, item, options) => {
-      ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markPersistenceFailed(id, item.clientId, options));
+      ctx.afterSnapshot(id, () => {
+        ctx.onAttachmentSettledOrFailed?.(id, item.clientId);
+        return ctx.attachmentOwnership.markPersistenceFailed(id, item.clientId, options);
+      });
     },
     beforeDispatchUserTurn: (id, item, signal) => {
       ctx.autoResume.autoResumeBookkeeping.markReplacementDispatching(id, item.clientId);
