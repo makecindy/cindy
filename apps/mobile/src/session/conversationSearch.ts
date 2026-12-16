@@ -30,6 +30,7 @@ import type { DeviceAccessState } from '@cindy/maker-shared/device-list';
 import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { parsePluginSessionSource, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { deviceMirrorCleanupDisposition } from '@/device-link/presenceDevices';
@@ -185,7 +186,7 @@ async function searchOneDevice(
     if (remoteIndexedSearchIgnoredWorkingDirs(raw, deviceRequest.filters?.workingDirs)) {
       return searchCachedDeviceSessions(origin, deviceRequest, deps.getCachedSessions());
     }
-    return finalizeRemotePage(raw, origin, deviceRequest);
+    return finalizeRemotePage(raw, origin, deviceRequest, deps);
   } catch (error) {
     if (deps.isCurrent?.() === false) return null;
     return searchCachedDeviceSessions(origin, requestForOrigin(origin, request), deps.getCachedSessions());
@@ -196,14 +197,52 @@ function finalizeRemotePage(
   response: ConversationSearchResponse,
   origin: ConversationSearchDeviceOrigin,
   request: ConversationSearchRequest,
+  deps: Pick<SearchConversationsAcrossDevicesDeps, 'getCachedSessions'>,
 ): ConversationSearchResponse {
+  const selected = request.filters?.pluginSource;
+  const needsPluginIdentity = Array.isArray(selected) && selected.length > 0;
+  const indexed = needsPluginIdentity && Array.isArray(response?.results)
+    ? {
+        ...response,
+        results: response.results.filter((item) => {
+          const session = item?.session;
+          return session?.source === 'plugin-page' && typeof session.id === 'string' && session.id.trim().length > 0
+            && (session.pluginSession === undefined || parsePluginSessionSource(session.pluginSession) !== undefined);
+        }),
+      }
+    : response;
+  const verified = stampRemoteSearchResponse(enforceExplicitConversationSearchResponse(indexed, request), {
+    deviceId: origin.deviceId,
+    deviceName: origin.deviceName,
+  });
   return filterResultsByRequestFilters(
-    stampRemoteSearchResponse(enforceExplicitConversationSearchResponse(response, request), {
-      deviceId: origin.deviceId,
-      deviceName: origin.deviceName,
-    }),
+    needsPluginIdentity ? withCachedPluginIdentities(verified, origin.deviceId, deps) : verified,
     request,
   );
+}
+
+function withCachedPluginIdentities(
+  page: ConversationSearchResponse,
+  deviceId: string,
+  deps: Pick<SearchConversationsAcrossDevicesDeps, 'getCachedSessions'>,
+): ConversationSearchResponse {
+  const missing = new Set(page.results.filter(({ session }) => session.pluginSession === undefined).map(({ session }) => session.id));
+  if (!missing.size) return page;
+  const evidence = new Map<string, PluginSessionSource | null>();
+  for (const row of deps.getCachedSessions()) {
+    if (!missing.has(row.id) || !sessionBelongsToDevice(row, deviceId)) continue;
+    const source = row.source === 'plugin-page' ? parsePluginSessionSource(row.pluginSession) ?? null : null;
+    const previous = evidence.get(row.id);
+    if (previous === undefined) evidence.set(row.id, source);
+    else if (previous?.instanceId !== source?.instanceId) evidence.set(row.id, null);
+  }
+  return {
+    ...page,
+    results: page.results.map((item) => {
+      const pluginSession = item.session.pluginSession === undefined ? evidence.get(item.session.id) : null;
+      return pluginSession ? { ...item, session: { ...item.session, pluginSession } } : item;
+    }),
+  };
 }
 
 export function searchCachedDeviceSessions(
