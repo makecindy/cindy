@@ -3082,7 +3082,7 @@ it('loads plugin-engine skills for a remote plugin engine session even before it
   }
 });
 
-it('forces a Device Link palette read on open while local sessions reuse the roster', async () => {
+it('forces palette reads on open when discovery reuse is not bounded locally, while local Pi keeps reusing the roster', async () => {
   const calls: Array<{ opts?: Record<string, unknown>; deviceId?: string }> = [];
   roster.commands = [];
   roster.onLoad = (...args: unknown[]) => {
@@ -3109,7 +3109,15 @@ it('forces a Device Link palette read on open while local sessions reuse the ros
 
     cleanup();
     calls.length = 0;
-    render(<ChatInput {...props} sessionId="local-palette" deviceLinkDeviceId={null} onSend={vi.fn().mockResolvedValue(true)} />);
+    render(<ChatInput {...props} sessionId="local-codex-palette" runtimeAgentKind="codex" deviceLinkDeviceId={null} onSend={vi.fn().mockResolvedValue(true)} />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    calls.length = 0;
+    await typeSlash();
+    expect(calls.some(({ opts }) => opts?.forceReload === true)).toBe(true);
+
+    cleanup();
+    calls.length = 0;
+    render(<ChatInput {...props} sessionId="local-pi-palette" runtimeAgentKind="pi" deviceLinkDeviceId={null} onSend={vi.fn().mockResolvedValue(true)} />);
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
     calls.length = 0;
     await typeSlash();
