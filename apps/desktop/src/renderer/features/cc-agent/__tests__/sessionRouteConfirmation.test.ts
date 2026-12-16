@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { modelGroupCandidateKey, type ModelGroupBindSessionRequest } from '../../../../shared/modelGroups';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { modelGroupSwitchFailedText } from '@/features/model-groups/modelGroupSwitchFailure';
 import * as owner from '@/contexts/dataOwnerGeneration';
 import * as coordinator from '@/lib/agentSwitchCoordinator';
 import * as local from '@/features/model-groups/modelGroupsClient';
@@ -46,10 +48,11 @@ function setup(device: string | null) {
     modelName: 'B', sourceName: 'Example', route: { ...session, model: 'B', accountId: 'first' },
   });
   const ctx = {
-    ...owner, ...coordinator, ...local, ...remote, isSameAcpModelRoute, sessionId: 'target', session,
+    ...owner, ...coordinator, ...local, ...remote, isSameAcpModelRoute, modelGroupSwitchFailedText, sessionId: 'target', session,
     modelGroupsTaskDeviceId: device, modelGroupsConfig: null, sessionNavigationVersionRef: { current: 1 },
     resolveDeviceModelGroup: resolve, resolveModelGroup: resolve, setDetachedBindingKey: vi.fn(),
-    noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn() }, t: (key: string) => key,
+    noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn() },
+    t: (key: string, values?: Record<string, unknown>) => values ? key + JSON.stringify(values) : key,
     isPluginEngineEffort: () => false, sessionManagedKey: 'original', clearStagedSafetyRefusalModelSwitch: vi.fn(),
     pluginEngineSwitchSelectRef: { current: vi.fn(async () => true) },
   };
@@ -60,6 +63,39 @@ function setup(device: string | null) {
 }
 
 for (const device of [null, 'remote']) {
+  it.each(['declined', 'rejected', 'changed task', 'changed owner'])(
+    'reports a failed plugin route only in the original task on ' + (device ?? 'local') + ' (%s)',
+    async (mode) => {
+      const { ctx, pick, bind, commit } = setup(device);
+      const switchPlugin = ctx.pluginEngineSwitchSelectRef.current;
+      switchPlugin.mockImplementationOnce(async () => {
+        if (mode === 'declined') return false;
+        if (mode === 'changed task') ctx.sessionNavigationVersionRef.current++;
+        if (mode === 'changed owner') owner.setDataOwnerGeneration('other-owner');
+        throw createIpcError('HARNESS_SWITCH_NOT_READY', 'private diagnostic');
+      });
+      expect(await pick(selection)).toBe(false);
+      expect(switchPlugin).toHaveBeenCalledOnce();
+      expect(switchPlugin).toHaveBeenCalledWith(
+        { providerId: session.providerId, modelId: 'B' },
+        { alreadyLocked: true, throwOnError: true },
+      );
+      expect(bind).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(ctx.toast.success).not.toHaveBeenCalled();
+      expect(coordinator.hasPendingAgentSwitchOperation('target')).toBe(false);
+      if (mode === 'declined') {
+        expect(ctx.toast.warning.mock.calls).toEqual([['modelGroups.picker.bindingUnconfirmed']]);
+      } else if (mode === 'rejected') {
+        expect(ctx.toast.warning.mock.calls).toEqual([
+          [ctx.t('modelGroups.picker.switchFailedWhy', { name: 'New', reason: 'ipcError.HARNESS_SWITCH_NOT_READY' })],
+        ]);
+      } else {
+        expect(ctx.toast.warning).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(['ok', 'rejected', 'deferred', 'stale', 'account', 'effort', 'absent', 'offline',
     'candidate', 'oldPeer', 'oldPeerPending', 'task', 'missingState'])(
     'confirms a route before committing a decision on ' + (device ?? 'local') + ' (%s)',

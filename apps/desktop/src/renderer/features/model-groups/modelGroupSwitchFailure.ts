@@ -24,7 +24,7 @@ export function modelGroupSwitchFailedText(
   error: unknown,
   name: string,
   t: ModelGroupTranslate,
-  step: 'resolve' | 'stage',
+  step: 'resolve' | 'stage' | 'apply',
 ): string {
   const taskGone = step === 'stage' && extractIpcError(error)?.code === 'NOT_FOUND'
     && !extractRemoteOptionalReadMiss(error, MODEL_GROUPS_IPC.BIND_SESSION);

@@ -24,13 +24,13 @@ function setup() {
   const deps = { ...ctx, handlePluginEngineModelSelect: change };
   const effort = callback('handlePluginEngineEffortSelect', deps);
   const unified = callback('handlePluginEngineSwitchSelect', deps);
-  return { reply, api, change, effort, unified, session };
+  return { reply, api, change, effort, unified, session, toast: ctx.toast };
 }
 
 it.each(['panel', 'effort', 'unified', 'rejected', 'superseded'])(
   'shares the send guard across plugin selectors (%s)',
   async (mode) => {
-    const { reply, api, change, effort, unified, session } = setup();
+    const { reply, api, change, effort, unified, session, toast } = setup();
     const result = mode === 'effort' ? effort('high') : mode === 'unified'
       ? unified({ providerId: session.providerId, modelId: 'B' }) : change('B');
     expect(api.setModel).toHaveBeenCalledOnce();
@@ -40,6 +40,7 @@ it.each(['panel', 'effort', 'unified', 'rejected', 'superseded'])(
     if (mode === 'rejected') reply.reject(new Error('offline'));
     else reply.resolve({ superseded: mode === 'superseded' });
     expect(await result).toBe(mode !== 'rejected' && mode !== 'superseded');
+    expect(toast.error).toHaveBeenCalledTimes(Number(mode === 'rejected'));
     expect(coordinator.hasPendingAgentSwitchOperation(sessionId)).toBe(false);
   },
 );
@@ -51,4 +52,19 @@ it('declines direct and legacy changes while sending', async () => {
   expect(await coordinator.runRemoteModelSelection(sessionId, () => change('B'))).toBe(false);
   expect(api.setModel).not.toHaveBeenCalled();
   finish();
+});
+
+it('leaves failure feedback to the route picker when it owns the switch', async () => {
+  const { reply, unified, session, toast } = setup();
+  const finish = coordinator.beginAgentSwitchOperation(sessionId);
+  try {
+    const result = unified({ providerId: session.providerId, modelId: 'B' }, { alreadyLocked: true, throwOnError: true });
+    const failure = new Error('offline');
+    reply.reject(failure);
+    await expect(result).rejects.toBe(failure);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(coordinator.hasPendingAgentSwitchOperation(sessionId)).toBe(true);
+  } finally {
+    finish();
+  }
 });

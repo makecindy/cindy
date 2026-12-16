@@ -611,6 +611,8 @@ const onStreamProfile = (
   }
 };
 
+type PluginSwitchOptions = { alreadyLocked?: boolean; throwOnError?: true };
+
 interface HandoffFromState {
   kind: 'handoff';
   dispatcherSessionId: string;
@@ -2795,7 +2797,7 @@ function CCAgentSessionContent({
   });
   const sessionModelPickRef = useRef<SessionModelPick | null>(null);
   const pluginEngineSwitchSelectRef = useRef<
-    ((selection: PluginEngineSelection, options?: { alreadyLocked?: boolean }) => Promise<boolean>) | null
+    ((selection: PluginEngineSelection, options?: PluginSwitchOptions) => Promise<boolean>) | null
   >(null);
   const [errorTailBannerHiddenFor, setErrorTailBannerHiddenFor] = useState<string | null>(null);
   const errorTailBannerHidden =
@@ -3169,12 +3171,18 @@ function CCAgentSessionContent({
           toast.warning(t('newChat.chatInput.switchFailed'));
           return false;
         }
-        applied = await switchPlugin({
-          providerId: result.route.providerId,
-          modelId: result.route.model,
-          ...(result.route.agentDeviceId ? { deviceId: result.route.agentDeviceId } : {}),
-          ...(isPluginEngineEffort(result.route.effort) ? { effort: result.route.effort } : {}),
-        }, { alreadyLocked: true });
+        try {
+          applied = await switchPlugin({
+            providerId: result.route.providerId,
+            modelId: result.route.model,
+            ...(result.route.agentDeviceId ? { deviceId: result.route.agentDeviceId } : {}),
+            ...(isPluginEngineEffort(result.route.effort) ? { effort: result.route.effort } : {}),
+          }, { alreadyLocked: true, throwOnError: true });
+        } catch (err) {
+          if (current()) toast.warning(modelGroupSwitchFailedText(err, result.groupName || fallbackName, t, 'apply'));
+          return false;
+        }
+        if (!applied && current()) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
       } else {
         const pick = sessionModelPickRef.current;
         if (!pick) {
@@ -3976,7 +3984,7 @@ function CCAgentSessionContent({
       modelId: string,
       effort?: string,
       expectedRevision?: number,
-      options?: { taskChoice?: true; alreadyLocked?: boolean },
+      options?: PluginSwitchOptions & { taskChoice?: true },
     ): Promise<boolean> => {
       if (!sessionId || !session?.providerId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
       if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -3999,6 +4007,7 @@ function CCAgentSessionContent({
         if (!pluginEngineDeviceId) void refreshServerSession();
         return true;
       } catch (err) {
+        if (options?.throwOnError) throw err;
         log.warn('plugin engine set-model failed', err);
         toast.error(t('newChat.pluginEngines.modelChangeFailed'));
         return false;
@@ -4076,7 +4085,7 @@ function CCAgentSessionContent({
 
   const handlePluginEngineSwitchSelect = useCallback(async (
     selection: PluginEngineSelection,
-    options?: { alreadyLocked?: boolean },
+    options?: PluginSwitchOptions,
   ): Promise<boolean> => {
     if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) return false;
     if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -4104,7 +4113,7 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { alreadyLocked: true });
+        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, alreadyLocked: true });
       }
       if ((await switchTo()).sameEngineSuperseded) return false;
       noteSafetyRefusalModelSwitched(selection.modelId);
@@ -4117,6 +4126,7 @@ function CCAgentSessionContent({
       }
       return true;
     } catch (err) {
+      if (options?.throwOnError) throw err;
       toast.error(extractIpcError(err)
         ? t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }))
         : err instanceof Error && err.message ? err.message : t('newChat.chatInput.agentSwitch.failed'));
