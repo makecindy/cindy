@@ -26,7 +26,7 @@ const h = vi.hoisted(() => ({
     presenceVersion: 0,
     getConnectionState: vi.fn((_deviceId: string) => ({ status: 'online' })),
     getPresenceAvailability: vi.fn((_deviceId: string) => true),
-    getSubscriptionIdentity: vi.fn((_deviceId: string): string | null => 'acknowledged'),
+    getSubscriptionIdentity: vi.fn((_deviceId: string): number | null => 1),
   },
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => h.randomUUID() }));
@@ -96,6 +96,10 @@ function makeSession(id: string, overrides: Partial<RemoteSession> = {}): Remote
   };
 }
 
+function receiveHomeList(deviceId: string, name: string, sessions: RemoteSession[]) {
+  remoteSessionStore.setDeviceSessions(deviceId, name, sessions, h.link.getSubscriptionIdentity(deviceId) ?? undefined);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   h.randomUUID.mockReset().mockReturnValue('f87c6aa1-46b7-4a4e-87df-1d9dcc5a3186');
@@ -113,8 +117,9 @@ beforeEach(() => {
   h.link.presenceVersion = 0;
   h.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
   h.link.getPresenceAvailability.mockImplementation(() => true);
-  h.link.getSubscriptionIdentity.mockImplementation(() => 'acknowledged');
+  h.link.getSubscriptionIdentity.mockImplementation(() => 1);
   remoteSessionStore.clear();
+  remoteSessionStore.setDeviceDirectory([], true);
   h.fetch.mockResolvedValue(summary());
 });
 
@@ -189,8 +194,8 @@ it('follows Mobile Home filters locally, ignores unfiltered server totals, and r
   const runningTask = makeSession('running-1', { deviceLinkDeviceId: 'mac-studio' });
   const hiddenAuto1 = makeSession('auto-1', { deviceLinkDeviceId: 'company-studio', source: 'scheduler' });
   const hiddenAuto2 = makeSession('auto-2', { deviceLinkDeviceId: 'company-studio', source: 'scheduler' });
-  remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', [visibleTask, runningTask]);
-  remoteSessionStore.setDeviceSessions('company-studio', 'Company Mac Studio', [hiddenAuto1, hiddenAuto2]);
+  receiveHomeList('mac-studio', 'Mac Studio', [visibleTask, runningTask]);
+  receiveHomeList('company-studio', 'Company Mac Studio', [hiddenAuto1, hiddenAuto2]);
   remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
     sessionId: visibleTask.id, phase: 'needs-interaction', attention: true,
   });
@@ -239,14 +244,14 @@ it('preserves existing badge while offline or cache-seeded under filters, and cl
     expect(h.badge).not.toHaveBeenCalled();
 
     h.link.status = 'online';
-    remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', [
+    receiveHomeList('mac-studio', 'Mac Studio', [
       makeSession('cached-1', { deviceLinkDeviceId: 'mac-studio', cacheSeeded: true }),
     ]);
     await act(async () => root.render(createElement(TaskBadgeBridge)));
     expect(h.badge).not.toHaveBeenCalled();
 
     await act(async () => {
-      remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', [
+      receiveHomeList('mac-studio', 'Mac Studio', [
         makeSession('live-1', { deviceLinkDeviceId: 'mac-studio' }),
       ]);
       remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
@@ -267,7 +272,7 @@ it('preserves existing badge while offline or cache-seeded under filters, and cl
       h.link.getPresenceAvailability.mockReturnValue(true);
       h.link.availabilityVersion += 1;
       const tasks = [makeSession('new-1'), makeSession('new-2')];
-      remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', tasks);
+      receiveHomeList('mac-studio', 'Mac Studio', tasks);
       for (const task of tasks) {
         remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
           sessionId: task.id, phase: 'completed', attention: true,
@@ -288,6 +293,63 @@ it('preserves existing badge while offline or cache-seeded under filters, and cl
   }
 });
 
+it('waits for all online computers even if only one has reported an empty list', async () => {
+  await saveHomeViewPreferences({ hideAutomations: true });
+  remoteSessionStore.setDeviceDirectory([
+    { deviceId: 'mac-studio', name: 'Studio', online: true },
+    { deviceId: 'other', name: 'Other', online: true },
+  ], true);
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).not.toHaveBeenCalled();
+
+    await act(async () => { receiveHomeList('mac-studio', 'Studio', []); });
+    expect(h.badge).not.toHaveBeenCalled();
+
+    await act(async () => {
+      remoteSessionStore.upsertDeviceSession('other', 'Other', makeSession('partial'));
+    });
+    expect(h.badge).not.toHaveBeenCalled();
+
+    await act(async () => { receiveHomeList('other', 'Other', []); });
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('updates over a retained direct link and waits for the list after its subscription changes', async () => {
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-studio', name: 'Studio' } });
+  const task = makeSession('direct');
+  h.link.status = 'reconnecting';
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).not.toHaveBeenCalled();
+
+    await act(async () => {
+      receiveHomeList('mac-studio', 'Studio', [task]);
+      remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: task.id, phase: 'needs-interaction', attention: true,
+      });
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+
+    const writes = h.badge.mock.calls.length;
+    await act(async () => {
+      h.link.getSubscriptionIdentity.mockReturnValue(2);
+      h.link.availabilityVersion += 1;
+      remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: task.id, phase: 'completed', attention: false,
+      });
+      root.render(createElement(TaskBadgeBridge));
+    });
+    expect(h.badge).toHaveBeenCalledTimes(writes);
+
+    await act(async () => { receiveHomeList('mac-studio', 'Studio', [task]); });
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+  } finally { await act(async () => root.unmount()); }
+});
+
 it('ages waiting items out without store events and recomputes after returning to the foreground', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(new Date('2026-12-17T11:00:00.000Z'));
@@ -298,7 +360,7 @@ it('ages waiting items out without store events and recomputes after returning t
       makeSession('older', { lastActivityAt: '2026-12-16T11:00:01.000Z' }),
       makeSession('newer', { lastActivityAt: '2026-12-16T11:00:02.000Z' }),
     ];
-    remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', tasks);
+    receiveHomeList('mac-studio', 'Mac Studio', tasks);
     for (const task of tasks) {
       remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
         sessionId: task.id, phase: 'needs-interaction', attention: true,
@@ -356,7 +418,7 @@ it('isolates Android native badge identity in filtered mode without flashing emp
   const applyBadge = vi.fn(async (_summary: string) => true);
   h.native.setTaskBadgeIdentity = setIdentity;
   h.native.applyTaskBadge = applyBadge;
-  remoteSessionStore.setDeviceSessions('mac-studio', 'Mac Studio', [
+  receiveHomeList('mac-studio', 'Mac Studio', [
     makeSession('task-1', { deviceLinkDeviceId: 'mac-studio' }),
   ]);
   remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {

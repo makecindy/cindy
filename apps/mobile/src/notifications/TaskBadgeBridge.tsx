@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { randomUUID } from 'expo-crypto';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
@@ -31,7 +32,7 @@ interface LocalBadgeDeviceLink {
   getConnectionState?: (deviceId: string) => { status: string };
   getPresenceAvailability: (deviceId: string) => boolean | null;
   getPresenceSnapshots?: () => readonly { deviceId: string; online: boolean; remoteControlEnabled?: boolean }[];
-  getSubscriptionIdentity?: (deviceId: string, topics: readonly ['sessions']) => unknown;
+  getSubscriptionIdentity?: (deviceId: string, topics: readonly ['sessions']) => number | null;
 }
 
 interface LocalBadgeFilterContext {
@@ -51,60 +52,49 @@ function readFilteredBadgeCounts(
   if (filterScope.taskListMode === 'tasks' && filterScope.statusFilter === 'archived') {
     return { waitingCount: 0, unreadCount: 0, runningCount: 0, badgeCount: 0 };
   }
-  if (link.status !== 'online') return undefined;
   const sessions = remoteSessionStore.getHomeSessions();
-  const isConnecting = (deviceId: string) => {
-    const state = link.getConnectionState?.(deviceId).status ?? link.status;
-    return state === 'connecting' || state === 'reconnecting';
-  };
+  const connectionStatus = (deviceId: string) => link.getConnectionState?.(deviceId).status ?? link.status;
   const isReachableOnline = (deviceId: string) =>
-    (link.getConnectionState?.(deviceId).status ?? link.status) === 'online'
+    connectionStatus(deviceId) === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
   const isSubscribedOnline = (deviceId: string) =>
-    isReachableOnline(deviceId)
-    && (!link.getSubscriptionIdentity || link.getSubscriptionIdentity(deviceId, ['sessions']) !== null);
+    isReachableOnline(deviceId) && link.getSubscriptionIdentity?.(deviceId, ['sessions']) != null;
 
-  if (filterScope.selectedDeviceId !== null) {
-    const selectedId = filterScope.selectedDeviceId;
-    const selectedTargets = new Set<string>([selectedId]);
-    for (const session of sessions) {
-      if (session.deviceLinkDeviceId && session.canonicalDeviceId === selectedId) {
-        selectedTargets.add(session.deviceLinkDeviceId);
-      }
-    }
-    let hasReachableTarget = false;
-    for (const targetId of selectedTargets) {
-      if (isConnecting(targetId)) return undefined;
-      if (!isReachableOnline(targetId)) continue;
-      hasReachableTarget = true;
-      if (!isSubscribedOnline(targetId)) return undefined;
-      const hasCacheSeeded = sessions.some(
-        (session) =>
-          session.cacheSeeded === true
-          && (session.deviceLinkDeviceId === targetId || session.canonicalDeviceId === selectedId),
-      );
-      if (hasCacheSeeded) return undefined;
-    }
-    if (!hasReachableTarget) return undefined;
+  const selectedId = filterScope.selectedDeviceId;
+  const directory = remoteSessionStore.getDeviceDirectory();
+  const deviceIds = new Set<string>();
+  if (selectedId !== null) {
+    deviceIds.add(selectedId);
   } else {
-    const deviceIds = new Set<string>();
-    for (const session of sessions) {
-      if (session.deviceLinkDeviceId) deviceIds.add(session.deviceLinkDeviceId);
-    }
-    for (const snapshot of link.getPresenceSnapshots?.() ?? []) {
-      if (snapshot.online && snapshot.remoteControlEnabled !== false) {
-        deviceIds.add(snapshot.deviceId);
-      }
-    }
-    for (const deviceId of deviceIds) {
-      if (isConnecting(deviceId)) return undefined;
-      if (!isReachableOnline(deviceId)) continue;
-      if (!isSubscribedOnline(deviceId)) return undefined;
-      if (sessions.some((session) => session.deviceLinkDeviceId === deviceId && session.cacheSeeded === true)) {
-        return undefined;
-      }
+    for (const device of directory?.devices ?? []) {
+      if (device.online && !device.isSelf && device.remoteControlEnabled !== false) deviceIds.add(device.deviceId);
     }
   }
+  for (const session of sessions) {
+    if (session.deviceLinkDeviceId && (selectedId === null || session.canonicalDeviceId === selectedId)) {
+      deviceIds.add(session.deviceLinkDeviceId);
+    }
+  }
+  if (selectedId === null) {
+    for (const snapshot of link.getPresenceSnapshots?.() ?? []) {
+      if (snapshot.remoteControlEnabled === false) deviceIds.delete(snapshot.deviceId);
+      else if (snapshot.online) deviceIds.add(snapshot.deviceId);
+    }
+  }
+
+  let hasReadyPeer = false;
+  for (const deviceId of deviceIds) {
+    if (link.getPresenceAvailability(deviceId) === false) continue;
+    const status = connectionStatus(deviceId);
+    if (selectedId === null && (status === 'connecting' || status === 'reconnecting')) return undefined;
+    if (status !== 'online') continue;
+    const subscription = link.getSubscriptionIdentity?.(deviceId, ['sessions']);
+    if (subscription == null) return undefined;
+    if (!isSharedTaskPeer(deviceId) && remoteSessionStore.getActiveDeviceSessionListSubscription(deviceId) !== subscription) return undefined;
+    if (sessions.some(session => session.deviceLinkDeviceId === deviceId && session.cacheSeeded)) return undefined;
+    hasReadyPeer = true;
+  }
+  if (!hasReadyPeer && (selectedId !== null || link.status !== 'online' || !directory?.authoritative)) return undefined;
 
   const online = sessions.filter(
     (session) => !!session.deviceLinkDeviceId && isSubscribedOnline(session.deviceLinkDeviceId),

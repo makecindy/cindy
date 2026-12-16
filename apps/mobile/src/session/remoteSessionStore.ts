@@ -118,6 +118,7 @@ interface DeviceShard {
   deviceId: string;
   deviceName: string;
   sessions: RemoteSession[];
+  activeListSubscription?: number;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -2030,6 +2031,7 @@ export interface RemoteDeviceDirectoryEntry {
   name: string;
   online?: boolean;
   isSelf?: boolean;
+  remoteControlEnabled?: boolean;
 }
 
 export interface RemoteDeviceDirectorySnapshot {
@@ -4095,6 +4097,7 @@ export const remoteSessionStore = {
       name: device.name,
       ...(typeof device.online === 'boolean' ? { online: device.online } : {}),
       ...(typeof device.isSelf === 'boolean' ? { isSelf: device.isSelf } : {}),
+      ...(typeof device.remoteControlEnabled === 'boolean' ? { remoteControlEnabled: device.remoteControlEnabled } : {}),
     }));
     if (
       deviceDirectory
@@ -4104,6 +4107,7 @@ export const remoteSessionStore = {
     const identityChanged = deviceDirectory?.authoritative !== authoritative
       || !deviceListsEqual(deviceDirectory.devices, normalized);
     deviceDirectory = { devices: normalized, authoritative };
+    bumpHomeStatusVersion();
     if (shards.size > 1 || (shards.size === 1 && identityChanged)) recomputeSessions();
     else emit();
   },
@@ -4114,6 +4118,7 @@ export const remoteSessionStore = {
       ...deviceDirectory,
       devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
     };
+    bumpHomeStatusVersion();
     recomputeSessions();
   },
 
@@ -4258,7 +4263,7 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
-  setDeviceSessions(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[]): void {
+  setDeviceSessions(deviceId: string, deviceName: string, rawSessions: readonly RemoteSession[], activeListSubscription?: number): void {
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
       sessionListRefreshSeen.add(deviceId);
       sessionListRefreshArmed.delete(deviceId);
@@ -4310,11 +4315,13 @@ export const remoteSessionStore = {
     if (
       existing
       && existing.deviceName === resolvedDeviceName
+      && existing.activeListSubscription === activeListSubscription
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription });
+    if (existing?.activeListSubscription !== activeListSubscription) bumpHomeStatusVersion();
     sessionCatalogNotifyPending = true;
     recomputeSessions();
   },
@@ -4389,7 +4396,7 @@ export const remoteSessionStore = {
       }
     }
     if (remoteSessionListsEqual(existing.sessions, nextSessions)) return false;
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
+    shards.set(deviceId, { ...existing, deviceName: resolvedDeviceName, sessions: nextSessions });
     sessionCatalogNotifyPending = true;
     recomputeSessions();
     return true;
@@ -6929,6 +6936,10 @@ export const remoteSessionStore = {
     return homeSessions;
   },
 
+  getActiveDeviceSessionListSubscription(deviceId: string): number | undefined {
+    return shards.get(deviceId)?.activeListSubscription;
+  },
+
   getMessages(sessionId: string): RemoteMessage[] {
     return messages.get(sessionId) ?? emptyMessages;
   },
@@ -7316,6 +7327,7 @@ function deviceDirectoryEntriesEqual(
       || a[i].name !== b[i].name
       || a[i].online !== b[i].online
       || a[i].isSelf !== b[i].isSelf
+      || a[i].remoteControlEnabled !== b[i].remoteControlEnabled
     ) return false;
   }
   return true;
