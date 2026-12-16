@@ -560,6 +560,18 @@ export async function hasPendingStartupQueueError(sessionId: string): Promise<bo
 
 export async function listResumableQueuedSessionIds(): Promise<string[]> {
   const owner = queueOwner();
+  const [inboxIngressColumn] = await owner.client.query<{ present: number }>(
+    `SELECT 1 AS present FROM pragma_table_info('agent_input_queue_snapshots') WHERE name = 'source'`,
+    [],
+  );
+  const schedulerResumable = inboxIngressColumn
+    ? `COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler' OR EXISTS (
+             SELECT 1 FROM agent_input_queue_snapshots AS receipt
+             WHERE receipt.source = 'resident-input' AND receipt.phase = 'settled'
+               AND receipt.target_session_id = snapshot.session_id
+               AND receipt.target_client_id = json_extract(item.value, '$.clientId')
+           )`
+    : `COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'`;
   const rows = await owner.client.query<{ sessionId: string }>(
     `SELECT snapshot.session_id AS sessionId
      FROM agent_input_queue_snapshots AS snapshot
@@ -583,12 +595,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            AND json_type(item.value, '$.createOpts') = 'object'
            AND json_extract(item.value, '$.createOpts.agentKind')
                IN ('claude-code', 'codex', 'pi')
-           AND (COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler' OR EXISTS (
-             SELECT 1 FROM agent_input_queue_snapshots AS receipt
-             WHERE receipt.source = 'resident-input' AND receipt.phase = 'settled'
-               AND receipt.target_session_id = snapshot.session_id
-               AND receipt.target_client_id = json_extract(item.value, '$.clientId')
-           ))
+           AND (${schedulerResumable})
          ELSE 0 END
        )
        AND NOT EXISTS (
