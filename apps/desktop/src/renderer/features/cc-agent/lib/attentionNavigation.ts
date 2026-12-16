@@ -1,3 +1,4 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import { orcaWorkerSessionRoute } from '@/lib/orcaSessionIdentity';
 import type { CompanionTarget } from '../../bots/companionAttentionTargets';
@@ -17,12 +18,17 @@ export function mergeAttentionSessionRows(
 export function dispatchNextAttentionTarget(
   result: NextAttentionTarget,
   actions: {
-    openTask: (session: Session) => void;
+    openTask: (session: Session, workerSessionId?: string) => void;
     openCompanion: (target: CompanionTarget) => void;
   },
 ): void {
-  if (result.target.kind === 'task') actions.openTask(result.target.session);
-  else if (!result.alreadyCurrent) actions.openCompanion(result.target);
+  if (result.target.kind === 'task') {
+    if (result.target.workerSessionId) {
+      actions.openTask(result.target.session, result.target.workerSessionId);
+    } else {
+      actions.openTask(result.target.session);
+    }
+  } else if (!result.alreadyCurrent) actions.openCompanion(result.target);
 }
 
 export function consumeSidebarSessionAttention(
@@ -38,6 +44,8 @@ export function consumeSidebarSessionAttention(
 
 export interface SidebarSessionNavigationActions {
   activeSessionId: string | null | undefined;
+  currentDeviceId?: string | null;
+  workerSessionId?: string;
   pendingWorkerQuestion: (
     session: Session,
   ) => { workerSessionId: string; chatSessionId: string } | undefined;
@@ -52,18 +60,32 @@ export async function openSidebarSession(
   target: Session | undefined,
   actions: SidebarSessionNavigationActions,
 ): Promise<void> {
+  const sameId = sessionId === actions.activeSessionId;
+  const targetDeviceId = target?.deviceLinkDeviceId;
+  const routeDeviceId = isSharedTaskPeer(targetDeviceId) ? undefined : targetDeviceId;
+  const sameDevice = !actions.currentDeviceId || actions.currentDeviceId === (targetDeviceId ?? 'local');
   if (target?.orcaRole === 'lead') {
     const worker = actions.pendingWorkerQuestion(target);
     if (worker) {
       actions.expandQuestion(worker.chatSessionId);
-      const search = target.deviceLinkDeviceId
-        ? new URLSearchParams({ device: target.deviceLinkDeviceId }).toString()
-        : '';
+      const search = routeDeviceId ? new URLSearchParams({ device: routeDeviceId }).toString() : '';
       actions.navigate(orcaWorkerSessionRoute(sessionId, worker.workerSessionId, search));
       return;
     }
     if (actions.hasPendingQuestion(sessionId)) actions.expandQuestion(sessionId);
+    if (actions.workerSessionId) {
+      const search = routeDeviceId ? new URLSearchParams({ device: routeDeviceId }).toString() : '';
+      actions.navigate(orcaWorkerSessionRoute(sessionId, actions.workerSessionId, search));
+      return;
+    }
   }
-  if (sessionId === actions.activeSessionId) return;
-  actions.navigate(await actions.resolveRoute(sessionId, target));
+  if (sameId && (!target || sameDevice)) return;
+  const route = await actions.resolveRoute(sessionId, target);
+  if (routeDeviceId && route.startsWith('/cc-agent/')) {
+    const url = new URL(route, 'https://cindy.invalid');
+    if (!url.searchParams.has('device')) url.searchParams.set('device', routeDeviceId);
+    actions.navigate(url.pathname + url.search + url.hash);
+    return;
+  }
+  actions.navigate(route);
 }

@@ -19,6 +19,12 @@ import {
   getRemoteSessionActivity,
 } from '../features/device-link/remoteSessionActivityStore';
 import { sessionRowKey } from '../features/cc-agent/sidebar/sessionRowKey';
+import { getSessionDeviceId, remoteProjectsStore } from '../features/device-link/remoteProjectsStore';
+import {
+  clearStickySessionOrigin,
+  getStickySessionDeviceId,
+  peekStickySessionDeviceId,
+} from '../features/device-link/stickySessionOrigin';
 
 function session(id: string, extra: Partial<Session> = {}): Session {
   return { id, title: id, status: 'active', source: 'desktop', ...extra } as Session;
@@ -475,6 +481,26 @@ describe('attention source and origin isolation', () => {
     },
   );
 
+  it('skips a task reattached to a different device', ({ onTestFinished }) => {
+    onTestFinished(() => {
+      remoteProjectsStore.clear();
+      clearStickySessionOrigin('s');
+    });
+    remoteProjectsStore.setDeviceSessions('mac', 'Mac', [session('s')]);
+    expect(getStickySessionDeviceId('s')).toBe('mac');
+    remoteProjectsStore.removeDevice('mac');
+    remoteProjectsStore.setDeviceSessions('phone', 'Phone', [session('s')]);
+    expect(getSessionDeviceId('s')).toBe('phone');
+    expect(peekStickySessionDeviceId('s')).toBe('mac');
+    const options = input({
+      sessions: remoteProjectsStore.getDeviceSessions('phone'),
+      attachedAttentionSessionIds: new Set(['s']),
+      stickyDeviceBySessionId: new Map([['s', peekStickySessionDeviceId('s')]]),
+      sessionDeviceIdById: new Map([['s', getSessionDeviceId('s')]]),
+    });
+    expect(taskAttentionTargets(options)).toEqual([]);
+  });
+
   it('excludes both remote origins even when sticky points to one of the attentive devices', () => {
     const mac = session('s', { deviceLinkDeviceId: 'mac' });
     const phone = session('s', { deviceLinkDeviceId: 'phone' });
@@ -658,6 +684,83 @@ describe('ambiguous bare session ids', () => {
   );
 });
 
+describe('remote worker attention', () => {
+  const lead = session('lead', { deviceLinkDeviceId: 'mac', orcaRole: 'lead' });
+  const worker = session('worker', {
+    deviceLinkDeviceId: 'mac',
+    orcaRole: 'worker',
+    orcaLeadSessionId: lead.id,
+  });
+  const attached = {
+    attachedAttentionSessionIds: new Set([worker.id]),
+    sessionDeviceIdById: new Map([[worker.id, 'mac']]),
+  };
+
+  it.each(['error', 'needs-interaction', 'waiting', 'attached'] as const)(
+    'routes %s on a remote worker to its idle lead',
+    (signal) => {
+      const options = input({
+        sessions: [lead, worker],
+        remotePhaseByRow: new Map(
+          signal === 'error' || signal === 'needs-interaction' ? [['mac:worker', signal]] : [],
+        ),
+        remoteWaitingRows: new Set(signal === 'waiting' ? ['mac:worker'] : []),
+        ...(signal === 'attached' ? attached : {}),
+      });
+      const target = {
+        kind: 'task',
+        key: 'task:mac:lead',
+        session: lead,
+        workerSessionId: worker.id,
+      };
+      expect(taskAttentionTargets(options)).toEqual([target]);
+      expect(
+        nextAttentionTarget({
+          ...options,
+          companions: [],
+          pathname: '/cc-agent/new',
+          activeSessionId: null,
+        })?.target,
+      ).toEqual(target);
+    },
+  );
+
+  it.each([
+    [worker, { ...lead, deviceLinkDeviceId: undefined }],
+    [worker, { ...lead, deviceLinkDeviceId: 'phone' }],
+    [worker, lead, session('lead')],
+    [worker, lead, session('worker', { deviceLinkDeviceId: 'phone' })],
+    [worker, { ...lead, status: 'archived' as const }],
+    [worker, { ...lead, status: 'deleted' as const }],
+    [{ ...worker, status: 'archived' as const }, lead],
+    [{ ...worker, status: 'deleted' as const }, lead],
+  ])('skips unavailable or ambiguous worker and lead pairs %#', (...sessions) => {
+    expect(taskAttentionTargets(input({ sessions, ...attached }))).toEqual([]);
+  });
+
+  it('does not promote a visible archived worker or surface it as a task target', () => {
+    const archived = { ...worker, status: 'archived' as const };
+    expect(
+      taskAttentionTargets(
+        input({ sessions: [archived, lead], visibleSessionIds: [worker.id], ...attached }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('ignores unindexed notifications and waiting rows from another device', () => {
+    expect(
+      taskAttentionTargets(
+        input({
+          sessions: [worker, lead],
+          attachedAttentionSessionIds: attached.attachedAttentionSessionIds,
+          remoteWaitingRows: new Set(['phone:worker']),
+          remotePhaseByRow: new Map([['mac:worker', 'completed']]),
+        }),
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe('unpromoted local worker attention', () => {
   function status(extra: Partial<SessionStatusInfo> = {}): SessionStatusInfo {
     return {
@@ -717,10 +820,10 @@ describe('unpromoted local worker attention', () => {
         orcaLeadWorkerAttention: new Map([['lead', 'awaiting']]),
         islandActivity: new Map(),
       });
-      for (const localUnreadSessionIds of [
-        new Set<string>(),
-        projectedSignals.localUnreadSessionIds,
-      ]) {
+      for (const [localUnreadSessionIds, expectedTarget] of [
+        [new Set<string>(), { kind: 'task', key: 'task::lead', session: lead, workerSessionId: worker.id }],
+        [projectedSignals.localUnreadSessionIds, { kind: 'task', key: 'task::lead', session: lead }],
+      ] as const) {
         expect(
           taskAttentionTargets(
             input({
@@ -730,7 +833,7 @@ describe('unpromoted local worker attention', () => {
               unpromotedWorkerAttentionIds: workers(sessions, kind),
             }),
           ),
-        ).toEqual([{ kind: 'task', key: 'task::lead', session: lead }]);
+        ).toEqual([expectedTarget]);
       }
     },
   );
@@ -770,7 +873,7 @@ describe('unpromoted local worker attention', () => {
           unpromotedWorkerAttentionIds: workers(sessions, 'awaiting'),
         }),
       ),
-    ).toEqual([{ kind: 'task', key: 'task::lead', session: lead }]);
+    ).toEqual([{ kind: 'task', key: 'task::lead', session: lead, workerSessionId: worker.id }]);
   });
 
   it('does not promote a worker with conflicting device origins', () => {

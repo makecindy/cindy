@@ -33,6 +33,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { SessionAttentionUrgencyProvider } from '../../contexts/SessionAttentionUrgencyContext';
 import { unreadSuccessScheduleRunIds } from '../../lib/automationSidebarGrouping';
+import { consumeSidebarSessionAttention, openSidebarSession } from '../../lib/attentionNavigation';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { resolveSidebarSessionClickAction } from '@/lib/sidebarNewWindowActivation';
 
@@ -724,6 +725,9 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
       clearSystemSessionAttention: clearSystemAttention,
       activeSessionIdRef: { current: 'shared' as string | undefined },
       viewedSessionDeviceIdRef: { current: 'dev-a' as string | undefined },
+      attentionLocationRef: { current: { search: '' } },
+      consumeSidebarSessionAttention,
+      openSidebarSession,
       remoteProjectsStore: {
         pinSessionOrigin,
         getSessionScheduleInfo: (sessionId: string, origin?: string | null) => {
