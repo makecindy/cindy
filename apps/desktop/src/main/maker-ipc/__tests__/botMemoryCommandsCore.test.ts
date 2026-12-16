@@ -260,6 +260,7 @@ it('saves a confirmed lesson only from an allowed source message and deduplicate
   }) as unknown as DbClient;
   const input = { botId: 'x', sessionId: 's', messageId: 'm', body: 'Keep the test focused.' };
   await expect(api.lesson(input, () => client(false))).rejects.toThrow();
+  expect(() => api.lesson(input, () => client(true), () => true)).toThrow('Local buddy required');
   expect((await api.list('x')).some(row => row.type === 'reference')).toBe(false);
   await api.lesson(input, () => client(true));
   const first = (await api.list('x')).find(row => row.type === 'reference');

@@ -33,9 +33,11 @@ function safeText(value: unknown, limit: number) {
   return value.trim();
 }
 
-export async function reviewBuddyChat(raw: unknown, client: DbClient, check: () => void, request: ReviewModel): Promise<string> {
+export async function reviewBuddyChat(raw: unknown, client: DbClient, check: () => void, request: ReviewModel,
+  isShadowed?: (botId: string) => boolean): Promise<string> {
   const input = requireObject(raw);
   const botId = field(input.botId);
+  if (isShadowed?.(botId)) throwIpcError('PERMISSION_DENIED', 'Local buddy required');
   const sessionId = field(input.sessionId);
   if (!Array.isArray(input.ids) || !input.ids.length || input.ids.length > 40) throwIpcError('INVALID_PARAMS', 'Invalid review window');
   const ids = [...new Set(input.ids.map(field))];

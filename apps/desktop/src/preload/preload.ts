@@ -6597,6 +6597,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds, owner),
       ackInterrupted: (id: string): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:ack-interrupted', id),
+      discardUnused: (id: string): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:sessions:discard-unused', id),
     },
     bots: {
       projectRepository: (botId: string, retry: boolean): Promise<import('../shared/botProjectMode').BotProjectRepositoryStatus> =>

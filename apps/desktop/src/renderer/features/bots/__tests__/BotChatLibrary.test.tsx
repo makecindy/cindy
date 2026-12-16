@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   review: vi.fn(),
   lesson: vi.fn(),
   auxiliaryGet: vi.fn(),
+  discardUnused: vi.fn(),
   searchHistory: vi.fn(),
   book: null as import('../botChatNotebook').ChatBook | null,
   profile: null as unknown,
@@ -62,6 +63,7 @@ beforeEach(() => {
   h.updateSession.mockResolvedValue({});
   h.listMessages.mockResolvedValue([]);
   h.auxiliaryGet.mockResolvedValue({ options: [] });
+  h.discardUnused.mockResolvedValue(undefined);
   h.searchHistory.mockResolvedValue({ results: [] });
   setDataOwnerGeneration('owner-1', 1);
   vi.stubGlobal('ResizeObserver', class {
@@ -78,6 +80,7 @@ beforeEach(() => {
         memory: { review: h.review, lesson: h.lesson },
         searchHistory: h.searchHistory,
       },
+      sessions: { discardUnused: h.discardUnused },
     },
     maker: { auxiliaryModelSettingsGet: h.auxiliaryGet },
   };
@@ -122,6 +125,20 @@ describe('BotChatLibrary', () => {
       { firstMessageIdentity: { clientId: expect.any(String), createdAt: expect.any(String) } },
     );
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/bot-1/session/new-chat', { state: undefined }));
+    expect(h.review).not.toHaveBeenCalled();
+    expect(h.lesson).not.toHaveBeenCalled();
+    expect(h.discardUnused).not.toHaveBeenCalled();
+  });
+
+  it('discards the newly created empty independent chat when the first send is rejected', async () => {
+    h.sendMessage.mockResolvedValue(false);
+    await openLibrary();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.library.new' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'bots.library.new' }), { target: { value: 'hello buddy' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.send' }));
+
+    await waitFor(() => expect(h.discardUnused).toHaveBeenCalledWith('new-chat'));
+    expect(h.navigate).not.toHaveBeenCalled();
     expect(h.review).not.toHaveBeenCalled();
     expect(h.lesson).not.toHaveBeenCalled();
   });

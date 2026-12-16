@@ -35,6 +35,8 @@ it('selects only scoped new replies and never retries a rejected model', async (
     const input = { mode: 'current', sessionId: 's', botId: 'a', ids: ['2', '3', '4', '5', '6', '7'] };
     await expect(reviewBuddyChat({ ...input, botId: 'b' }, client, () => {}, request)).resolves.toBe('[]');
     expect(request).not.toHaveBeenCalled();
+    await expect(reviewBuddyChat(input, client, () => {}, request, id => id === 'a')).rejects.toThrow('Local buddy required');
+    expect(request).not.toHaveBeenCalled();
     await expect(reviewBuddyChat(input, client, () => {}, request)).rejects.toThrow();
     expect(request).toHaveBeenCalledExactlyOnceWith('["Next steps"]', expect.objectContaining({ providerId: 'p', model: 'x', agentKind: 'claude-code' }));
   } finally {

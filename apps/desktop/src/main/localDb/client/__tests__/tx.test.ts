@@ -546,6 +546,48 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('discards only an unused independent buddy chat thread (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec(
+        'CREATE TABLE IF NOT EXISTS bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, route_key TEXT, created_at INTEGER NOT NULL, archived_at INTEGER)',
+      );
+      for (const [id, role, routeKey] of [
+        ['empty-thread', 'thread', 'buddy-chat:1'],
+        ['nonempty-thread', 'thread', 'buddy-chat:2'],
+        ['other-thread', 'thread', 'chat:3'],
+        ['canonical-lane', 'canonical', 'buddy-chat:4'],
+      ] as const) {
+        await seedSession(client, id, { source: 'bot', userSendAt: null });
+        await client.exec(
+          'INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [`link-${id}`, 'bot-1', id, role, routeKey, Date.now()],
+        );
+      }
+      await client.exec(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('nonempty-msg', 'nonempty-msg', 'nonempty-thread', 'user', 'hello', 1)",
+      );
+      const discard = (sessionId: string) => client.tx('sessions.setTerminalStatus', {
+        sessionId, status: 'deleted', unusedOnly: true,
+      });
+      await expect(discard('nonempty-thread')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(discard('other-thread')).rejects.toThrow('Bot sessions must use Bot lifecycle');
+      await expect(discard('canonical-lane')).rejects.toThrow('Bot sessions must use Bot lifecycle');
+      await expect(discard('empty-thread')).resolves.toEqual(expect.objectContaining({
+        sessionId: 'empty-thread', status: 'deleted',
+      }));
+      expect(await client.query("SELECT id, status FROM sessions ORDER BY id")).toEqual([
+        { id: 'canonical-lane', status: 'active' },
+        { id: 'empty-thread', status: 'deleted' },
+        { id: 'nonempty-thread', status: 'active' },
+        { id: 'other-thread', status: 'active' },
+      ]);
+      expect(await client.queryOne("SELECT archived_at AS archivedAt FROM bot_session_links WHERE id = 'link-empty-thread'"))
+        .toEqual({ archivedAt: expect.any(Number) });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'nonempty-thread'"))
+        .toEqual({ status: 'active' });
+    }, { useInlineWorker });
+  });
+
   afterAll(() => {
     if (workerBundleDir) {
       fs.rmSync(workerBundleDir, { recursive: true, force: true });
@@ -2928,6 +2970,26 @@ describe('db worker tx handlers', () => {
         uuid: 'new-asst',
         transcriptParentUuid: 'new-user',
       });
+    });
+  });
+
+  it('scopes visible bot handoff history after the latest daily-fresh rebuild marker', async () => {
+    await withClient(async (client) => {
+      await seedSession(client, 'daily-bot', { source: 'bot' });
+      await client.exec(
+        `INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES
+          ('old-user', 'old-user', 'daily-bot', 'user', 'yesterday question', 100, NULL),
+          ('old-tool', 'old-tool', 'daily-bot', 'tool_result', 'yesterday output', 200, NULL),
+          ('daily-marker', 'context-rebuild:daily', 'daily-bot', 'context_rebuild', ?, 1000, 1000),
+          ('new-user', 'new-user', 'daily-bot', 'user', 'today question', 1100, NULL),
+          ('new-assistant', 'new-assistant', 'daily-bot', 'assistant', 'today answer', 1200, NULL)`,
+        [JSON.stringify({ handoff: '', consumed: true, reason: 'daily-fresh' })],
+      );
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        const page = await readAgentHandoffHistoryPage('daily-bot', { limit: 100, role: 'replay' });
+        expect(page.messages.map(row => row.clientId)).toEqual(['new-user', 'new-assistant']);
+      } finally { current.mockRestore(); }
     });
   });
 

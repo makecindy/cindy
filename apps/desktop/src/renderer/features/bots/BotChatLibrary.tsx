@@ -166,15 +166,22 @@ export function BotChatLibrary({ botId, sessionId }: { botId: string; sessionId:
     const first = request.current ??= { clientId: crypto.randomUUID(), createdAt: new Date().toISOString() };
     const body = { botId, rootSessionId: main.id, rootClientId: first.clientId, independent: true };
     const result = await window.electronAPI.localDb.bots.dmThread.ensure(body);
-    if (!result.ok || !current() || !life.current) throw new Error('Chat unavailable');
-    if (projectId) await save(latest => ({ ...latest, chats: { ...latest.chats,
-      [result.sessionId]: { ...latest.chats[result.sessionId], projectId } } }));
-    if (!current() || !life.current) return;
-    const target = await sessionService.get(result.sessionId);
-    if (!current() || !life.current || !target.workingDir || target.id !== result.sessionId) throw new Error('Chat changed');
-    const accepted = await makerChatStore.sendMessage(target.id, text, target.model, target.effort,
-      target.permissionMode, target.workingDir, undefined, undefined, { firstMessageIdentity: first });
-    if (!accepted) throw new Error('Chat send rejected');
+    if (!result.ok) throw new Error('Chat unavailable');
+    let accepted = false;
+    try {
+      if (!current() || !life.current) throw new Error('Chat changed');
+      if (projectId) await save(latest => ({ ...latest, chats: { ...latest.chats,
+        [result.sessionId]: { ...latest.chats[result.sessionId], projectId } } }));
+      if (!current() || !life.current) throw new Error('Chat changed');
+      const target = await sessionService.get(result.sessionId);
+      if (!current() || !life.current || !target.workingDir || target.id !== result.sessionId) throw new Error('Chat changed');
+      accepted = await makerChatStore.sendMessage(target.id, text, target.model, target.effort,
+        target.permissionMode, target.workingDir, undefined, undefined, { firstMessageIdentity: first });
+      if (!accepted) throw new Error('Chat send rejected');
+    } catch (error) {
+      if (!accepted) await window.electronAPI.localDb.sessions?.discardUnused?.(result.sessionId).catch(() => undefined);
+      throw error;
+    }
     if (!current() || !life.current) return;
     setDraft(null);
     request.current = null;

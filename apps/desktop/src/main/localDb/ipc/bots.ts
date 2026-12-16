@@ -1152,12 +1152,12 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     const maker = getMakerIfReady();
     if (isDeviceLinkInvoke() || !maker) throwIpcError('PRECONDITION_FAILED', 'Local buddy required');
     return reviewBuddyChat(input, getDbClient(), captureBotOperationOwner().assertCurrent,
-      (prompt, options) => requestUtilityText(maker, prompt, options));
+      (prompt, options) => requestUtilityText(maker, prompt, options), isCompanionShadowed);
   });
   ipcMain.handle('local-db:bots:memory:lesson', (event, input) => {
     assertTrustedAppRendererEvent(event);
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local buddy required');
-    return memory.lesson(input, getDbClient);
+    return memory.lesson(input, getDbClient, isCompanionShadowed);
   });
   ipcMain.handle('local-db:bots:memory:list', (event, id, query) => {
     assertTrustedAppRendererEvent(event);

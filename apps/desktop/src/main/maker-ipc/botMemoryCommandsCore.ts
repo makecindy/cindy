@@ -114,9 +114,10 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
   }
   const id = (value: unknown) => readText(value, 'botId', 128, true);
   return {
-    lesson(raw: unknown, client: () => DbClient | undefined) {
+    lesson(raw: unknown, client: () => DbClient | undefined, isShadowed?: (botId: string) => boolean) {
       const input = requireObject(raw);
       const botId = id(input.botId);
+      if (isShadowed?.(botId)) throwIpcError('PERMISSION_DENIED', 'Local buddy required');
       const sessionId = readText(input.sessionId, 'sessionId', 128, true);
       const messageId = readText(input.messageId, 'messageId', 128, true);
       const text = readText(input.body, 'body', 280, true).trim();

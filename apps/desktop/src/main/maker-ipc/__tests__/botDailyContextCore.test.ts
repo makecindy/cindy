@@ -56,6 +56,8 @@ it('selects only opted-in main chats and skips automated activity, duplicates an
     db.exec("UPDATE bot_profiles SET status = 'active'");
     db.exec("INSERT INTO messages VALUES ('s','day','context_rebuild','{}',9,NULL,NULL)");
     assert.equal(read(), 'day');
+    db.exec("INSERT INTO messages VALUES ('s','hidden-marker','context_rebuild','{}',10,10,NULL)");
+    assert.equal(read(), 'hidden-marker');
     db.exec("UPDATE bot_session_links SET role = 'delegation'");
     assert.equal(read(), undefined);
     db.exec("UPDATE bot_session_links SET role = 'canonical', archived_at = 10");

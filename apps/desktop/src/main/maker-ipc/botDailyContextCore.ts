@@ -8,10 +8,14 @@ export const dailyContextBoundarySql = `
     AND l.role = 'canonical' AND l.archived_at IS NULL
     AND CASE WHEN json_valid(v.capabilities_json)
       THEN json_type(v.capabilities_json, '$.dailyFreshContext') = 'true' ELSE 0 END
-    AND m.created_at > ? AND m.rewind_at IS NULL
+    AND m.created_at > ?
     AND NOT EXISTS (SELECT 1 FROM messages prior WHERE prior.session_id = l.session_id AND prior.client_id = ?)
-    AND (m.role IN ('context_rebuild', 'agent_switch') OR (
+    AND (
+      (m.role = 'context_rebuild' AND (m.rewind_at IS NULL OR m.rewind_at = m.created_at))
+      OR (m.role = 'agent_switch' AND m.rewind_at IS NULL)
+      OR (
       m.role = 'user'
+      AND m.rewind_at IS NULL
       AND CASE WHEN m.agent_meta IS NULL THEN 1 WHEN json_valid(m.agent_meta) THEN
         coalesce(json_extract(m.agent_meta, '$.origin.kind'), 'desktop') = 'desktop'
         AND json_extract(m.agent_meta, '$.sourcePlugin') IS NULL

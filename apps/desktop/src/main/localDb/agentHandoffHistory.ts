@@ -301,7 +301,7 @@ function visibleHistoryScope(
       SELECT coalesce(boundary.created_at, 0), coalesce(boundary.position, 0)
       FROM (SELECT 1) LEFT JOIN (
         SELECT created_at, rowid AS position FROM messages
-        WHERE session_id = ${sessionId} AND role = 'context_rebuild' AND rewind_at IS NULL
+        WHERE session_id = ${sessionId} AND role = 'context_rebuild'
           AND CASE WHEN json_valid(content) THEN json_extract(content, '$.reason') = 'daily-fresh' ELSE 0 END
         ORDER BY created_at DESC, rowid DESC LIMIT 1
       ) AS boundary ON 1
