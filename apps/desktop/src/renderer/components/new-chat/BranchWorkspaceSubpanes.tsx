@@ -1161,6 +1161,7 @@ export function WorkspaceCleanupPane({
 
   const [loadingCandidates, setLoadingCandidates] = useState(false);
   const [candidatesData, setCandidatesData] = useState<WorktreeCleanupCandidatesResponse | null>(null);
+  const [candidatesFailed, setCandidatesFailed] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [protectedOpen, setProtectedOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
@@ -1186,6 +1187,7 @@ export function WorkspaceCleanupPane({
     if (!supportsDirect || !baseRepo || !viewId) return;
     const seq = ++loadSeqRef.current;
     setLoadingCandidates(true);
+    setCandidatesFailed(false);
     try {
       const [res, policy] = await Promise.all([
         readWorktreeCandidates(baseRepo, forceRefresh, false, false, viewId, { cursor: nextCursor ?? pageRef.current, forceRefresh }),
@@ -1199,6 +1201,8 @@ export function WorkspaceCleanupPane({
     } catch {
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setCandidatesData(null);
+      setSelectedPaths(new Set());
+      setCandidatesFailed(true);
     } finally {
       if (mountedRef.current && seq === loadSeqRef.current) {
         setLoadingCandidates(false);
@@ -1358,6 +1362,12 @@ export function WorkspaceCleanupPane({
               <div className="flex items-center justify-center gap-2 py-6 text-12 text-[var(--text-secondary)]">
                 <Spinner size={13} aria-hidden />
                 <span>{t('newChat.workspaceCleanup.scanning')}</span>
+              </div>
+            ) : candidatesFailed ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface)] p-2.5 text-11 text-[var(--text-secondary)]">
+                <p role="status">{t('ccAgent.worktreeStorage.retryScanLater')}</p>
+                <Button size="sm" variant="secondary" disabled={cleaning || loadingCandidates}
+                  onClick={() => void loadCandidates(undefined, true)}>{t('settings.worktreeStorage.rescan')}</Button>
               </div>
             ) : (
               <>
