@@ -17,6 +17,7 @@ import {
   assertTaskActionCurrent,
   captureTaskActionDeliveryGuard,
   copyLocalTaskActionDeliveryBaseline,
+  readTaskActionDispatchReceipt,
   type TaskActionDeliveryGuard,
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
@@ -38,7 +39,22 @@ export function createHostGroupTaskTool(ports: {
   readSource(sessionId: string): Promise<{ title: string; projectDir?: string | null; workingDir?: string | null;
     workspaceKind?: string | null; permissionMode?: string | null; agentKind?: string | null; model?: string | null } | null | undefined>;
 }): Send {
-  return async ({ dispatcherSessionId, device, targetSessionId: target, message, delivery: requestedDelivery, silent, ...options }) => {
+  return async ({
+    dispatcherSessionId,
+    device,
+    targetSessionId: target,
+    message,
+    delivery: requestedDelivery,
+    silent,
+    idempotencyKey: _idempotencyKey,
+    signal,
+    filePaths: _filePaths,
+    expiresAtMs: _expiresAtMs,
+    ...options
+  }) => {
+    if (signal?.aborted) {
+      return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' } as const;
+    }
     const unavailable = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Group task handoff is unavailable.' } as const;
     if (!dispatcherSessionId || (device && device !== 'local' && device !== ports.deviceId())) return unavailable;
     const input = ports.activeInput(dispatcherSessionId);
@@ -47,6 +63,7 @@ export function createHostGroupTaskTool(ports: {
     const returningResult = !input && Boolean(target && ports.isTaskCardOpener(dispatcherSessionId, target));
     if (!input && !returningResult) return unavailable;
     const taskAction = captureTaskActionDeliveryGuard();
+    const dispatchReceipt = readTaskActionDispatchReceipt(target, dispatcherSessionId);
     const proof = input ? await ports.authority.authorizeOwnerAction(dispatcherSessionId, input).catch(() => null) : null;
     if (input && !proof) return unavailable;
     const assertGroupCurrent = () => {
@@ -105,6 +122,9 @@ export function createHostGroupTaskTool(ports: {
         permissionMode: permissionModeOrAsk(source.permissionMode),
       });
       if (!parsed.success) return { ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid group task target.' };
+      if (signal?.aborted) {
+        return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' } as const;
+      }
       const result = await handoff.create(id, parsed.data, guard, {
         createdBySession: buildSessionCreatedBy({
           sessionId: dispatcherSessionId,
@@ -115,9 +135,22 @@ export function createHostGroupTaskTool(ports: {
           groupName: senderBotId ? undefined : proof?.sourceGroup?.name,
           messageClientId: senderMessageClientId,
         }) ?? undefined,
+        ...(signal ? { signal } : {}),
       });
-      if (!result.ok) return { ok: false, errorCode: result.errorCode === 'DELIVERY_UNKNOWN' ? 'DELIVERY_UNKNOWN' : 'INVALID_ARGS',
-        message: result.message, ...(result.errorCode === 'DELIVERY_UNKNOWN' ? { recoverySessionId: id } : {}) };
+      if (!result.ok) {
+        const errorCode =
+          result.errorCode === 'DELIVERY_UNKNOWN' ||
+          result.errorCode === 'WORKTREE_UNAVAILABLE' ||
+          result.errorCode === 'REQUEST_CANCELLED'
+            ? result.errorCode
+            : 'INVALID_ARGS';
+        return {
+          ok: false,
+          errorCode,
+          message: result.message,
+          ...(result.errorCode === 'DELIVERY_UNKNOWN' ? { recoverySessionId: id } : {}),
+        };
+      }
       created = result;
       if (senderBotId && ownerScope && ownerRoot) {
         const assertScopeCurrent = () => {
@@ -132,7 +165,8 @@ export function createHostGroupTaskTool(ports: {
         ...(target && requestedDelivery === 'steer' ? { delivery: 'steer' as const } : {}),
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
-          ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
+          ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}),
+          ...(dispatchReceipt ? { dispatchReceipt } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
         ...(silent === true
           ? {

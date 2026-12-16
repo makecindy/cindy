@@ -9,6 +9,7 @@ export const MAX_SESSION_MESSAGE_BYTES = 16 * 1024 * 1024;
 export const BULK_REQUEST_BYTES = 256 * 1024;
 export const MAX_SESSION_HELD_BYTES = 64 * 1024 * 1024;
 export const BODY_STREAM_BYTES = 64 * 1024;
+const INLINE_RESULT_PREFIX_BYTES = 4 + 64;
 const MAX_ABANDONABLE_BODIES = 256;
 const MAX_OPEN_BODIES = 1024;
 const MAX_ABANDONED_KEYS = 1024;
@@ -47,6 +48,7 @@ export interface SessionLanesOptions {
   onError(error: Error): void;
   openBody?(lane: SessionLane, key: number): import('../types.js').SessionBodyWriter | null;
   onProgress?(id: string, received: number, total: number): void;
+  onInlineResult?(id: string): void;
 }
 
 interface InboundBody { chunks: Uint8Array[]; length: number; ended: boolean; total?: number; id?: string }
@@ -177,7 +179,8 @@ export class SessionLanes {
     if (bytes === null) { body.ended = true; this.pump(); return; }
     if (body.ended) { this.fail(new Error('AGENT_NET_SESSION_FRAME_INVALID')); return; }
     if (!bytes.length) return;
-    body.chunks.push(bytes); body.length += bytes.length; this.heldBytes += bytes.length;
+    const retained = bytes.buffer.byteLength > bytes.byteLength * 2 ? bytes.slice() : bytes;
+    body.chunks.push(retained); body.length += retained.length; this.heldBytes += retained.length;
     if (body.length > (body.total ?? MAX_SESSION_MESSAGE_BYTES)) { this.fail(new Error('AGENT_NET_SESSION_FRAME_TOO_LARGE')); return; }
     if (this.heldBytes > MAX_SESSION_HELD_BYTES) { this.fail(new Error('AGENT_NET_SESSION_BACKLOG')); return; }
     if (body.id !== undefined) this.options.onProgress?.(body.id, body.length, body.total!);
@@ -192,7 +195,15 @@ export class SessionLanes {
       const head = peek(state, 4);
       const length = new DataView(head.buffer, head.byteOffset, 4).getUint32(0, false);
       if (length > MAX_SESSION_MESSAGE_BYTES) { this.fail(new Error('AGENT_NET_SESSION_FRAME_TOO_LARGE')); return; }
-      if (state.length < 4 + length) break;
+      if (state.length < 4 + length) {
+        if (this.options.onInlineResult && state.length >= INLINE_RESULT_PREFIX_BYTES
+          && state.length - bytes.length < INLINE_RESULT_PREFIX_BYTES) {
+          const prefix = decoder.decode(peek(state, INLINE_RESULT_PREFIX_BYTES).subarray(4));
+          const id = /^\{"m":\{"t":"result","id":"([^"\\]+)",/.exec(prefix)?.[1];
+          if (id) this.options.onInlineResult(id);
+        }
+        break;
+      }
       const body = take(state, 4 + length).subarray(4);
       let frame: unknown;
       try { frame = JSON.parse(decoder.decode(body)); }
@@ -202,10 +213,23 @@ export class SessionLanes {
       }
       if (frame.x !== undefined) { this.bodyAbandoned(frame.x); continue; }
       if (frame.z && !this.expectBody(frame)) return;
+      if (frame.c === 'result' && !frame.z) {
+        const message = frame.m as { t?: unknown; id?: unknown } | undefined;
+        if (message?.t === 'result' && typeof message.id === 'string') this.options.onInlineResult?.(message.id);
+      }
       state.queue.push({ frame, bytes: length });
       this.heldBytes += length;
     }
     if (this.heldBytes + state.length > MAX_SESSION_HELD_BYTES) { this.fail(new Error('AGENT_NET_SESSION_BACKLOG')); return; }
+    const chunkCount = state.chunks.length;
+    if (chunkCount > 0) {
+      const head = state.chunks[0];
+      if (head.buffer.byteLength > head.byteLength * 2) state.chunks[0] = head.slice();
+      if (chunkCount > 1) {
+        const tail = state.chunks[chunkCount - 1];
+        if (tail.buffer.byteLength > tail.byteLength * 2) state.chunks[chunkCount - 1] = tail.slice();
+      }
+    }
     this.pump();
   }
 

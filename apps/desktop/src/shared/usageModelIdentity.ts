@@ -1,7 +1,7 @@
 const VENDOR_ID_PREFIX =
   /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
 
-const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto))$/i;
+const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto|discount|promo))$/i;
 export const MODEL_CONTEXT_WINDOW_SUFFIX = /\[\d+[km]\]$/i;
 const MODEL_ID_TRANSFORMS = [
   [MODEL_CONTEXT_WINDOW_SUFFIX, ''],
@@ -16,7 +16,7 @@ const MODEL_ID_TRANSFORMS = [
   [/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)\.(\d+)/i, '$1-$2'],
   [/v(\d+)p(\d+)/i, 'v$1.$2'],
 ] as const;
-export const LAST_RESORT_TIER = /-(?:fast|ultrafast|spot|thinking)$/i;
+export const LAST_RESORT_TIER = /-(?:fast|ultrafast|spot|thinking|promo(?:-\d+)?|discount)$/i;
 export const BYOK_PREFIX = /^byok-[^/]+\//i;
 
 export function* modelCandidates(initial: string[], mode: 'aliases' | 'all' = 'all'): Iterable<string> {

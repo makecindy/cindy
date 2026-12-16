@@ -141,7 +141,11 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { PRIVACY_REARM_INTERVAL_MS, PrivacyScreen } from '../privacyScreen';
+import {
+  PRIVACY_CONFIRM_TIMEOUT_MS,
+  PRIVACY_REARM_INTERVAL_MS,
+  PrivacyScreen,
+} from '../privacyScreen';
 import {
   isLocalPrivacyScreenActive,
   onLocalPrivacyScreenChange,
@@ -1081,4 +1085,97 @@ it('does not restart privacy after explicit stop or real prepare failure while a
   await expect(replacementSecond).resolves.toBeUndefined();
   expect(f.masks.active).toBe(true);
   f.masks.stop();
+});
+
+it.each(['resolve', 'reject'] as const)(
+  'aborts an unanswered exit confirmation after timeout and resumes passive privacy input (%s)',
+  async (abortOutcome) => {
+    vi.useFakeTimers();
+    const stopped = vi.fn();
+    const excluded = vi.fn();
+    const resume = vi.fn(async () => {});
+    const suspend = vi.fn(async () => resume);
+    const monitor = {
+      confirm: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+    };
+    let local!: () => void;
+    const watch = vi.fn(async (onLocal: () => void) => {
+      local = onLocal;
+      return monitor;
+    });
+    const masks = new PrivacyScreen(excluded, stopped, suspend, watch, {
+      confirmTimeoutMs: PRIVACY_CONFIRM_TIMEOUT_MS,
+    });
+    let observedSignal!: AbortSignal;
+    state.confirm.mockImplementationOnce(
+      (_win: unknown, opts: { signal: AbortSignal }) =>
+        new Promise((resolve, reject) => {
+          observedSignal = opts.signal;
+          opts.signal.addEventListener(
+            'abort',
+            () => {
+              if (abortOutcome === 'reject') reject(new Error('AbortError'));
+              else resolve({ response: 0 });
+            },
+            { once: true },
+          );
+        }),
+    );
+    try {
+      await masks.set(true, () => true);
+      const window = state.windows[0];
+      local();
+      await settle();
+      expect(state.confirm).toHaveBeenCalledOnce();
+      expect(observedSignal.aborted).toBe(false);
+      expect(resume).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(PRIVACY_CONFIRM_TIMEOUT_MS);
+      await settle();
+
+      expect(observedSignal.aborted).toBe(true);
+      expect(stopped).not.toHaveBeenCalled();
+      expect(masks.active).toBe(true);
+      expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+      expect(window.setFocusable).toHaveBeenLastCalledWith(false);
+      expect(resume).toHaveBeenCalledOnce();
+      expect(monitor.resume).toHaveBeenCalledOnce();
+
+      state.confirm.mockResolvedValueOnce({ response: 0 });
+      local();
+      await settle();
+      expect(state.confirm).toHaveBeenCalledTimes(2);
+      expect(resume).toHaveBeenCalledTimes(2);
+    } finally {
+      masks.stop();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('still disconnects when exit confirmation fails without an intentional abort', async () => {
+  const f = fixture();
+  state.confirm.mockRejectedValueOnce(new Error('dialog crashed'));
+  await f.masks.set(true, () => true);
+  f.local();
+  await settle();
+  expect(f.stopped).toHaveBeenCalledOnce();
+  expect(f.masks.active).toBe(false);
+});
+
+it('does not abort a settled confirmation dialog when disconnect tears down the parent mask', async () => {
+  const f = fixture();
+  let observedSignal!: AbortSignal;
+  state.confirm.mockImplementationOnce((_win: unknown, opts: { signal: AbortSignal }) => {
+    observedSignal = opts.signal;
+    return Promise.resolve({ response: 1 });
+  });
+  await f.masks.set(true, () => true);
+  f.local();
+  await settle();
+  expect(f.stopped).toHaveBeenCalledOnce();
+  expect(f.masks.active).toBe(false);
+  expect(observedSignal.aborted).toBe(false);
 });

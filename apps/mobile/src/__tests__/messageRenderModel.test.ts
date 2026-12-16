@@ -120,16 +120,21 @@ describe('my questions', () => {
       user('worker', 2, { origin: { kind: 'orca' } }, { orcaSource: 'worker', content: 'reply' }),
       user('task', 3, { origin: { kind: 'session', senderSessionId: 'other' } }),
       user('timer', 4, { origin: { kind: 'scheduler' } }),
+      user('named-timer', 4, { origin: { kind: 'scheduler', scheduleId: 'nightly', scheduleName: 'Nightly' } }),
       user('plugin', 5, { sourcePlugin: { pluginId: 'plugin' } }),
       user('shared', 5, { sharedTaskAuthor: { displayName: 'Teammate' } }),
       user('guest', 6, { imSource: { im: 'feishu', userText: 'guest', origin: { sender: { isOwner: false } } } }),
       user('owner', 7, { imSource: { im: 'feishu', userText: '<p>Owner</p>', origin: { sender: { isOwner: true } } } }),
       user('legacy', 8, { hookSource: { im: 'feishu', userText: 'legacy' }, origin: { kind: 'scheduler', scheduleId: 'hook:feishu' } }),
+      user('hook-only', 8, { origin: { kind: 'scheduler', scheduleId: 'hook:slack-1' } }),
+      user('legacy-redacted', 8, { hookSource: { im: 'feishu', userText: 'legacy-redacted' }, origin: { kind: 'scheduler' } }),
       user('phone', 9, { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
     ]);
     const all = deriveMyQuestions(items);
     const questions = all.filter(q => q.isOwn);
-    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','timer','plugin','shared','guest']);
+    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','plugin','shared','guest','hook-only','legacy-redacted']);
+    expect(all.some(q => q.clientId === 'timer' || q.clientId === 'named-timer')).toBe(false);
+    expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-timer', viewportOffset: -20 } })).toBe('task');
     expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('guest');
     expect(questions.map(q => [q.clientId, q.preview])).toEqual([
       ['first', 'first second'], ['owner', 'Owner'], ['legacy', 'legacy'], ['phone', 'phone'],

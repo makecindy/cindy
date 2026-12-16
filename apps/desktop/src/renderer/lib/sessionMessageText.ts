@@ -3,16 +3,24 @@ import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
 import { aroundMessagesByClientIdFor } from '@/lib/makerTransport';
 
-function trimmedText(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
+type MessageTextFormat = 'display' | 'markdown';
+
+function trimmedText(value: unknown, format: MessageTextFormat): string | null {
+  if (typeof value !== 'string') return null;
+  const text = format === 'markdown' ? value.trimEnd().replace(/^\s*[\r\n]/u, '') : value.trim();
+  return text || null;
 }
 
-export function sessionMessageDisplayText(message: Message): string | null {
+export function sessionMessageDisplayText(
+  message: Message,
+  format: MessageTextFormat = 'display',
+): string | null {
   if (message.role === 'user') {
     const parsed = parseUserContent(message.content);
-    const text = parsed.quotesEncoded
-      ? stripChatQuoteMarkerLines(parsed.text).trim()
-      : parsed.text.trim();
+    const text = trimmedText(
+      parsed.quotesEncoded ? stripChatQuoteMarkerLines(parsed.text) : parsed.text,
+      format,
+    );
     if (text) return text;
 
     const attachmentNames = [
@@ -23,7 +31,7 @@ export function sessionMessageDisplayText(message: Message): string | null {
   }
 
   if (message.role === 'assistant') {
-    const direct = trimmedText(message.content);
+    const direct = trimmedText(message.content, format);
     if (direct) return direct;
 
     if (Array.isArray(message.content)) {
@@ -35,9 +43,8 @@ export function sessionMessageDisplayText(message: Message): string | null {
             ? [candidate.text]
             : [];
         })
-        .join('')
-        .trim();
-      return text || null;
+        .join('');
+      return trimmedText(text, format);
     }
   }
 

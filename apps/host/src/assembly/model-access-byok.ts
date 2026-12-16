@@ -28,8 +28,9 @@ export const modelAccessByokFamily = {
       const current = captureReplyIdentity(() => get()?.identity);
       request.registerReplyCheck?.(current);
       if (write) ctx.assertWritable();
-      const value = await runByokAction(runtime, write ? 'retry' : 'status');
+      const value = await runByokAction(runtime, write ? 'retry' : 'status', request.signal);
       request.signal.throwIfAborted();
+      if (write) ctx.assertWritable();
       if (!current() || !ctx.ownerIngress.isOwnerCurrent(request.owner)) throwIpcError('OWNER_CHANGED', 'Active account changed');
       return value;
     };

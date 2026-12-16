@@ -15,6 +15,7 @@ import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
+import { startSessionOpen } from '@/debug/sessionOpen';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
 import {
   collectVisibleHomeSessionItems,
@@ -25,10 +26,11 @@ import { useTaskListNavigation } from './useTaskListNavigation';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { cloudCompanionRows } from '@/chat/cloudCompanion';
 import { normalizeTaskTeammateSelection, taskTeammateId, taskTeammateKey, taskTeammateOptions } from './teammateTaskSource';
-import { readTeammateTasks } from './readTeammateTasks';
+import { buildInitialTeammateTaskSessions, readTeammateTasks } from './readTeammateTasks';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { TaskTagDots } from '@/session/TaskTags';
 import { ResidentHomeList, useResidentHomeList } from './ResidentHomeList';
 import { HomeNewTaskButton } from './HomeNewTaskButton';
@@ -73,8 +75,8 @@ import {
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { DeviceLinkError, isSharedTaskPeer, SHARED_TASK_HOST_CHANNEL, type DeviceView, type PresenceSnapshot, type SharedTaskHostState } from '@cindy/device-link';
-import { useSharedTasks } from '@/device-link/useSharedTasks';
-import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole, type SharedHomeRow } from '@/session/sharedHomeGroup';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { splitSharedHomeGroup, type SharedHomeRole, type SharedHomeRow } from '@/session/sharedHomeGroup';
 import {
   Archive,
   ArchiveRestore,
@@ -207,7 +209,12 @@ import {
 import { buildMainWindowLayout } from '@/components/mainWindowLayout';
 import { useScreenEdgePadding } from '@/components/screenEdgeInsets';
 import { isAccessRevokedError } from '@/device-link/accessRevoked';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import {
+  useDeviceLinkConnectionReader,
+  useDeviceLinkHomeState,
+  useDeviceLinkPresenceBatchEffect,
+} from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
   hasActiveControlledReader,
@@ -274,7 +281,7 @@ import {
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
-import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteDeviceProjectAliasSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { ProjectImportBanner } from '@/session/ProjectImportBanner';
 import {
   refreshMobileProjectImports,
@@ -288,6 +295,7 @@ import {
   resolveProjectNotificationsMuted,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
+  buildMobileHomeFilterIndex,
   buildMobileHomePresentation,
   excludeOrcaWorkerSessions,
   mobileHomeSessionItems,
@@ -448,7 +456,7 @@ import {
   subscribeMobileRemoteReadReplay,
   subscribeMobileReplayedScheduleReads,
 } from '@/session/remoteReadReplay';
-import type { OfflineInboxReplayRejectReason } from '@cindy/maker-shared/offline-inbox-intent';
+import { useOfflineInboxReplayNotice } from './useOfflineInboxReplayNotice';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { useModalFadeLifecycle } from '@/session/useModalFadeLifecycle';
 import type { RemoteSession } from '@/session/types';
@@ -640,7 +648,7 @@ export function MobileHome(props: MobileHomeProps) {
 }
 
 function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
-  const ownedSharedTasks = useSharedTasks();
+  const { tasks: ownedSharedTasks, sessions: ownedSharedSessions } = useContext(OwnedSharedTasksContext);
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
   const selectedWallpaper = useWallpaper(embedded ? 'effective' : 'app');
@@ -703,29 +711,30 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const { accountGeneration, deviceId: selfDeviceId, user } = auth;
   const homeCacheUserId = user?.id ?? '';
   const {
-    availabilityVersion,
-    connectionEpoch,
-    connectionIssue,
-    getConnectionState,
     getDeviceConnections,
     getPresenceAvailability,
     invoke,
-    lastPresenceBatch,
-    lastPresenceSnapshot,
-    presenceVersion,
-    recoveringDeviceIds,
     readDeviceList,
-    rosterVersion = 0,
-    status,
     subscribe,
     unsubscribe,
-  } = useDeviceLink();
-  const availabilityPresenceVersion = availabilityVersion ?? presenceVersion;
+  } = useDeviceLinkActions();
+  const {
+    availabilityVersion,
+    connectionEpoch,
+    connectionIssue,
+    recoveringDeviceIds,
+    rosterVersion,
+    status,
+  } = useDeviceLinkHomeState();
+  const getConnectionState = useDeviceLinkConnectionReader();
+  const availabilityPresenceVersion = availabilityVersion;
   const revokedDevices = useRevokedDevices();
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const syncQueuedRef = useRef<{ visible?: boolean } | null>(null);
+  const homeCacheDirectoryRef = useRef<ReadonlySet<string> | 'waiting' | null>('waiting');
+  const pendingHomeCacheRestoreRef = useRef<(() => void) | null>(null);
   const loadHomeRef = useRef<(options?: { visible?: boolean }) => Promise<void>>(async () => undefined);
   const homeLiveActivityIndexRef = useRef(new Map<string, RemoteSessionLiveActivity>());
   const devicesRef = useRef<DeviceView[]>([]);
@@ -888,7 +897,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     actionSheetContext,
-    allowMenuAiRename, allowMenuFork, aiRenameBusy, generateAiRename,
+    allowMenuAiRename, allowMenuFork, allowMenuMarkUnread, aiRenameBusy, generateAiRename,
     archiveSession,
     closeRenameSession,
     confirmRenameSession,
@@ -1039,7 +1048,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
   const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
-  const ownedSharedSessions = useMemo(() => indexOwnedSharedHomeSessions(ownedSharedTasks), [ownedSharedTasks]);
   useLayoutEffect(() => {
     if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
     publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
@@ -1051,6 +1059,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   useLayoutEffect(() => {
     syncInFlightRef.current = null;
     syncQueuedRef.current = null;
+    homeCacheDirectoryRef.current = 'waiting';
+    pendingHomeCacheRestoreRef.current = null;
     devicesRef.current = [];
     homeSyncTargetDeviceIdsRef.current.clear();
     homeListOwnedDeviceIdsRef.current.clear();
@@ -1208,6 +1218,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [reconcileDeviceViews, softInvalidateDeviceMirror]);
 
+  const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice();
   const triggerOfflineInboxReplayForDevice = useCallback((
     deviceId: string,
     expectedAccountGeneration: number,
@@ -1329,29 +1340,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           if (!isWorktreeChannelNotAllowedError(err)) throw err;
         });
       },
-      notifyRejected: (intent, reason: OfflineInboxReplayRejectReason) => {
-        if (reason === 'complete-failed') {
-          Alert.alert(t('devices.list.alert.actionFailed'));
-          return;
-        }
-        const title = intent.sessionTitle || t('session.menu.unnamedTitle');
-        const key =
-          reason === 'dirty-worktree'
-            ? 'devices.list.menu.inbox.offlineCompleteRejectedDirty'
-            : reason === 'new-activity'
-              ? 'devices.list.menu.inbox.offlineCompleteRejectedNewActivity'
-              : reason === 'running'
-                ? 'devices.list.menu.inbox.offlineCompleteRejectedRunning'
-                : reason === 'attached'
-                  ? 'devices.list.menu.inbox.offlineCompleteRejectedAttached'
-                  : 'devices.list.menu.inbox.offlineCompleteRejectedPreflight';
-        Alert.alert(t('devices.list.alert.actionFailed'), t(key, { title }));
-      },
-      notifySnoozeFailed: () => {
-        Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.menu.inbox.snoozeFailed'));
-      },
+      notifyRejected: reportReplayNotice,
+      notifySnoozeFailed: intent => reportReplayNotice(intent, 'snooze-failed'),
+      requestReseed: targetDeviceId => remoteSessionStore.requestReseed(targetDeviceId),
     });
-  }, [homeCacheUserId, invoke, isCurrentHomeSyncTarget, t]);
+  }, [homeCacheUserId, invoke, isCurrentHomeSyncTarget, reportReplayNotice]);
 
   const refreshDeviceScheduleIndex = useCallback((
     deviceId: string,
@@ -1443,21 +1436,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               ]);
             });
             assertCurrentScope();
-            const enriched = await readTeammateTasks({ invoke, deviceId: device.deviceId, deviceName: device.name,
-              scope: JSON.stringify([expectedAccountGeneration, expectedHomeSyncGeneration, device.deviceId]),
-              sessions: Array.isArray(list) ? list : [], previous: remoteSessionStore.getHomeSessions(),
-              status: requestedListFilter, limit: LIST_LIMIT,
-              publishInitial: rows => {
-                assertCurrentScope();
-                if (remoteSessionStore.isDeviceSessionListMutationEpochCurrent(device.deviceId, epoch)) {
-                  remoteSessionStore.setDeviceSessions(device.deviceId, device.name, rows);
-                }
-              },
-              current: () => homeAccountGenerationRef.current === expectedAccountGeneration
-                && isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration),
-            });
-            assertCurrentScope();
-            return [enriched, epoch] as const;
+            return [list, epoch] as const;
           },
           async () => {
             assertCurrentScope();
@@ -1488,7 +1467,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           superseded: true,
         };
       }
-      const nextSessions = Array.isArray(list) ? list : [];
+      const rawList = Array.isArray(list) ? list : [];
+      const previousHomeSessions = remoteSessionStore.getHomeSessions();
+      const { sessions: nextSessions, carriedTeammateIds } = buildInitialTeammateTaskSessions({
+        deviceId: device.deviceId,
+        sessions: rawList,
+        previous: previousHomeSessions,
+        status: requestedListFilter,
+      });
       if (requestedListFilter !== 'archived' && cacheScopeAtStart === getColdStartScope()) {
         putColdStartValue('directories', device.deviceId, buildRecentWorkspaceOptions(nextSessions, device.deviceId, 6, remoteProjectAliasesSnapshot()));
       }
@@ -1520,12 +1506,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           });
         })();
       });
+      const enrichmentMembershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch(device.deviceId);
+      const enrichmentMutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId);
       homeListFreshnessRef.current.markFresh(
         device.deviceId,
         freshnessToken,
-        nextSessions.length >= LIST_LIMIT
-          ? remoteSessionStore.captureDeviceSessionListMembershipEpoch(device.deviceId)
-          : null,
+        nextSessions.length >= LIST_LIMIT ? enrichmentMembershipEpoch : null,
       );
       updateDeviceConnectionState(device.deviceId, 'idle');
       offlineReplayReadyDevicesRef.current.set(device.deviceId, {
@@ -1538,6 +1524,34 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         expectedHomeSyncGeneration,
       );
       scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
+      const enriched = await readTeammateTasks({
+        invoke,
+        deviceId: device.deviceId,
+        deviceName: device.name,
+        scope: JSON.stringify([expectedAccountGeneration, expectedHomeSyncGeneration, device.deviceId]),
+        sessions: rawList,
+        previous: previousHomeSessions,
+        status: requestedListFilter,
+        limit: LIST_LIMIT,
+        current: () => homeAccountGenerationRef.current === expectedAccountGeneration
+          && isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration),
+      });
+      if (
+        homeAccountGenerationRef.current !== expectedAccountGeneration
+        || !isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration)
+      ) {
+        return { failure: null, offline: false, superseded: true };
+      }
+      if (remoteSessionStore.applyDeviceTeammateTaskEnrichment(
+        device.deviceId,
+        device.name,
+        enriched,
+        carriedTeammateIds,
+        enrichmentMembershipEpoch,
+        enrichmentMutationEpoch,
+      )) {
+        scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
+      }
       return { failure: null, offline: false, superseded: false };
     } catch (err) {
       if (
@@ -1683,6 +1697,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
 
     const fullReloadRequestAtStart = homeFullReloadOnFocusRef.current;
+    homeCacheDirectoryRef.current = null;
     const rawTask = (async () => {
       setError(null);
       const presenceEpochAtFetchStart = presenceFreshnessRef.current.epoch;
@@ -1827,6 +1842,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           homeDeviceRosterPublisher.claim(accountGenerationAtStart, HOME_LIST_SUBSCRIPTION_OWNER);
         }
         setDevices(nextDevices);
+        if (directoryComplete && res.accountDirectory === true) {
+          homeCacheDirectoryRef.current = new Set(listedDevices.map(device => device.deviceId));
+        }
         if (!staleDirectory) {
           lastSyncedAtRef.current = now;
           setLastSyncedAt(now);
@@ -1868,6 +1886,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (queued) {
           syncQueuedRef.current = null;
           void loadHomeRef.current(queued);
+        }
+        if (!syncInFlightRef.current) {
+          const restore = pendingHomeCacheRestoreRef.current;
+          pendingHomeCacheRestoreRef.current = null;
+          restore?.();
         }
       });
 
@@ -1925,29 +1948,59 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     };
     const offOfflineIntents = subscribeMobileOfflineInboxIntents(replayReadyDevices);
     void hydrateMobileOfflineInboxIntents(homeCacheUserId).then(replayReadyDevices);
+    const owner = getMobileAuthOwner();
+    const route = getSelfHostedRelayRouteGeneration();
+    const roster = rosterVersionRef.current;
+    const sameScope = () => homeAccountGenerationRef.current === expectedAccountGeneration
+      && isMobileAuthOwnerCurrent(owner) && route === getSelfHostedRelayRouteGeneration()
+      && roster === rosterVersionRef.current;
     const read = startBoundedStartupRead(
       getCachedHomeListState(homeCacheUserId),
       { devices: [], displayOrder: null },
     );
-    const applySnapshot = async (snapshot: Awaited<ReturnType<typeof getCachedHomeListState>>) => {
-      await syncInFlightRef.current;
-      if (
-        cancelled
-        || homeAccountGenerationRef.current !== expectedAccountGeneration
-        || lastSyncedAtRef.current !== null
-      ) return;
-      setDisplayOrderSeed(snapshot.displayOrder);
+    const applySnapshot = (snapshot: Awaited<ReturnType<typeof getCachedHomeListState>>, late: boolean) => {
+      if (cancelled || !sameScope()) return;
+      const directory = homeCacheDirectoryRef.current;
+      const allowed = new Map<string, string>();
+      if (late) {
+        if (syncInFlightRef.current || directory === 'waiting') {
+          pendingHomeCacheRestoreRef.current = () => applySnapshot(snapshot, true);
+          return;
+        }
+        if (!directory || deviceRosterStateRef.current !== 'complete'
+          || !homeDeviceRosterPublisher.canPublish(expectedAccountGeneration, HOME_LIST_SUBSCRIPTION_OWNER,
+            deviceRosterStateRef.current, devicesRef.current.length).publishIdentity
+          || observeDirectoryBudgetExpiry(directoryBudgetRef.current)) return;
+        for (const item of toDeviceListItems(devicesRef.current, Date.now(), revokedDevicesStore.getSnapshot())) {
+          if (directory.has(item.device.deviceId) && (item.canOpen || deviceMirrorCleanupDisposition(item.state) === 'soft')) {
+            allowed.set(item.device.deviceId, item.device.name);
+          }
+        }
+      } else {
+        setDisplayOrderSeed(snapshot.displayOrder);
+      }
+      let restored = false;
       for (const device of snapshot.devices) {
+        const name = late ? allowed.get(device.deviceId) : device.deviceName;
+        if (name === undefined) continue;
+        const added = remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, name, device.sessions);
+        if (late && !added) continue;
         if (device.projectAliases) hydrateRemoteProjectAliases(homeCacheUserId, device.deviceId, device.projectAliases);
-        remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, device.deviceName, device.sessions);
+        restored ||= added;
+      }
+      if (late && restored) {
+        scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
       }
     };
     void read.initial
-      .then(async (initial) => {
-        await applySnapshot(initial.value);
-        if (initial.timedOut) void read.completion.then((late) => {
-          if (late.ok) void applySnapshot(late.value);
-        });
+      .then((initial) => {
+        if (!initial.timedOut) {
+          applySnapshot(initial.value, homeCacheDirectoryRef.current !== 'waiting');
+          return;
+        }
+        void read.completion.then((late) => {
+          if (late.ok) applySnapshot(late.value, true);
+        }).catch(() => undefined);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -1957,9 +2010,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       });
     return () => {
       cancelled = true;
+      pendingHomeCacheRestoreRef.current = null;
       offOfflineIntents();
     };
-  }, [accountGeneration, homeCacheUserId, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
+  }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, homeCacheUserId, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2278,52 +2332,55 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, deviceRosterState, devices, directoryAuthoritative, screenFocused]);
 
-  useEffect(() => {
-    if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;
-    if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;
-    const snapshots = lastPresenceBatch?.length ? lastPresenceBatch : [lastPresenceSnapshot];
-    const isFreshBatch = lastPresenceBatch?.length
-      ? lastPresenceBatchProcessedRef.current !== lastPresenceBatch
-      : lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot;
-    if (isFreshBatch) {
-      lastPresenceBatchProcessedRef.current = lastPresenceBatch?.length ? lastPresenceBatch : null;
-      lastPresenceSnapshotProcessedRef.current = lastPresenceSnapshot;
-      markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);
-      for (const snap of snapshots) {
-        if (snap.deviceId !== lastPresenceSnapshot.deviceId) {
-          markPresenceFresh(presenceFreshnessRef.current, snap.deviceId);
+  useDeviceLinkPresenceBatchEffect(
+    deviceIdentityCacheReady,
+    (lastPresenceSnapshot, lastPresenceBatch) => {
+      if (!lastPresenceSnapshot) return;
+      if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;
+      const snapshots = lastPresenceBatch?.length ? lastPresenceBatch : [lastPresenceSnapshot];
+      const isFreshBatch = lastPresenceBatch?.length
+        ? lastPresenceBatchProcessedRef.current !== lastPresenceBatch
+        : lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot;
+      if (isFreshBatch) {
+        lastPresenceBatchProcessedRef.current = lastPresenceBatch?.length ? lastPresenceBatch : null;
+        lastPresenceSnapshotProcessedRef.current = lastPresenceSnapshot;
+        markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);
+        for (const snap of snapshots) {
+          if (snap.deviceId !== lastPresenceSnapshot.deviceId) {
+            markPresenceFresh(presenceFreshnessRef.current, snap.deviceId);
+          }
         }
       }
-    }
-    let nextDevices: readonly DeviceView[] = devicesRef.current;
-    let anyChanged = false;
-    const becameControllableDevices: DeviceView[] = [];
-    for (const snap of snapshots) {
-      const result = patchDeviceViewsWithPresence(
-        nextDevices,
-        snap,
-        selfDeviceId,
-      );
-      nextDevices = result.devices;
-      if (result.changed) anyChanged = true;
-      if (result.device && result.becameControllable) {
-        becameControllableDevices.push(result.device);
+      let nextDevices: readonly DeviceView[] = devicesRef.current;
+      let anyChanged = false;
+      const becameControllableDevices: DeviceView[] = [];
+      for (const snap of snapshots) {
+        const result = patchDeviceViewsWithPresence(
+          nextDevices,
+          snap,
+          selfDeviceId,
+        );
+        nextDevices = result.devices;
+        if (result.changed) anyChanged = true;
+        if (result.device && result.becameControllable) {
+          becameControllableDevices.push(result.device);
+        }
       }
-    }
-    const reconciled = reconcileDeviceViews(nextDevices);
-    devicesRef.current = reconciled.devices;
-    if (anyChanged || reconciled.viewsChanged) setDevices(reconciled.devices);
-    for (const candidate of becameControllableDevices) {
-      const hydratedDevice =
-        reconciled.devices.find((device) => device.deviceId === candidate.deviceId) ?? candidate;
-      if (!isCurrentHomeSyncTarget(hydratedDevice.deviceId)) continue;
-      void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
-        if (hydrateResult.superseded) return;
-        if (hydrateResult.failure) setError(hydrateResult.failure);
-        else setError(null);
-      });
-    }
-  }, [deviceIdentityCacheReady, hydrateDeviceSessions, isCurrentHomeSyncTarget, lastPresenceBatch, lastPresenceSnapshot, reconcileDeviceViews, selfDeviceId]);
+      const reconciled = reconcileDeviceViews(nextDevices);
+      devicesRef.current = reconciled.devices;
+      if (anyChanged || reconciled.viewsChanged) setDevices(reconciled.devices);
+      for (const candidate of becameControllableDevices) {
+        const hydratedDevice =
+          reconciled.devices.find((device) => device.deviceId === candidate.deviceId) ?? candidate;
+        if (!isCurrentHomeSyncTarget(hydratedDevice.deviceId)) continue;
+        void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
+          if (hydrateResult.superseded) return;
+          if (hydrateResult.failure) setError(hydrateResult.failure);
+          else setError(null);
+        });
+      }
+    },
+  );
 
   useEffect(() => {
     if (status !== 'online') return;
@@ -2915,14 +2972,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       searchQuery, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   const projectFilterUniverse = useMemo(
-    () => buildMobileHomePresentation({
+    () => buildMobileHomeFilterIndex({
       inboxMode: taskListMode === 'inbox',
       projectAliases,
       devices: deviceModels,
       selectedDeviceId,
       sessions: homeSessions,
-      statusFilter: 'all',
-      unnamedLabel: t('session.menu.unnamedTitle'),
     }),
     [deviceModels, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
@@ -3033,8 +3088,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         teammatesSectionContext.shared?.roster.items ?? [],
         cloudTeammates.actors,
         cloudTeammates.deviceNames,
+        cloudTeammates.retiredBotIds,
       ),
-    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames],
+    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames, cloudTeammates.retiredBotIds],
   );
   const teammateOptions = useMemo(() => taskTeammateOptions(
     visibleTeammateRows,
@@ -3338,7 +3394,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const networkUnavailable = network === 'unavailable';
   const rawAvatarConnection = useMemo(() => resolveHomeAvatarConnection(
     networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState,
-  ), [networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState, presenceVersion, connectionEpoch]);
+  ), [networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState, availabilityVersion, connectionEpoch]);
   const avatarNotice = resolveHomeAvatarNoticeState(
     rawAvatarConnection, networkUnavailable, connectionIssue?.kind, homeAppBackgrounded,
   );
@@ -3461,6 +3517,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [homeHeaderWidth, homeTitleSlotFrame, reportHomeTitleSlot]);
 
   const openSession = useCallback((item: RemoteSessionListItem, fromFork = false) => {
+    const pressedAt = performance.now();
     if (swipeRegistry.closeOpenRow() && !fromFork) return;
     holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
     advanceViewedPriorityHold(homeViewedPriorityHold, item.session.id, priorityContextRef.current, Date.now());
@@ -3470,11 +3527,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (worker && !('searchFocusClientId' in item) && !('searchLocallyCached' in item)) {
       item = { ...item, session: worker };
     }
+    const target = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
+    if (target && target.sessionId !== currentSessionId && !target.focusClientId) startSessionOpen(target, pressedAt);
     if (navigationHost.current.onSelectSession) {
       navigationHost.current.onSelectSession(item);
       return;
     }
-    const target = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
     if (!target) {
       setError(t('devices.list.error.sessionDeviceNotFound'));
       return;
@@ -3482,7 +3540,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const href = { pathname: '/sessions/[sessionId]', params: { ...target } } as const;
     rememberTask(href);
     guardedPush(href);
-  }, [guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
+  }, [currentSessionId, guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
 
   const homePriorityItemsRef = useRef(homePriorityItems);
   homePriorityItemsRef.current = homePriorityItems;
@@ -4378,27 +4436,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const pluginHarnessOptions = useMemo(() => {
     void pluginEngineCacheVersion;
     const titles = new Map<string, string | undefined>();
-    const visit = (item: RemoteSessionListItem) => {
-      for (const { session } of item.automationGroup?.items ?? [item]) {
-        const key = sessionHarnessKey(session);
-        if (!isPluginHarnessKey(key) || titles.get(key)) continue;
-        const remote = session as RemoteSession;
-        const engine = resolveCachedPluginEngine(remote.deviceLinkDeviceId, remote.providerId, remote.agentDeviceId);
-        titles.set(key, engine?.name);
-      }
-    };
-    for (const project of projectFilterUniverse.projects) {
-      for (const item of project.sessions) visit(item);
+    for (const session of projectFilterUniverse.sessions) {
+      const key = sessionHarnessKey(session);
+      if (!isPluginHarnessKey(key) || titles.get(key)) continue;
+      const remote = session as RemoteSession;
+      const engine = resolveCachedPluginEngine(remote.deviceLinkDeviceId, remote.providerId, remote.agentDeviceId);
+      titles.set(key, engine?.name);
     }
-    for (const item of projectFilterUniverse.chats) visit(item);
-    for (const item of projectFilterUniverse.pinned) visit(item);
     const fallback = t('devices.list.menu.filterVendor.acp');
     return [...titles].map(([key, title]) => ({ key, title: title || fallback }))
       .sort((left, right) => left.title.localeCompare(right.title) || left.key.localeCompare(right.key));
   }, [pluginEngineCacheVersion, projectFilterUniverse, t]);
   const homeDisplayPullDownActions = useMemo(
     () => buildHomeDisplayPullDownActions({
-      dialogueCount: projectFilterUniverse.chats.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      dialogueCount: projectFilterUniverse.dialogueCount,
       projects: projectFilterUniverse.projects.map((project) => ({
         count: project.sessionCount,
         key: project.key,
@@ -4411,7 +4462,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       state: displayMenuState,
       t,
     }),
-    [displayMenuState, teammateOptions, pluginSourceOptions, pluginHarnessOptions, projectFilterUniverse.chats, projectFilterUniverse.projects, selectedDeviceId, t],
+    [displayMenuState, teammateOptions, pluginSourceOptions, pluginHarnessOptions, projectFilterUniverse.dialogueCount, projectFilterUniverse.projects, selectedDeviceId, t],
   );
   const handleDisplayAction = useCallback((id: string) => {
     const patch = homeDisplayActionPatch(id, displayMenuState);
@@ -4706,6 +4757,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           }
           if (section.key.startsWith('inbox-')) {
             const closed = inboxCollapsed.has(section.key);
+            const projectSummary = closed && (taskInfoFields.includes('project') || taskInfoFields.includes('projectName'))
+              ? section.projectSummary : undefined;
             return <HomeReadingRow
               testID={`home.${section.key}`}
               accessibilityRole="button"
@@ -4719,7 +4772,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               rowStyle={styles.projectRow}
               style={({ pressed }) => pressed && styles.pressed}>
               <DisclosureChevron open={!closed} color={colors.textSecondary} size={iconSize.xl} />
-              <Text style={styles.projectTitle}>{section.title}</Text>
+              <Text style={styles.projectTitle} numberOfLines={projectSummary ? 1 : undefined}>
+                {section.title}
+                {projectSummary ? <Text style={styles.projectCount}>{` · ${projectSummary}`}</Text> : null}
+              </Text>
               <Text style={styles.projectCount}>{section.count}</Text>
             </HomeReadingRow>;
           }
@@ -4844,7 +4900,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     </WallpaperContext.Provider>
   );
   const homeListOverlays = (<>
-
+      {replayNotice && active && screenFocused && homeAppActive ? (
+        <View pointerEvents="none" style={[styles.replayNotice, {
+          bottom: insets.bottom + (newSessionInSystemBar || newSessionInHeader ? spacing.lg : LEGACY_HOME_LIST_BOTTOM_RESERVE),
+        }]}>
+          <Text accessibilityLiveRegion="polite" style={styles.replayNoticeText} testID="home.offlineInboxNotice">
+            {replayNotice}
+          </Text>
+        </View>
+      ) : null}
 
       {projectDrag ? (
         <ProjectDragOverlay
@@ -5351,6 +5415,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       <MountOnFirstOpen open={actionSheetSession !== null}>{() => <SessionOptionsPresenter
         allowAiRename={allowMenuAiRename}
         allowFork={allowMenuFork}
+        allowMarkUnread={allowMenuMarkUnread}
         inboxMode={sessionOptionsInboxMode(taskListMode === 'inbox', actionSheetContext)}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
@@ -5685,6 +5750,23 @@ function ProjectDragOverlay({
   );
 }
 
+function useStableNumberArray(values: readonly number[]): readonly number[] {
+  const ref = useRef(values);
+  const prev = ref.current;
+  if (prev.length === values.length) {
+    let same = true;
+    for (let i = 0; i < values.length; i += 1) {
+      if (prev[i] !== values[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  ref.current = values;
+  return values;
+}
+
 function HomeProjectWindowAnchorTracker({
   childOffsets,
   deferOffscreen = false,
@@ -5806,8 +5888,7 @@ function ProjectRow({
   const hostKeys = new Set(project.sessions.map(item => item.session.remoteHostId
     ? `remote:${encodeURIComponent(item.session.remoteHostId)}:${project.workingDir}` : `local:${project.workingDir}`));
   const hostKey = hostKeys.size === 1 ? Array.from(hostKeys)[0]! : null;
-  const projectAliases = useRemoteProjectAliases();
-  const projectSnapshot = project.deviceId ? projectAliases.get(project.deviceId) : undefined;
+  const projectSnapshot = useRemoteDeviceProjectAliasSnapshot(project.deviceId);
   const projectMuted = kind === 'project' && resolveProjectNotificationsMuted(projectSnapshot, hostKey);
   const canToggleProjectMute =
     kind === 'project' &&
@@ -5818,26 +5899,41 @@ function ProjectRow({
   const styles = useHomeStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const homeStatusVersion = useRemoteHomeStatusVersion();
+  const orcaLeadRunningIds = useContext(OrcaLeadRunningSessions);
+  const readProjectStatusKey = () => {
+    let runningMask = '';
+    for (let i = 0; i < project.sessions.length; i += 1) {
+      if (remoteSessionStore.isSessionRunning(project.sessions[i]!.session.id)) runningMask += `${i},`;
+    }
+    if (!collapsed) return runningMask;
+    const raw = resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
+      remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId));
+    return `${runningMask}|${raw.running ? '1' : '0'}:${raw.dot ?? ''}`;
+  };
+  const projectStatusKey = useSyncExternalStore(
+    remoteSessionStore.subscribeHomeStatus,
+    readProjectStatusKey,
+    readProjectStatusKey,
+  );
   const openRowAutomationGroup = useCallback(
     (group: RemoteAutomationSessionGroup) => onOpenAutomationGroup(group, kind === 'automation' ? { allProjects: true } : undefined),
     [kind, onOpenAutomationGroup],
   );
-  const { visibleItems: visibleSessions, hiddenCount: hiddenRowCount } = getRemoteSessionPreviewCollapse(
-    project.sessions,
-    {
-      limit: showAll ? project.sessions.length : PROJECT_PREVIEW_LIMIT,
-      isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
-    },
+  const { visibleItems: visibleSessions, hiddenCount: hiddenRowCount } = useMemo(
+    () =>
+      getRemoteSessionPreviewCollapse(project.sessions, {
+        limit: showAll ? project.sessions.length : PROJECT_PREVIEW_LIMIT,
+        isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
+      }),
+    [project.sessions, projectStatusKey, showAll],
   );
-  const orcaLeadRunningIds = useContext(OrcaLeadRunningSessions);
   const collapsedStatus = useMemo(() => {
     const raw = collapsed
       ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
           remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId))
       : null;
     return raw && projectMuted && raw.dot === 'done' ? { ...raw, dot: null } : raw;
-  }, [collapsed, homeStatusVersion, orcaLeadRunningIds, project.sessions, projectMuted]);
+  }, [collapsed, projectStatusKey, orcaLeadRunningIds, project.sessions, projectMuted]);
   const groupIconColor = collapsedStatus?.running ? colors.statusAccent : colors.textSecondary;
   const collapsedStatusA11y = [
     collapsedStatus?.running ? t('devices.list.a11y.running') : null,
@@ -5862,11 +5958,12 @@ function ProjectRow({
   const estimatedChildHeights = useMemo(() => {
     const expandedKeys = new Set(expandedAutomationGroups);
     return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation, activeAutomationSessionId));
-  }, [activeAutomationSessionId, expandedAutomationGroups, homeStatusVersion, showAutomation, textMode, visibleSessions]);
-  const estimatedChildOffsets = useMemo(
+  }, [activeAutomationSessionId, expandedAutomationGroups, projectStatusKey, showAutomation, textMode, visibleSessions]);
+  const rawEstimatedChildOffsets = useMemo(
     () => buildHomeProjectChildOffsets(estimatedChildHeights),
     [estimatedChildHeights],
   );
+  const estimatedChildOffsets = useStableNumberArray(rawEstimatedChildOffsets);
   const windowingEnabled = shouldWindowHomeProjectChildren({
     collapsed,
     itemCount: visibleSessions.length,
@@ -6171,6 +6268,8 @@ function ProjectRow({
   );
 }
 
+const MemoProjectRow = memo(ProjectRow, homeRowPropsEqual);
+
 const HomeListRow = memo(HomeListRowInner, homeListRowPropsEqual);
 
 function homeListRowPropsEqual(
@@ -6323,9 +6422,28 @@ function HomeListRowInner({
     if (node) pinnedRowRefs.current.set(pinnedSessionId, node);
     else pinnedRowRefs.current.delete(pinnedSessionId);
   }, [pinnedRowRefs, pinnedSessionId]);
+  const folderItem = isFolderHomeRow(item) ? item : null;
+  const folderProject = folderItem?.project ?? null;
+  const handleOpenProjectRow = useCallback(() => {
+    if (!folderItem) return;
+    if (folderItem.kind === 'dialogue') onShowAllDialogue();
+    else onOpenProjectSessions(folderItem.project);
+  }, [folderItem, onOpenProjectSessions, onShowAllDialogue]);
+  const handleNewProjectRowTask = useCallback(() => {
+    if (folderProject) onNewProjectTask(folderProject);
+  }, [folderProject, onNewProjectTask]);
+  const handleSearchProjectRow = useCallback(() => {
+    if (folderProject) onOpenProjectSessions(folderProject, true);
+  }, [folderProject, onOpenProjectSessions]);
+  const handleArchiveProjectRow = useCallback(() => {
+    if (folderProject) onArchiveProject(folderProject);
+  }, [folderProject, onArchiveProject]);
+  const handleToggleProjectRow = useCallback(() => {
+    if (folderProject) onToggleProject(folderProject.key);
+  }, [folderProject, onToggleProject]);
   if (isFolderHomeRow(item)) {
     return (
-      <ProjectRow
+      <MemoProjectRow
         collapsed={projectCollapsed}
         dragging={projectDragging}
         expandedAutomationGroups={expandedAutomationGroups}
@@ -6339,14 +6457,14 @@ function HomeListRowInner({
         onDragMove={item.kind === 'project' ? onProjectDragMove : undefined}
         onDragStart={item.kind === 'project' ? onProjectDragStart : undefined}
         onOpenAutomationGroup={onOpenAutomationGroup}
-        onOpenProject={item.kind === 'dialogue' ? onShowAllDialogue : () => onOpenProjectSessions(item.project)}
-        onNewTask={() => onNewProjectTask(item.project)}
-        onSearchProject={() => onOpenProjectSessions(item.project, true)}
+        onOpenProject={handleOpenProjectRow}
+        onNewTask={handleNewProjectRowTask}
+        onSearchProject={handleSearchProjectRow}
         projectArchiveMode={projectArchiveMode}
-        onArchiveProject={item.kind === 'project' ? () => onArchiveProject(item.project) : undefined}
+        onArchiveProject={item.kind === 'project' ? handleArchiveProjectRow : undefined}
         onShowOptions={onShowProjectOptions}
         onOpenSession={onOpenSession}
-        onToggle={() => onToggleProject(item.project.key)}
+        onToggle={handleToggleProjectRow}
         onToggleAutomationGroup={onToggleAutomationGroup}
         project={item.project}
         homeScrollY={homeScrollY}
@@ -6917,8 +7035,12 @@ function AutomationGroupChildren({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const { highlightSidebarSelection, sessionId: activeSessionId } = useHomeActiveSelection();
-  useRemoteHomeStatusVersion();
-  const { visibleItems, hiddenCount } = resolveHomeAutomationPreview(group, highlightSidebarSelection ? activeSessionId : undefined);
+  const homeStatusVersion = useRemoteHomeStatusVersion();
+  const activeSelectionId = highlightSidebarSelection ? activeSessionId : undefined;
+  const { visibleItems, hiddenCount } = useMemo(
+    () => resolveHomeAutomationPreview(group, activeSelectionId),
+    [activeSelectionId, group, homeStatusVersion],
+  );
   const hasViewAllRow = hiddenCount > 0 && !!onOpenGroup;
   const viewport = useContext(HomeListViewportContext);
   const childrenRef = useAnimatedRef<ViewInstance>();
@@ -6928,7 +7050,11 @@ function AutomationGroupChildren({
   const { viewMode, taskInfoFields } = useHomeRowDisplay();
   const textMode = viewMode === 'text';
   const showAutomation = taskInfoFields.includes('automation');
-  const childOffsets = buildHomeProjectChildOffsets(visibleItems.map((child) => estimateHomeSessionRowHeight(child, textMode, showAutomation)));
+  const rawChildOffsets = useMemo(
+    () => buildHomeProjectChildOffsets(visibleItems.map((child) => estimateHomeSessionRowHeight(child, textMode, showAutomation))),
+    [showAutomation, textMode, visibleItems],
+  );
+  const childOffsets = useStableNumberArray(rawChildOffsets);
   const windowingEnabled = shouldWindowHomeProjectChildren({
     collapsed: false, itemCount: visibleItems.length,
     scrollTrackingAvailable: viewport !== null, threshold: PROJECT_CHILD_WINDOW_THRESHOLD,
@@ -7420,6 +7546,22 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   },
   deviceMenuPanelCenter: {
     alignSelf: 'center',
+  },
+  replayNotice: {
+    position: 'absolute',
+    alignSelf: 'center',
+    maxWidth: '92%',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderRadius: radius.container,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: colors.surfaceElevated,
+  },
+  replayNoticeText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   connectionRow: {
     alignSelf: 'flex-start',

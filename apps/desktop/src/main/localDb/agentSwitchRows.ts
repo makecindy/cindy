@@ -56,14 +56,21 @@ export async function persistProviderGroupRouteRow(sessionId: string, route: { a
     .where(eq(sessions.id, sessionId));
 }
 
+export interface AgentSwitchWriteAdmission {
+  assertCurrent?: () => void;
+  assertDeliveryCurrent?: () => void;
+}
+
 export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   sessionId: string,
   patch: AgentSwitchRowPatch,
   { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }: AgentSwitchRowPorts<OwnerScope>,
   modelChoiceCommit?: SessionModelChoiceCommit,
+  admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
-  const db = getDbClient().drizzle;
+  const client = getDbClient();
+  const db = client.drizzle;
   const nextSdkSessionId = patch.sdkSessionId ?? null;
   const setObj: Partial<typeof sessions.$inferInsert> = {
     agentKind: patch.agentKind,
@@ -87,15 +94,29 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
     setObj.contextWindow = Math.floor(patch.contextWindow);
   }
   if (modelChoiceCommit) Object.assign(setObj, landedModelChoiceFields(modelChoiceCommit));
-  const [committed] = await db.update(sessions).set({ ...setObj, ...agentDeviceRouteFields(patch.agentDeviceId) })
-    .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId))
-    .returning({
-      id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
-      agentDeviceId: sessions.agentDeviceId,
-      providerId: sessions.providerId, effort: sessions.effort, fastMode: sessions.fastMode,
-      scheduledModelBaseline: sessions.scheduledModelBaseline,
-    });
-  if (modelChoiceCommit) assertModelChoiceCurrent(!!committed);
+  const returningShape = {
+    id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
+    agentDeviceId: sessions.agentDeviceId,
+    providerId: sessions.providerId, effort: sessions.effort, fastMode: sessions.fastMode,
+    scheduledModelBaseline: sessions.scheduledModelBaseline,
+  };
+  const update = db.update(sessions).set({ ...setObj, ...agentDeviceRouteFields(patch.agentDeviceId) })
+    .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId));
+  const assertDelivery = () => (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
+  const readCommitted = () => db.select(returningShape).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  let committed: Awaited<ReturnType<typeof readCommitted>>[number] | undefined;
+  if (admission?.assertCurrent) {
+    const { sql: updateSql, params } = update.toSQL();
+    const result = await client.exec(updateSql, params, admission.assertCurrent);
+    if (modelChoiceCommit) assertModelChoiceCurrent(result.changes === 1);
+    if (result.changes === 0) return;
+    assertDelivery();
+    [committed] = await readCommitted();
+  } else {
+    [committed] = await update.returning(returningShape);
+    if (modelChoiceCommit) assertModelChoiceCurrent(!!committed);
+  }
+  assertDelivery();
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return;
   broadcastSessionPatched(
     sessionId,
@@ -126,6 +147,7 @@ export async function applyAgentSwitchResumeFallbackAtomicallyWithPorts<OwnerSco
   boundaryClientId: string,
   content: unknown,
   { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched, rebroadcastAgentSwitchBoundary, log }: AgentSwitchFallbackPorts<OwnerScope>,
+  admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
   let boundaryContent: string;
@@ -134,12 +156,18 @@ export async function applyAgentSwitchResumeFallbackAtomicallyWithPorts<OwnerSco
   } catch {
     throwIpcError('INVALID_PARAMS', 'agent switch boundary content must be JSON serializable');
   }
-  await getDbClient().tx('session.agentSwitchFallback', {
+  const txArgs = {
     sessionId,
     boundaryClientId,
     boundaryContent,
     updatedAt: Date.now(),
-  });
+  };
+  if (admission?.assertCurrent) {
+    await getDbClient().tx('session.agentSwitchFallback', txArgs, undefined, admission.assertCurrent);
+  } else {
+    await getDbClient().tx('session.agentSwitchFallback', txArgs);
+  }
+  (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
   if (!isOwnerScopeCurrent(ownerScope)) return;
   broadcastSessionPatched(sessionId, { sdkSessionId: null, contextTokens: 0 }, ownerScope);
   await rebroadcastAgentSwitchBoundary(sessionId, boundaryClientId, ownerScope).catch((err) => {

@@ -2787,4 +2787,68 @@ describe('codexHttpBridge', () => {
       clearSpy.mockRestore();
     }
   });
+
+  it('invokes mcpServer.close() when bridge sessions close via instance teardown or DELETE', async () => {
+    const closeSpy = vi.fn();
+    const bridge = await startCodexHttpBridge({
+      serverFactories: {
+        echo: () => {
+          const server = createTestServer();
+          const originalClose = server.close.bind(server);
+          server.close = async () => {
+            closeSpy();
+            await originalClose();
+          };
+          return server;
+        },
+      },
+      logger: noopLogger(),
+    });
+    try {
+      const headers = {
+        Authorization: `Bearer ${bridge.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      };
+      const initBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'codex', version: '1.0.0' },
+        },
+      });
+      const res1 = await fetch(`${bridge.url('echo')}?instance=inst-close-1`, {
+        method: 'POST',
+        headers,
+        body: initBody,
+      });
+      expect(res1.status).toBe(200);
+      await res1.text();
+      bridge.closeSessionInstance('inst-close-1');
+      await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
+
+      const res2 = await fetch(`${bridge.url('echo')}?instance=inst-close-2`, {
+        method: 'POST',
+        headers,
+        body: initBody,
+      });
+      expect(res2.status).toBe(200);
+      const mcpSessionId = res2.headers.get('mcp-session-id')!;
+      await res2.text();
+      const del = await fetch(`${bridge.url('echo')}?instance=inst-close-2`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${bridge.token}`,
+          'mcp-session-id': mcpSessionId,
+        },
+      });
+      expect(del.status).toBe(200);
+      await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(2));
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });

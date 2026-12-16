@@ -130,7 +130,7 @@ export function createToolResultTextCap(extractDiagnostics: typeof extractToolRe
     let cut = Math.max(0, limit - suffix.length);
     const lastKept = text.charCodeAt(cut - 1);
     if (cut > 0 && lastKept >= 0xd800 && lastKept <= 0xdbff) cut -= 1;
-    return `${text.slice(0, cut)}${suffix}`;
+    return `${structuredClone(text.slice(0, cut))}${suffix}`;
   };
 }
 

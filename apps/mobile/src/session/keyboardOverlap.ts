@@ -8,13 +8,17 @@ export function isForeignKeyboardEvent(event: KeyboardEvent): boolean {
   return Platform.OS === 'ios' && (event as { isEventFromThisApp?: boolean }).isEventFromThisApp === false;
 }
 
-export function isOffscreenOrEmptyKeyboardFrame(frame: KeyboardMetrics, viewport: Viewport): boolean {
-  return frame.screenY >= viewport.height - 0.5 || (frame.width <= 0 && frame.height <= 0);
+export function isOffscreenOrEmptyKeyboardFrame(frame: KeyboardMetrics, viewport: Viewport, windowOverlap?: number): boolean {
+  return (frame.width <= 0 && frame.height <= 0)
+    || (windowOverlap === undefined && frame.screenY >= viewport.height - 0.5);
 }
 
-export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport): number {
-  if (isOffscreenOrEmptyKeyboardFrame(frame, viewport)) return 0;
-  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) return fallbackKeyboardHeight(viewport);
+export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport, windowOverlap?: number): number {
+  if (isOffscreenOrEmptyKeyboardFrame(frame, viewport, windowOverlap)) return 0;
+  if (frame.screenY >= viewport.height - 0.5 || isImplausibleIPhoneKeyboardFrame(frame, viewport)) {
+    return windowOverlap === undefined ? fallbackKeyboardHeight(viewport)
+      : Math.max(0, Math.min(viewport.height, windowOverlap));
+  }
   const width = Platform.OS === 'ios' && Platform.isPad
     ? Math.max(0, Math.min(viewport.width, frame.screenX + frame.width) - Math.max(0, frame.screenX))
     : frame.width;

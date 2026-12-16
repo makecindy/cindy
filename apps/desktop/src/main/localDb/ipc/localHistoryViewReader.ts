@@ -1,3 +1,4 @@
+import { normalizeVideoSettlementDisplays, type VideoSettlementDisplay } from '../../../shared/videoSettlementDisplay.js';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
@@ -49,6 +50,7 @@ function notAutoResumeAgentMetaSql() {
 export interface PriorUserRoundCost {
   amounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
+  videoSettlements?: VideoSettlementDisplay[];
   money: RegionalMoney | null;
   costUsd: number;
   hasEstimatedValue: boolean;
@@ -451,12 +453,15 @@ export async function hydrateLegacyUserTurnCosts(
   let roundAmounts: RegionalMoney[] = [];
   let roundValues: RegionalMoney[] = [];
   let additionalCosts: RegionalMoney[] = [];
+  let videoSettlements: VideoSettlementDisplay[] | undefined;
+  const videoByClientId = new Map<string, VideoSettlementDisplay[]>();
   let hasRealUserBoundary = false;
   let costUsd = 0;
   let hasEstimatedValue = false;
   for (const row of rows) {
     if (row.role === 'user' && row.meta?.autoResume !== true) {
       hasRealUserBoundary = true;
+      videoSettlements = normalizeVideoSettlementDisplays(row.meta?.videoSettlements);
       const recorded = row.meta?.mediaCosts;
       additionalCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
         .filter((value): value is RegionalMoney => !!value && value.amount > 0) : [];
@@ -467,6 +472,7 @@ export async function hydrateLegacyUserTurnCosts(
       continue;
     }
     if (row.role !== 'assistant') continue;
+    if (videoSettlements) videoByClientId.set(row.clientId, videoSettlements);
     if (additionalCosts.length) additionalByClientId.set(row.clientId, additionalCosts);
     const meta = row.meta;
     const rawMoney = normalizeRegionalMoney(meta?.turnCost) ??
@@ -515,7 +521,8 @@ export async function hydrateLegacyUserTurnCosts(
     const agentMeta = message.agentMeta;
     const additional = additionalByClientId.get(message.clientId);
     const userTurnAmounts = mixedRoundByClientId.get(message.clientId);
-    if (additional || userTurnAmounts) {
+    const videoSettlements = videoByClientId.get(message.clientId);
+    if (additional || userTurnAmounts || videoSettlements) {
       const round = roundMoneyByClientId.get(message.clientId);
       hydrated ??= history.slice();
       hydrated[index] = { ...message, agentMeta: { ...agentMeta,
@@ -524,7 +531,7 @@ export async function hydrateLegacyUserTurnCosts(
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
       } };
       continue;
     }
@@ -634,6 +641,7 @@ export async function readPriorUserRoundCost(
 
   const values: RegionalMoney[] = [];
   const additionalCosts: RegionalMoney[] = [];
+  const videoSettlements = normalizeVideoSettlementDisplays(boundary.meta?.videoSettlements);
   const mediaCosts = boundary.meta?.mediaCosts;
   if (Array.isArray(mediaCosts)) {
     for (const value of mediaCosts) {
@@ -675,6 +683,7 @@ export async function readPriorUserRoundCost(
     costUsd: money?.currency === 'USD' ? money.amount : 0,
     hasEstimatedValue,
     ...(additionalCosts.length ? { additionalCosts } : {}),
+    ...(videoSettlements ? { videoSettlements } : {}),
     ...(isFirstUserRound ? { isFirstUserRound } : {}),
   };
 }

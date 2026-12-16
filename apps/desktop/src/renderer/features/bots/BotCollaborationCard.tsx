@@ -139,11 +139,13 @@ export function BotTaskCard({
   sessionId,
   attached = false,
   inset = false,
+  surface,
 }: {
   card: BotCollaborationMeta;
   sessionId?: string;
   attached?: boolean;
   inset?: boolean;
+  surface?: 'plain' | 'inset' | 'elevated';
 }) {
   const { t } = useTranslation();
   const fileContext = useChatSessionFile();
@@ -298,13 +300,17 @@ export function BotTaskCard({
       pullRequests.some((pr) => statuses.get(prStatusKey(pr))?.ok === false)) &&
     Boolean(row);
 
+  const cardSurface = surface ?? (inset ? 'inset' : 'plain');
+
   return (
     <div
       ref={observeCard}
       data-bot-task-card={state}
-      className={inset
+      className={cardSurface === 'inset'
         ? 'w-full min-w-0 rounded-lg bg-[var(--surface)] px-3 py-2.5'
-        : 'my-1.5 w-full min-w-0 max-w-[620px] py-0.5'}
+        : cardSurface === 'elevated'
+          ? 'w-full min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2.5'
+          : 'my-1.5 w-full min-w-0 max-w-[620px] py-0.5'}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span className="sr-only">{statusLabel}</span>
@@ -319,7 +325,9 @@ export function BotTaskCard({
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default',
             isPeeking
               ? 'border-[var(--text-tertiary)] bg-[var(--surface-chip)]'
-              : 'border-[var(--border-default)] bg-[var(--surface-elevated)] enabled:hover:border-[var(--border-default)] enabled:hover:bg-[var(--surface-chip)]',
+              : cardSurface === 'elevated'
+                ? 'border-[var(--border-default)] bg-[var(--surface)] enabled:hover:border-[var(--border-default)] enabled:hover:bg-[var(--surface-chip)]'
+                : 'border-[var(--border-default)] bg-[var(--surface-elevated)] enabled:hover:border-[var(--border-default)] enabled:hover:bg-[var(--surface-chip)]',
           )}
         >
           <StatusGlyph state={state} />

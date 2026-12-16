@@ -238,7 +238,7 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
     atMs: switchTime(attribution?.at) ?? switchTime(message.createdAt),
     modelOnly: data.modelOnly === true,
     dispatchModelBoundary: data.modelOnly === true && !attribution && !legacyRebalance &&
-      !from.providerId && !to.providerId && !from.agentDeviceId && !to.agentDeviceId,
+      (data.dispatchModelBoundary === true || (!from.providerId && !to.providerId && !from.agentDeviceId && !to.agentDeviceId)),
     from,
     to,
     by: by || (legacyRebalance ? 'provider-group' : 'user'),
@@ -247,10 +247,13 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
 }
 
 function dispatchRepeatsRoute(dispatch: QuotaRouteChange, route: QuotaRouteChange): boolean {
-  if (!dispatch.dispatchModelBoundary || route.modelOnly) return false;
+  if (!dispatch.dispatchModelBoundary || route.dispatchModelBoundary) return false;
   const from = usageModelSelection(dispatch.from.model).routeId;
   const to = usageModelSelection(dispatch.to.model).routeId;
-  return Boolean(from && to && from !== to &&
+  const providerChanged = dispatch.from.providerId !== dispatch.to.providerId;
+  if ((dispatch.from.providerId && dispatch.from.providerId !== route.from.providerId) ||
+      (dispatch.to.providerId && dispatch.to.providerId !== route.to.providerId)) return false;
+  return Boolean(from && to && (from !== to || providerChanged) &&
     from === usageModelSelection(route.from.model).routeId && to === usageModelSelection(route.to.model).routeId);
 }
 

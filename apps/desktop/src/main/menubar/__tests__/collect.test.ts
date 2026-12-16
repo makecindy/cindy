@@ -35,8 +35,10 @@ import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../s
 import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
+import { catalogQuota, findLocalCatalogSubscription } from '../../model-groups/catalogQuota.js';
+import { describeModelCatalog } from '../../model-groups/modelCatalog.js';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
-import type { ProviderAccountUsageResult, ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
+import { PROVIDER_QUOTA_REF, type ProviderAccountUsageResult, type ZhipuCodingPlanQuotaSnapshot } from '../../../shared/providerAccountUsage';
 import type { UsageHistoryPayload, UsageHistoryTask } from '../../usage/usageHistory';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import type { ModelGroupsConfig } from '../../../shared/modelGroups';
@@ -67,7 +69,10 @@ describe('source mapping', () => {
         ],
       },
     }, NOW);
-    expect(source.windows).toEqual([{ kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, expiresAtMs: NOW + 60_000, windowMinutes: 0 }]);
+    expect(source.windows).toEqual([{
+      kind: 'custom', label: 'Step Plan', usedPercent: 17, resetsAtMs: null, expiresAtMs: NOW + 60_000, windowMinutes: 0,
+      bucketRef: expect.any(String), allowance: { unit: 'credits', remaining: 83, total: 100 },
+    }]);
     const raw = (key: string) => rawMainString(key, 'en');
     const input: Parameters<typeof buildMenubarView>[0] = {
       sources: [source], tasks: [], updatedAtMs: NOW, usage: { days: [], scopes: { all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] }, local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] } } }, nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
@@ -681,6 +686,96 @@ describe('collectMenubarInputs', () => {
     for (const provider of providers) {
       expect(after.details[provider.id]).toEqual(before.details[provider.id]);
     }
+  });
+
+  it.each(['proved', 'separate', 'unknown'] as const)('uses %s quota identity when two engines share a provider connection', async scenario => {
+    const reset = NOW + 120_000;
+    const route = { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' as const };
+    const kimi = provider({ id: 'kimi-coding', auth: { method: 'apiKey' }, models: {},
+      routing: { codex: route, pi: route } });
+    const runtimeReads = await collectMenubarInputs(deps({
+      listProviders: async () => [kimi],
+      readKimi: async (_provider, agent) => ({
+        status: 'ready', stale: false,
+        [PROVIDER_QUOTA_REF]: scenario === 'unknown' ? undefined : scenario === 'proved' ? 'confirmed-source' : agent,
+        snapshot: { kind: 'kimi-coding-quota', fetchedAt: agent === 'codex' ? NOW : NOW - 10_000, windows: [
+          { id: 'limit_5h', usedPercent: agent === 'codex' ? 23 : 25, resetsAt: reset },
+          { id: 'limit_7d', usedPercent: 50, resetsAt: reset },
+        ] },
+      }),
+    }));
+    const quota = catalogQuota([kimi], { now: NOW, accounts: () => null,
+      subscription: source => findLocalCatalogSubscription(source, runtimeReads.routing?.subscriptions) });
+    const result = describeModelCatalog({ overview: { query: 'kimi', offset: 0, scenario: 'all', days: 7 } },
+      { ok: true, codex: [{ id: 'kimi', label: 'Kimi', providers: [kimi] }],
+        pi: [{ id: 'kimi', label: 'Kimi', providers: [kimi] }] },
+      { providers: [kimi], pluginEngines: [], config: { routes: [] }, defaults: {}, activity: {}, quota });
+    const pools = Object.values(result.pools as Record<string, { remaining: number; account_ref: string; minutes: number }>);
+    const members = Object.values(result.members as Record<string, { pools: string[] }>);
+    expect(pools.map(pool => [pool.minutes, pool.remaining])).toEqual(scenario === 'proved'
+      ? [[300, 77], [10080, 50]]
+      : [[300, 77], [10080, 50], [300, 75], [10080, 50]]);
+    expect(new Set(pools.map(pool => pool.account_ref)).size).toBe(scenario === 'proved' ? 1 : 2);
+    if (scenario === 'proved') expect(members[0]?.pools).toEqual(members[1]?.pools);
+    expect(JSON.stringify(result)).not.toContain('confirmed-source');
+  });
+
+  it('matches ACP catalog quota windows by group label when every window has empty models and preserves explicit exclusion when resolved', () => {
+    const agyProviderId = 'acp-plugin:antigravity:agy';
+    const agyEngine = {
+      key: 'antigravity:agy',
+      providerId: agyProviderId,
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+        { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+    const resetsAt = NOW + 3_600_000;
+    const unresolvedSub = pluginEngineSource(agyEngine, {
+      updatedAt: NOW,
+      windows: [
+        { label: 'Gemini models · 5h', remainingPercent: 95, resetsAt, windowMinutes: 300, models: [] },
+        { label: 'Gemini models · weekly', remainingPercent: 72, resetsAt, windowMinutes: 10_080, models: [] },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 18, resetsAt, windowMinutes: 10_080, models: [] },
+        { label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+      ],
+    }, NOW);
+    const unresolvedQuota = catalogQuota([], {
+      now: NOW,
+      accounts: () => null,
+      subscription: source => findLocalCatalogSubscription(source, [unresolvedSub]),
+    });
+    const geminiQuota = unresolvedQuota({
+      agent: 'acp', device: 'local', provider: agyProviderId, model: 'gemini-4-neon', label: 'Gemini 4 Neon', sourceName: 'Antigravity',
+    });
+    const claudeQuota = unresolvedQuota({
+      agent: 'acp', device: 'local', provider: agyProviderId, model: 'claude-opus-4-7', label: 'Claude Opus 4.7', sourceName: 'Antigravity',
+    });
+    expect([...geminiQuota.pools.values()].map(pool => pool.remaining)).toEqual([95, 72]);
+    expect([...claudeQuota.pools.values()].map(pool => pool.remaining)).toEqual([18]);
+
+    const resolvedSub = pluginEngineSource(agyEngine, {
+      updatedAt: NOW,
+      windows: [
+        { label: 'Gemini models · 5h', remainingPercent: 84, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+      ],
+    }, NOW);
+    const resolvedQuota = catalogQuota([], {
+      now: NOW,
+      accounts: () => null,
+      subscription: source => findLocalCatalogSubscription(source, [resolvedSub]),
+    });
+    const resolvedClaude = resolvedQuota({
+      agent: 'acp', device: 'local', provider: agyProviderId, model: 'claude-opus-4-7', label: 'Claude Opus 4.7', sourceName: 'Antigravity',
+    });
+    expect([...resolvedClaude.pools.values()].map(pool => pool.reason)).toEqual(['no_applicable_window']);
   });
 
   it('collects separate engine quotas from the same connection, including mixed plan families', async () => {
@@ -1922,6 +2017,19 @@ describe('plugin engine quota collection', () => {
     permissionModes: [],
     defaultPermissionMode: 'ask' as const,
     ...overrides,
+  });
+
+  it.each([NOW - 1, NOW + 86_400_000])('excludes resolved empty scopes before removing expired plugin windows (reset=%s)', (resetsAt) => {
+    const windows = [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: NOW + 86_400_000, windowMinutes: 10080, models: [] },
+      { label: 'Account · weekly', remainingPercent: 40, resetsAt: NOW + 86_400_000, windowMinutes: 10080 },
+    ];
+    const source = pluginEngineSource(engine(), { updatedAt: NOW, windows }, NOW);
+    expect(source.windows.map(window => window.label)).toEqual(resetsAt > NOW
+      ? ['Gemini models · 5h', 'Account · weekly']
+      : ['Account · weekly']);
+    expect(source.windows.at(-1)).toMatchObject({ usedPercent: 60 });
   });
 
   it('collects local reporting plugin engines (windows and balance-only), drops expired windows, and marks running ACP tasks', async () => {

@@ -13,8 +13,8 @@ export function testModelChoiceStore(scopeKey: () => string) {
     async read(sessionId: string) {
       return parseSessionModelChoice(choices.get(key(sessionId)) ?? null);
     },
-    async write(sessionId: string, choice: SessionModelChoice, expected?: string) {
-      if (expected && choices.get(key(sessionId)) !== expected) throw new Error('choice changed');
+    async write(sessionId: string, choice: SessionModelChoice, expected?: string | null) {
+      if (expected !== undefined && (choices.get(key(sessionId)) ?? null) !== expected) throw new Error('choice changed');
       const raw = JSON.stringify({ schema: 1, revision: randomUUID(), ...choice });
       choices.set(key(sessionId), raw);
       return raw;

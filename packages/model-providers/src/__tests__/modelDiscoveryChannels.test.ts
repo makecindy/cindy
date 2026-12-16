@@ -13,6 +13,24 @@ import { buildUserProvider } from '../user-provider.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('excludes OpenRouter batch-only models from interactive discovery', () => {
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'deepseek/deepseek-v4.1-flash-1214', endpoints: ['/api/v1/chat/completions', '/api/v1/responses'] },
+      { id: 'deepseek/deepseek-v4.1-flash-1214:batch', endpoints: ['/api/v1/batches'] },
+      { id: 'legacy-model' },
+    ] }, 'https://openrouter.ai/api/v1/models')!;
+    expect(discovered.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash-1214', 'legacy-model',
+    ]);
+    const models = mergeDiscoveredRuntimeModels([], discovered);
+    const provider = buildUserProvider({ id: 'openrouter', name: 'OpenRouter', runtimes: {
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models },
+    } });
+    expect(provider.models.pi?.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash-1214', 'legacy-model',
+    ]);
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],

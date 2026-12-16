@@ -53,9 +53,13 @@
       "today": "Aujourd'hui {{time}}",
       "yesterday": "Hier {{time}}",
       "empty": "Le dossier est vide",
-      "summaryMixed": "{{dirs}} dossiers, {{files}} fichiers",
-      "summaryDirs": "{{count}} dossiers",
-      "summaryFiles": "{{count}} fichiers",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} dossier",
+      "summaryDirs_many": "{{count}} dossiers",
+      "summaryDirs_other": "{{count}} dossiers",
+      "summaryFiles_one": "{{count}} fichier",
+      "summaryFiles_many": "{{count}} fichiers",
+      "summaryFiles_other": "{{count}} fichiers",
       "workdir": "Répertoire de travail"
     },
     "preview": {

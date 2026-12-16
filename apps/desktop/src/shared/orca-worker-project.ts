@@ -39,3 +39,7 @@ export interface WorkerWorktreeSourceSelection {
 export function qualifyLocalWorkerBranch(branch: string): string {
   return branch.startsWith('origin/') ? `refs/heads/${branch}` : branch;
 }
+
+export function qualifyWorkerRemoteSource(source: string): string {
+  return source.startsWith('origin/') ? `refs/remotes/${source}` : source;
+}

@@ -58,6 +58,9 @@ vi.mock('@/components/chat/AssistantMessage', () => ({
   ),
 }));
 
+import { __resetSecondaryWindowStateForTests, applySecondaryWindowAssignment } from '@/lib/secondaryWindow';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { SubagentsBody } from '../SubagentsBody';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { toast } from '@/lib/toast';
@@ -2473,6 +2476,213 @@ describe('SubagentsBody', () => {
     }
   });
 
+  describe('remote polling', () => {
+    const ctx = { ...deletionListContext, deviceLinkDeviceId: 'device-1' };
+    const selection = { selectedRunId: 'run-1', selectedProvider: 'pi' as const };
+    const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    let hide: (hidden: boolean) => void;
+    let presence: (snapshot: { deviceId: string; online: boolean }) => void;
+    let reopen: (event: { deviceId: string }) => void;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      hide = presence = reopen = () => undefined;
+      Object.assign(window.electronAPI, {
+        onWindowHiddenChange: (cb: typeof hide) => { hide = cb; },
+      });
+      Object.assign(window.electronAPI.deviceLink, {
+        onPresenceChanged: (cb: typeof presence) => { presence = cb; },
+        onPeerLinkReopened: (cb: typeof reopen) => { reopen = cb; },
+      });
+      remoteProjectsStore.setDeviceSessions('device-1', 'Desktop', []);
+    });
+
+    afterEach(() => {
+      cleanup();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      unresponsiveDevicesStore.clearAll();
+      remoteProjectsStore.clear();
+    });
+
+    it.each(['hidden', 'disconnected', 'offline', 'unresponsive'])('makes no calls for five minutes while %s', async reason => {
+      render(<SubagentsBody state={{}} ctx={ctx} />);
+      await tick();
+      expect(deviceInvoke).toHaveBeenCalledOnce();
+      function block(value: boolean) {
+        if (reason === 'hidden') hide(value);
+        if (reason === 'offline') presence({ deviceId: 'device-1', online: !value });
+        if (reason === 'unresponsive') unresponsiveDevicesStore.apply('device-1', value);
+        if (reason === 'disconnected') {
+          if (value) remoteProjectsStore.markDeviceDisconnected('device-1');
+          else remoteProjectsStore.setDeviceSessions('device-1', 'Desktop', []);
+        }
+      }
+      act(() => block(true));
+      await tick(300_000);
+      expect(deviceInvoke).toHaveBeenCalledOnce();
+      act(() => block(false));
+      await tick();
+      expect(deviceInvoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits for assignment, document visibility, native visibility and breaker recovery', async () => {
+      const url = window.location.href;
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      try {
+        window.history.replaceState(null, '', '?secondaryWindow=1&spare=1');
+        render(<SubagentsBody state={selection} ctx={ctx} />);
+        await tick(10_000);
+        expect(deviceInvoke).not.toHaveBeenCalled();
+        hidden.mockReturnValue(true);
+        act(() => applySecondaryWindowAssignment({ assignmentId: 1, sessionId: 'session-1', deviceId: 'device-1' }));
+        await tick();
+        act(() => hide(true));
+        hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event('visibilitychange'));
+        await tick();
+        expect(deviceInvoke).not.toHaveBeenCalled();
+        act(() => {
+          unresponsiveDevicesStore.apply('device-1', true);
+          hide(false);
+        });
+        await tick();
+        expect(deviceInvoke).not.toHaveBeenCalled();
+        act(() => unresponsiveDevicesStore.apply('device-1', false));
+        await tick();
+        expect(deviceInvoke.mock.calls.map(call => call[1])).toEqual([
+          'local-db:subagent-runs:list', 'local-db:subagent-runs:detail',
+        ]);
+      } finally {
+        cleanup();
+        window.history.replaceState(null, '', url);
+        __resetSecondaryWindowStateForTests();
+      }
+    });
+
+    it('keeps the last detail and transcript without cascading failed refreshes', async () => {
+      currentDetail!.capabilities.viewFullTranscript = true;
+      const listChannel = 'local-db:subagent-runs:list';
+      const transcriptChannel = 'local-db:subagent-runs:transcript';
+      let fail = false;
+      deviceInvoke.mockImplementation((async (id: string, channel: string) => {
+        if (fail && channel === listChannel) throw new Error('timeout');
+        if (channel === transcriptChannel) return {
+          supported: true, entries: [entry({ id: 'reply', content: 'last good reply' })],
+        };
+        return defaultDeviceInvoke(id, channel);
+      }) as typeof defaultDeviceInvoke);
+      render(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick();
+      expect(screen.getByText('last good reply')).toBeTruthy();
+      deviceInvoke.mockClear();
+      fail = true;
+      await tick(1000);
+      await tick(1000);
+      await tick(1999);
+      expect(deviceInvoke.mock.calls.map(call => call[1])).toEqual([listChannel, listChannel]);
+      expect(screen.getByText('last good reply')).toBeTruthy();
+      fail = false;
+      await tick(1);
+      expect(deviceInvoke).toHaveBeenCalledWith('device-1', listChannel, [{ sessionId: 'session-1' }], { background: true });
+      expect(deviceInvoke).toHaveBeenCalledWith('device-1', 'local-db:subagent-runs:detail', expect.any(Array), { background: true });
+      expect(deviceInvoke).toHaveBeenCalledWith('device-1', transcriptChannel, expect.any(Array), { background: true });
+    });
+
+    it('clears the previous transcript on direct run switch during backoff and fetches the new run on recovery', async () => {
+      currentDetail!.capabilities.viewFullTranscript = true;
+      const transcriptReads: string[] = [];
+      deviceInvoke.mockImplementation((async (id: string, channel: string, [input]: [{ runIdOrAlias: string }]) => {
+        if (!channel.endsWith(':transcript')) return defaultDeviceInvoke(id, channel);
+        transcriptReads.push(input.runIdOrAlias);
+        if (transcriptReads.length === 2) throw new Error('timeout');
+        return {
+          supported: true,
+          entries: [entry({ id: input.runIdOrAlias, content: `reply for ${input.runIdOrAlias}` })],
+        };
+      }) as typeof defaultDeviceInvoke);
+      const view = render(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick();
+      expect(screen.getByText('reply for run-1')).toBeTruthy();
+      await tick(1_000);
+      expect(transcriptReads).toEqual(['run-1', 'run-1']);
+      expect(screen.getByText('reply for run-1')).toBeTruthy();
+
+      currentDetail = {
+        ...currentDetail!, id: 'run-2', title: 'Second task', logicalAgentId: 'task-2',
+        parentToolUseId: 'task-2', identityAliases: ['task-2'],
+      };
+      view.rerender(<SubagentsBody state={{ selectedRunId: 'run-2', selectedProvider: 'pi' }} ctx={ctx} />);
+      await tick();
+      expect(screen.getByText('Second task')).toBeTruthy();
+      expect(screen.queryByText('reply for run-1')).toBeNull();
+      await tick(999);
+      expect(transcriptReads).toEqual(['run-1', 'run-1']);
+      await tick(1);
+      expect(transcriptReads).toEqual(['run-1', 'run-1', 'run-2']);
+      expect(screen.getByText('reply for run-2')).toBeTruthy();
+      expect(screen.queryByText('reply for run-1')).toBeNull();
+    });
+
+    it('keeps denial across a panel switch and ignores a stale failure across reconnect', async () => {
+      deviceInvoke.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] denied'));
+      const view = render(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick();
+      view.rerender(<SubagentsBody state={selection} ctx={ctx} active={false} />);
+      view.rerender(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick(300_000);
+      expect(deviceInvoke).toHaveBeenCalledOnce();
+      const request = Promise.withResolvers<never>();
+      deviceInvoke.mockReturnValueOnce(request.promise);
+      act(() => reopen({ deviceId: 'device-1' }));
+      await tick();
+      act(() => reopen({ deviceId: 'device-1' }));
+      await tick();
+      expect(deviceInvoke).toHaveBeenCalledTimes(2);
+      request.reject(new Error('[DEVICE_LINK_NOT_CONNECTED] old link'));
+      await tick();
+      expect(deviceInvoke).toHaveBeenCalledTimes(4);
+      expect(screen.getByText('initial progress')).toBeTruthy();
+    });
+
+    it('isolates unsupported detail from list polling and rechecks after link renewal', async () => {
+      deviceInvoke.mockImplementationOnce(defaultDeviceInvoke)
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported'));
+      render(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick();
+      await tick(5_000);
+      expect(deviceInvoke.mock.calls.filter(call => call[1].endsWith(':detail'))).toHaveLength(1);
+      expect(deviceInvoke.mock.calls.filter(call => call[1].endsWith(':list'))).toHaveLength(6);
+      act(() => reopen({ deviceId: 'device-1' }));
+      await tick();
+      expect(screen.getByText('initial progress')).toBeTruthy();
+    });
+
+    it('drops the old account response and schedules no more reads under its scope', async () => {
+      const pending = Promise.withResolvers<Awaited<ReturnType<typeof defaultDeviceInvoke>>>();
+      deviceInvoke.mockReturnValueOnce(pending.promise);
+      render(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick();
+      act(() => setDataOwnerGeneration('owner-2', 2));
+      pending.resolve(await defaultDeviceInvoke('device-1', 'local-db:subagent-runs:list'));
+      await tick(300_000);
+      expect(deviceInvoke).toHaveBeenCalledOnce();
+      expect(screen.queryByText('initial progress')).toBeNull();
+    });
+
+    it('does not follow the next transcript cursor after hiding mid-read', async () => {
+      currentDetail!.capabilities.viewFullTranscript = true;
+      const page = Promise.withResolvers<SubagentTranscriptPageResponse>();
+      deviceInvoke.mockImplementation((async (id: string, channel: string) =>
+        channel.endsWith(':transcript') ? page.promise : defaultDeviceInvoke(id, channel)) as typeof defaultDeviceInvoke);
+      render(<SubagentsBody state={selection} ctx={ctx} />);
+      await tick();
+      act(() => hide(true));
+      page.resolve({ supported: true, entries: [], nextCursor: 'page-2' });
+      await tick();
+      expect(deviceInvoke.mock.calls.filter(call => call[1].endsWith(':transcript'))).toHaveLength(1);
+    });
+  });
+
   it('pauses Device Link polling for a slow earlier page and resumes once pagination settles', async () => {
     vi.useFakeTimers();
     try {
@@ -2507,7 +2717,7 @@ describe('SubagentsBody', () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(deviceInvoke).toHaveBeenNthCalledWith(
-        3, 'device-1', 'local-db:subagent-runs:list', [{ sessionId: 'session-1' }],
+        3, 'device-1', 'local-db:subagent-runs:list', [{ sessionId: 'session-1' }], { background: true },
       );
       await act(async () => resumedPoll.resolve({ supported: true, runs: [targetRun, adjacentRun] }));
     } finally {

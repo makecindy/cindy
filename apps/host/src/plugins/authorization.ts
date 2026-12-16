@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { GhostOauthAccountManager } from '../../../desktop/src/main/cindy-brain/ghostOauthAccounts.js';
 import { GhostConnectionManager } from '../../../desktop/src/main/cindy-brain/ghostConnections.js';
+import { createGhostReuseAccount } from '../../../desktop/src/main/cindy-brain/ghostReuseAccountCore.js';
 import { GhostSavedCredentialManager } from '../../../desktop/src/main/cindy-brain/ghostSavedCredentials.js';
 import { GhostSetupChangeBus } from '../../../desktop/src/main/cindy-brain/ghostSetupChangeBus.js';
 import { GhostSetupCoordinator } from '../../../desktop/src/main/cindy-brain/ghostSetupCoordinator.js';
@@ -26,6 +27,7 @@ import { ConnectionTokenProvider, connectionTokenRequestFor, type IssuedConnecti
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { hostOutbound } from '../outbound.mjs';
+import { projectGhostRoster } from './roster-changed.js';
 import { heldCredentialError, holdCredentialFetch } from '../agent/held-credentials.js';
 
 export interface PluginAccountPorts {
@@ -58,7 +60,7 @@ export function createHostPluginAuthorization(options: {
   const changes = new GhostSetupChangeBus(log);
   const changed = (id: string, source: 'oauth' | 'secret' | 'connection', ref?: string) => {
     assertCurrent(); changes.emit(id, { source, ref });
-    options.publish('ghosts:changed', { ghosts: options.list() });
+    options.publish('ghosts:changed', { ghosts: projectGhostRoster(options.list()) });
   };
   const target = (id: string) => {
     const ghost = getGhost(id);
@@ -211,6 +213,52 @@ export function createHostPluginAuthorization(options: {
   }
   return {
     oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    async reuseCredential(id: string, payload: unknown, write: () => void, deliver: () => void) {
+      let committed = false;
+      function check() {
+        assertCurrent();
+        options.signal.throwIfAborted();
+        if (committed) return deliver();
+        write();
+        if (held()) throw new Error('PLUGIN_PROFILE_HELD');
+      }
+      check();
+      const ghost = getGhost(id);
+      if (!ghost || installedGhostStoragePart(ghost) !== id) throw new Error('PLUGIN_INSTANCE_CHANGED');
+      const reuse = createGhostReuseAccount({
+        find: getGhost, requireAvailable: check, withLock: withMutationLock,
+        saved: {
+          async reuse(...args) {
+            const result = await savedCredentialManager().reuse(...args);
+            committed = result.ok;
+            return result;
+          },
+          disconnect(...args) {
+            check();
+            const result = savedCredentialManager().disconnect(...args);
+            committed = result.ok;
+            return result;
+          },
+        },
+        oauth: {
+          async reuseAccount(...args) {
+            const result = await oauth.reuseAccount(...args);
+            committed = result.ok;
+            return result;
+          },
+          listAccounts: oauth.listAccounts.bind(oauth),
+          disconnectAccount(...args) {
+            check();
+            committed = oauth.disconnectAccount(...args);
+            return committed;
+          },
+        },
+        notify(instance, change) { deliver(); changed(instance, change.source, change.ref); },
+      });
+      const result = await reuse(id, payload, check);
+      deliver();
+      return result;
+    },
     reuseViews(roster: Parameters<typeof oauthReadOnly>[0], ids: string[]) {
       const source = (id: string) => approvedSource(id, roster.lookup(id));
       const sources = () => ids.flatMap(id => source(id) ?? []);

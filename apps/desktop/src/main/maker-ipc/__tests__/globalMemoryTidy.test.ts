@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import type { Maker } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -20,6 +21,7 @@ import {
   TIDY_MIN_HUMAN_MESSAGES,
   type TidyTeammateInput,
 } from '../globalMemoryTidy.js';
+import { executeGlobalTidyPrompt } from '../memoryTidyTurnCore.js';
 import { teammateProjectMemoryDir } from '../botProjectMemory.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -253,6 +255,80 @@ describe('globalMemoryTidy', () => {
       JSON.stringify({ version: 1, cadence: 'monthly', baselineAt: 1, lastRunAt: 0, lastErrorAt: 0, lastOutcome: null, lastSummary: '', lastTouchedBots: [], bots: {}, globalSkillsReviewedAt: 0 }),
     );
     expect((await readGlobalMemoryTidyState(root)).cadenceOverride).toBe('monthly');
+  });
+
+  const limit = '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model';
+  const turnInput = { prompt: 'tidy', workingDir: os.tmpdir(), extraDirs: [], writableDirs: [] };
+
+  function turnResources(createSession: Maker['createSession']) {
+    const closeSession = vi.fn(async () => {});
+    return {
+      getMaker: () => ({ createSession, closeSession }),
+      resolveRoute: async () => ({ agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6' }),
+      hide: vi.fn(async () => {}),
+      archive: vi.fn(async () => {}),
+      warn: vi.fn(),
+      assertCleanupCurrent() {},
+    };
+  }
+
+  it('backs off when the local fallback subscription rejects session creation', async () => {
+    const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const now = Date.now();
+    const summary = `${limit}\nresetAtMs=${now + 3_600_000}\notherAccountSignedOut=true`;
+    const createSession = vi.fn(async () => { throw new Error(summary + '\nprivate detail'); });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoute: async () => selectLocalTidyRoute({ current: acp, available: [{ route: acp }, { route: claude }, { route: codex }] }),
+    };
+    const bot = await makeBot('bot-main', 'Mimi');
+    let clock = now;
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => root,
+      assertCurrent() {},
+      listLocalTeammates: async () => [bot],
+      countHumanMessages: async () => TIDY_MIN_HUMAN_MESSAGES + 1,
+      executeTidyPrompt: input => executeGlobalTidyPrompt(resources, input),
+      globalSkillsDir,
+      now: () => clock,
+    });
+
+    expect(await coordinator.run({ manual: true })).toEqual({
+      outcome: 'error', summary, touchedBots: [],
+    });
+    const state = await readGlobalMemoryTidyState(root);
+    expect(state).toMatchObject({ lastOutcome: 'error', lastErrorAt: now, lastSummary: summary, lastRunAt: 0 });
+    expect(state.bots).toEqual({});
+    clock += TIDY_ERROR_RETRY_BACKOFF_MS - 1;
+    expect((await coordinator.run()).summary).toBe('error-backoff');
+    expect(createSession).toHaveBeenCalledOnce();
+    expect(resources.hide).not.toHaveBeenCalled();
+    expect(resources.archive).not.toHaveBeenCalled();
+    expect(resources.getMaker().closeSession).not.toHaveBeenCalled();
+    expect((await coordinator.run({ manual: true })).outcome).toBe('error');
+    expect(createSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards invalid reset times and unrelated details from the stored pool failure', async () => {
+    const resources = turnResources(async () => { throw new Error(limit + '\nresetAtMs=invalid\nprivate detail'); });
+    await expect(executeGlobalTidyPrompt(resources, turnInput)).resolves.toEqual({ ok: false, output: limit });
+  });
+
+  it('does not turn unrelated startup exceptions into quota results', async () => {
+    const failure = new Error('unrelated startup failure');
+    const resources = turnResources(async () => { throw failure; });
+    await expect(executeGlobalTidyPrompt(resources, turnInput)).rejects.toBe(failure);
+  });
+
+  it('does not report a quota result after the request has retired during session startup', async () => {
+    let current = true;
+    const resources = turnResources(async () => { current = false; throw new Error(limit); });
+    await expect(executeGlobalTidyPrompt({
+      ...resources,
+      assertCurrent() { if (!current) throw new Error('retired request'); },
+    }, turnInput)).rejects.toThrow('retired request');
   });
 
   it('prefers the saved available local built-in fallback over the first catalog entry when ACP or a remote route is active', () => {

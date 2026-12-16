@@ -411,6 +411,17 @@ describe('long-session streaming performance invariants', () => {
     };
 
     const samples = [
+      '## Result  ' + '这是**单段**长文，包含 `code` 和空白。 '.repeat(200),
+      '*'.repeat(1100) + 'Visible text after a long run of markup',
+      '[long label ' + 'x'.repeat(1200) + '](https://example.com)',
+      '[link](https://example.com/' + 'y'.repeat(1200) + ') visible',
+      'Intro <!--' + 'z'.repeat(1200) + '--> visible',
+      'Unfinished [link](https://example.com/' + 'x'.repeat(1200),
+      'Text <!-- unfinished ' + 'y'.repeat(1200),
+      '表情🙂'.repeat(500) + '<!-- hidden -->',
+      ...['\r', '\u2028', '\u2029'].map((breakChar) =>
+        'a'.repeat(198) + ' '.repeat(824) + breakChar + '# Title',
+      ),
       '# Heading\n\n' + 'Streaming paragraph with **bold** and [a link](https://example.com).\n'.repeat(40),
       'Intro\n<!-- hidden comment spanning\nmultiple lines -->\n' + 'Body line.\n'.repeat(40),
       'Prefix [unclosed bracket\n' + 'More text '.repeat(120) + '](https://example.com)',

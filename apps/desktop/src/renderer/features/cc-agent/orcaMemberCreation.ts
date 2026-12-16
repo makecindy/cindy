@@ -129,6 +129,7 @@ function creationReceipt(
     ok?: boolean;
     workerId?: string;
     workerSessionId?: string;
+    label?: string;
     dispatched?: boolean;
     dispatchOutcome?: CollabDispatchOutcome;
     softLimitExceeded?: boolean;
@@ -138,7 +139,8 @@ function creationReceipt(
       || typeof receipt.workerSessionId !== 'string' || !receipt.workerSessionId) {
     return failedCreation(new Error('Missing Orca member creation receipt'), leadSessionId, 'local-write');
   }
-  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  const reportedLabel = typeof receipt.label === 'string' ? normalizeOrcaWorkerLabel(receipt.label) : undefined;
+  const normalizedLabel = reportedLabel?.ok ? reportedLabel : normalizeOrcaWorkerLabel(label);
   return {
     status: 'created',
     leadSessionId,
@@ -172,6 +174,7 @@ function workerProjectAndModelFields(form: CreateWorkerForm) {
     ...(form.botId ? { botId: form.botId } : {}),
     model: form.model,
     ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
+    ...(form.modelGroup && form.routeTaskEffort !== undefined ? { routeTaskEffort: form.routeTaskEffort } : {}),
     fast: form.fast,
     providerId: form.providerId ?? undefined,
     workerPermissionMode: form.workerPermissionMode,
@@ -202,7 +205,10 @@ export function invokeCreateOrcaMember(
   });
 }
 
-export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Promise<OrcaMemberCreationResult> {
+export async function requestCreateOrcaMember(
+  input: OrcaAppendMemberInput,
+  mode: 'single' | 'team' = 'team',
+): Promise<OrcaMemberCreationResult> {
   const { leadSessionId, form, label } = input;
   const deviceId = input.deviceId ?? getSessionDeviceId(leadSessionId);
   let stage: CreationStage = 'preflight';
@@ -215,7 +221,7 @@ export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Pro
     }
     assertCreationMayProceed(input.shouldProceed);
     stage = deviceId ? 'remote-write' : 'local-write';
-    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
+    return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, mode), leadSessionId, label);
   } catch (cause) {
     return failedCreation(cause, leadSessionId, stage);
   }

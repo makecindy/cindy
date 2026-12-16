@@ -233,6 +233,20 @@ test('SSH directory: Darwin accepts HFS+ and APFS filesystem types', t => {
   }
 });
 
+test('SSH directory: Darwin checks type 28 against the system volume once per verification', t => {
+  const chain = [{ path: '/dir' }, { path: '/' }];
+  let systemType = 28n;
+  let reads = 0;
+  t.mock.method(fs, 'statfsSync', file => {
+    if (file === '/') reads++;
+    return { type: file === '/' ? systemType : 28n };
+  });
+  assert.equal(directoryChainsAreLocal([chain, chain], 'darwin'), true);
+  assert.equal(reads, 3);
+  systemType = 26n;
+  assert.equal(directoryChainsAreLocal([chain], 'darwin'), false);
+});
+
 test('SSH directory: Linux mount evidence distinguishes filesystem names and subdirectory mounts', t => {
   let mountType = 'ext4';
   let mountRoot = '/';

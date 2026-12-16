@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
 import { __resetForTest as resetDraft } from '@/state/newMakerDraft';
-import { modelCatalogKey } from '../../../../../shared/controlledModelCatalog';
+import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../../../../shared/controlledModelCatalog';
 
 const state = vi.hoisted(() => ({
   warning: vi.fn(),
@@ -32,17 +33,15 @@ const state = vi.hoisted(() => ({
   ],
   modelGroupIds: [] as string[],
   pluginEngineShares: [] as { deviceId: string; name: string }[],
-  pluginEngineCatalogues: new Map<string, unknown[] | null>(),
+  routeDevices: [] as { deviceId: string; name: string; favoriteSource?: { providerId: string } }[],
+  catalogHostDeviceId: undefined as string | undefined,
+  modelRouteCalls: [] as { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }[],
 }));
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
     devices: [], pluginEngineDevices: state.pluginEngineShares, loaded: true,
     nameFor: () => null, isKnown: () => true, isReceived: () => true,
   }),
-}));
-vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
-  ...await importOriginal<object>(),
-  useDevicesPluginEngines: () => ({ catalogues: state.pluginEngineCatalogues, read: () => {} }),
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }) }));
@@ -77,7 +76,14 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
     error: state.remoteCatalogStatus === 'ready' ? null : 'catalog unavailable' }),
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  useModelRouteDevices: () => ({ leadAgentDeviceId: null, devices: [] }),
+  useModelRouteDevices: (input: { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }) => {
+    state.modelRouteCalls.push(input);
+    return {
+      leadAgentDeviceId: null,
+      devices: state.routeDevices,
+      ...(state.catalogHostDeviceId ? { catalogHostDeviceId: state.catalogHostDeviceId } : {}),
+    };
+  },
 }));
 vi.mock('@/hooks/useFeishuBot', () => ({ useFeishuBot: () => ({ status: 'disconnected' }) }));
 vi.mock('@/hooks/useWecomGroupNotificationSettings', () => ({ useWecomGroupNotificationSettings: () => ({}) }));
@@ -106,6 +112,9 @@ vi.mock('../ScheduleChips', () => ({
         onClick={() => selection.pluginEngines?.onSelect({ providerId: engine.providerId, deviceId: engine.deviceId, modelId: model.id })}>
         {engine.name} {model.id}
       </button>))}
+    {selection.pluginEngines && (
+      <button onClick={() => selection.pluginEngines?.readCatalogue?.()}>read plugin catalogues</button>
+    )}
     <button data-testid="model-selection" data-selection={JSON.stringify(selection)} onClick={() => onSelect({ engine: 'codex', modelId: 'remote-only', providerId: 'source',
       effort: 'ultra', fast: true, agentDevice: { deviceId: 'studio' } })}>select remote</button>
     <button onClick={() => onSelect({ engine: 'codex', modelId: 'remote-only', providerId: 'source',
@@ -164,7 +173,9 @@ beforeEach(() => {
   state.vendors = new Set(['cc', 'codex', 'pi']);
   state.modelGroupIds = [];
   state.pluginEngineShares = [];
-  state.pluginEngineCatalogues = new Map();
+  state.routeDevices = [];
+  state.catalogHostDeviceId = undefined;
+  state.modelRouteCalls = [];
   localStorage.clear();
   vi.stubGlobal('electronAPI', { localDb: { bots: {
     list: vi.fn(async () => { throw new Error('full roster unavailable'); }),
@@ -175,6 +186,7 @@ beforeEach(() => {
   resetDraft();
 });
 afterEach(cleanup);
+afterEach(resetPluginEnginesStoreForTests);
 afterEach(() => vi.unstubAllGlobals());
 
 it('keeps the saved sender visible but does not offer an unavailable group sender', async () => {
@@ -191,14 +203,16 @@ it('keeps the saved sender visible but does not offer an unavailable group sende
 
 it('creates and reopens an automation with a plugin engine received through a provider share', async () => {
   state.pluginEngineShares = [{ deviceId: 'share:s1', name: 'Shared by Magi' }];
-  state.pluginEngineCatalogues = new Map([['share:s1', [{
+  const sharedEngine = {
     key: 'ghost:engine', providerId: 'acp-plugin:ghost:engine', ghostId: 'ghost', harnessId: 'engine', name: 'Engine',
     availability: { state: 'available' }, models: [{ id: 'm1', displayName: 'M1' }],
     permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
-  }]]]);
+  };
+  Object.assign(window.electronAPI, { deviceLink: { invoke: async () => [sharedEngine] } });
   const submit = vi.fn<ComponentProps<typeof ScheduleFormDialog>['onSubmit']>(async () => {});
   const view = render(<ScheduleFormDialog open initial={null} initialValues={{ name: 'New', prompt: 'Check' }}
     onOpenChange={() => {}} onSubmit={submit} />);
+  fireEvent.click(screen.getByRole('button', { name: 'read plugin catalogues' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Engine m1' }));
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
@@ -740,6 +754,201 @@ it('edits a remote automation using the host share, reopens it and switches back
   save();
   await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
     model: 'shared', modelAgentDeviceId: '', agentDeviceId: undefined, fastMode: false,
+  }), true, host));
+});
+
+it('edits a remote automation with a plugin engine received through the host provider share and switches back to the host engine', async () => {
+  const host = 'automation-host';
+  const sharedRequest = { op: 'read', agentDeviceId: 'share:lizi', channel: 'maker:list-plugin-engines', args: [] };
+  state.catalogHostDeviceId = host;
+  state.routeDevices = [
+    { deviceId: 'share:lizi', name: 'Lizi AGY', favoriteSource: { providerId: 'acp-plugin:agy:engine' } },
+    { deviceId: 'share:builtin', name: 'Builtin Share', favoriteSource: { providerId: 'openai' } },
+  ];
+  const hostEngine = {
+    key: 'host:engine', providerId: 'acp-plugin:host:engine', ghostId: 'host', harnessId: 'engine', name: 'HostEngine',
+    availability: { state: 'available' as const }, models: [{ id: 'h1', displayName: 'H1' }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask', remoteUse: { supported: true, enabled: true },
+  };
+  const sharedEngine = {
+    ...hostEngine, key: 'agy:engine', providerId: 'acp-plugin:agy:engine', ghostId: 'agy', name: 'AGY',
+    models: [{ id: 'neon', displayName: 'Neon' }],
+  };
+  const deviceLinkInvoke = vi.fn(async (_deviceId: string, channel: string, _args: unknown[]) => (
+    channel === 'maker:list-plugin-engines' ? [hostEngine] : [sharedEngine]
+  ));
+  Object.assign(window.electronAPI, { deviceLink: { invoke: deviceLinkInvoke } });
+  const onSubmit = vi.fn(async (_input: unknown, _edit: boolean, _device?: string | null) => {});
+  const editor = (initial: Schedule, open = true) => render(
+    <ScheduleFormDialog open={open} initial={initial} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />,
+  );
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  const view = editor(schedule());
+
+  await screen.findByRole('button', { name: 'HostEngine h1' });
+  expect(state.modelRouteCalls.at(-1)).toMatchObject({ controlledDeviceId: host });
+  expect(deviceLinkInvoke).not.toHaveBeenCalledWith(host, CONTROLLED_MODEL_CATALOG_CHANNEL, expect.anything());
+
+  fireEvent.click(screen.getByRole('button', { name: 'read plugin catalogues' }));
+  await waitFor(() => expect(deviceLinkInvoke).toHaveBeenCalledWith(host, CONTROLLED_MODEL_CATALOG_CHANNEL, [sharedRequest]));
+  expect(deviceLinkInvoke.mock.calls.filter(([, channel]) => channel === CONTROLLED_MODEL_CATALOG_CHANNEL)).toHaveLength(1);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'AGY neon' }));
+  save();
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    agentKind: 'acp',
+    modelAgentKind: 'acp',
+    providerId: 'acp-plugin:agy:engine',
+    model: 'neon',
+    agentDeviceId: 'share:lizi',
+    modelAgentDeviceId: 'share:lizi',
+  }), true, host));
+
+  view.unmount();
+  const reopened = editor(schedule(JSON.parse(JSON.stringify(onSubmit.mock.calls[0][0]))));
+  expect(JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!).pluginEngines.active)
+    .toMatchObject({ providerId: 'acp-plugin:agy:engine', modelId: 'neon', deviceId: 'share:lizi' });
+  await waitFor(() => expect(deviceLinkInvoke).toHaveBeenCalledWith(host, CONTROLLED_MODEL_CATALOG_CHANNEL, [sharedRequest]));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'HostEngine h1' }));
+  save();
+  await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({
+    agentKind: 'acp',
+    modelAgentKind: 'acp',
+    providerId: 'acp-plugin:host:engine',
+    model: 'h1',
+    agentDeviceId: undefined,
+    modelAgentDeviceId: '',
+  }), true, host));
+
+  reopened.rerender(
+    <ScheduleFormDialog open={false} initial={schedule()} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />,
+  );
+  expect(state.modelRouteCalls.at(-1)).toMatchObject({ controlledDeviceId: undefined });
+});
+
+it('waits for the saved share check and lets a replacement host engine save immediately', async () => {
+  const host = 'automation-host';
+  state.catalogHostDeviceId = host;
+  const onSubmit = vi.fn(async (_input: unknown, _edit: boolean, _device?: string | null) => {});
+  let rejectRead!: (error: Error) => void;
+  const pending = new Promise((_, reject) => { rejectRead = reject; });
+  const invoke = vi.fn(async (_host: string, channel: string) => channel === CONTROLLED_MODEL_CATALOG_CHANNEL ? pending : [{
+    key: 'host:engine', providerId: 'acp-plugin:host:engine', ghostId: 'host', harnessId: 'engine', name: 'Host',
+    availability: { state: 'available' }, models: [{ id: 'host-model', displayName: 'Host model' }],
+    permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+  }]);
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  render(<ScheduleFormDialog open initial={schedule({
+    agentKind: 'acp', providerId: 'acp-plugin:agy:engine', model: 'neon', modelAgentKind: 'acp',
+    agentDeviceId: 'share:team', modelAgentDeviceId: 'share:team',
+  })} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />);
+  const replacement = await screen.findByRole('button', { name: 'Host host-model' });
+  const save = screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' });
+  fireEvent.click(save);
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.click(replacement);
+  fireEvent.click(save);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    providerId: 'acp-plugin:host:engine', modelAgentDeviceId: '',
+  }), true, host));
+  await act(async () => rejectRead(new Error('[REMOTE_AGENT_SHARE_REMOVED] removed')));
+  expect(invoke.mock.calls.filter(([, channel]) => channel === CONTROLLED_MODEL_CATALOG_CHANNEL)).toHaveLength(1);
+  expect(state.warning).not.toHaveBeenCalled();
+  expect(onSubmit).toHaveBeenCalledOnce();
+});
+
+it('reads again on save when an earlier successful share response is still in flight', async () => {
+  const host = 'automation-host';
+  state.catalogHostDeviceId = host;
+  const onSubmit = vi.fn();
+  const engine = {
+    key: 'agy:engine', providerId: 'acp-plugin:agy:engine', name: 'AGY', ghostId: 'agy', harnessId: 'engine',
+    availability: { state: 'available' }, models: [{ id: 'neon', displayName: 'Neon' }],
+    permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+  };
+  let finishOpening!: (engines: typeof engine[]) => void;
+  const opening = new Promise<typeof engine[]>(resolve => { finishOpening = resolve; });
+  const read = vi.fn().mockResolvedValueOnce(opening).mockResolvedValue([]);
+  const invoke = vi.fn(async (_host: string, channel: string) => channel === CONTROLLED_MODEL_CATALOG_CHANNEL ? read() : []);
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  render(<ScheduleFormDialog open initial={schedule({
+    agentKind: 'acp', providerId: engine.providerId, model: 'neon', modelAgentKind: 'acp',
+    agentDeviceId: 'share:team', modelAgentDeviceId: 'share:team',
+  })} targetDeviceId={host} onOpenChange={() => {}} onSubmit={onSubmit} />);
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const save = screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  await act(async () => finishOpening([engine]));
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable');
+});
+
+it.each([
+  { failure: 'empty', warm: false, blocked: true },
+  { failure: 'REMOTE_AGENT_SHARE_REMOVED', warm: false, blocked: true },
+  { failure: 'REMOTE_AGENT_SHARE_PAUSED', warm: true, blocked: true },
+  { failure: 'REMOTE_AGENT_SHARE_REMOVED', warm: true, blocked: true },
+  { failure: 'DEVICE_LINK_TIMEOUT', warm: true, blocked: false },
+  { failure: 'MODEL_VISIBILITY_NOT_READY', warm: false, blocked: false },
+  { failure: 'PRECONDITION_FAILED', warm: false, blocked: false },
+  { failure: 'REMOTE_AGENT_SHARE_UNAVAILABLE', warm: false, blocked: false },
+  { failure: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', warm: false, blocked: false },
+])('validates a saved host share after $failure (warm=$warm) and accepts recovery', async ({ failure, warm, blocked }) => {
+  const host = 'automation-host';
+  const share = 'share:team';
+  const engine = {
+    key: 'agy:engine', providerId: 'acp-plugin:agy:engine', name: 'AGY', ghostId: 'agy', harnessId: 'engine',
+    availability: { state: 'available' }, models: [{ id: 'neon', displayName: 'Neon' }],
+    permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
+  };
+  let available = warm;
+  const invoke = vi.fn(async (_host: string, channel: string, _args: unknown[]) => {
+    if (channel === 'maker:list-plugin-engines' || available) return [engine];
+    if (failure === 'empty') return [];
+    throw new Error(`[${failure}] source read failed`);
+  });
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  state.catalogHostDeviceId = host;
+  const onSubmit = vi.fn(async (_input: unknown, _edit: boolean, _device?: string | null) => {});
+  const onOpenChange = vi.fn();
+  const initial = schedule({
+    agentKind: 'acp', modelAgentKind: 'acp', providerId: engine.providerId,
+    model: 'neon', agentDeviceId: share, modelAgentDeviceId: share,
+  });
+  const openEditor = async () => {
+    const editor = render(<ScheduleFormDialog open initial={initial} targetDeviceId={host}
+      onOpenChange={onOpenChange} onSubmit={onSubmit} />);
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith(host, CONTROLLED_MODEL_CATALOG_CHANNEL, [{
+      op: 'read', agentDeviceId: share, channel: 'maker:list-plugin-engines', args: [],
+    }]);
+    return editor;
+  };
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  if (warm) {
+    const first = await openEditor();
+    expect(screen.getAllByText('AGY neon')).toHaveLength(2);
+    first.unmount();
+    available = false;
+  }
+  await openEditor();
+  await act(async () => { save(); });
+  if (blocked) {
+    expect(state.warning).toHaveBeenCalledWith('scheduler.editor.validation.pluginEngineUnavailable');
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getAllByText('AGY neon')).toHaveLength(1);
+    available = true;
+    await act(async () => { save(); });
+    expect(screen.getAllByText('AGY neon')).toHaveLength(2);
+  } else {
+    expect(state.warning).not.toHaveBeenCalled();
+  }
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    agentDeviceId: share, modelAgentDeviceId: share, providerId: engine.providerId,
   }), true, host));
 });
 

@@ -23,6 +23,7 @@ import { SESSION_ACTIONS_IPC } from '../hostIpcEntries/sessionActions.js';
 import { SESSION_MODEL_PREFERENCE_IPC } from '../hostIpcEntries/sessionModelPreference.js';
 import { SESSION_READS_IPC } from '../hostIpcEntries/sessionReads.js';
 import { SESSION_TASK_SUMMARY_IPC } from '../hostIpcEntries/sessionTaskSummary.js';
+import { SESSIONS_MOUNT_IPC } from '../hostIpcEntries/sessionsMount.js';
 
 export const families = {
   'group-message-edit': GROUP_MESSAGE_EDIT_IPC,
@@ -50,4 +51,5 @@ export const families = {
   'session-model-preference': SESSION_MODEL_PREFERENCE_IPC,
   'session-reads': SESSION_READS_IPC,
   'session-task-summary': SESSION_TASK_SUMMARY_IPC,
+  'sessions-mount': SESSIONS_MOUNT_IPC,
 };

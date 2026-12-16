@@ -53,9 +53,13 @@
       "today": "Hoy {{time}}",
       "yesterday": "Ayer {{time}}",
       "empty": "La carpeta está vacía",
-      "summaryMixed": "{{dirs}} carpetas, {{files}} archivos",
-      "summaryDirs": "{{count}} carpetas",
-      "summaryFiles": "{{count}} archivos",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} carpeta",
+      "summaryDirs_many": "{{count}} carpetas",
+      "summaryDirs_other": "{{count}} carpetas",
+      "summaryFiles_one": "{{count}} archivo",
+      "summaryFiles_many": "{{count}} archivos",
+      "summaryFiles_other": "{{count}} archivos",
       "workdir": "Directorio de trabajo"
     },
     "preview": {
