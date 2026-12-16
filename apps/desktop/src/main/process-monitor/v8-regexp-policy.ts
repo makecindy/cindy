@@ -18,13 +18,6 @@ export function decideRegExpPolicy(
   return { interpretAll: false, reason: 'not-applicable' };
 }
 
-/**
- * arm64 上 V8 机器码使用进程级 256 MiB 保留区，独立于堆上限；正则编译出的原生码
- * 曾把它占满，导致主进程在堆仅用 ~14% 时 FatalProcessOutOfMemory 崩溃。
- * `--regexp-interpret-all` 让所有正则走字节码解释器，字节码位于普通堆内。
- * 代价是正则执行变慢。设置 XDT_REGEXP_NATIVE=1 可关闭此策略。
- * 该 flag 在正则编译时检查，需尽早调用。
- */
 export function applyRegExpPolicy(
   env: Readonly<Record<string, string | undefined>> = process.env,
   arch: string = process.arch,
