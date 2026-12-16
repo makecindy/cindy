@@ -260,6 +260,42 @@ function redirectsPlainHttp(node: Directive, files: Map<string, string>, main: s
   );
 }
 
+function rewriteOnly(node: Directive, files: Map<string, string>, main: string): boolean {
+  if (node.name !== 'if') return ['set', 'rewrite', 'return', 'break'].includes(node.name);
+  return children(node.children ?? [], files, main).every((d) => rewriteOnly(d, files, main));
+}
+
+function readsPriorCaptures(nodes: Directive[], http: Directive[], files: Map<string, string>, main: string): boolean {
+  const references = new Set<string>();
+  const reads = (arg: string): boolean => {
+    for (const [, name] of arg.matchAll(/\$\{?(\w+)/g)) {
+      if (/^[0-9]/.test(name)) return true;
+      references.add(name.toLowerCase());
+    }
+    return false;
+  };
+  const scan = (directives: Directive[]): boolean => children(directives, files, main).some((d) => {
+    if (d.name === 'rewrite' || (d.name === 'location' && /^~\*?$/.test(d.args[0]))) return false;
+    if (d.args.some(reads)) return true;
+    if (!d.children || (d.name === 'if' && /^\(\s*\$\w+\s+~\*?\s+/.test(d.args.join(' ')))) return false;
+    return scan(d.children);
+  });
+  if (scan(nodes)) return true;
+  const maps = new Map(http.filter((d) => d.name === 'map' && d.args.length === 2)
+    .map((d) => [d.args[1].replace(/^\$\{?|\}$/g, '').toLowerCase(), d]));
+  for (const name of references) {
+    const map = maps.get(name);
+    if (!map?.children) continue;
+    if (reads(map.args[0])) return true;
+    for (const entry of children(map.children, files, main)) {
+      const prefix = files.get(entry.file)?.slice(entry.start, entry.start + 2) ?? '';
+      if (entry.name.startsWith('~') && !/^["']?\\/.test(prefix)) continue;
+      if (entry.args.some(reads)) return true;
+    }
+  }
+  return false;
+}
+
 function location(port: number, tls: boolean): string {
   const routes = [API, '/api/agent-net/'].map((prefix) => `location ^~ ${prefix} {
     proxy_pass ${prefix === API && tls ? 'https' : 'http'}://127.0.0.1:${prefix === API ? port : 3348};
@@ -306,7 +342,8 @@ export function planNginx(options: {
   if (!/^[a-zA-Z0-9.:-]+$/.test(address)) throw new Error('Invalid relay address');
   const http = parse(main, files.get(main) ?? '').find((d) => d.name === 'http' && d.children);
   if (!http) throw new Error('Nginx HTTP configuration not found');
-  const servers = children(http.children!, files, main).filter((d) => d.name === 'server' && d.children);
+  const httpDirectives = children(http.children!, files, main);
+  const servers = httpDirectives.filter((d) => d.name === 'server' && d.children);
   const addresses = options.resolvedAddresses ?? (isIP(address) ? [address] : ['0.0.0.0']);
   if (!addresses.length || addresses.some((ip) => !isIP(ip))) throw new Error('Relay address did not resolve to an IP');
   const httpSockets = destinations(servers, 80, addresses, files, main);
@@ -358,7 +395,11 @@ export function planNginx(options: {
     const redirect = d.children?.find((child) => child.name === 'return' && child.args[0] === '301');
     if (!redirect) return body;
     const proto = '$cindy_relay_forwarded_proto';
-    const usesNumberedCaptures = /\$[1-9]/.test(body.slice(d.start));
+    const direct = parse('body', body);
+    const hasRoot = direct.some((node) => node.name === 'root');
+    const inherited = httpDirectives.filter((node) => !node.children && !(hasRoot && node.name === 'root'));
+    const later = direct.filter((node) => node.start >= d.start || !rewriteOnly(node, files, main));
+    const usesNumberedCaptures = readsPriorCaptures([...inherited, ...later], httpDirectives, files, main);
     const variableConflict = [...files.values()].some((text) => /\$\{?cindy_relay_forwarded_proto\b/i.test(text));
     if (d.children?.length !== 1 || usesNumberedCaptures || variableConflict) {
       throw new Error('Cannot safely preserve the Nginx conditional redirect');
@@ -390,11 +431,6 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
     for (const server of httpServers) {
       patchServer(server, (body) => {
         const directives = parse('body', body);
-        if (directives.some((d) => redirectsPlainHttp(d, files, main))) {
-          throw new Error(
-            'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
-          );
-        }
         const oldChallenges = directives.filter((d) => d.name === 'location' && d.args.includes(CHALLENGE));
         if (oldChallenges.length > 1) throw new Error('Ambiguous Nginx ACME locations');
         let fallback = 'try_files $uri =404;';
@@ -406,8 +442,17 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
           fallback = body.slice(old.open, old.end - 1);
           body = body.slice(0, old.start) + body.slice(old.end);
         }
-        for (const d of [...parse('body', body)].reverse()) body = exemptRedirect(body, d, CHALLENGE_PATTERN);
-        return `${body}\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        body += `\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        for (const d of [...parse('body', body)].reverse()) {
+          const exempted = exemptRedirect(body, d, CHALLENGE_PATTERN);
+          if (exempted === body && redirectsPlainHttp(d, files, main)) {
+            throw new Error(
+              'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
+            );
+          }
+          body = exempted;
+        }
+        return body;
       });
     }
     httpServer =
@@ -440,7 +485,7 @@ if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
     };
     const certificateNames = (server: Directive) => {
       let certificates = children(server.children ?? [], files, main).filter((d) => d.name === 'ssl_certificate');
-      if (!certificates.length) certificates = children(http.children!, files, main).filter((d) => d.name === 'ssl_certificate');
+      if (!certificates.length) certificates = httpDirectives.filter((d) => d.name === 'ssl_certificate');
       return options.certificateNames(certificates.map((d) => path.posix.resolve(path.posix.dirname(main), d.args[0])));
     };
 
