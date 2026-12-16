@@ -511,6 +511,9 @@ export async function persistRemoteOutboxMessage(input: {
   const now = Date.now();
   const key = messageRecordKey(sessionId, clientId);
   const existing = persistedMessagesByKey.get(key);
+  const creation = pendingCreations.get(sessionId);
+  const firstMessageSeq = creation?.deviceId === deviceId && creation.clientId === clientId
+    ? creation.localSeq : undefined;
   const record: DesktopRemoteOutboxMessageRecord = {
     kind: 'message',
     id: existing?.id ?? messageRecordId(clientId),
@@ -519,7 +522,7 @@ export async function persistRemoteOutboxMessage(input: {
     clientId,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
-    localSeq: existing?.localSeq ?? allocSeq(),
+    localSeq: existing?.localSeq ?? firstMessageSeq ?? allocSeq(),
     deliveryMode: input.deliveryMode,
     state: 'queued',
     queued: input.queued,
