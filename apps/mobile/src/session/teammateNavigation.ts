@@ -55,6 +55,12 @@ export function cloudCompanionRoute(hosted: HostedRemoteCollectionItem, actorId:
   };
 }
 
+export function hasTeammateConversation(row: HostedRemoteCollectionItem): boolean {
+  return row.item.links.some(
+    link => link.rel === 'conversation' && link.target.kind === 'session' && Boolean(link.target.sessionId),
+  );
+}
+
 export function shouldOpenCloudCompanionRoute(
   row: HostedRemoteCollectionItem,
   options: {
@@ -67,10 +73,7 @@ export function shouldOpenCloudCompanionRoute(
   if (!options.cloudSupported || !options.hasCloudActor) return false;
   if (row.item.revision === CLOUD_ROW_REVISION) return true;
   if (options.online) return false;
-  const hasConversation = row.item.links.some(
-    link => link.rel === 'conversation' && link.target.kind === 'session' && Boolean(link.target.sessionId),
-  );
-  if (!hasConversation) return true;
+  if (!hasTeammateConversation(row)) return true;
   return options.pending !== true;
 }
 

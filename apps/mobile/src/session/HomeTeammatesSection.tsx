@@ -61,6 +61,7 @@ import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
 import {
   cloudCompanionRoute,
+  hasTeammateConversation,
   hostSupportsTeammatePin,
   hostTeammatePinState,
   shouldOpenCloudCompanionRoute,
@@ -361,16 +362,20 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       ? () => { acknowledgeMobilePartnerTaskDone(user?.id ?? '', ackKey, summary.unreadDoneKeys); }
       : undefined;
     const actor = cloud.supported ? cloudActorForRow(cloud.actors, row) : null;
+    const online = roster.isOnline(row.host);
+    const pending = roster.isHostPending?.(row.host);
     if (actor && shouldOpenCloudCompanionRoute(row, {
       cloudSupported: cloud.supported,
       hasCloudActor: true,
-      online: roster.isOnline(row.host),
-      pending: roster.isHostPending?.(row.host),
+      online,
+      pending,
     })) {
       Keyboard.dismiss();
       const route = cloudCompanionRoute(row, actor.id, i18n.language);
       if (onOpened) push(route, onOpened);
       else push(route);
+    } else if (!online && hasTeammateConversation(row)) {
+      void navigation.openTeammate(row, { watchForOffline: true, onOpened });
     } else if (onOpened) void navigation.openTeammate(row, { onOpened });
     else void navigation.openTeammate(row);
   };

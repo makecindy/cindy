@@ -50,6 +50,17 @@ describe('header/home shared navigation', () => {
     act(() => accept!());
     expect(opened).toHaveBeenCalledTimes(1);
   });
+  it('scopes the offline watch to cached session entry and the opening account generation', async () => {
+    const cached = { ...teammate, item: { ...teammate.item,
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'cached' } }],
+    } };
+    await render();
+    await act(async () => result.openTeammate(cached, { watchForOffline: true }));
+    expect(h.push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      pathname: '/sessions/[sessionId]',
+      params: expect.objectContaining({ sessionId: 'cached', offlineWatchGeneration: String(h.accountGeneration) }),
+    }));
+  });
   it('keeps the startup gate idle while teammate navigation and home preferences change', async () => {
     const releaseSplash = vi.fn();
     let gateRenders = 0;

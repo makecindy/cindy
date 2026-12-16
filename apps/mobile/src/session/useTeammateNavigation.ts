@@ -31,7 +31,7 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
     if (pendingAccount.current !== accountGeneration) backToTaskList();
   }, [accountGeneration, backToTaskList]);
   const openTeammate = useCallback(async (hosted: HostedRemoteCollectionItem,
-    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities'; onOpened?: () => void }) => {
+    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities'; watchForOffline?: boolean; onOpened?: () => void }) => {
     const identity = teammateIdentity(hosted);
     if (!identity || pendingAccount.current === accountGeneration) return;
     pendingAccount.current = accountGeneration;
@@ -56,7 +56,10 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
             remoteSessionStore.rebindCompanionSessionDevice?.(hosted.host.deviceId, hosted.host.deviceName, preview);
           }
         }
-        const route = teammateResourceRoute(hosted, i18n.language, options?.settings);
+        const destination = teammateResourceRoute(hosted, i18n.language, options?.settings);
+        const route = options?.watchForOffline && destination.pathname === '/sessions/[sessionId]'
+          ? { ...destination, params: { ...destination.params, offlineWatchGeneration: String(accountGeneration) } }
+          : destination;
         if (options?.replace) {
           const apply = () => {
             if (!mounted.current || current.current !== accountGeneration) return;

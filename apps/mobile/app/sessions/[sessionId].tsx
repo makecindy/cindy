@@ -84,7 +84,7 @@ import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
-import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
+import { CloudHomeUnreachableNotice, PendingCloudHomeNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
 import { useHiddenHistoryChase } from '@/session/hiddenHistoryChase';
@@ -1327,6 +1327,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     visualOpenSearch?: string;
     visualSearchQuery?: string;
     companionSettings?: string;
+    offlineWatchGeneration?: string;
   }>();
   const sessionId = resolvedSessionId || (readRouteParam(params.sessionId) ?? '');
   const notificationResponse = readRouteParam(params.notificationResponse);
@@ -2537,13 +2538,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const cloudHome = useCloudCompanionHome(
     !!companionResource || routeResourceKind === 'bot' || currentSession?.source === 'bot',
   );
-  const cloudHomeActor = cloudHome.supported && companionResource
-    ? (cloudHome.actors.find(
-          (actor) => actor.kind === 'bot' && actor.externalId === companionResource.ref.id && actor.homeDeviceId === deviceId) ?? null)
-      : null;
+  const watchOfflineEntry = routeResourceKind === 'bot' && !isDeviceAccessRevoked
+    && readRouteParam(params.offlineWatchGeneration) === String(auth.accountGeneration);
+  const cloudHomeBotId = companionResource?.ref.id ?? (watchOfflineEntry ? readRouteParam(params.resourceId) : null);
+  const cloudHomeActor = cloudHome.supported && cloudHomeBotId
+    ? cloudHome.actors.find(
+        (actor) => actor.kind === 'bot' && actor.externalId === cloudHomeBotId && actor.homeDeviceId === deviceId,
+      ) ?? null
+    : null;
   const cloudHomeUnreachable = useSustained(!!cloudHomeActor
     && localNetworkStatus !== 'unavailable'
     && isMessageWaitingForCloudHome(durableOutboxRecords, { deviceId, sessionId }, outboxConnectionState));
+  const watchCloudHome = !!cloudHomeActor && watchOfflineEntry;
+  const openCloudHome = () => {
+    if (!cloudHomeActor) return;
+    router.push({
+      pathname: '/companions/cloud/[actorId]',
+      params: { actorId: cloudHomeActor.id, botId: cloudHomeActor.externalId, deviceId, deviceName,
+        title: companionResource ? resolveRemoteText(companionResource.display.title, i18nInstance.language) : cloudHomeActor.name },
+    });
+  };
   const quietConnection = !!cloudHomeActor;
   const hasCurrentSession = currentSession !== null;
   const currentAgentKind = useMemo(
@@ -13128,12 +13142,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               />
             ) : null}
 
-            {cloudHomeActor && cloudHomeUnreachable ? (
-              <CloudHomeUnreachableNotice deviceName={deviceName} onSwitch={() => router.push({
-                pathname: '/companions/cloud/[actorId]',
-                params: { actorId: cloudHomeActor.id, botId: cloudHomeActor.externalId, deviceId, deviceName,
-                  title: resolveRemoteText(companionResource!.display.title, i18nInstance.language) },
-              })} />
+            {watchCloudHome ? (
+              <PendingCloudHomeNotice key={`${auth.accountGeneration}:${deviceId}:${sessionId}`}
+                host={{ deviceId, deviceName }} sessionReady={companionEntry.ready} networkAvailable={localNetworkStatus !== 'unavailable'}
+                sendUnreachable={cloudHomeUnreachable} onSwitch={openCloudHome} />
+            ) : cloudHomeActor && cloudHomeUnreachable ? (
+              <CloudHomeUnreachableNotice deviceName={deviceName} onSwitch={openCloudHome} />
             ) : null}
             {!isSharedTaskAccessRevoked && !quietConnection && (showConnectionBanner || showCachedHistoryNotice) ? (
               <ConnectionBanner

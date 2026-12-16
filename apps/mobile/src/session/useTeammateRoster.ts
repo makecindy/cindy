@@ -196,16 +196,18 @@ export function useTeammateRoster(enabled = true) {
       groupTargets: old.binding === binding && JSON.stringify(old.groupTargets) === JSON.stringify(groupTargets) ? old.groupTargets : groupTargets,
       error: error ?? (failures.length ? formatRemoteError(failures[0]) : null) }));
   }, [baseDiscoveryKey, binding, discoveryKey, discoveryPresenceVersion, getDevicePresenceEpoch, i18n.language, invoke, openLink, readDeviceList, revoked, status, t, user?.id]);
+  const relayWaitKey = status === 'stopped' || status === 'connecting'
+    ? JSON.stringify([binding, connectionEpoch]) : null;
+  const [expiredRelayWait, setExpiredRelayWait] = useState<string | null>(null);
   useEffect(() => {
-    if (!enabled || discovery.binding !== binding || !discovery.ready || discovery.settled
-      || (status !== 'stopped' && status !== 'connecting')) return;
-    const timer = setTimeout(() => {
-      setDiscovery((old) => old.binding === binding && !old.settled ? {
-        ...old, settled: true, loading: false, error: t('devices.resources.hostOffline'),
-      } : old);
-    }, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS);
+    if (!relayWaitKey) {
+      setExpiredRelayWait(null);
+      return;
+    }
+    const timer = setTimeout(() => setExpiredRelayWait(relayWaitKey), REMOTE_RESOURCE_STARTUP_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [binding, discovery.binding, discovery.ready, discovery.settled, enabled, status, t]);
+  }, [relayWaitKey]);
+  const relayWaitExpired = relayWaitKey !== null && expiredRelayWait === relayWaitKey;
   const requestDiscover = useRemoteSyncCoordinator(discover, JSON.stringify([binding, connectionEpoch, discoveryPresenceVersion, status, enabled]));
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
@@ -229,11 +231,11 @@ export function useTeammateRoster(enabled = true) {
     if (revoked.has(host.deviceId)) return false;
     if (ready && list.isOnline(host)) return false;
     if (list.connectionState(host) === false) return false;
-    if (status !== 'online' && status !== 'connecting' && status !== 'stopped') return false;
+    if (relayWaitKey !== null) return !relayWaitExpired;
+    if (status !== 'online') return false;
     if (!ready || !discovery.settled || discovery.loading) return true;
-    if ((status === 'connecting' || status === 'stopped') && !discovery.error) return true;
-    return list.isHostPending(host);
-  }, [discovery.error, discovery.loading, discovery.settled, list, ready, revoked, status]);
+    return discovery.targets.some(target => target.deviceId === host.deviceId) && list.isHostPending(host);
+  }, [discovery.loading, discovery.settled, discovery.targets, list, ready, relayWaitExpired, relayWaitKey, revoked, status]);
   const items = list.items.filter(row => row.item.ref.kind === 'bot' && !revoked.has(row.host.deviceId)
     && (!ready || discovery.targets.some(host => host.deviceId === row.host.deviceId)));
   return { ...list, items,
@@ -244,7 +246,8 @@ export function useTeammateRoster(enabled = true) {
     createTargets: ready && status === 'online' ? discovery.createTargets.filter((host) => !revoked.has(host.deviceId) && list.isOnline(host)) : NO_TARGETS,
     authoritative: ready && !discovery.loading && !list.loading && !list.syncing && status === 'online' && !discovery.error
       && (!discovery.targets.length || (!list.error && discovery.targets.every(list.isOnline))),
-    loading: !ready || !discovery.settled || list.loading,
+    loading: !relayWaitExpired && (!ready || !discovery.settled || list.loading),
     refreshing: list.refreshing,
-    error: ready ? discovery.error ?? (discovery.targets.length ? list.error : null) : null, refresh };
+    error: relayWaitExpired ? t('devices.resources.hostOffline')
+      : ready ? discovery.error ?? (discovery.targets.length ? list.error : null) : null, refresh };
 }

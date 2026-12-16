@@ -93,6 +93,34 @@ it('falls back to the cached roster after a stalled relay startup and recovers o
   await render();
   expect(h.link.readDeviceList).toHaveBeenCalled();
 });
+it('expires reconnect pending after a successful sync and starts a fresh deadline on the next reconnect', async () => {
+  vi.useFakeTimers();
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  await render();
+  expect(result.isOnline(host)).toBe(true);
+
+  h.link.status = 'connecting';
+  h.link.connectionEpoch++;
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(true);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_STARTUP_TIMEOUT_MS - 1));
+  expect(result.isHostPending(host)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.link.status = 'online';
+  h.list.isOnline.mockReturnValue(true);
+  await render();
+  expect(result.isOnline(host)).toBe(true);
+
+  h.link.status = 'connecting';
+  h.link.connectionEpoch++;
+  h.list.isOnline.mockReturnValue(false);
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+});
+
 it('drops old account discovery replies', async () => {
   let finish!: (value: unknown) => void;
   h.link.readDeviceList.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
