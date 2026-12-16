@@ -1,3 +1,4 @@
+import { messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import {
   TASK_ARCHIVE_DAY_MS as DAY_MS,
   type TaskArchiveKeepReason,
@@ -69,6 +70,81 @@ export function taskArchiveKeepReason(
     return 'unknown';
   if (restoredAt && now - restoredAt < days * DAY_MS) return 'restored';
   return now - row.lastActivityAt < days * DAY_MS ? 'recent' : null;
+}
+
+export type SafeArchiveSkipReason =
+  | Exclude<TaskArchiveKeepReason, 'recent' | 'restored'>
+  | 'not_found'
+  | 'already_archived'
+  | 'deleted'
+  | 'error'
+  | 'user_engaged';
+
+function parseMetaRecord(raw: string | null): Record<string, unknown> | null | 'invalid' {
+  if (raw == null || raw === '') return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : 'invalid';
+  } catch {
+    return 'invalid';
+  }
+}
+
+export function isHandoffTakenOverByMessages(
+  userMessages: readonly { agentMeta: string | null }[],
+): boolean {
+  if (userMessages.length < 2) return false;
+  const first = parseMetaRecord(userMessages[0]!.agentMeta);
+  if (first === null || first === 'invalid') return false;
+  const firstOrigin = first.origin;
+  if (!firstOrigin || typeof firstOrigin !== 'object' || Array.isArray(firstOrigin)) return false;
+  if ((firstOrigin as Record<string, unknown>).kind !== 'session') return false;
+  for (let i = 1; i < userMessages.length; i++) {
+    const meta = parseMetaRecord(userMessages[i]!.agentMeta);
+    if (meta === 'invalid' || meta === null) return true;
+    if (!messageSourceSenderFromMeta(meta) && meta.origin == null) return true;
+  }
+  return false;
+}
+
+export function safeArchiveSkipReason(
+  row: ArchiveCandidateRow | undefined,
+  options: {
+    protection: ArchiveProtection;
+    busy: boolean;
+    waiting?: boolean;
+    pending?: boolean;
+    hasErrorTail?: boolean;
+    userEngaged?: boolean;
+  },
+): SafeArchiveSkipReason | null {
+  if (!row) return 'not_found';
+  if (row.status === 'archived') return 'already_archived';
+  if (row.status === 'deleted') return 'deleted';
+  if (row.status !== 'active') return 'unknown';
+  if (row.pinnedAt != null) return 'pinned';
+  if (options.protection.viewed.has(row.id)) return 'viewed';
+  if (options.protection.drafts.has(row.id)) return 'draft';
+  if (options.waiting || options.pending || row.queued) return 'pending';
+  if (options.busy || (row.activeTurnStartedAt ?? 0) > (row.lastTurnEndedAt ?? 0)) return 'running';
+  if (row.automation) return 'automation';
+  if (row.goal) return 'goal';
+  if (
+    row.hiddenAt != null ||
+    row.orcaRole ||
+    row.orcaRemoteLead ||
+    !['desktop', 'scheduler', 'plugin', 'shared'].includes(row.source)
+  )
+    return 'managed';
+  if (row.shared) return 'shared';
+  if (row.worktreePath) return 'worktree';
+  if (row.remoteHostId || row.agentDeviceId || row.attached) return 'managed';
+  if (!options.protection.ready || options.protection.remoteUnknown) return 'unknown';
+  if (options.hasErrorTail) return 'error';
+  if (options.userEngaged) return 'user_engaged';
+  return null;
 }
 
 export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS updatedAt,

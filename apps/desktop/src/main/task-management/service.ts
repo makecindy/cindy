@@ -4,13 +4,20 @@ import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/curre
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { setSessionRestoreObserver } from '../localDb/sessionRestoreRetention.js';
 import { recordTaskArchiveRestores } from './restoreObserver.js';
-import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
+import {
+  patchSessionMetaInDb,
+  setSessionsStatusInDb,
+  type SessionStatusChangeRow,
+} from '../localDb/ipc/sessions.js';
 import { isProvisionalSession } from '../localDb/provisionalSessions.js';
 import { createLogger } from '../logger.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
+import { isHandoffTakenOverByUser, loadBotCreatedIds } from './botArchiveContext.js';
 import { createTaskArchiveEngine } from './engine.js';
 import { createTaskArchiveScheduler } from './scheduler.js';
 import {
   ARCHIVE_CANDIDATE_SELECT,
+  safeArchiveSkipReason,
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from './eligibility.js';
@@ -48,6 +55,107 @@ export async function isTaskWaitingOrPendingForArchive(id: string): Promise<bool
   if (!runtime) return true;
   if (runtime.waiting(id)) return true;
   return runtime.pending(id);
+}
+
+async function hasActiveErrorTail(sessionId: string): Promise<boolean> {
+  const row = await getDbClient().queryOne<{ role: string }>(
+    'SELECT role FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1',
+    [sessionId],
+  );
+  return row?.role === 'error';
+}
+
+async function evaluateSafeArchiveSkip(id: string): Promise<string | null> {
+  const row = await getDbClient().queryOne<ArchiveCandidateRow>(
+    `${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`,
+    [id],
+  );
+  const protection = platform ? platform.protection() : unavailable;
+  const quickReason = safeArchiveSkipReason(row, {
+    protection,
+    busy: isTaskBusyForArchive(id),
+    waiting: runtime?.waiting(id) ?? false,
+  });
+  if (quickReason) return quickReason;
+  const [pending, hasErrorTail, userEngaged] = await Promise.all([
+    runtime ? runtime.pending(id) : Promise.resolve(true),
+    hasActiveErrorTail(id),
+    isHandoffTakenOverByUser(id),
+  ]);
+  return safeArchiveSkipReason(row, {
+    protection,
+    busy: isTaskBusyForArchive(id),
+    waiting: runtime?.waiting(id) ?? false,
+    pending,
+    hasErrorTail,
+    userEngaged,
+  });
+}
+
+export async function archiveSessionsSafely(
+  sessionIds: string[],
+  options: { beforeMutation?: () => Promise<void> } = {},
+): Promise<{
+  changed: SessionStatusChangeRow[];
+  skipped: Array<{ sessionId: string; reason: string }>;
+}> {
+  const safeIds: string[] = [];
+  const skipped: Array<{ sessionId: string; reason: string }> = [];
+  for (const id of sessionIds) {
+    const reason = await evaluateSafeArchiveSkip(id);
+    if (reason) skipped.push({ sessionId: id, reason });
+    else safeIds.push(id);
+  }
+  if (safeIds.length === 0) return { changed: [], skipped };
+  try {
+    const changed = await setSessionsStatusInDb(safeIds, 'archived', {
+      isBusyForArchive: isTaskBusyForArchive,
+      beforeMutation: options.beforeMutation,
+    });
+    return { changed, skipped };
+  } catch (err) {
+    if (
+      !isIpcError(err) ||
+      (err.code !== 'PRECONDITION_FAILED' && err.code !== 'NOT_FOUND') ||
+      err.message.includes('owner changed')
+    ) {
+      throw err;
+    }
+    const changed: SessionStatusChangeRow[] = [];
+    for (const id of safeIds) {
+      const reason = await evaluateSafeArchiveSkip(id);
+      if (reason) {
+        skipped.push({ sessionId: id, reason });
+        continue;
+      }
+      try {
+        const rows = await setSessionsStatusInDb([id], 'archived', {
+          isBusyForArchive: isTaskBusyForArchive,
+          beforeMutation: options.beforeMutation,
+        });
+        changed.push(...rows);
+      } catch (itemErr) {
+        if (
+          isIpcError(itemErr) &&
+          (itemErr.code === 'PRECONDITION_FAILED' || itemErr.code === 'NOT_FOUND') &&
+          !itemErr.message.includes('owner changed')
+        ) {
+          const postReason = await evaluateSafeArchiveSkip(id);
+          const fallbackReason =
+            postReason ??
+            (itemErr.code === 'NOT_FOUND'
+              ? 'not_found'
+              : itemErr.message.includes('still running')
+                ? 'running'
+                : 'managed');
+          skipped.push({ sessionId: id, reason: fallbackReason });
+        } else {
+          throw itemErr;
+        }
+      }
+    }
+    return { changed, skipped };
+  }
 }
 export const taskArchiveEngine = createTaskArchiveEngine({
   scope: () => {
@@ -94,6 +202,8 @@ export const taskArchiveEngine = createTaskArchiveEngine({
   notice: (value) => platform?.notice(value),
   now: Date.now,
   warn: () => log.warn('Idle task archive check skipped or interrupted'),
+  loadBotCreatedIds: () => loadBotCreatedIds(),
+  isUserTakenOver: (id) => isHandoffTakenOverByUser(id),
 });
 const scheduler = createTaskArchiveScheduler({
   check: taskArchiveEngine.check,

@@ -47,8 +47,11 @@ export function createTaskManagementStore(options: {
       const value = raw as
         (Partial<TaskArchiveSettings> & { restoredAt?: Record<string, number> }) | null;
       return {
-        enabled: value?.enabled === true,
-        days: validArchiveDays(value?.days) ? value.days : 7,
+        enabled:
+          typeof value?.enabled === 'boolean'
+            ? value.enabled
+            : DEFAULT_TASK_ARCHIVE_SETTINGS.enabled,
+        days: validArchiveDays(value?.days) ? value.days : DEFAULT_TASK_ARCHIVE_SETTINGS.days,
         restoredAt: Object.fromEntries(
           Object.entries(
             value?.restoredAt && typeof value.restoredAt === 'object' ? value.restoredAt : {},
@@ -63,6 +66,9 @@ export function createTaskManagementStore(options: {
     read(): TaskArchiveSettings {
       options.scopeKey();
       settings.invalidateIfChanged();
+      if (settings.isUnreadable()) {
+        return { enabled: false, days: DEFAULT_TASK_ARCHIVE_SETTINGS.days };
+      }
       const { enabled, days } = settings.read();
       return { enabled, days };
     },
