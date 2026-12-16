@@ -61,6 +61,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+  const loadId = useRef(0);
 
   const get = useCallback(async (id: string) => {
     await openLink(deviceId);
@@ -72,36 +73,40 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   }, [deviceId, invoke, openLink, i18n.language]);
 
   const load = useCallback(async (force: boolean) => {
+    const id = ++loadId.current;
     setError(false);
     try {
       const latest = await get('job:latest') as JobData | undefined;
-      if (alive.current && latest?.status === 'running') setJob(latest);
+      if (id !== loadId.current) return;
+      if (latest?.status === 'running') setJob(latest);
       const data = await get(force ? 'scan:force' : 'scan') as ScanData | undefined;
-      if (alive.current && data?.kind === 'scan') setScan(data);
+      if (id === loadId.current && data?.kind === 'scan') setScan(data);
     } catch {
-      if (alive.current) setError(true);
+      if (id === loadId.current) setError(true);
     }
   }, [get]);
 
   useEffect(() => {
     alive.current = true;
     if (visible) void load(false);
-    return () => { alive.current = false; };
+    return () => { alive.current = false; loadId.current++; };
   }, [visible, load]);
 
   const [pollTick, setPollTick] = useState(0);
   useEffect(() => {
     if (!job || job.status !== 'running') return;
+    let active = true;
     const timer = setTimeout(() => {
       void get(`job:${job.requestId}`).then(data => {
-        if (!alive.current) return;
-        if ((data as JobData | undefined)?.kind === 'job') setJob(data as JobData);
+        if (!active) return;
+        const reply = data as JobData | undefined;
+        if (reply?.kind === 'job') setJob(current => current === job ? reply : current);
         else setPollTick(n => n + 1);
       }).catch(() => {
-        if (alive.current) setPollTick(n => n + 1);
+        if (active) setPollTick(n => n + 1);
       });
     }, 1000);
-    return () => clearTimeout(timer);
+    return () => { active = false; clearTimeout(timer); };
   }, [job, get, pollTick]);
 
   const visibleItems = useMemo(() => {
@@ -131,6 +136,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const start = async () => {
     if (busy || !online || picked.length === 0) return;
     if (!confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) { setConfirming(true); return; }
+    loadId.current++;
     setBusy(true); setError(false);
     try {
       const keys = picked.map(c => c.key).slice(0, MAX_KEYS);
