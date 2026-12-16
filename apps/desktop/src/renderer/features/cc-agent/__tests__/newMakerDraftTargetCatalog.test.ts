@@ -236,11 +236,13 @@ function harness(options: {
 describe('remote project draft catalog ownership', () => {
   function sshProject({
     currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
-    piRoute = 'enabled',
+    piRoute = 'enabled', restoring, restored = false,
   }: {
     currentHost?: string | null; stored?: string | null; loaded?: boolean; effort?: Effort;
     preset?: Effort; fromDevice?: boolean; loadFailed?: boolean;
     piRoute?: 'enabled' | 'disabled' | 'missing';
+    restoring?: { host: string; path: string };
+    restored?: boolean;
   }) {
     const localProviders = [
       sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
@@ -253,18 +255,34 @@ describe('remote project draft catalog ownership', () => {
     const setWorkdirModelChoice = vi.fn();
     const createSession = vi.fn(async () => ({ id: 'new-session' }));
     const setSessionRuntime = vi.fn();
+    const pendingWorkdirRestoreRef = { current: null };
+    if (restoring) {
+      const prepare = callback<(req: object, flags: object) => void>('prepareWorkdirModelRestore', {
+        ...workdirMemory, getWorkdirModelChoice, pendingWorkdirRestoreRef,
+        getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }),
+        workdirModelSelectabilityContext: { availableAgentsLoaded: false, availableVendors: new Set(['cc']), providers: localProviders },
+        effectiveAgentDeviceId: null, isDeviceLinkDraft: false,
+        clearPendingLocalWorkdirModelRestore: vi.fn(), setPendingWorkdirModelRestore: vi.fn(),
+      });
+      prepare({ deviceId: null, remoteHostId: restoring.host, workingDir: restoring.path },
+        { deviceChanged: true, workingDirChanged: true });
+      expect(pendingWorkdirRestoreRef.current).toMatchObject({ remoteHostId: restoring.host, choice: memory });
+    }
     const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', {
+      pendingWorkdirRestoreRef,
       ...workdirMemory, normalizeDbAgentKind, dbToMakerAgentKind, getWorkdirModelChoice, setWorkdirModelChoice,
       loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference,
       resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
-      draft: { vendor: 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
+      draft: { vendor: restored ? 'pi' : 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
+      activeRestoredWorkdir: restored ? { builtin: memory } : null,
       effectiveRemoteHostId: currentHost, effectiveWorkingDir: '/work', effectiveAgentDeviceId: null,
       workdirModelSelectabilityContext: {
         availableVendors: new Set(['cc', 'pi']), availableAgentsLoaded: loaded, providers: localProviders,
       },
       localProviders, localProvidersLoading: false, localProvidersLoadFailed: loadFailed,
-      capabilityAgentKind: 'claude-code', draftInitialModel: 'draft-model', chatInitialProviderId: 'source-cc',
-      draftInitialEffort: 'low', effectiveFastMode: false, getProviderModelEffort: () => preset,
+      capabilityAgentKind: restored ? 'pi' : 'claude-code', draftInitialModel: restored ? stored : 'draft-model',
+      chatInitialProviderId: restored ? 'source-pi' : 'source-cc',
+      draftInitialEffort: restored ? effort : 'low', effectiveFastMode: false, getProviderModelEffort: () => preset,
       getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
       isDeviceLinkDraft: fromDevice, usesDeviceCatalog: fromDevice,
       sshLocalVendors: new Set(['cc']), sshLocalAgentsLoaded: loaded, getComposerDraft: () => null, NEW_MAKER_DRAFT_KEY: 'new',
@@ -331,6 +349,43 @@ describe('remote project draft catalog ownership', () => {
     const h = sshProject({ loaded: false, loadFailed: true });
     await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-error' });
     expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('waits for the SSH project restore instead of reusing a manual model from the previous project', async () => {
+    const target = { currentHost: 'target-host', restoring: { host: 'target-host', path: '/work/' } };
+    const loading = sshProject({ ...target, loaded: false });
+    await expect(loading.add()).rejects.toMatchObject({ reason: 'catalog-loading' });
+    expect(loading.createSession).not.toHaveBeenCalled();
+    expect(loading.setSessionRuntime).not.toHaveBeenCalled();
+    expect(loading.setWorkdirModelChoice).not.toHaveBeenCalled();
+    const ready = sshProject(target);
+    await ready.add();
+    expect(ready.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', workingDir: '/work', agentKind: 'pi', model: 'remote-model',
+    }));
+  });
+
+  it.each([
+    { host: 'other-host', path: '/work' },
+    { host: 'target-host', path: '/other' },
+  ])('ignores a pending restore for a different SSH project at $host:$path', async (restoring) => {
+    const h = sshProject({ currentHost: 'target-host', loaded: false, restoring });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'cc' }));
+  });
+
+  it.each([
+    { effort: 'high', preset: 'low', expected: 'high' },
+    { effort: 'low', preset: 'high', expected: 'low' },
+    { effort: undefined, preset: 'low', expected: 'low' },
+  ] as const)('keeps the restored SSH project effort $effort on retry over preset $preset', async (choice) => {
+    const h = sshProject({ ...choice, currentHost: 'target-host', restored: true });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', workingDir: '/work', agentKind: 'pi', model: 'remote-model',
+      providerId: 'source-pi', effort: choice.expected,
+    }));
+    expect(h.setWorkdirModelChoice).not.toHaveBeenCalled();
   });
 
   it('can create with the current manual SSH choice while the saved engine roster loads', async () => {

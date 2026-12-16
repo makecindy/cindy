@@ -4172,12 +4172,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
 
       const sshOwner = getDataOwnerGeneration();
-      const sameSshProject = effectiveRemoteHostId === target.hostId &&
-        normalizeWorkdirMemoryKey(effectiveWorkingDir) === normalizeWorkdirMemoryKey(target.path);
+      const targetKey = normalizeWorkdirMemoryKey(target.path);
+      const pending = pendingWorkdirRestoreRef.current;
+      const restoringTarget = pending?.remoteHostId === target.hostId &&
+        pending.workdirKey === targetKey && isDataOwnerGenerationCurrent(pending.ownerGeneration);
+      const keepDraftChoice = draftModelChosenByUser && !restoringTarget &&
+        effectiveRemoteHostId === target.hostId && normalizeWorkdirMemoryKey(effectiveWorkingDir) === targetKey;
       const stored = getWorkdirModelChoice(target.path, { remoteHostId: target.hostId });
-      const remembered = stored?.kind === 'builtin' && (!sameSshProject || !draftModelChosenByUser)
-        ? stored
-        : null;
+      const remembered = stored?.kind === 'builtin' && !keepDraftChoice ? stored : null;
       const sshContext = usesDeviceCatalog
         ? {
             ...workdirModelSelectabilityContext,
@@ -4199,13 +4201,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           fastMode: effectiveFastMode,
         },
       });
+      const projectEffort = keepDraftChoice ? activeRestoredWorkdir?.builtin?.effort : selectableWorkdirChoice?.effort;
       const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
       const selection = await loadSshSessionModelSelection(target.hostId, {
         providers: localProviders,
         loading: localProvidersLoading,
         loadFailed: localProvidersLoadFailed,
         ...sshPreference,
-        getPresetEffort: selectableWorkdirChoice?.effort ? undefined : getProviderModelEffort,
+        getPresetEffort: projectEffort ? undefined : getProviderModelEffort,
       });
       if (!isDataOwnerGenerationCurrent(sshOwner)) return;
       if (!selection.ok) {
@@ -4323,6 +4326,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveCollab,
       capabilityAgentKind,
       draftModelChosenByUser,
+      activeRestoredWorkdir?.builtin?.effort,
       effectivePlanMode,
       attachmentState,
       dataOwnerId,
