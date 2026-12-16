@@ -1452,7 +1452,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
 import { createOrcaTeamEnd } from './orcaTeamEnd.js';
 import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
-import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from './orcaLifecycleService.js';
+import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE, type OrcaEnableTeamParams } from './orcaLifecycleService.js';
 import { hasCurrentOrcaReportMembers, readOrcaReportMembers } from './orcaReportRestore.js';
 import {
   createOrcaUiAssignmentDispatchClaims,
@@ -5044,26 +5044,9 @@ interface OrcaCollabService {
 }
 
 
-interface EnableOrcaOptions {
-  modelGroup?: string;
-  workerAgent: EngineKind;
-  delegateTask?: string;
-  role?: string;
-  label?: string;
-  model?: string;
-  effort?: OrcaWorkerEffort;
-  fast?: boolean | 'ultrafast';
-  providerId?: string | null;
-  workerPermissionMode?: OrcaWorkerPermissionMode;
-  deferDelegateTask?: boolean;
-  executionDeviceId?: string;
-  workingDir?: string;
-  botId?: string;
-  sourceContextHandoff?: string;
-  agentDeviceId?: string | null;
+type EnableOrcaOptions = Omit<OrcaEnableTeamParams, 'leadSessionId' | 'admittedLeadAgentKind' | 'worktree'> & {
   worktree?: WorkerWorktreeRequest;
-  workerDialogue?: true;
-}
+};
 
 let orcaCollabServiceHolder: OrcaCollabService | null = null;
 let botDirectMessageServiceHolder: BotDirectMessageService | null = null;
@@ -14907,30 +14890,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const admittedLeadAgentKind = await assertLeadCollabProjectEnabled(leadSessionId);
     check?.();
     const result = await orcaLifecycleService.enableTeam({
+      ...opts,
       leadSessionId,
       admittedLeadAgentKind,
-      workerAgent: opts.workerAgent,
-      role: opts.role,
-      label: opts.label,
-      model: opts.model,
-      modelGroup: opts.modelGroup,
-      effort: opts.effort,
-      fast: opts.fast,
-      providerId: opts.providerId,
-      delegateTask: opts.delegateTask,
-      deferDelegateTask: opts.deferDelegateTask,
-      workerPermissionMode: opts.workerPermissionMode,
-      ...(opts.executionDeviceId
-        ? {
-            executionDeviceId: opts.executionDeviceId,
-          }
-        : {}),
-      ...(opts.workingDir !== undefined ? { workingDir: opts.workingDir } : {}),
-      ...(opts.workerDialogue !== undefined ? { workerDialogue: opts.workerDialogue } : {}),
-      ...(opts.worktree ? { worktree: opts.worktree } : {}),
-      ...(opts.botId !== undefined ? { botId: opts.botId } : {}),
-      ...(opts.sourceContextHandoff ? { sourceContextHandoff: opts.sourceContextHandoff } : {}),
-      ...(opts.agentDeviceId !== undefined ? { agentDeviceId: opts.agentDeviceId } : {}),
     }, check);
     if (!result.ok) throwOrcaServiceFailure(result);
     log.info('enableOrca done', {

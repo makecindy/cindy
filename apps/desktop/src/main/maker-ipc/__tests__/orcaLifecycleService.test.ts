@@ -126,6 +126,30 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
   };
 }
 
+it.each(['low', null, undefined])('enables an existing session with route effort %s at Worker creation', async (routeTaskEffort) => {
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('  async function enableOrcaInternal(');
+  const adapter = source.slice(start, source.indexOf('  async function assertLeadCollabProjectEnabled(', start));
+  const { service, deps } = createDeps();
+  const bindings = { orcaLifecycleService: service, assertLeadCollabProjectEnabled: async () => 'codex', log: { info: vi.fn() } };
+  const js = ts.transpileModule(`${adapter}\nreturn enableOrcaInternal;`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const enable = new Function(...Object.keys(bindings), js)(...Object.values(bindings));
+
+  await enable('lead-1', {
+    leadSessionId: 'stale', admittedLeadAgentKind: 'pi',
+    workerAgent: 'pi', modelGroup: 'route-high', effort: 'medium',
+    ...(routeTaskEffort !== undefined ? { routeTaskEffort } : {}),
+  });
+  const [request] = vi.mocked(deps.createWorkerInTeam).mock.calls[0];
+  expect(request).toMatchObject({ leadSessionId: 'lead-1', agent: 'pi', modelGroup: 'route-high', effort: 'medium' });
+  expect(request.routeTaskEffort).toBe(routeTaskEffort);
+  expect(deps.setLeadVendorOptions).toHaveBeenCalledWith(expect.objectContaining({
+    leadSessionId: 'lead-1', admittedLeadAgentKind: 'codex',
+  }));
+});
+
 it('does not dispatch a first task again when recovering a committed Worker registration', async () => {
   const recovered = createdWorker({ recovered: true, executionDeviceId: 'worker-computer' });
   const { service, deps } = createDeps({
