@@ -6,7 +6,7 @@ import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/s
 import { translateSdkMessage, newRuntimeState, type TurnState } from '../../../../../../packages/maker-core/src/agents/claude-code/translator.js';
 import { type AgentEvent } from '../../../../../../packages/maker-core/src/types/events.js';
 import { computeModelUsageDeltas, type ModelUsageCumulative } from '../../usage/modelUsageDelta.js';
-import { normalizeTurnUsageSegments, resolveClaudeTurnCostSinks } from '../../usage/turnCostCalculator.js';
+import { buildClaudeTurnUsageDetails, normalizeTurnUsageSegments, resolveClaudeTurnCostSinks } from '../../usage/turnCostCalculator.js';
 
 
 import {
@@ -1062,6 +1062,100 @@ it.each([
   );
   expect(perModel).toHaveLength(1);
   expect(perModel[0]?.money?.amount).toBeCloseTo(expectedAmount, 10);
+});
+
+it.each([
+  { delivery: 'completed', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
+  { delivery: 'background', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
+  { delivery: 'replay', input: 183_375, write: 0, finalInput: 11_744, finalWrite: 0, read: 201_010, output: 4_091 },
+  { delivery: 'split omitted', input: 500, write: 60, finalInput: 0, finalWrite: 20, read: 0, output: 10 },
+  { delivery: 'split zero', input: 500, write: 60, finalInput: 0, finalWrite: 50, read: 0, output: 10 },
+  { delivery: 'missing', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'missing', input: 100, write: 0, finalInput: 100, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'unobserved request', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'different snapshot', input: 500, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'stream agrees', input: 500, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+  { delivery: 'stream disagrees', input: 500, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
+])('uses confirmed child usage in turn details ($delivery, $input to $finalInput)', async ({
+  delivery, input, write, finalInput, finalWrite, read, output,
+}) => {
+  const { bridge, ctx, queue, sdkSessionId } = billingFixture();
+  const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
+  const model = 'main-model';
+  const prompt = 'Summarize repository';
+  const main = { input_tokens: 30, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const start = {
+    ...main, input_tokens: input, output_tokens: 0, cache_creation_input_tokens: write,
+    ...(write ? { cache_creation: { ephemeral_1h_input_tokens: 40 } } : {}),
+  };
+  const final = {
+    input_tokens: finalInput, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: finalWrite,
+    ...(delivery === 'split zero' ? { cache_creation: { ephemeral_1h_input_tokens: 0 } } : {}),
+  };
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', model, usage: main } } });
+  emit({ type: 'stream_event', event: { type: 'message_delta', usage: main } });
+  emit({ type: 'stream_event', event: { type: 'message_stop' } });
+  emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'tool', input: { prompt } }] } });
+  const completed = delivery === 'completed' || delivery === 'missing' || delivery === 'unobserved request';
+  const result = {
+    type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'accepted' }] },
+    tool_use_result: { status: completed ? 'completed' : 'async_launched', agentId: 'child', resolvedModel: model, prompt },
+  };
+  if (!completed) emit(result);
+  if (delivery !== 'missing') {
+    createClaudeSubagentUsageRequestTransform(bridge)(requestPayload(model, prompt), {
+      reqId: 1, method: 'POST', url: '/v1/messages',
+      headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': 'child' },
+    });
+    const sink = openObservation(bridge, 1, model, prompt);
+    const frames: Array<Record<string, unknown>> = [
+      { type: 'message_start', message: { id: 'child-message', model, usage: start } },
+      { type: 'message_delta', usage: final },
+    ];
+    if (delivery === 'replay') frames.push(...frames);
+    frames.push({ type: 'message_stop' });
+    sink?.onData?.(Buffer.from(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('')));
+    sink?.onEnd?.();
+  }
+  const stale = delivery === 'different snapshot';
+  if (completed) emit(result);
+  else if (delivery.startsWith('stream')) {
+    for (const event of [
+      { type: 'message_start', message: { id: 'child-message', model, usage: start } },
+      { type: 'message_delta', usage: delivery === 'stream agrees' ? final : { ...final, input_tokens: input } },
+      { type: 'message_stop' },
+    ]) emit({ type: 'stream_event', parent_tool_use_id: 'tool', event });
+  } else emit({ type: 'assistant', parent_tool_use_id: 'tool', message: {
+    id: 'child-message', model, usage: stale ? { ...start, input_tokens: 700 } : start, content: [{ type: 'text', text: 'done' }],
+  } });
+  const extra = delivery === 'unobserved request';
+  const counters = {
+    inputTokens: main.input_tokens + (extra ? 300 : finalInput || input),
+    outputTokens: main.output_tokens + output + (extra ? 30 : 0),
+    cacheReadInputTokens: read, cacheCreationInputTokens: finalWrite, costUSD: 0,
+  };
+  emit({ type: 'result', result: 'done', usage: main, modelUsage: { [model]: counters } });
+  queue.end();
+  const messages: AgentEvent[] = [];
+  for await (const event of queue) if (event.type === 'done') messages.push(event);
+  expect(messages).toHaveLength(1);
+  const done = messages[0]!.data as { modelUsage: Record<string, unknown>; usageSegments: unknown; usageSegmentsComplete: boolean };
+  const { deltas, next } = computeModelUsageDeltas(undefined, done.modelUsage, undefined, { cumulativeStartsAtZero: true });
+  const { perModel } = resolveClaudeTurnCostSinks(deltas, {}, {
+    providerId: 'supplier', billingRoute: 'provider-api', region: 'global', selectedModel: model,
+    opaqueModelId: delivery === 'completed',
+  }, normalizeTurnUsageSegments(done.usageSegments), done.usageSegmentsComplete);
+  const detail = buildClaudeTurnUsageDetails(main, perModel.map(({ deltas: tokens }) => ({
+    model, inputTokensDelta: tokens.inputTokens, outputTokensDelta: tokens.outputTokens, costUsdDelta: 0,
+    cacheReadTokensDelta: tokens.cacheReadTokens, cacheCreateTokensDelta: tokens.cacheCreateTokens,
+  })), model, perModel);
+  const expectedInput = stale ? 700 : extra ? 300
+    : delivery === 'missing' || delivery === 'stream disagrees' ? input : finalInput;
+  expect(detail).toMatchObject({
+    inputTokens: main.input_tokens + expectedInput, outputTokens: counters.outputTokens, cacheReadTokens: read,
+    cacheCreateTokens: finalWrite,
+  });
+  expect(next.get(model)).toMatchObject(counters);
 });
 
 it.each([

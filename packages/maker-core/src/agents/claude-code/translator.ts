@@ -33,7 +33,7 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
-import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
+import { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -265,6 +265,17 @@ function ccLiveStatus(
   };
 }
 
+function matchesConfirmedReceipt(receipt: UsageSegment, sdk: UsageSegment, assistantOnly: boolean): boolean {
+  const estimate = receipt[CLAUDE_SUBAGENT_PROMPT_ESTIMATE];
+  if (!estimate || !receipt.complete || receipt.model !== sdk.model || receipt.priceVariant !== sdk.priceVariant ||
+      sdk.ambiguousPriceVariant || sdk.requestBoundaryUnknown || sdk.outputTokens > receipt.outputTokens) return false;
+  const expected = assistantOnly ? estimate : receipt;
+  return (assistantOnly || sdk.outputTokens === receipt.outputTokens) &&
+    expected.inputTokens === sdk.inputTokens && expected.cacheReadTokens === sdk.cacheReadTokens &&
+    expected.cacheCreateTokens === sdk.cacheCreateTokens &&
+    (expected.cacheCreate1hTokens ?? 0) === (sdk.cacheCreate1hTokens ?? 0);
+}
+
 function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
   return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const).every(key => {
     const proxyCount = receipt[key] ?? 0;
@@ -405,6 +416,8 @@ function mergeProxyUsage(
       }
       if (index === undefined) {
         merged.push({ ...request, id });
+      } else if (matchesConfirmedReceipt(request, sdk[index]!, ctx.turn.assistantOnlyUsage?.has(id) === true)) {
+        merged[index] = { ...request, id };
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
         const sdk1h = previous.cacheCreate1hTokens ?? 0;
@@ -1542,7 +1555,7 @@ function handleAssistant(
         });
       }
       if (assistantRequestId) {
-        if (parentToolUseId && !reusedSegmentId && ctx.rt.settledProxyUsage?.requests.size) {
+        if (parentToolUseId && !reusedSegmentId) {
           (ctx.turn.assistantOnlyUsage ??= new Set()).add(segmentId);
         }
         (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
@@ -2206,6 +2219,7 @@ function handleResult(
     sumCounter(proposedSegments, key) > resultUsage[key]!);
   const sdkOnlyTotal = !proposalMatches && proposedSegments.length > sdkSegments.length && matchesResult(sdkSegments);
   const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
+    if (proposal[CLAUDE_SUBAGENT_PROMPT_ESTIMATE]) return proposal;
     const observed = sdkSegments[index];
     if (sdkOnlyTotal && observed) {
       return { ...observed, complete: true, ambiguousPriceVariant: proposal.ambiguousPriceVariant ?? observed.ambiguousPriceVariant };
