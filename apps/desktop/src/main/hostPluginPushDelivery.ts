@@ -1,6 +1,7 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../shared/sessionImport.js';
 import { MAKER_PUSH } from './maker-ipc/channels.js';
 
 export interface HostPluginPushWindow {
@@ -26,6 +27,11 @@ export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input
   }
 }
 
+export function isHostActiveOwnerPush(channel: string): boolean {
+  return channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
+    || channel === SESSION_IMPORT_PROGRESS_CHANNEL;
+}
+
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   channel: string;
   payload: unknown;
@@ -42,7 +48,7 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
     || input.channel === 'maker:bot-profile:changed' || scopedRecentWorkdirs || scopedProjectImports)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';
-  if ((learn || input.channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED)
+  if (isHostActiveOwnerPush(input.channel)
     && (input.boundaryPending || !input.activeOwner.dataOwnerId
       || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;
