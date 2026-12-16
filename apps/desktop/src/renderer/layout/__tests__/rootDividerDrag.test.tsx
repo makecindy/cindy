@@ -1247,4 +1247,36 @@ describe('rightTabsWidthScope 分场景宽度记忆', () => {
       window.innerWidth = viewport;
     }
   });
+
+  it('存储写入失败走内存兜底宽度时，收到跨窗口显式重置广播会同步清空内存宽度并回到默认比例', () => {
+    let emitLayoutChanged: (payload: { layout: Layout; tabGroupResetToken?: string }) => void = () => undefined;
+    window.electronAPI.layout.onChanged = (callback) => {
+      emitLayoutChanged = callback;
+      return () => undefined;
+    };
+
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const rendered = render(renderScoped('partner', false, 1200));
+    dragDividerLeft(rendered.container, -240);
+    setItemSpy.mockRestore();
+
+    expect(localStorage.length).toBe(0);
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 360px, calc(100cqw - 400px))',
+    );
+
+    act(() => {
+      emitLayoutChanged({ layout: createDefaultLayout(), tabGroupResetToken: 'reset-token-3' });
+    });
+
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(screen.getByTestId('w-right-tabs').textContent).toBe(
+      'clamp(120px, 50cqw, calc(100cqw - 400px))',
+    );
+  });
 });

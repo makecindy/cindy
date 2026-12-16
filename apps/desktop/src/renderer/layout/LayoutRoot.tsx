@@ -24,6 +24,7 @@ import { RIGHT_SIDEBAR_MIN_WIDTH } from '../hooks/useRightSidebarResize';
 import { SidebarPresentationContext, useSidebarPresentation } from './sidebarPresentation';
 import { sidebarExpansionWidth } from './sidebarExpansion';
 import {
+  clearAllRightTabsPreferredWidths,
   readRightTabsPreferredWidth,
   subscribeRightTabsPreferredWidths,
   writeRightTabsPreferredWidth,
@@ -1102,6 +1103,7 @@ export function LayoutRoot({
         if (tabGroupResetToken) {
           lastResetLayoutRef.current = next;
           scopedOtherPaneGeometryRef.current = {};
+          clearAllRightTabsPreferredWidths();
         }
         setLayout(next);
       }),
