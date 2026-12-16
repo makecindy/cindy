@@ -5,8 +5,10 @@ import { useRouter } from 'expo-router';
 import { AppState } from 'react-native';
 import {
   DL_VOICE_CALL_CHANNEL,
+  isInFlightDeviceLinkError,
   type RemoteVoiceCallSelection,
 } from '@cindy/device-link';
+import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { useAuth } from '@/auth/AuthContext';
 import { decodeJwtExpMs } from '@/auth/jwt';
 import {
@@ -1066,6 +1068,7 @@ export function WatchVoiceBridge({
 
     const enqueueWatchText = async (
       deviceId: string, sessionId: string, text: string, clientId: string, active = ownerCurrent,
+      onRequestWritten?: () => void,
     ) => {
       const session = await latestLink.current.invoke<RemoteSession | null>(
         deviceId, 'local-db:sessions:get', [sessionId], { background: true, noResultCache: true },
@@ -1078,7 +1081,7 @@ export function WatchVoiceBridge({
       const queued = buildQueuedTextMessage(session, text, new Date(), clientId);
       if (clientId.startsWith('watch-init-')) queued.durableDelivery = true;
       const result = await latestLink.current.invoke<{ accepted?: boolean; ok?: boolean }>(
-        deviceId, 'maker:input:enqueue', [sessionId, queued], { background: true },
+        deviceId, 'maker:input:enqueue', [sessionId, queued], { background: true, ...(onRequestWritten ? { onRequestWritten } : {}) },
       );
       if (result?.accepted === false || result?.ok === false) throw new Error('send_failed');
     };
@@ -1125,6 +1128,11 @@ export function WatchVoiceBridge({
       const active = () => ownerCurrent() && dispatchScope === dispatchOwner() &&
         createdSessionRequests.get(clientRequestId) === entry;
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
+      let written = false;
+      const onRequestWritten = () => { written = true; };
+      const unconfirmed = (error: unknown) => stable && (isInFlightDeviceLinkError(error) ||
+        (written && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error) ||
+          (error instanceof Error && 'code' in error && error.code === 'PEER_RESET'))));
       try {
         const create = async (): Promise<WatchSessionSummary> => {
           const readDefaults = (agentKind: HostTaskAgent) => latestLink.current.invoke<HostTaskDefaults>(
@@ -1156,8 +1164,9 @@ export function WatchVoiceBridge({
                 ...(cmd.title ? { title: cmd.title } : {}),
               },
             ],
-            { background: true },
+            { background: true, onRequestWritten },
           );
+          written = false;
           if (!active()) throw new Error('dispatch_cancelled');
           const resolvedId = created?.sessionId || created?.id;
           if (resolvedId !== sessionId) throw new Error('create_failed');
@@ -1172,12 +1181,14 @@ export function WatchVoiceBridge({
         if (!active()) return;
         const clientId = 'watch-init-' + clientRequestId;
         let accepted = false;
+        let uncertain = false;
         if (initialMessage) {
           try {
-            await enqueueWatchText(targetDeviceId, session.id, initialMessage, clientId, active);
+            await enqueueWatchText(targetDeviceId, session.id, initialMessage, clientId, active, onRequestWritten);
             accepted = true;
-          } catch {
+          } catch (error) {
             if (!active()) return;
+            uncertain = unconfirmed(error);
             warnDispatch('enqueue');
           }
         }
@@ -1188,7 +1199,7 @@ export function WatchVoiceBridge({
           session: accepted ? {
             ...session, preview: initialMessage?.slice(0, 240) ?? '', status: 'running', updatedAtMs: Date.now(),
           } : session,
-          ...(rejected ? { error: 'send_failed' } : {}),
+          ...(rejected ? { error: uncertain ? 'unconfirmed' : 'send_failed' } : {}),
         };
         entry.receipt = receipt;
         if (rejected && !stable) {
@@ -1199,10 +1210,13 @@ export function WatchVoiceBridge({
         } else {
           await sendEvent(receipt);
         }
-      } catch {
+      } catch (error) {
         if (!active()) return;
         warnDispatch('create');
-        entry.receipt = { type: 'session_created', clientRequestId, ok: false, error: 'create_failed' };
+        entry.receipt = {
+          type: 'session_created', clientRequestId, ok: false,
+          error: unconfirmed(error) ? 'unconfirmed' : 'create_failed',
+        };
         void sendEvent(entry.receipt);
       } finally {
         releaseConn?.();

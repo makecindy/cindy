@@ -398,7 +398,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     let text = dispatchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard foregroundTasksAllowed, !text.isEmpty, dispatchState != .sending, dispatchState != .sent else { return }
     guard core.canSendCommands else {
-      dispatchState = .failed("watch.dispatch.needsPhone")
+      dispatchState = .failed(dispatch.waitingForPhone ? "watch.dispatch.unconfirmed" : "watch.dispatch.needsPhone")
       WKInterfaceDevice.current().play(.failure)
       return
     }
@@ -409,7 +409,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
     dispatchState = .sending
     createSession(initialMessage: text, deviceId: target.id)
-    if !isCreatingSession { dispatchState = .failed("watch.dispatch.failed") }
+    if !isCreatingSession {
+      dispatchState = .failed(dispatch.waitingForPhone ? "watch.dispatch.unconfirmed" : "watch.dispatch.failed")
+    }
   }
 
   var canSubmitInteraction: Bool {
@@ -1107,12 +1109,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private func createSession(initialMessage: String, deviceId: String) {
     guard foregroundTasksAllowed, core.canSendCommands, !isCreatingSession else { return }
     let direct = core.state.transportMode == .standaloneDirect
+    let previous = dispatch
     let attempt = dispatch.start(deviceId: deviceId, text: initialMessage, viaPhone: !direct)
     guard let round = dispatch.round else { return }
     isCreatingSession = true
     if direct {
       guard let context = standaloneContext else {
-        dispatch.finish(accepted: false)
+        dispatch.restoreAfterUnsentRetry(previous)
         isCreatingSession = false
         return
       }
@@ -1121,9 +1124,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         let ok = self.standaloneContext == context
           ? await self.createStandaloneTask(attempt, title: nil, context: context) : false
         guard self.dispatch.round == round else { return }
-        self.dispatch.finish(accepted: ok)
+        if !ok && previous.waitingForPhone {
+          self.dispatch.restoreAfterUnsentRetry(previous)
+        } else {
+          self.dispatch.finish(accepted: ok)
+        }
         self.isCreatingSession = false
-        self.dispatchState = ok ? .sent : .failed("watch.dispatch.failed")
+        self.dispatchState = ok ? .sent : .failed(self.dispatch.waitingForPhone ? "watch.dispatch.unconfirmed" : "watch.dispatch.failed")
         WKInterfaceDevice.current().play(ok ? .success : .failure)
         if self.standaloneContext == context { await self.refreshStandaloneSessions() }
       }
@@ -1133,7 +1140,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       "type": "create_session", "clientRequestId": attempt.sessionId,
       "deviceId": deviceId, "initialMessage": initialMessage,
     ]) else {
-      dispatch.finish(accepted: false)
+      dispatch.restoreAfterUnsentRetry(previous)
       isCreatingSession = false
       WKInterfaceDevice.current().play(.failure)
       return
@@ -2096,8 +2103,15 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       guard let request = payload["clientRequestId"] as? String else { return }
       let item = (payload["session"] as? [String: Any]).flatMap(Self.parseSessionItem)
       let accepted = payload["ok"] as? Bool == true && (item?.id == request || item?.status == .running)
-      guard dispatch.receive(requestId: request, deviceId: item?.deviceId, accepted: accepted) else { return }
+      let unconfirmed = !accepted && payload["error"] as? String == "unconfirmed"
+      guard dispatch.receive(
+        requestId: request, deviceId: item?.deviceId, accepted: accepted, unconfirmed: unconfirmed
+      ) else { return }
       isCreatingSession = false
+      if unconfirmed {
+        dispatchState = .failed("watch.dispatch.unconfirmed")
+        return
+      }
       if let item {
         let matches = { (other: WatchSessionItem) in other.id == item.id && other.deviceId == item.deviceId }
         if !sessions.contains(where: { matches($0) && $0.updatedAtMs >= item.updatedAtMs }) {

@@ -3,6 +3,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DL_VOICE_CALL_CHANNEL,
+  DeviceLinkError,
   WOL_WAKE_CHANNEL,
   type RemoteVoiceCallPushPayload,
 } from '@cindy/device-link';
@@ -423,6 +424,44 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(receipts).not.toHaveBeenCalled();
     expect(h.invoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
   });
+
+  it.each(['maker:create-session', 'maker:input:enqueue'])(
+    'keeps a lost Host response unconfirmed after writing %s',
+    async (stage) => {
+      const bus = new MockWatchConnectivityBus();
+      const id = 'watch-11111111-2222-4333-8444-555555555555';
+      const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Test' } as const;
+      const receipts: Array<{ ok: boolean; error?: string }> = [];
+      bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+      const writes: string[] = [];
+      let dropped = false;
+      h.invoke.mockImplementation(async (_device, channel, args, options) => {
+        if (channel === 'maker:get-new-maker-defaults') return { model: 'default' };
+        if (channel === 'local-db:sessions:get') return { id, agentKind: 'cc', workingDir: '/repo', model: 'default' };
+        if (channel === 'maker:create-session' || channel === 'maker:input:enqueue') {
+          writes.push(channel === 'maker:create-session' ? args[0].id : args[1].clientId);
+          options.onRequestWritten();
+          if (channel === stage && !dropped) {
+            dropped = true;
+            throw new DeviceLinkError('NOT_CONNECTED', 'link changed');
+          }
+          return channel === 'maker:create-session' ? { id } : { accepted: true };
+        }
+        return {};
+      });
+      render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+      await act(async () => {});
+      await act(async () => { bus.sendCommandFromWatch(create); });
+      const before = [...writes];
+      await act(async () => { bus.sendCommandFromWatch({ type: 'check_dispatch', clientRequestId: id, deviceId: 'pc' }); });
+      expect(receipts).toMatchObject([{ ok: false, error: 'unconfirmed' }, { ok: false, error: 'unconfirmed' }]);
+      expect(writes).toEqual(before);
+      await act(async () => { bus.sendCommandFromWatch(create); });
+      expect(receipts.at(-1)?.ok).toBe(true);
+      expect(writes).toEqual(stage === 'maker:create-session'
+        ? [id, id, 'watch-init-' + id] : [id, 'watch-init-' + id, 'watch-init-' + id]);
+    },
+  );
 
   it.each(['hangup', 'timeout'] as const)('settles a pending Watch dial on %s and ignores late work', async (outcome) => {
     const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });

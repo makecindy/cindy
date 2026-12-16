@@ -41,16 +41,28 @@ struct CindyWatchDispatch {
     return true
   }
 
+  mutating func restoreAfterUnsentRetry(_ previous: Self) {
+    if previous.waitingForPhone && previous.attempt == attempt {
+      self = previous
+    } else {
+      finish(accepted: false)
+    }
+  }
+
   mutating func finish(accepted: Bool) {
     round = nil
     waitingForPhone = false
     if accepted { attempt = nil }
   }
 
-  mutating func receive(requestId: String, deviceId: String?, accepted: Bool) -> Bool {
+  mutating func receive(requestId: String, deviceId: String?, accepted: Bool, unconfirmed: Bool = false) -> Bool {
     guard waitingForPhone || (accepted && round == nil), let attempt, attempt.sessionId == requestId,
           deviceId == nil || deviceId == attempt.deviceId else { return false }
-    finish(accepted: accepted)
+    if unconfirmed {
+      round = nil
+    } else {
+      finish(accepted: accepted)
+    }
     return true
   }
 }

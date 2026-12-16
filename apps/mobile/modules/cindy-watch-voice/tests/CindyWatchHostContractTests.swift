@@ -49,6 +49,23 @@ final class CindyWatchHostContractTests: XCTestCase {
     XCTAssertNil(dispatch.attempt)
   }
 
+  func testUnsentRetryPreservesAnUnconfirmedDispatchAndItsLateReceipt() throws {
+    var dispatch = CindyWatchDispatch()
+    let first = dispatch.start(deviceId: "mac", text: "Draft", viaPhone: true)
+    XCTAssertTrue(dispatch.timeout(try XCTUnwrap(dispatch.round)))
+    let previous = dispatch
+    for viaPhone in [true, false] {
+      XCTAssertEqual(dispatch.start(deviceId: "mac", text: "Draft", viaPhone: viaPhone), first)
+      dispatch.restoreAfterUnsentRetry(previous)
+      XCTAssertEqual(dispatch.statusQuery?["clientRequestId"], first.sessionId)
+      XCTAssertNil(dispatch.round)
+    }
+    XCTAssertTrue(dispatch.receive(requestId: first.sessionId, deviceId: "mac", accepted: false, unconfirmed: true))
+    XCTAssertNotNil(dispatch.statusQuery)
+    XCTAssertTrue(dispatch.receive(requestId: first.sessionId, deviceId: "mac", accepted: true))
+    XCTAssertNil(dispatch.attempt)
+  }
+
   func testListArgumentsFollowHostOrder() {
     XCTAssertEqual(CindyWatchHostContract.sessionListArgs.first as? Int, 20)
     XCTAssertEqual(CindyWatchHostContract.sessionListArgs.last as? String, "active")
