@@ -3,6 +3,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
+import { AutoContinueNotice } from './AutoContinueNotice';
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { resolveMobileErrorExplain } from './chatErrorExplain';
 import { NoticeExplainButton } from './NoticeExplainSheet';
@@ -31,7 +32,7 @@ import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
-import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
+import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
 import {
   fontWeight,
   iconSize,
@@ -58,6 +59,7 @@ export interface InlineQueueSectionProps {
   onContinueAfterError?(): void;
   onClearError(): void;
   onCancelUsageLimitWait?(): void;
+  onChangeModel?(): void;
   onDiagnose?(error: ErrorDiagnosisSource): void;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
   onSwitchModelAndRetry?: () => void;
@@ -79,6 +81,7 @@ export function InlineQueueSection({
   onContinueAfterError,
   onClearError,
   onCancelUsageLimitWait,
+  onChangeModel,
   onDiagnose,
   modelGroupSwitchOffer,
   onSwitchModelAndRetry,
@@ -169,8 +172,24 @@ export function InlineQueueSection({
         )))
     : null;
 
+  const autoContinue = !pluginLoginMessage && Boolean(usageLimitResumeAt || projection.networkRecoveryWait);
+  const minuteLimit = usageLimitResumeAt && projection.error && parseGeminiInputRateLimit(projection.error) !== null;
+  const changeModel = modelGroupSwitchOffer
+    ? { ...modelGroupSwitchOffer, testID: 'queue.inline.modelGroupSwitchButton' }
+    : usageLimitResumeAt && !minuteLimit && onChangeModel
+      ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
+      : undefined;
+  const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
+    && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
+    ? t('session.tail.geminiSwitchSuggestion') : undefined;
+  const diagnose = onDiagnose ? () => onDiagnose({
+    message: projectionError ?? '',
+    details: projection.error ?? '',
+    reason: projection.errorReason,
+  }) : undefined;
+  const explainButton = errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined;
   const errorActions = (<>
-    {modelGroupSwitchOffer ? <ErrorNoticeAction
+    {!autoContinue && modelGroupSwitchOffer ? <ErrorNoticeAction
       primary
       disabled={!!errorDisabledReason}
       busy={busy}
@@ -189,7 +208,7 @@ export function InlineQueueSection({
       testID="queue.inline.switchModelAndRetryButton"
     /> : null}
     {retryable ? <ErrorNoticeAction
-      primary={!modelGroupSwitchOffer}
+      primary={!autoContinue && !modelGroupSwitchOffer}
       disabled={!!retryDisabledReason}
       busy={busy}
       hint={retryDisabledReason ?? undefined}
@@ -202,7 +221,37 @@ export function InlineQueueSection({
 
   return (
     <View style={styles.container} testID="queue.inline.section">
-      {projection.error ? (
+      {projection.error && autoContinue ? (
+        <AutoContinueNotice
+          key={projection.errorInstanceId ?? projection.errorPersistId ?? projection.sessionId}
+          title={projectionError ?? ''}
+          testID={usageLimitResumeAt ? 'queue.inline.usageLimitWait' : 'queue.inline.networkRecoveryWait'}
+          status={usageLimitResumeAt
+            ? minuteLimit && projection.usageLimitWait
+              ? <GeminiRetryCountdown resumeAt={projection.usageLimitWait.resumeAt} />
+              : t('message.queue.usageLimitAutoContinueAt', { time: usageLimitResumeAt })
+            : projection.networkRecoveryWait?.reason === 'remote-device'
+              ? t('message.queue.networkRecoveryRemoteDeviceAutoContinue')
+              : t('message.queue.networkRecoveryAutoContinue')}
+          busy={busy}
+          disabledReason={errorDisabledReason}
+          changeModel={changeModel}
+          cancel={onCancelUsageLimitWait ? {
+            label: t('message.queue.usageLimitAutoContinueCancel'),
+            onPress: onCancelUsageLimitWait,
+            testID: usageLimitResumeAt ? 'queue.inline.cancelUsageLimitWaitButton' : 'queue.inline.cancelNetworkRecoveryWaitButton',
+          } : undefined}
+          message={projection.error}
+          suggestion={suggestion}
+          detailActions={<>
+            {errorActions}
+            {suggestion ? null : explainButton}
+            {retryable && retryDisabledReason && !errorDisabledReason
+              ? <Text style={styles.disabledHint}>{retryDisabledReason}</Text> : null}
+          </>}
+          onDiagnose={diagnose}
+        />
+      ) : projection.error ? (
         <ErrorNotice
           message={pluginLoginMessage ?? projectionError ?? ''}
           testID="queue.inline.error"
@@ -216,55 +265,14 @@ export function InlineQueueSection({
         >
           {pluginLoginMessage ? <View style={styles.errorActions}>{errorActions}</View> : <AgentErrorDetails
             message={projection.error}
-            explainButton={errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined}
-            onDiagnose={onDiagnose
-            ? () => onDiagnose({
-              message: projectionError ?? '',
-              details: projection.error ?? '',
-              reason: projection.errorReason,
-            })
-            : undefined} actions={errorActions} />}
+            explainButton={explainButton}
+            onDiagnose={diagnose}
+            actions={errorActions}
+          />}
           {retryable && retryDisabledReason ? (
             <Text style={styles.disabledHint} testID="queue.inline.errorDisabledReason">
               {retryDisabledReason}
             </Text>
-          ) : null}
-          {usageLimitResumeAt ? (
-            <View style={styles.errorActions} testID="queue.inline.usageLimitWait">
-              <Text style={styles.disabledHint}>
-                {projection.usageLimitWait && parseGeminiInputRateLimit(projection.error) !== null
-                  ? <GeminiRetryCountdown resumeAt={projection.usageLimitWait.resumeAt} />
-                  : t('message.queue.usageLimitAutoContinueAt', { time: usageLimitResumeAt })}
-              </Text>
-              {onCancelUsageLimitWait ? (
-                <ActionPill
-                  busy={busy}
-                  disabled={!!errorDisabledReason}
-                  disabledReason={errorDisabledReason}
-                  label={t('message.queue.usageLimitAutoContinueCancel')}
-                  onPress={onCancelUsageLimitWait}
-                  testID="queue.inline.cancelUsageLimitWaitButton"
-                />
-              ) : null}
-            </View>
-          ) : projection.networkRecoveryWait ? (
-            <View style={styles.errorActions} testID="queue.inline.networkRecoveryWait">
-              <Text style={styles.disabledHint}>
-                {projection.networkRecoveryWait.reason === 'remote-device'
-                  ? t('message.queue.networkRecoveryRemoteDeviceAutoContinue')
-                  : t('message.queue.networkRecoveryAutoContinue')}
-              </Text>
-              {onCancelUsageLimitWait ? (
-                <ActionPill
-                  busy={busy}
-                  disabled={!!errorDisabledReason}
-                  disabledReason={errorDisabledReason}
-                  label={t('message.queue.usageLimitAutoContinueCancel')}
-                  onPress={onCancelUsageLimitWait}
-                  testID="queue.inline.cancelNetworkRecoveryWaitButton"
-                />
-              ) : null}
-            </View>
           ) : null}
         </ErrorNotice>
       ) : null}
@@ -310,6 +318,7 @@ export function InlineQueueSection({
 function formatUsageLimitResumeAt(resumeAt: number, language: string): string | null {
   if (!Number.isFinite(resumeAt)) return null;
   const date = new Date(resumeAt);
+  if (!Number.isFinite(date.getTime())) return null;
   const sameDay = date.toDateString() === new Date().toDateString();
   return new Intl.DateTimeFormat(
     language,
@@ -317,37 +326,6 @@ function formatUsageLimitResumeAt(resumeAt: number, language: string): string | 
       ? { hour: '2-digit', minute: '2-digit' }
       : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' },
   ).format(date);
-}
-
-function ActionPill({
-  busy,
-  disabled,
-  disabledReason,
-  label,
-  onPress,
-  testID,
-}: {
-  busy?: boolean;
-  disabled?: boolean;
-  disabledReason?: string | null;
-  label: string;
-  onPress(): void;
-  testID?: string;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <QueueTouchButton
-      accessibilityLabel={label}
-      busy={busy}
-      disabled={disabled}
-      disabledReason={disabledReason}
-      onPress={onPress}
-      style={styles.actionPill}
-      testID={testID}
-    >
-      <Text style={styles.actionPillText}>{label}</Text>
-    </QueueTouchButton>
-  );
 }
 
 function QueueTouchButton({
@@ -440,24 +418,6 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.xs,
     },
     errorActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-    actionPill: {
-      alignItems: 'center',
-      backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
-      flexDirection: 'row',
-      gap: 6,
-      justifyContent: 'center',
-      minHeight: 36,
-      paddingHorizontal: spacing.md,
-    },
-    actionPillText: {
-      color: colors.textPrimary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
-    },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.42 },
   });

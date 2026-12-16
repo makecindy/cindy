@@ -959,7 +959,7 @@ describe('normalizeTaskSource', () => {
     fr.finish();
   });
 
-  it('laneKind 派生: telegram group/topic、飞书话题与 Discord 频道 externalKey → group, DM 与 Slack → dm', async () => {
+  it('laneKind 派生: telegram group/topic、飞书话题、Discord 频道与企业微信群 externalKey → group, DM 与 Slack → dm', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -973,6 +973,8 @@ describe('normalizeTaskSource', () => {
       'feishu:dm:cli_app:ou_user:g0',
       'discord:ch:100000000000000001:300000000000000003:200000000000000002:g0',
       'discord:dm:100000000000000001:200000000000000002:g0',
+      'wecom:grp:aib-bot-1:wrchat-1:member-1:g0',
+      'wecom:dm:aib-bot-1:member-1:g0',
     ];
     for (const [i, externalKey] of keys.entries()) {
       d.handleDispatch('conn-1', dispatch({ requestId: `req-lane-${i}`, externalKey }), c.send);
@@ -980,7 +982,9 @@ describe('normalizeTaskSource', () => {
       fr.finish();
       await tick();
     }
-    expect(fr.calls.map((call) => call.laneKind)).toEqual(['group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm']);
+    expect(fr.calls.map((call) => call.laneKind)).toEqual([
+      'group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm',
+    ]);
     expect(fr.calls[0]?.groupHistoryAccess).toEqual({
       access: 'lane',
       provider: 'telegram:9',
@@ -7087,7 +7091,7 @@ describe('official X companion assignment', () => {
     expect(out.last('task.ack')?.payload.result).toBe('rejected');
     dispatcher.dispose();
   });
-  it.each(['telegram', 'feishu', 'discord', 'slack'] as const)(
+  it.each(['telegram', 'feishu', 'discord', 'wecom', 'slack'] as const)(
     'routes a %s dispatch to the companion lane of that channel',
     async (provider) => {
       const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };

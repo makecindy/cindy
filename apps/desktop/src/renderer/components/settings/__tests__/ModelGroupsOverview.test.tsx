@@ -545,6 +545,166 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     }
   });
 
+  it('defaults shared and local Antigravity account cards to Gemini weekly at rest and on account hover when Claude weekly is higher', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const SHARE_ID = '99999999-9999-4999-8999-999999999999';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const geminiReset = now + 46 * 3_600_000;
+    const claudeReset = now + 63 * 3_600_000;
+    const shortReset = now + 3 * 3_600_000;
+    const geminiConfig = {
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: AGY }, { providerId: AGY, agentDeviceId: SHARE }],
+        },
+      ],
+      routes: [
+        {
+          id: 'auto:antigravity:gemini',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: AGY, agentDeviceId: SHARE, model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+    } as unknown as ModelGroupsConfig;
+    const localPool = {
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [
+        {
+          id: 'sub1',
+          identity: 'sub1@example.com',
+          accountKey: 'plugin:agy:sub1',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: 'sub1',
+          status: 'ready',
+          running: 0,
+          usage: {
+            plugin: {
+              updatedAt: now - 1_000,
+              windows: [
+                { label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon'] },
+                { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+                { label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          },
+        },
+        {
+          id: 'sub2',
+          identity: 'sub2@example.com',
+          accountKey: 'plugin:agy:sub2',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: 'sub2',
+          status: 'ready',
+          running: 0,
+          usage: {
+            plugin: {
+              updatedAt: now - 1_000,
+              windows: [
+                { label: 'Gemini Models · weekly', remainingPercent: 55, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    const providerShare = {
+      command: vi.fn(async () => ({
+        status: { quota: 'ready' },
+        quota: {
+          group: false,
+          accounts: [
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon'] },
+                { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+                { kind: 'session' as const, label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          ],
+        },
+      })),
+    };
+    resetPluginEnginesStoreForTests();
+    Object.assign(window, {
+      electronAPI: {
+        maker: {
+          listPluginEngines: vi.fn().mockResolvedValue([
+            {
+              key: '_root__cindy-antigravity-acp:agy',
+              providerId: AGY,
+              ghostId: '_root__cindy-antigravity-acp',
+              name: 'Google Gemini',
+              harnessBrand: 'antigravity',
+              models: [],
+              availability: { state: 'available' },
+              accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+            },
+          ]),
+          onPluginEnginesChanged: () => () => {},
+        },
+        modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+        subscriptionAccounts: {
+          command: vi.fn().mockResolvedValue(localPool),
+          onChanged: () => () => {},
+        },
+        providerShare,
+      },
+    });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<ModelGroupsOverview config={geminiConfig} onOpenRoute={vi.fn()} />);
+    try {
+      const routeButton = () => document.querySelector<HTMLElement>('[data-model-group-node="route:auto:antigravity"]');
+      const accountButton = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-model-group-node^="account:"]')]
+        .find((cell) => cell.getAttribute('data-model-group-node') === id);
+      const sharedAccountId = `account:${SHARE}\u0000${AGY}\u0000#1`;
+      const localAccountId = `account:${AGY}\u0000sub1`;
+
+      await waitFor(() => expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%'));
+      expect(accountButton(localAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+
+      fireEvent.mouseEnter(accountButton(sharedAccountId)!);
+      expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+
+      fireEvent.mouseEnter(routeButton()!);
+      expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+      expect(accountButton(localAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+    } finally {
+      view.unmount();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
   it('shows per-model scoped balance on merged Antigravity candidates in the route detail page', async () => {
     const previous = config;
     const now = Date.now();

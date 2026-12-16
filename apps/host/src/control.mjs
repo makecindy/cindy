@@ -1,12 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 
 const ENDPOINT_FILE = 'host-endpoint.json';
 
-export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.pid) {
+export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.pid, release = hostPackagedReleaseIdentity()) {
   const file = path.join(profile, ENDPOINT_FILE);
-  const record = { pid, baseUrl, instanceId };
+  const record = {
+    pid,
+    baseUrl,
+    instanceId,
+    ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+    ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+    ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
+  };
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
@@ -61,6 +69,8 @@ export async function readHostProcessStatus(profile) {
     if (endpoint.instanceId && health.instanceId !== endpoint.instanceId) throw new Error('Host endpoint belongs to another instance');
     if (health.clientProtocol === 1 && health.pid !== endpoint.pid) throw new Error('Host process identity changed');
     return { running: true, pid: endpoint.pid, baseUrl: endpoint.baseUrl, runtime: health.runtime, instanceId: health.instanceId,
+      ...(typeof health.version === 'string' ? { version: health.version } : {}),
+      ...(typeof health.commit === 'string' ? { commit: health.commit } : {}),
       ...(typeof health.region === 'string' ? { region: health.region } : {}),
       ...(health.outboundProxy && typeof health.outboundProxy === 'object' ? { outboundProxy: health.outboundProxy } : {}),
       ...(health.legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals: health.legacyPluginApprovals }),
@@ -101,6 +111,12 @@ export async function requestHostFeishu(profile, action, input) {
   const endpoint = readHostEndpoint(profile);
   if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
   return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
+}
+
+export async function requestHostProviders(profile) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/api/providers', {}, 30_000);
 }
 
 export async function requestHostDiscord(profile, action, input) {

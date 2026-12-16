@@ -8,6 +8,7 @@ use std::{
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 mod desktop;
+mod mute;
 mod selection;
 mod privacy;
 mod verify;
@@ -188,6 +189,12 @@ fn counter_session() {
 }
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("--host-mute") => {
+            if !mute::run() {
+                std::process::exit(2);
+            }
+            return;
+        }
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
             let _ = write_line("locked");

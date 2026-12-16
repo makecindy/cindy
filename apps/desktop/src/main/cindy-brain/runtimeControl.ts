@@ -95,6 +95,7 @@ export function createRuntimePluginControl(deps: {
       scope?: {
         taskSelectionOnly?: boolean;
         explicitTaskSelection?: boolean;
+        independentTurnBudget?: boolean;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
       },
@@ -113,9 +114,11 @@ export function createRuntimePluginControl(deps: {
         : selected ?? []).map(target => target.pluginId));
       if (!targets?.length) return undefined;
       const saved = turns.get(sessionId);
-      const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
-        ? createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now)
-        : saved?.current() ? saved.budget : beginTurn(sessionId);
+      const turnBudget = point === 'will-model-request' && scope?.independentTurnBudget
+        ? createWaitBudget(5_000, now)
+        : point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
+          ? createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now)
+          : saved?.current() ? saved.budget : beginTurn(sessionId);
       const selection = JSON.stringify(selected);
       const ownerCurrent = deps.captureOwner();
       const assertCurrent = () => {
