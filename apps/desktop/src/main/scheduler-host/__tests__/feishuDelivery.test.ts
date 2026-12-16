@@ -222,7 +222,8 @@ it.each([
   ['CARD_SEND_UNKNOWN', '送达状态未知'], ['INVALID_ARGS', '参数'], ['BINDING_MISMATCH', '绑定已变更'],
   ['BOUND_SCOPE_UNAVAILABLE', '对话已不可用'], ['NOT_CHAT_MEMBER', '查询群成员'], ['RATE_LIMITED', '太频繁'],
   ['IDEMPOTENCY_CONFLICT', '内容发生变化'], ['CARD_UNAVAILABLE', '送达状态未知'],
-  ['FEISHU_300301', '300301'], ['CARD_PERMISSION_MISSING_ORG_APP', '企业自建机器人'],
+  ['CARD_GROUP_PERMISSION_MISSING_ORG_APP', '99991672'], ['CARD_GROUP_PERMISSION_MISSING_STORE_APP', '99991672'],
+  ['FEISHU_99991672', '99991672'], ['FEISHU_300301', '300301'], ['CARD_PERMISSION_MISSING_ORG_APP', '企业自建机器人'],
 ])('keeps a card failure visible even when the final text arrives: %s', async (code, reason) => {
   const owner = ownerTurn(true);
   try { await captureFeishuPlanOwner(host)!(schedule); } finally { owner(); }

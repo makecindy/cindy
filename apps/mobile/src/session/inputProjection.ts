@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { agentKindForSession, leadingSlashInvocation, slashCommandDisplayLabel } from './composerPalette';
 import { lookupMobileSkillInvocation } from './newSession';
@@ -96,8 +97,9 @@ export function confirmedQueueClientIds(projection: InputProjection, deviceId: s
     ? new Set(receipt.clientIds) : undefined;
 }
 
-export function normalizeInputProjection(value: unknown, fallbackSessionId = ''): InputProjection {
+export function normalizeInputProjection(value: unknown, fallbackSessionId = '', deviceId?: string): InputProjection {
   const record = readRecord(value);
+  const boundary = record?.clearBoundaryMs;
   const pendingQueue = readQueuedMessages(record?.pendingQueue);
   const withdrawnQueueClientIds = readStringArray(record?.withdrawnQueueClientIds);
   const unsentInputs = Array.isArray(record?.unsentInputs) ? record.unsentInputs.flatMap(value => {
@@ -114,6 +116,8 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
       : 'legacy';
   return {
     sessionId: readString(record?.sessionId) ?? fallbackSessionId,
+    ...(deviceId && (boundary === null || (typeof boundary === 'number' && Number.isFinite(boundary) && boundary >= 0))
+      ? { clearBoundary: { deviceId, value: boundary === null ? null : Math.floor(boundary) } } : {}),
     pendingQueue,
     ...(withdrawnQueueClientIds.length ? { withdrawnQueueClientIds } : {}),
     ...(unsentInputs?.length ? { unsentInputs } : {}),
@@ -126,6 +130,8 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
     queueAbortPending: record?.queueAbortPending === true,
     error: readString(record?.error),
     errorReason: readString(record?.errorReason),
+    ...(record?.errorReason === ACP_ACTION_REQUIRED_REASON
+      ? { actionRequired: readAcpActionRequiredDetails(record.actionRequired) } : {}),
     ...(readString(record?.errorInstanceId) ? { errorInstanceId: readString(record?.errorInstanceId) } : {}),
     ...(readString(record?.errorPersistId) ? { errorPersistId: readString(record?.errorPersistId) } : {}),
     ...(record?.reconnectHandoff === 'disabled' || record?.reconnectHandoff === 'exhausted'

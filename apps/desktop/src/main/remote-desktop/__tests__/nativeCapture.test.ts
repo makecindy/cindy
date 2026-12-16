@@ -34,6 +34,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each([4242, 0, -1, 0x1_0000_0000])('refuses Windows window target %s', async (id) => {
+  capture.setWindow(id);
+  await expect(capture.frame('1', true)).resolves.toBeNull();
+  await expect(capture.frame('1')).resolves.toBeNull();
+  expect(openWindowsDesktopConnection).not.toHaveBeenCalled();
+});
+
+it('releases the display when restricted and requires an explicit reset to resume', async () => {
+  await capture.frame('1', true);
+  capture.setWindow(4242);
+  expect(connections[0].close).toHaveBeenCalledOnce();
+  capture.stop();
+  await expect(capture.frame('1', true)).resolves.toBeNull();
+  expect(openWindowsDesktopConnection).toHaveBeenCalledOnce();
+  capture.setWindow(null);
+  await expect(capture.frame('1', true)).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+  expect(openWindowsDesktopConnection).toHaveBeenCalledTimes(2);
+});
+
 it('negotiates only the overlay path and preserves legacy init and response', async () => {
   await expect(
     capture.frame('1', true, { fps: 60, quality: 'auto', audio: false }),

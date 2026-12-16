@@ -41,6 +41,7 @@ import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/re
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
+import { hasAgentNetRuntimeAssets } from './runtime-layout.mjs';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
@@ -2003,6 +2004,19 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(result.result, 'updated');
     assert.equal(sqlite.prepare("SELECT status FROM sessions WHERE id='task'").pluck().get(), expected);
   }
+  await t.test('refuses remote Worker worktrees on a Host without writing the Worker task', async () => {
+    const counts = sqlite.prepare('SELECT COUNT(*) AS count FROM sessions');
+    const before = counts.get();
+    const reply = await clients[0].invoke('host', { channel: 'maker:orca:remote-worker:worktree:v1', args: [{
+      action: 'open', sessionId: 'worktree-worker-target', workerId: 'worktree-worker',
+      leadSessionId: 'task', teamId: 'team', workingDir: '/project', title: 'Worker',
+      agentKind: 'codex', permissionMode: 'auto',
+      lead: { leadSessionId: 'task', leadTitle: 'Lead', workerLabel: 'dev' },
+    }] });
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.match(reply.error.message, /UNSUPPORTED_CAPABILITY/);
+    assert.deepEqual(counts.get(), before);
+  });
   await t.test('project archive allows previews while held and refuses writes at entry and after preflight', async () => {
     const before = sqlite.serialize();
     const assertRefused = async action => {
@@ -2478,9 +2492,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const writesBefore = controlMutations.length;
         const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
           patch: { effort: 'high' } });
-        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
-        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
-        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
+        assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore + 1, 'runtime write reaches the plugin-engine task');
       });
 
       await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {
@@ -3696,13 +3709,14 @@ const PINNED_DISPATCH_PORTS = {
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
   'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess'],
-  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline'],
+  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline',
+    'supportsOwnedWorkerWorktree'],
   unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
-    'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
+    'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed', 'mobileBoundByok',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
-    'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
+    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
 };
@@ -4122,6 +4136,15 @@ test('Node Host parses CINDY_AGENT_NET_UDP_PORT and pairs only official Agent-Ne
   assert.equal(getOfficialAgentNetPeerBase('https://agent-net.cindy.app/'), 'https://agent-net.cindy.com.cn');
   assert.equal(getOfficialAgentNetPeerBase('https://self-hosted.example.test'), null);
   assert.equal(getOfficialAgentNetPeerBase('http://127.0.0.1:8787'), null);
+});
+
+test('Node Host checks source checkout agent-net runtime assets before enabling agent-net', () => {
+  const sourceLayout = { packaged: false, agentNetWorker: '/w.mjs', agentNetCore: '/c.wasm' };
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, () => false), false);
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, p => p === '/w.mjs'), false);
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, p => p === '/c.wasm'), false);
+  assert.equal(hasAgentNetRuntimeAssets(sourceLayout, () => true), true);
+  assert.equal(hasAgentNetRuntimeAssets({ ...sourceLayout, packaged: true }, () => false), true);
 });
 
 test('Host device-link pushes session activity, turn-ended patches, and serves history view-intent and work-details', async t => {

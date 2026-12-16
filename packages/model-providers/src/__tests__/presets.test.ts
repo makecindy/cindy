@@ -511,6 +511,21 @@ describe('sanitizePresets', () => {
     }
   });
 });
+describe('NVIDIA NIM retired models', () => {
+  it('omits the retired DeepSeek V4.1 Flash from all runtimes while keeping active NVIDIA and other-provider models', () => {
+    const nvidia = BUNDLED_CATALOG.presets?.find(preset => preset.id === 'nvidia')!;
+    const retiredId = 'deepseek-ai/deepseek-v4.1-flash';
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const runtime = nvidia.runtimes[agent]!;
+      expect(runtime.models.some(model => model.id === retiredId)).toBe(false);
+      expect(runtime.models.some(model => model.id === 'nvidia/nemotron-3.5-lightning-30b-a3b')).toBe(true);
+    }
+
+    const openCodeGo = BUNDLED_CATALOG.presets?.find(preset => preset.id === 'opencode-go')!;
+    expect(openCodeGo.runtimes.pi?.models.some(model => model.id === 'deepseek-v4.1-flash')).toBe(true);
+  });
+});
+
 describe('parseCatalog presets 容错', () => {
   it('presets 含坏条目时目录仍解析成功、坏条目被清洗', () => {
     const parsed = parseCatalog(minimalCatalog({ presets: [VALID_PRESET, { broken: true }] as never }));
@@ -524,6 +539,28 @@ describe('parseCatalog presets 容错', () => {
 });
 
 describe('OpenCode bundled recommendations', () => {
+  it.each(['claude-code', 'codex', 'pi'] as const)(
+    'offers DeepSeek V4.1 Flash Fast on Zen Chat for %s',
+    agent => {
+      const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+      const zen = catalog.presets!.find(preset => preset.id === 'opencode')!;
+      const go = catalog.presets!.find(preset => preset.id === 'opencode-go')!;
+      const id = 'deepseek-v4.1-flash-fast';
+      const route = { baseUrl: 'https://opencode.ai/inference/openai/v1', wireProtocol: 'openai-chat' };
+      expect(zen.runtimes[agent]?.models.find(model => model.id === id)).toMatchObject({
+        defaultEnabled: false, contextWindow: 1_000_000, maxOutputTokens: 384_000,
+        api: 'openai-completions', route,
+      });
+      expect(go.runtimes[agent]?.models.some(model => model.id === id)).toBe(false);
+      const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        [agent]: { ...zen.runtimes[agent], catalogPresetId: zen.id, models: [{ id, name: id }] },
+      } }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
+        api: 'openai-completions', route,
+      });
+    },
+  );
+
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'offers GPT-6.3 Astra on Zen Responses for %s',
     (agent) => {
@@ -1382,6 +1419,46 @@ describe('官方渠道预设契约', () => {
       expect(
         preset(id)?.runtimes.pi?.models.find((model) => model.id === 'glm-5.3')?.contextWindow,
       ).toBe(1_000_000);
+    },
+  );
+
+  it.each([
+    ['zhipu-coding-plan-cn', 5], ['zhipu-coding-plan-cn', 6],
+    ['zai-coding-plan-global', 5], ['zai-coding-plan-global', 6],
+  ] as const)(
+    '%s 的 Claude Code 在 v%i 目录中按基础 ID 解析 GLM 型号',
+    (id, version) => {
+      const current = BUNDLED_CATALOG.modelRegistry!;
+      const modelRegistry = version === 5 ? projectRegistryV5(current) : current;
+      const plan = preset(id)!;
+      const claude = plan.runtimes['claude-code']!;
+      const models = claude.models.filter(model =>
+        ['glm-5.4[1m]', 'glm-5.3[1m]', 'glm-5.3-flash[1m]'].includes(model.id));
+      expect(models.map(model => model.id)).toEqual(['glm-5.4[1m]', 'glm-5.3[1m]', 'glm-5.3-flash[1m]']);
+      const project = (rows: typeof models) => buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+        'claude-code': { ...claude, catalogPresetId: id, models: rows },
+      } }, { presets: [plan], modelRegistry }).models['claude-code']!;
+      const bare = { id: 'glm-5.4', name: 'GLM-5.4' };
+      expect(project([bare])).toMatchObject([{
+        id: bare.id, contextWindow: 1_000_000, efforts: ['low', 'high', 'max'],
+      }]);
+      const resolved = project(models);
+      expect(resolved.map(model => model.id)).toEqual(models.map(model => model.id));
+      for (const model of resolved) {
+        expect(model, model.id).toMatchObject({
+          api: 'anthropic-messages',
+          route: { baseUrl: claude.baseUrl, wireProtocol: 'anthropic-messages' },
+          contextWindow: 1_000_000,
+          efforts: ['low', 'high', 'max'],
+        });
+      }
+      expect(project([{ ...models[1]!, contextWindow: 123_456, reasoning: false }])).toMatchObject([{
+        contextWindow: 123_456, efforts: [],
+      }]);
+      const customRoute = { baseUrl: claude.baseUrl, wireProtocol: 'anthropic-messages' as const, requestPath: '/custom' };
+      expect(project([{ ...models[1]!, route: customRoute }, { ...bare, route: customRoute }])[1]).toMatchObject({
+        id: bare.id, contextWindow: 500_000, efforts: [], route: customRoute,
+      });
     },
   );
 

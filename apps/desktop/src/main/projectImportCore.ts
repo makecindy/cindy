@@ -41,6 +41,7 @@ export interface AuthorizedProjectImportDirectory {
 }
 
 interface InternalImportEntry {
+  importParent?: string;
   owner: DataOwnerPushStamp;
   job: ProjectImportJob;
   controller: AbortController | null;
@@ -273,6 +274,7 @@ export async function verifyProjectImportRetryAuthorization(input: {
   importId: string;
   owner: DataOwnerPushStamp;
   repositoryUrl: string;
+  importParent?: string;
   requested: readonly ProjectDirectory[];
   projectPaths: readonly string[];
 }): Promise<boolean> {
@@ -282,6 +284,7 @@ export async function verifyProjectImportRetryAuthorization(input: {
     !sameOwner(entry.owner, input.owner) ||
     entry.job.status !== 'failed' ||
     entry.job.repositoryUrl !== input.repositoryUrl ||
+    entry.importParent !== input.importParent ||
     entry.authorizedDirectories.length === 0
   ) {
     return false;
@@ -320,22 +323,21 @@ export async function verifyProjectImportRetryAuthorization(input: {
   return true;
 }
 
-export function getProjectImportRetryIconDraft(input: {
+export function getProjectImportRetryDetails(input: {
   importId: string;
   owner: DataOwnerPushStamp;
   repositoryUrl: string;
-}): string | null {
+}): Pick<InternalImportEntry, 'importParent' | 'pendingIconDraft'> | null {
   const entry = entries.get(input.importId);
   if (
     !entry ||
     !sameOwner(entry.owner, input.owner) ||
     entry.job.status !== 'failed' ||
-    entry.job.repositoryUrl !== input.repositoryUrl ||
-    !entry.pendingIconDraft
+    entry.job.repositoryUrl !== input.repositoryUrl
   ) {
     return null;
   }
-  return entry.pendingIconDraft;
+  return { importParent: entry.importParent, pendingIconDraft: entry.pendingIconDraft };
 }
 
 export function resetProjectImportsForTests(): void {
@@ -357,6 +359,7 @@ export interface StartAsyncProjectImportInput {
   icon?: string | null;
   pendingIconDraft?: string | null;
   explicitDirectory?: string;
+  importParent?: string;
   directories?: readonly ProjectDirectory[];
   authorizedDirectories?: readonly AuthorizedProjectImportDirectory[];
   notificationsMuted?: boolean;
@@ -431,6 +434,7 @@ export function startAsyncProjectImport(input: StartAsyncProjectImportInput): Pr
     progress: { phase: 'connecting' },
   };
   const entry: InternalImportEntry = {
+    importParent: input.importParent,
     owner,
     job,
     controller,

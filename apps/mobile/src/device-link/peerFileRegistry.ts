@@ -4,6 +4,8 @@ import type { FilePeerPreview, FilePeerRange, FilePeerVideoCompat } from '@cindy
 import type { PeerAttachment } from '@cindy/device-link';
 export interface PeerUploadOptions {
   requireDirectStream?: boolean;
+  requireAgentNetStream?: boolean;
+  assertCurrent?: () => void;
 }
 type PeerUpload = (
   device: string,

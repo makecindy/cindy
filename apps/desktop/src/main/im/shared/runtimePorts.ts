@@ -20,7 +20,8 @@ import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
-  runInbound?<T>(channel: string, operation: (check?: () => void) => T): T | undefined;
+  personalTransport?(channel: string): import('@cindy/im').TextChannelIM | undefined;
+  runInbound?<T>(channel: string, operation: (check?: () => void) => T, source?: 'personal' | 'teammate'): T | undefined;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   persistQueuedClaim?(sessionId: string, clientId: string): (startedAt?: number) => void;
   rejectClaimedInput?(sessionId: string, clientId: string, startedAt: number | undefined, failure: { code: string; message: string }, notify?: boolean): void;

@@ -267,6 +267,7 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/sessionContentHeaderDragRegion.test.ts',
   'src/renderer/__tests__/sessionTitleProjectionOutlets.test.ts',
   'src/renderer/__tests__/shareSelectionContainment.test.ts',
+  'src/renderer/__tests__/chatStyleInvalidation.test.ts',
   'src/renderer/__tests__/toastZIndex.test.ts',
   'src/renderer/__tests__/unsupportedTextPreview.test.ts',
   'src/renderer/hooks/__tests__/useCCAgentChatHiddenFreeze.test.tsx',

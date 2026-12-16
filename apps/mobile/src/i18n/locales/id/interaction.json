@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "Perlu serah terima input",
       "label": "Serah terima input"
+    },
+    "plugin_publish_confirm": {
+      "title": "Pilih visibilitas",
+      "label": "Publikasikan"
     }
   },
   "rewind": {
@@ -565,5 +569,41 @@
     "attribution": "Atribusi: {{name}}",
     "environment": "Lingkungan runtime disertakan",
     "identitySettings": "Atribusi dan akun"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publikasikan {{name}}",
+    "cancel": "Batal",
+    "confirm": "Publikasikan",
+    "denied": {
+      "title": "Plugin ini tidak dapat dipublikasikan",
+      "forbidden": "Publikasi oleh anggota dinonaktifkan untuk organisasi kamu, atau kamu tidak memiliki izin untuk memublikasikan. Hubungi admin.",
+      "archived": "Plugin ini diarsipkan dan tidak dapat menerima versi baru.",
+      "commonManaged": "Plugin ini dikelola oleh admin kamu dan tidak dapat dipublikasikan atau diubah di sini.",
+      "repositoryManaged": "Plugin ini dipublikasikan dari repositori kodenya. Publikasikan versi baru di sana."
+    },
+    "all": "Semua anggota",
+    "specified": "Departemen dan anggota tertentu",
+    "keepCurrent": "Pertahankan visibilitas saat ini",
+    "blockedLocked": "Kamu tidak dapat mengubah visibilitas Plugin ini, atau visibilitasnya tidak dapat dibaca saat ini. Batalkan dan terbitkan tanpa mengatur visibilitas, atau minta pembuat Plugin untuk mengubahnya.",
+    "blockedLegacyRoles": "Visibilitas Plugin ini saat ini mencakup kondisi peran lama dan tidak dapat diubah saat penerbitan. Batalkan dan terbitkan tanpa mengatur visibilitas, lalu ubah di detail Plugin.",
+    "notFound": "Tidak ditemukan",
+    "ambiguous": "Beberapa orang memiliki nama ini. Pilih di pemilih.",
+    "roleLabels": {
+      "owner": "Pemilik",
+      "admin": "Admin",
+      "finance": "Keuangan",
+      "department_manager": "Admin departemen",
+      "member": "Anggota"
+    },
+    "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+    "search": "Cari departemen, nama anggota, atau email",
+    "remove": "Hapus {{name}}",
+    "addEmail": "Tambahkan melalui email {{email}}",
+    "loadMore": "Muat lebih banyak",
+    "selected": "{{count}} dipilih",
+    "retry": "Coba lagi",
+    "members": "Anggota",
+    "departments": "Departemen",
+    "loadFailed": "Gagal memuat"
   }
 }

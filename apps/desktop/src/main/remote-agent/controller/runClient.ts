@@ -280,7 +280,8 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   async open(agentKind: RemoteAgentEngineKind, openPayload: unknown, requireActive?: () => void,
-    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false): Promise<Record<string, unknown>> {
+    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false,
+    writeGuard?: { signal: AbortSignal; assertCurrent(): void }): Promise<Record<string, unknown>> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     requireActive?.();
     const sessionId =
@@ -299,7 +300,10 @@ export class RemoteAgentRunClient implements PolledRun {
     let status: 'ok' | 'failed' = 'failed';
     let payloadStats: StartupPayloadStats | undefined;
     const invoke = checkAuthorityBeforeWrite && requireActive
-      ? (args: unknown[]) => this.invoke(args, { preSend: requireActive })
+      ? (args: unknown[]) => this.invoke(args, {
+        preSend: requireActive,
+        ...(writeGuard ? { cancelBeforeWrite: writeGuard.signal } : {}),
+      })
       : this.invoke;
     try {
       const payload = await timing.measure('payload-upload', () =>
@@ -320,7 +324,15 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await timing.measure('open-request', () => {
           onOpenRequest?.();
-          return invoke([{ op: 'open', runId: this.runId, agentKind, payload }]);
+          const args = [{ op: 'open', runId: this.runId, agentKind, payload }];
+          if (!writeGuard) return invoke(args);
+          let written = false;
+          return this.invoke(args, {
+            preSend: requireActive,
+            cancelBeforeWrite: writeGuard.signal,
+            beforeDispatch: () => { if (!written) writeGuard.assertCurrent(); },
+            onRequestWritten: () => { written = true; },
+          });
         });
       } catch (error) {
         this.started = null;
@@ -348,7 +360,9 @@ export class RemoteAgentRunClient implements PolledRun {
     return this.callWithId(this.newId(), method, args, undefined, undefined, assertScheduledModelCurrent);
   }
 
-  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false): Promise<unknown> {
+  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal,
+    onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false,
+    onRequestWritten?: () => void): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -395,6 +409,7 @@ export class RemoteAgentRunClient implements PolledRun {
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
+        ...(onRequestWritten ? { onRequestWritten } : {}),
         ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
@@ -696,8 +711,9 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const causeCode = typeof code === 'string' && code !== 'IPC_ERROR' ? code : envelopeCode;
   const displayCode = remoteAgentLinkGuidanceCode(causeCode);
   const diagnostic = displayCode && causeCode && envelopeCode !== causeCode ? `[${causeCode}] ${message}` : message;
-  const keepRemoteError = ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
-    && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
+  const keepRemoteError = (displayCode !== undefined && envelopeCode === displayCode)
+    || ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
+      && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
     || (!displayCode && /^\[REMOTE_[A-Z_]+\]/.test(message));
   const context = target ? `\nrequestedTarget=${shortDeviceRef(target)}; channel=${REMOTE_AGENT_CHANNEL}` : '';
   const wrapped = new Error(
@@ -706,10 +722,15 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   );
   const failure = remoteSendFailureOf(error);
   if (failure) noteRemoteSendFailure(wrapped, failure);
-  return typeof code === 'string' ? Object.assign(wrapped, { code }) : wrapped;
+  const preservedCode = typeof code === 'string'
+    ? code
+    : causeCode && !displayCode && !causeCode.startsWith('REMOTE_AGENT_')
+      ? causeCode
+      : undefined;
+  return preservedCode ? Object.assign(wrapped, { code: preservedCode }) : wrapped;
 }
 
-function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
+export function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
   switch (code) {
     case 'TIMEOUT': case 'INVOKE_TIMEOUT': case 'DEVICE_LINK_TIMEOUT': return 'REMOTE_AGENT_TIMEOUT';
     case 'BACKPRESSURE': case 'DEVICE_LINK_BUSY': return 'REMOTE_AGENT_LINK_BUSY';

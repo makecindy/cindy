@@ -110,7 +110,7 @@ describe('model group distribution alignment', () => {
     expect(aligned.moves).toEqual([]);
   });
 
-  it('keeps running and pending tasks in place and ranks recently moved tasks last', () => {
+  it('protects pending tasks and ranks running tasks behind recently moved tasks', () => {
     const plan = planModelGroupAlignment(sources, [
       task('run', { running: true, cacheExpired: true, contextTokens: 1 }),
       task('pending', { pending: true, cacheExpired: true, contextTokens: 1 }),
@@ -138,10 +138,10 @@ describe('model group distribution alignment', () => {
     expect(plan.moves.map(move => move.sessionId)).toEqual(['expired', 'shorter', 'longer', 'recent-0', 'recent-1']);
   });
 
-  it('offers no moves when all tasks are running', () => {
+  it('schedules running tasks when every candidate is running', () => {
     const plan = planModelGroupAlignment(sources, Array.from({ length: 4 }, (_, i) => task(String(i), { running: true })), 'weighted', now);
-    expect(plan.moves).toEqual([]);
-    expect(plan.blocked).toEqual(['running']);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['0', '1']);
+    expect(plan.blocked).toEqual([]);
   });
 
   it('preserves the task that can only go to one source when another task has several choices', () => {
@@ -175,14 +175,40 @@ describe('model group distribution alignment', () => {
     expect(plan.blocked).toEqual([]);
   });
 
-  it('explains infeasible alignment instead of using running tasks or a smaller window', () => {
+  it.each(['rotate', 'weighted'] as const)('drains the last task from a turned-off source in %s mode', strategy => {
+    const pool = [{ key: 'a', weight: 10, retiring: true as const }, sources[1]];
+    const plan = planModelGroupAlignment(pool, [task('last')], strategy, now);
+    expect(plan.sources.map(item => [item.actual, item.target, item.projected])).toEqual([[1, 0, 0], [0, 1, 1]]);
+    expect(plan.moves.map(item => [item.sessionId, item.to])).toEqual([['last', 'b']]);
+  });
+
+  it('moves running tasks off a closed source after idle and recently adjusted tasks', () => {
+    const pool = [{ key: 'a', weight: 1, retiring: true as const }, { key: 'b', weight: 3 }];
+    const plan = planModelGroupAlignment(pool, [
+      task('recent', { alignedAt: now - 1 }), task('available'), task('running', { running: true }),
+    ], 'weighted', now);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['available', 'recent', 'running']);
+    expect(plan.sources.map(source => source.projected)).toEqual([0, 3]);
+  });
+
+  it('uses the new proportions among open sources and schedules nothing when all sources are closed', () => {
+    const pool = [{ key: 'a', weight: 1, retiring: true as const }, { key: 'b', weight: 1 }, { key: 'c', weight: 3 }];
+    const rows = Array.from({ length: 7 }, (_, index) => task(String(index), {
+      targets: ['b', 'c'].map(source => ({ source, key: source, accountOnly: false })),
+    }));
+    expect(planModelGroupAlignment(pool, rows, 'weighted', now).sources.map(source => source.projected)).toEqual([0, 2, 5]);
+    const closed = pool.map(source => ({ ...source, retiring: true as const }));
+    expect(planModelGroupAlignment(closed, rows, 'weighted', now).moves).toEqual([]);
+  });
+
+  it('uses a running task and explains why the remaining moves are infeasible', () => {
     const plan = planModelGroupAlignment(sources, [task('running', { running: true }),
       task('engine', { targets: [], blocked: [{ source: 'b', reason: 'engine' }] }),
       task('no-room', { targets: [], blocked: [{ source: 'b', reason: 'context' }] }),
       task('quota', { targets: [], blocked: [{ source: 'b', reason: 'unavailable' }] }),
     ], 'rotate', now);
-    expect(plan.moves).toEqual([]);
-    expect(plan.blocked).toEqual(['running', 'engine', 'context', 'unavailable']);
+    expect(plan.moves.map(move => move.sessionId)).toEqual(['running']);
+    expect(plan.blocked).toEqual(['engine', 'context', 'unavailable']);
     expect(modelGroupFitsContext(100, 109)).toBe(false);
     expect(modelGroupFitsContext(100, 110)).toBe(false);
     expect(modelGroupFitsContext(100, 111)).toBe(true);
@@ -211,7 +237,7 @@ function minimumAlignmentCost(
     search(i + 1, moves);
     const item = tasks[i];
     const from = keys.indexOf(item.source ?? '');
-    if (from < 0 || item.running || item.pending) return;
+    if (from < 0 || item.pending) return;
     for (const option of item.targets) {
       const to = keys.indexOf(option.source);
       if (to < 0 || to === from) continue;
@@ -270,7 +296,7 @@ it('matches an exhaustive minimum over 400 reproducible distributions', () => {
     for (const move of plan.moves) {
       const item = recent.find(item => item.id === move.sessionId)!;
       expect(item).toBeDefined();
-      expect(item.running || item.pending).toBe(false);
+      expect(item.pending).toBe(false);
       expect(item.source).toBe(move.from);
       expect(item.targets).toContainEqual(expect.objectContaining({ source: move.to, key: move.targetKey }));
       counts[keys.indexOf(move.from)]--;

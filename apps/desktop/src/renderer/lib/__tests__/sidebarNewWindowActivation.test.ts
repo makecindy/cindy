@@ -192,6 +192,13 @@ describe('companionWindowBootRoute', () => {
   it.each([
     ['/bots/mate', '/bots/mate'],
     ['/bots/remote/mac/mate', '/bots/remote/mac/mate'],
+    ['/bots/mate?partnerTaskDoneVisit=%22owner%22', '/bots/mate?partnerTaskDoneVisit=%22owner%22'],
+    ['/bots/remote/mac/mate?partnerTaskDoneVisit=null', '/bots/remote/mac/mate?partnerTaskDoneVisit=null'],
+    ['/bots/mate?partnerTaskDoneVisit=%7B%7D', null],
+    ['/bots/mate?partnerTaskDoneVisit=invalid', null],
+    ['/bots/mate?partnerTaskDoneVisit=null&partnerTaskDoneVisit=null', null],
+    ['/bots/mate?partnerTaskDoneVisit=null&settings=1', null],
+    ['/bots/groups/g1?partnerTaskDoneVisit=null', null],
     ['/bots/groups/g1', '/bots/groups/g1'],
     ['/bots/groups/g1?conversationKind=direct', '/bots/groups/g1?conversationKind=direct'],
     [

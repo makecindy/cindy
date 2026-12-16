@@ -12,7 +12,7 @@ import {
 } from './webrtcOverlay.js';
 
 const DEFAULT_GATHER_TIMEOUT_MS = 3_000;
-const DISCONNECT_GRACE_MS = 2_500;
+const DISCONNECT_GRACE_MS = 5_000;
 const MAX_BUFFERED_BYTES = 256 * 1024;
 const LOW_WATER_BUFFERED_BYTES = 64 * 1024;
 
@@ -97,17 +97,19 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
         dc = channel;
         dc.binaryType = 'arraybuffer';
         dc.bufferedAmountLowThreshold = LOW_WATER_BUFFERED_BYTES;
-        dc.onopen = () => {
-          if (closed) return;
+        let opened = false;
+        const onOpen = () => {
+          if (closed || opened || dc !== channel) return;
+          opened = true;
           const peer = pc;
-          if (!peer) {
-            events.open({ route: 'direct' });
-            return;
-          }
+          events.open({ route: lastRoute });
+          if (!peer) return;
           void detectSelectedRoute(peer).then((route) => {
-            if (closed || dc !== channel) return;
-            lastRoute = route;
-            events.open({ route });
+            if (closed || pc !== peer || dc !== channel) return;
+            if (route !== lastRoute) {
+              lastRoute = route;
+              events.routeChanged?.(route);
+            }
             const iceTransport = (peer as { sctp?: { transport?: { iceTransport?: EventTarget } } })
               .sctp?.transport?.iceTransport;
             if (iceTransport && typeof iceTransport.addEventListener === 'function') {
@@ -124,6 +126,7 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
             }
           });
         };
+        dc.onopen = onOpen;
         dc.onbufferedamountlow = () => {
           if (closed || !congested) return;
           congested = false;
@@ -141,6 +144,7 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
             events.datagram(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
           }
         };
+        if (dc.readyState === 'open') onOpen();
       };
 
       const ensurePeer = (iceServers: readonly AgentNetIceServer[]): RTCPeerConnection => {

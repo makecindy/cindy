@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const dispatchMock = vi.hoisted(() => vi.fn());
 const openSocketMock = vi.hoisted(() => vi.fn());
 
-vi.mock('../_generated/extension/src/browser/local-dispatch.runtime.js', () => ({
+vi.mock('../_generated/extension/src/browser/local-dispatch.runtime.js', async (original) => ({
+  ...await original<typeof import('../_generated/extension/src/browser/local-dispatch.runtime.js')>(),
   dispatchBrowserControlRequest: dispatchMock,
 }));
 
