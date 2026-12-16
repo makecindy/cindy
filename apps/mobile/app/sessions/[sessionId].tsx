@@ -3743,7 +3743,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
     };
   }, [clearVoiceSpeakerFiltered, failedVoiceRetry]);
-  const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
+  const handleHoldToTalkAction = useCallback<SessionVoiceActionHandler>((action, openForEdit) => {
     const fallbackDraft = draftRef.current;
     const snapshot = holdToTalkDraftSnapshotRef.current ?? {
       initialDraft: fallbackDraft,
@@ -3778,6 +3778,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const isCurrent = () => composerInputRef.current === input
       && holdToTalkDraftSnapshotRef.current === result
       && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
+    if (input && isCurrent()) openForEdit?.(isCurrent);
     requestAnimationFrame(() => {
       if (input && isCurrent()) {
         input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, { showKeyboardIf: isCurrent });
@@ -16014,6 +16015,11 @@ function SessionComposerPalette({
   );
 }
 
+type SessionVoiceActionHandler = (
+  action: Parameters<ComposerHoldToTalkOptions['onAction']>[0],
+  openForEdit: ReturnType<typeof useComposerPillOpen>['openForEdit'],
+) => void;
+
 interface SessionComposerControlState {
   composerLayout: ReturnType<typeof buildSessionComposerLayout>;
   composerSendUnavailableReason: string | null;
@@ -16093,7 +16099,7 @@ interface SessionComposerInputProps {
   composerPullThrough: ComposerPullThroughBridge;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
   onHoldToTalkStart: () => void;
-  onHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
+  onHoldToTalkAction: SessionVoiceActionHandler;
   onHoldToTalkActiveChange: (active: boolean) => void;
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
@@ -16210,7 +16216,7 @@ function SessionComposerInput({
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
     inputFocused: composerFocused,
     onHoldStart: onHoldToTalkStart,
-    onAction: onHoldToTalkAction,
+    onAction: action => onHoldToTalkAction(action, composerPillOpen.openForEdit),
     onHoldActiveChange: onHoldToTalkActiveChange,
     onShortPress: composerPillOpen.onCollapsedPress ?? focusComposer,
     hybridDriver: holdToTalkHybridDriver,
@@ -16579,7 +16585,10 @@ function SessionComposerInput({
                               setComposerVoiceHoldArmed(false);
                             }}
                             onChangeDocument={applyRichComposerChange}
-                            onFocus={() => setComposerFocused(true)}
+                            onFocus={() => {
+                              setComposerFocused(true);
+                              composerPillOpen.finishOpening();
+                            }}
                             onHardwareSubmit={controls.onHardwareSubmit}
                             onHeightChange={handleComposerRichInputHeight}
                             onScrollEdgeChange={composerResize.setTextScrollEdge}
