@@ -121,6 +121,7 @@ import { isProjectProtectedFromHibernation } from './task-management/service.js'
 import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
 import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
 import { broadcastBotProfileChanged } from './localDb/ipc/bots.js';
+import { scheduleReplyOrigins } from './scheduler-host/replyOriginFilesCore.js';
 import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
@@ -1134,6 +1135,8 @@ import {
   stopOrcaRemoteWorkersForOwnerBoundary,
   isSessionTurnPendingCompletion,
   isSessionInTurn,
+  ensureSchedulerQueueRestored,
+  hasPendingSchedulerTargetInput,
   stopOrcaIdleWatcher,
   applySessionContextWindowBudgetChange,
   stopPiIdleReleaseWatcher,
@@ -1461,6 +1464,7 @@ import {
 } from './appearance-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
+import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
 import { registerOrcaSavedTeamsIpc } from './maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
 import {
@@ -7898,8 +7902,7 @@ const registerIpcHandlers = () => {
       registerOrcaSavedTeamsIpc(ipcMain, {
         profileDir: app.getPath('userData'),
         canImport: !app.isPackaged && Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL),
-        enableTools: (import.meta.env.DEV || CURRENT_CINDY_REGION === 'dev')
-          && import.meta.env.VITE_CINDY_ORCA_TEAM_MODE === '1',
+        enableTools: isOrcaTeamModeEnabled(),
         getMainWindow: () => mainWindowRef,
         notify: (channel, revision, owner) => {
           for (const window of BrowserWindow.getAllWindows()) {
@@ -11825,6 +11828,10 @@ function startReadyWorktreeMaintenance(): void {
     if (!client || !isReady()) return null;
     const ownerScope = captureDataOwnerBroadcastScope();
     return {
+      ensureQueueRestored: id => ensureSchedulerQueueRestored(id),
+      hasPendingInput: id => hasPendingSchedulerTargetInput(id),
+      getScheduleReplyOrigins: () => scheduleReplyOrigins,
+      onScheduleChanged: scheduleId => getSchedulerIfInitialized()?.emit('changed', { type: 'changed', scheduleId }),
       client,
       assertCurrent() {
         if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');

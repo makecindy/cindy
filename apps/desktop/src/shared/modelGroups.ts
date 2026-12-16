@@ -72,7 +72,7 @@ export interface ModelGroupSessionBindingView {
   pendingSwitch?: boolean;
   currentSelection?: ModelGroupSelection;
   pendingAccountId?: string;
-  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
+  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId' | 'agentDeviceId'>;
   currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
@@ -113,7 +113,7 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
-  destination?: { source: string; model: string; providerId?: string };
+  destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
   stayReason?: ModelGroupAlignmentStayReason;
 }
@@ -643,6 +643,10 @@ const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
 };
 const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
 const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);
+
+export function isModelGroupTaskEffort(value: unknown): value is CatalogEffort {
+  return typeof value === 'string' && KNOWN_CATALOG_EFFORTS.has(value);
+}
 
 export function sanitizeModelGroupRouteEffort(value: string | null | undefined): ModelGroupEffort | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';

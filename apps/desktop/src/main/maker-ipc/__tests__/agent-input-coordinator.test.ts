@@ -1945,6 +1945,22 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(second.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
     expect(second.recovery).not.toEqual(first.recovery);
   });
+  it('does not suggest model retry or replay an unconfirmed session delivery on resume', async () => {
+    const h = createHarness(), sid = 'uncertain-model-delivery';
+    h.sendToAgent.mockRejectedValueOnce(turnDispatchUnconfirmedError('[MODEL_SELECTION_UNAVAILABLE] Unconfirmed'));
+    h.coordinator.enqueue(sid, makeItem('first', 'work', {
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'work' },
+    }));
+    await flush();
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+    const result = await runSessionExecutionAction({ targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
+      { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} });
+    await flush();
+    expect(result).toEqual({ ok: true, result: { queuePaused: false, executionPaused: false } });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+  });
+
   it('identifies the unavailable session queue head on resume and retries the original IDs in order', async () => {
     const h = createHarness(), sid = 'unavailable-teammate';
     const deps = { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} };

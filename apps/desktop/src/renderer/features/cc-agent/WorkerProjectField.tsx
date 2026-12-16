@@ -383,6 +383,7 @@ export function WorkerProjectField({
               type="button"
               disabled={disabled}
               aria-label={panel ? t('orca.workerProject.label') : undefined}
+              data-worker-project-field={panel ? '' : undefined}
               className={cn('flex min-h-8 max-w-full items-center gap-2 border border-[var(--border-default)] px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
                 panel ? 'w-full rounded-lg bg-[var(--settings-input-bg)]' : 'rounded-full')}
             >

@@ -25,6 +25,8 @@ import {
   type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { countRunningPluginEngineTurns } from './pluginHarnesses.js';
 
@@ -70,6 +72,7 @@ export type GhostInstallConsentDecision = ByokDownloadUpdate & (
 );
 
 const pendingPromptAborts = new Set<AbortController>();
+const log = createLogger('plugin-install-consent');
 
 function consentBaseline(
   decision: GhostInstallConsentDecision,
@@ -338,7 +341,10 @@ export async function obtainGhostInstallConsent(
     outcome = canDefer && policy.prompt.requestOutcome
       ? await policy.prompt.requestOutcome(requestPayload)
       : await policy.prompt(requestPayload);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError')) {
+      log.warn('plugin install confirmation prompt failed', { code: extractSafeTransportErrorCode(error) });
+    }
     throwIpcError('PRECONDITION_FAILED', '当前无法显示插件安装确认，请稍后重试');
   }
   if (!outcome) {
