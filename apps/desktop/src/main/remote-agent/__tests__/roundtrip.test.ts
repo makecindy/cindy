@@ -392,6 +392,27 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it.runIf(process.platform === 'win32').each(['cmd', 'bash'])('reports the Windows executor shell to the hosted agent: %s', async shell => {
+    const host = createHost();
+    try {
+      const bash = path.join(root, 'bash.exe');
+      if (shell === 'bash') fs.writeFileSync(bash, '');
+      vi.stubEnv('CLAUDE_CODE_GIT_BASH_PATH', bash);
+      for (const key of ['PATH', 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA']) vi.stubEnv(key, '');
+      const handle = await startRemoteAgentSession('pi', {
+        sessionId: 'shell-session', workingDir: project, model: 'spark/qwen', providerId: 'spark',
+      }, makeDeps(host));
+      try {
+        expect(hostedStartOptions(hostInputs[0]).deviceHosted?.shell).toBe(shell);
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      host.dispose();
+    }
+  });
+
   it.each([
     ['controller enabled', true, undefined, true],
     ['fresh project', true, undefined, true],
