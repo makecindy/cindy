@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -340,6 +340,40 @@ test("slimSandboxDirectory removes heavy assets under readable but non-searchabl
     try {
       fs.chmodSync(locked, 0o700);
     } catch {}
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("CLI still slims the sandbox and writes the receipt when Ctrl-C reaches the whole process group", { skip: process.platform === "win32" }, async () => {
+  const sandbox = makeTempDir("cindy-iso-sigint-");
+  const receiptPath = path.join(sandbox, "receipt.json");
+  try {
+    const cleanEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")),
+    );
+    const script = [
+      "const fs = require('node:fs');",
+      "fs.mkdirSync(process.env.HOME + '/node_modules', { recursive: true });",
+      "process.stdout.write('ready\\n');",
+      "setInterval(() => {}, 1000);",
+    ].join(" ");
+    const runner = spawn(
+      process.execPath,
+      [RUNNER_PATH, "--sandbox", sandbox, "--receipt", receiptPath, "--", process.execPath, "-e", script],
+      { env: cleanEnv, detached: true, stdio: ["ignore", "pipe", "inherit"] },
+    );
+    await new Promise((resolve, reject) => {
+      runner.once("error", reject);
+      runner.stdout.once("data", resolve);
+    });
+    const exited = new Promise((resolve) => runner.once("exit", (code, signal) => resolve({ code, signal })));
+    process.kill(-runner.pid, "SIGINT");
+    const { code, signal } = await exited;
+    assert.equal(signal, null);
+    assert.equal(code, 130);
+    assert.equal(fs.existsSync(path.join(sandbox, "home", "node_modules")), false);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).exitCode, 130);
+  } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
 });

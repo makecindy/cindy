@@ -475,16 +475,20 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
     npmExecPath: baseEnv.npm_execpath,
     cwd: childCwd,
   });
+  const ignoreInterrupt = () => {};
+  process.on("SIGINT", ignoreInterrupt);
   const child = spawnSync(invocation.command, invocation.args, {
     cwd: childCwd,
     env: { ...built.env, ...invocation.env },
     stdio: "inherit",
     ...invocation.options,
   });
+  process.off("SIGINT", ignoreInterrupt);
   if (child.error) {
     process.stderr.write(`ISOLATION STOP failed to start command: ${child.error.message}\n`);
   }
-  const exitCode = child.status ?? 1;
+  const signalNumber = child.signal ? os.constants.signals[child.signal] : undefined;
+  const exitCode = child.status ?? (signalNumber ? 128 + signalNumber : 1);
   const durationMs = Date.now() - startedAt;
 
   let cleanupSummary = { mode: options.cleanup, removed: [] };
