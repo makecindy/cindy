@@ -1745,6 +1745,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }, { isCurrent, ...(input.onRelocationMutationStart
           ? { onRelocationMutationStart: input.onRelocationMutationStart } : {}) });
       } catch (error) {
+        const failedTargetKey = deps.readBinding(sessionId)?.memberKey ?? pick.member.key;
         await restoreBindingAfterFailedSwitch(sessionId, source, binding.providerId, config);
         const targetSignals = providerGroupFailureSignals(error);
         const target = decide(sessionId, targetSignals, 'target', pick.member.key);
@@ -1759,7 +1760,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           error: errorText(error),
         });
         if (target.cause === 'unavailable' && isProviderGroupModelUnavailable(targetSignals)) {
-          rememberModelUnavailable(sessionId, source, binding.providerId, row.model, pick.member.key);
+          rememberModelUnavailable(sessionId, source, binding.providerId, row.model, failedTargetKey);
         }
         router.markTried(sessionId, pick.member.key);
         const targetResetAt = deps.readResetAt(targetSignals);
