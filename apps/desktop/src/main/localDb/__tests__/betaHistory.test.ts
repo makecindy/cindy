@@ -155,7 +155,9 @@ it('排除已清空、已回退、已删除、隐藏及内部记录，标题和�
     message(db, 'user', 'cred', '密钥 sk-omit-me\nCookie: uid=omit-me');
     message(db, 'user', 'chinese', '我的 API Key 是 omit-me\n口令 omit-me');
     message(db, 'user', 'ui', '文字在前\n```cindy-ui\nomit-me\n```\n文字在后', { role: 'assistant' });
-    message(db, 'user', 'pem', '-----BEGIN PRIVATE KEY-----\nomit-me');
+    for (const label of ['PRIVATE KEY', 'RSA PRIVATE KEY', 'OPENSSH PRIVATE KEY']) {
+      message(db, 'user', `pem-${label}`, `-----BEGIN ${label}-----\nomit-me`);
+    }
     message(db, 'user', 'mixed', { text: '可见内容', images: [{ blob: 'omit-me' }] }, { meta: { notes: 'omit-me' } });
     message(db, 'user', 'rewound', 'omit-me', { rewind: 12 });
     message(db, 'user', 'tool', 'omit-me', { tool: 't' });
