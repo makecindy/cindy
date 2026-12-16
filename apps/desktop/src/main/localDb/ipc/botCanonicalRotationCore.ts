@@ -4,6 +4,7 @@ import { extractIpcError } from '../../../shared/ipcError.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { captureScheduleOrigins, replayScheduleOriginMoves, type ScheduleOriginRestorePorts } from './botScheduleOriginRestoreCore.js';
 import type { DbClient } from '../client/DbClient.js';
+import { runAsBackgroundDbRpc } from '../client/rpcAdmission.js';
 import type {
   BotsRestoreRotatedCanonicalSessionPatch,
   BotsRestoreRotatedCanonicalSessionResult,
@@ -372,7 +373,11 @@ export async function restoreRotatedBotCanonicalSessions(
   const restored: BotCanonicalRestoreOutcome[] = [];
   const changedSchedules = new Set<string>();
 
-  for (const candidate of candidates) {
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (index > 0) {
+      await yieldToEventLoop();
+    }
+    const candidate = candidates[index];
     if (seenBots.has(candidate.botId)) continue;
     seenBots.add(candidate.botId);
     ports.assertCurrent();
@@ -757,6 +762,10 @@ export function startBotCanonicalRotationMaintenance(
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  let restoreInFlight: {
+    client: DbClient;
+    promise: Promise<BotCanonicalRestoreOutcome[]>;
+  } | null = null;
 
   const guardedPorts = () => {
     const ports = read();
@@ -770,11 +779,28 @@ export function startBotCanonicalRotationMaintenance(
     };
   };
 
+  const runRestore = (ports: BotCanonicalRestorePorts): Promise<BotCanonicalRestoreOutcome[]> => {
+    if (restoreInFlight?.client === ports.client) {
+      return restoreInFlight.promise;
+    }
+    const promise = runAsBackgroundDbRpc(() => restoreRotatedBotCanonicalSessions(ports));
+    restoreInFlight = { client: ports.client, promise };
+    void promise.then(
+      () => {
+        if (restoreInFlight?.promise === promise) restoreInFlight = null;
+      },
+      () => {
+        if (restoreInFlight?.promise === promise) restoreInFlight = null;
+      },
+    );
+    return promise;
+  };
+
   const runRestoreOnly = async () => {
     try {
       const ports = guardedPorts();
       if (ports) {
-        await restoreRotatedBotCanonicalSessions(ports);
+        await runRestore(ports);
       }
     } catch (error) {
       options?.log?.warn?.('Companion canonical restore sweep postponed', {
@@ -795,8 +821,8 @@ export function startBotCanonicalRotationMaintenance(
     try {
       const ports = guardedPorts();
       if (ports) {
-        await restoreRotatedBotCanonicalSessions(ports);
-        await rotateOversizedBotCanonicalSessions(ports);
+        await runRestore(ports);
+        await runAsBackgroundDbRpc(() => rotateOversizedBotCanonicalSessions(ports));
       }
     } catch (error) {
       options?.log?.warn?.('Companion canonical rotation sweep postponed', {
