@@ -185,16 +185,17 @@ test('Host browser settings change the active task backend and reject stale owne
   const a = await f.client('settings-task');
   const before = await tabs(a);
   assert.match(JSON.stringify(before), /persistent embedded browser is not connected/);
-  const state = () => service('/api/browser-backend/get-state');
+  const native = { trustedNativeClient: true };
+  const state = () => service('/api/browser-backend/get-state', {}, native);
   assert.equal((await state()).body.active, 'rsb-webview');
-  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'invalid' }));
-  const changed = await service('/api/browser-backend/set-kind', { kind: 'user-browser' });
+  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'invalid' }, native));
+  const changed = await service('/api/browser-backend/set-kind', { kind: 'user-browser' }, native);
   assert.deepEqual(changed.body, { ok: true, active: 'user-browser' });
   assert.equal((await state()).body.active, 'user-browser');
   assert.equal((await tabs(a)).isError, false);
   assert.equal(f.jobs.length, 1);
   f.stale();
-  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'external' }), /OWNER_CHANGED/);
+  await assert.rejects(service('/api/browser-backend/set-kind', { kind: 'external' }, native), /OWNER_CHANGED/);
   assert.equal(createBrowserBackendSettingsStore(() => f.profileDir).readBrowserBackendSettings().kind, 'user-browser');
 });
 

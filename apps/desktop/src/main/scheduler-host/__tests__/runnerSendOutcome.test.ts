@@ -516,7 +516,8 @@ describe('MakerScheduleRunner send outcome policy', () => {
         return vi.fn();
       },
     });
-    vi.mocked(maker.getSessionMeta).mockResolvedValue({ workDir: '/work', sdkSessionId: 'native-history', model: 'gpt-6-astra' } as never);
+    vi.mocked(maker.getSessionMeta).mockResolvedValue({ workDir: '/work', workspaceKind: 'dialogue', projectDir: null,
+      sdkSessionId: 'native-history', model: 'gpt-6-astra' } as never);
     const pause = vi.fn();
     const update = vi.fn();
     runner.attachScheduler({ pause, update, isRunSilenced: () => false } as never);
@@ -524,7 +525,9 @@ describe('MakerScheduleRunner send outcome policy', () => {
       .resolves.toMatchObject({ sessionId: h.session.id });
     expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       id: h.session.id, resumeSessionId: 'native-history', agentDeviceId: 'other-computer',
+      workspaceKind: 'dialogue', projectDir: null,
     }));
+    expect(vi.mocked(maker.createSession).mock.calls[0]?.[0].isNewMakerTask).toBeUndefined();
     expect(h.send).toHaveBeenCalledOnce();
     expect(target.status).toBe('active');
     expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();

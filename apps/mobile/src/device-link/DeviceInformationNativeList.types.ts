@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import type { PeerUpdateEntry } from './peerAppUpdateStore';
+import type { MobilePeerUpdatePolicy, MobilePeerUpdatePolicyPatch, PeerUpdateEntry } from './peerAppUpdateStore';
 
 export interface DeviceInformationNativeListProps {
   glyph: ReactElement;
@@ -15,6 +15,10 @@ export interface DeviceInformationNativeListProps {
     entry: PeerUpdateEntry | undefined;
     feedback: string | null;
     submitting: boolean;
+    blocked: string | null;
+    onCheckAgain(): void;
+    policy?: MobilePeerUpdatePolicy;
+    onSavePolicy(patch: MobilePeerUpdatePolicyPatch): Promise<boolean>;
     onRequestUpdate(): void;
   } | null;
   agentNetUpgrade?: ReactElement | null;

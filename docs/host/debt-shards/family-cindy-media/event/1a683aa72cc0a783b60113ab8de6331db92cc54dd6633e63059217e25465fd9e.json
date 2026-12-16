@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "cindy-media:report-draft-urls",
+  "row": "| `cindy-media:report-draft-urls` | event | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

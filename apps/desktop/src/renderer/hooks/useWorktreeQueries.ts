@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('UseWorktreeQueries');
+const detectCwdCache = createOwnerScopedLruCache<string, DetectCwdResp>(128);
+const branchesCache = createOwnerScopedLruCache<string, ListBranchesResp>(128);
+const sparseProfilesCache = createOwnerScopedLruCache<string, ListSparseProfilesResp>(128);
 
 import type {
   DetectCwdResp,
@@ -11,7 +16,7 @@ import type {
   WorktreeSparseProfileOption,
 } from '@/lib/worktree.types';
 
-function invokeDetectCwd(cwd: string, deviceId?: string | null): Promise<DetectCwdResp> {
+export function invokeDetectCwd(cwd: string, deviceId?: string | null): Promise<DetectCwdResp> {
   if (deviceId) {
     return window.electronAPI.deviceLink.invoke(deviceId, 'worktree:detect-cwd', [
       { cwd },
@@ -20,7 +25,7 @@ function invokeDetectCwd(cwd: string, deviceId?: string | null): Promise<DetectC
   return window.electronAPI.worktreeDetectCwd({ cwd });
 }
 
-function invokeListBranches(baseRepo: string, deviceId?: string | null): Promise<ListBranchesResp> {
+export function invokeListBranches(baseRepo: string, deviceId?: string | null): Promise<ListBranchesResp> {
   if (deviceId) {
     return window.electronAPI.deviceLink.invoke(deviceId, 'worktree:list-branches', [
       { baseRepo },
@@ -70,7 +75,7 @@ function normalizeSparseProfilesResponse(raw: unknown): ListSparseProfilesResp {
   };
 }
 
-async function invokeListSparseProfiles(
+export async function invokeListSparseProfiles(
   baseRepo: string,
   deviceId?: string | null,
 ): Promise<ListSparseProfilesResp> {
@@ -88,76 +93,239 @@ async function invokeListSparseProfiles(
 export interface DetectCwdState {
   data: DetectCwdResp | null;
   loading: boolean;
+  failed: boolean;
 }
 
 export interface DetectCwdTarget {
   cwd: string;
   deviceLinkDeviceId: string | null;
   refreshEpoch?: number;
+  retryTick?: number;
 }
 
 export interface DetectCwdSnapshot extends DetectCwdState {
   target: DetectCwdTarget | null;
 }
 
+const DETECT_CWD_RETRY_DELAYS_MS = [1_500, 4_000] as const;
+
+function detectCwdTargetKey(target: DetectCwdTarget): string {
+  return `${target.deviceLinkDeviceId ?? ''}\0${target.refreshEpoch ?? 0}\0${target.retryTick ?? 0}\0${target.cwd}`;
+}
+
 export function detectCwdStateForTarget(
   snapshot: DetectCwdSnapshot,
   target: DetectCwdTarget | null,
 ): DetectCwdState {
-  if (!target) return { data: null, loading: false };
+  if (!target) return { data: null, loading: false, failed: false };
   if (
     !snapshot.target
     || snapshot.target.cwd !== target.cwd
     || snapshot.target.deviceLinkDeviceId !== target.deviceLinkDeviceId
     || snapshot.target.refreshEpoch !== target.refreshEpoch
+    || (snapshot.target.retryTick ?? 0) !== (target.retryTick ?? 0)
   ) {
-    return { data: null, loading: true };
+    return { data: null, loading: true, failed: false };
   }
-  return { data: snapshot.data, loading: snapshot.loading };
+  return { data: snapshot.data, loading: snapshot.loading, failed: snapshot.failed };
 }
 
 export function useDetectCwd(
   cwd: string | null | undefined,
   deviceLinkDeviceId?: string | null,
   refreshEpoch = 0,
-): DetectCwdState {
-  const [snapshot, setSnapshot] = useState<DetectCwdSnapshot>({
-    target: null,
-    data: null,
-    loading: false,
-  });
+): DetectCwdState & { retry: () => void; resolve: () => Promise<DetectCwdResp | null> } {
+  const [retryTick, setRetryTick] = useState(0);
   const target: DetectCwdTarget | null = cwd
-    ? { cwd, deviceLinkDeviceId: deviceLinkDeviceId ?? null, refreshEpoch }
+    ? { cwd, deviceLinkDeviceId: deviceLinkDeviceId ?? null, refreshEpoch, retryTick }
     : null;
+  const cacheKey = cwd ? JSON.stringify([deviceLinkDeviceId ?? null, cwd]) : null;
+  const cachedData = cacheKey ? detectCwdCache.get(cacheKey, getDataOwnerGeneration()) ?? null : null;
+  const [snapshot, setSnapshot] = useState<DetectCwdSnapshot>(() => (
+    target && cachedData
+      ? { target, data: cachedData, loading: false, failed: false }
+      : { target: null, data: null, loading: false, failed: false }
+  ));
+  const targetRef = useRef<DetectCwdTarget | null>(target);
+  targetRef.current = target;
+  const snapshotRef = useRef<DetectCwdSnapshot>(snapshot);
+  snapshotRef.current = snapshot;
+  const mountedRef = useRef(true);
+  const windowHiddenRef = useRef(false);
+  const inFlightRef = useRef<{ key: string; promise: Promise<DetectCwdResp | null> } | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visibilityCleanupRef = useRef<(() => void) | null>(null);
+  const deferredRetryRef = useRef<(() => void) | null>(null);
+
+  const clearPendingRetry = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    deferredRetryRef.current = null;
+    visibilityCleanupRef.current?.();
+    visibilityCleanupRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const offWindowHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
+      windowHiddenRef.current = hidden;
+      if (!hidden && deferredRetryRef.current) {
+        const resume = deferredRetryRef.current;
+        deferredRetryRef.current = null;
+        resume();
+      }
+    });
+    return () => {
+      mountedRef.current = false;
+      offWindowHidden?.();
+      clearPendingRetry();
+      inFlightRef.current = null;
+    };
+  }, [clearPendingRetry]);
+
+  const runProbe = useCallback(
+    (requestTarget: DetectCwdTarget, autoRetryAttempt?: number): Promise<DetectCwdResp | null> => {
+      const key = detectCwdTargetKey(requestTarget);
+      if (inFlightRef.current && inFlightRef.current.key === key) {
+        return inFlightRef.current.promise;
+      }
+      clearPendingRetry();
+      const probeCacheKey = JSON.stringify([requestTarget.deviceLinkDeviceId, requestTarget.cwd]);
+      const owner = getDataOwnerGeneration();
+      const warm = detectCwdCache.get(probeCacheKey, owner) ?? null;
+      if (mountedRef.current) {
+        setSnapshot({ target: requestTarget, data: warm, loading: warm === null, failed: false });
+      }
+      const promise = invokeDetectCwd(requestTarget.cwd, requestTarget.deviceLinkDeviceId)
+        .then((data) => {
+          if (inFlightRef.current?.promise === promise) {
+            inFlightRef.current = null;
+          }
+          if (!isDataOwnerGenerationCurrent(owner)) return null;
+          detectCwdCache.set(probeCacheKey, data, owner);
+          const active = targetRef.current;
+          if (mountedRef.current && active && detectCwdTargetKey(active) === key) {
+            setSnapshot({ target: active, data, loading: false, failed: false });
+          }
+          return data;
+        })
+        .catch((err: unknown) => {
+          if (inFlightRef.current?.promise === promise) {
+            inFlightRef.current = null;
+          }
+          log.warn('[useDetectCwd] failed:', err);
+          if (!isDataOwnerGenerationCurrent(owner)) return null;
+          const active = targetRef.current;
+          if (mountedRef.current && active && detectCwdTargetKey(active) === key) {
+            setSnapshot({ target: active, data: warm, loading: false, failed: warm === null });
+            if (
+              autoRetryAttempt !== undefined &&
+              autoRetryAttempt < DETECT_CWD_RETRY_DELAYS_MS.length
+            ) {
+              const delayMs = DETECT_CWD_RETRY_DELAYS_MS[autoRetryAttempt];
+              retryTimerRef.current = setTimeout(() => {
+                retryTimerRef.current = null;
+                const current = targetRef.current;
+                if (!mountedRef.current || !current || detectCwdTargetKey(current) !== key) return;
+                const isHidden =
+                  windowHiddenRef.current ||
+                  (typeof document !== 'undefined' && document.visibilityState === 'hidden');
+                if (isHidden) {
+                  const resumeWhenVisible = () => {
+                    if (
+                      windowHiddenRef.current ||
+                      (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+                    ) {
+                      return;
+                    }
+                    deferredRetryRef.current = null;
+                    visibilityCleanupRef.current?.();
+                    visibilityCleanupRef.current = null;
+                    const visibleTarget = targetRef.current;
+                    if (!mountedRef.current || !visibleTarget || detectCwdTargetKey(visibleTarget) !== key) {
+                      return;
+                    }
+                    void runProbe(visibleTarget, autoRetryAttempt + 1);
+                  };
+                  deferredRetryRef.current = resumeWhenVisible;
+                  if (typeof document !== 'undefined') {
+                    document.addEventListener('visibilitychange', resumeWhenVisible);
+                    visibilityCleanupRef.current = () => {
+                      document.removeEventListener('visibilitychange', resumeWhenVisible);
+                    };
+                  }
+                  return;
+                }
+                void runProbe(current, autoRetryAttempt + 1);
+              }, delayMs);
+            }
+          }
+          return null;
+        });
+      inFlightRef.current = { key, promise };
+      return promise;
+    },
+    [clearPendingRetry],
+  );
 
   useEffect(() => {
     if (!cwd) {
-      setSnapshot({ target: null, data: null, loading: false });
+      clearPendingRetry();
+      inFlightRef.current = null;
+      setSnapshot({ target: null, data: null, loading: false, failed: false });
       return;
     }
+    const owner = getDataOwnerGeneration();
     const requestTarget: DetectCwdTarget = {
       cwd,
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
       refreshEpoch,
+      retryTick,
     };
-    let cancelled = false;
-    setSnapshot({ target: requestTarget, data: null, loading: true });
-    invokeDetectCwd(cwd, deviceLinkDeviceId)
-      .then((data) => {
-        if (cancelled) return;
-        setSnapshot({ target: requestTarget, data, loading: false });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        log.warn('[useDetectCwd] failed:', err);
-        setSnapshot({ target: requestTarget, data: null, loading: false });
-      });
+    const effectKey = detectCwdTargetKey(requestTarget);
+    void runProbe(requestTarget, 0);
     return () => {
-      cancelled = true;
+      clearPendingRetry();
+      if (inFlightRef.current?.key === effectKey) {
+        inFlightRef.current = null;
+      }
     };
-  }, [cwd, deviceLinkDeviceId, refreshEpoch]);
+  }, [cwd, deviceLinkDeviceId, refreshEpoch, retryTick, clearPendingRetry, runProbe]);
 
-  return detectCwdStateForTarget(snapshot, target);
+  const retry = useCallback(() => {
+    setRetryTick((current) => current + 1);
+  }, []);
+
+  const resolve = useCallback((): Promise<DetectCwdResp | null> => {
+    const active = targetRef.current;
+    if (!active) return Promise.resolve(null);
+    const key = detectCwdTargetKey(active);
+    if (inFlightRef.current && inFlightRef.current.key === key) {
+      return inFlightRef.current.promise;
+    }
+    const currentSnapshot = snapshotRef.current;
+    if (
+      currentSnapshot.target &&
+      detectCwdTargetKey(currentSnapshot.target) === key &&
+      !currentSnapshot.loading &&
+      currentSnapshot.data !== null
+    ) {
+      return Promise.resolve(currentSnapshot.data);
+    }
+    return runProbe(active);
+  }, [runProbe]);
+
+  const resolved = detectCwdStateForTarget(snapshot, target);
+  const state: DetectCwdState = resolved.loading && cachedData
+    ? { data: cachedData, loading: false, failed: false }
+    : resolved;
+  return {
+    ...state,
+    retry,
+    resolve,
+  };
 }
 
 interface BranchesState {
@@ -200,24 +368,38 @@ export function useBranches(
   baseRepo: string | null,
   deviceLinkDeviceId?: string | null,
 ): BranchesState {
-  const [snapshot, setSnapshot] = useState<BranchesSnapshot>({
-    target: null,
-    branches: [],
-    current: null,
-    loading: false,
-    failed: false,
-  });
-  const [tick, setTick] = useState(0);
   const target: BranchesTarget | null = baseRepo
     ? { baseRepo, deviceLinkDeviceId: deviceLinkDeviceId ?? null }
     : null;
+  const cacheKey = baseRepo ? JSON.stringify([deviceLinkDeviceId ?? null, baseRepo]) : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const cachedRes = cacheKey ? branchesCache.get(cacheKey, ownerForCache) ?? null : null;
+  const [snapshot, setSnapshot] = useState<BranchesSnapshot>(() => (
+    target && cachedRes
+      ? {
+          target,
+          remoteDefaultBranch: cachedRes.remoteDefaultBranch,
+          branches: cachedRes.branches ?? [],
+          current: cachedRes.current ?? null,
+          loading: false,
+          failed: false,
+        }
+      : {
+          target: null,
+          branches: [],
+          current: null,
+          loading: false,
+          failed: false,
+        }
+  ));
+  const [tick, setTick] = useState(0);
 
   const refetch = useCallback(() => {
     setTick((t) => t + 1);
   }, []);
 
   useEffect(() => {
-    if (!baseRepo) {
+    if (!baseRepo || !cacheKey) {
       setSnapshot({
         target: null,
         branches: [],
@@ -227,6 +409,7 @@ export function useBranches(
       });
       return;
     }
+    const owner = getDataOwnerGeneration();
     const requestTarget: BranchesTarget = {
       baseRepo,
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
@@ -234,10 +417,21 @@ export function useBranches(
     const isSameTarget = (prev: BranchesSnapshot) =>
       prev.target?.baseRepo === requestTarget.baseRepo &&
       prev.target?.deviceLinkDeviceId === requestTarget.deviceLinkDeviceId;
+    const warm = branchesCache.get(cacheKey, owner) ?? null;
     let cancelled = false;
     setSnapshot((prev) => {
       if (isSameTarget(prev) && !prev.failed && !prev.loading) {
         return prev;
+      }
+      if (warm) {
+        return {
+          target: requestTarget,
+          remoteDefaultBranch: warm.remoteDefaultBranch,
+          branches: warm.branches ?? [],
+          current: warm.current ?? null,
+          loading: false,
+          failed: false,
+        };
       }
       return {
         target: requestTarget,
@@ -249,7 +443,8 @@ export function useBranches(
     });
     invokeListBranches(baseRepo, deviceLinkDeviceId)
       .then((res: ListBranchesResp) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        branchesCache.set(cacheKey, res, owner);
         setSnapshot({
           target: requestTarget,
           remoteDefaultBranch: res.remoteDefaultBranch,
@@ -260,7 +455,7 @@ export function useBranches(
         });
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         log.warn('[useBranches] failed:', err);
         setSnapshot((prev) => {
           if (isSameTarget(prev) && !prev.failed && !prev.loading) {
@@ -278,9 +473,20 @@ export function useBranches(
     return () => {
       cancelled = true;
     };
-  }, [baseRepo, deviceLinkDeviceId, tick]);
+  }, [baseRepo, deviceLinkDeviceId, tick, cacheKey]);
 
-  return { ...branchesStateForTarget(snapshot, target), refetch };
+  const resolved = branchesStateForTarget(snapshot, target);
+  if (resolved.loading && cachedRes) {
+    return {
+      remoteDefaultBranch: cachedRes.remoteDefaultBranch,
+      branches: cachedRes.branches ?? [],
+      current: cachedRes.current ?? null,
+      loading: false,
+      failed: false,
+      refetch,
+    };
+  }
+  return { ...resolved, refetch };
 }
 
 interface SuggestNameState {
@@ -400,7 +606,7 @@ export function sparseProfilesStateForTarget(
   };
 }
 
-function isUnsupportedSparseProfilesChannel(error: unknown): boolean {
+export function isUnsupportedSparseProfilesChannel(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED|unsupported channel|legacy peer/i.test(message);
 }
@@ -410,30 +616,56 @@ export function useSparseProfiles(
   deviceLinkDeviceId?: string | null,
 ): SparseProfilesState & { retry: () => void } {
   const [tick, setTick] = useState(0);
-  const [snapshot, setSnapshot] = useState<SparseProfilesSnapshot>({
-    target: null,
-    profiles: [],
-    loading: false,
-    failed: false,
-  });
   const target: SparseProfilesTarget | null = baseRepo
     ? { baseRepo, deviceLinkDeviceId: deviceLinkDeviceId ?? null }
     : null;
+  const cacheKey = baseRepo ? JSON.stringify([deviceLinkDeviceId ?? null, baseRepo]) : null;
+  const ownerForCache = getDataOwnerGeneration();
+  const cachedRes = cacheKey ? sparseProfilesCache.get(cacheKey, ownerForCache) ?? null : null;
+  const [snapshot, setSnapshot] = useState<SparseProfilesSnapshot>(() => (
+    target && cachedRes
+      ? {
+          target,
+          profiles: cachedRes.profiles,
+          ...(cachedRes.defaultProfile ? { defaultProfile: cachedRes.defaultProfile } : {}),
+          loading: false,
+          failed: false,
+        }
+      : {
+          target: null,
+          profiles: [],
+          loading: false,
+          failed: false,
+        }
+  ));
 
   useEffect(() => {
-    if (!baseRepo) {
+    if (!baseRepo || !cacheKey) {
       setSnapshot({ target: null, profiles: [], loading: false, failed: false });
       return;
     }
+    const owner = getDataOwnerGeneration();
     const requestTarget: SparseProfilesTarget = {
       baseRepo,
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
     };
+    const warm = sparseProfilesCache.get(cacheKey, owner) ?? null;
     let cancelled = false;
-    setSnapshot({ target: requestTarget, profiles: [], loading: true, failed: false });
+    setSnapshot(
+      warm
+        ? {
+            target: requestTarget,
+            profiles: warm.profiles,
+            ...(warm.defaultProfile ? { defaultProfile: warm.defaultProfile } : {}),
+            loading: false,
+            failed: false,
+          }
+        : { target: requestTarget, profiles: [], loading: true, failed: false },
+    );
     invokeListSparseProfiles(baseRepo, deviceLinkDeviceId)
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        sparseProfilesCache.set(cacheKey, res, owner);
         setSnapshot({
           target: requestTarget,
           profiles: res.profiles,
@@ -443,22 +675,33 @@ export function useSparseProfiles(
         });
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         log.warn('[useSparseProfiles] failed:', error);
-        setSnapshot({
+        setSnapshot((prev) => ({
           target: requestTarget,
-          profiles: [],
+          profiles: prev.target?.baseRepo === baseRepo && prev.target.deviceLinkDeviceId === (deviceLinkDeviceId ?? null) && !prev.failed && !prev.loading ? prev.profiles : [],
           loading: false,
           failed: !isUnsupportedSparseProfilesChannel(error),
-        });
+        }));
       });
     return () => {
       cancelled = true;
     };
-  }, [baseRepo, deviceLinkDeviceId, tick]);
+  }, [baseRepo, deviceLinkDeviceId, tick, cacheKey]);
 
+  const resolved = sparseProfilesStateForTarget(snapshot, target);
+  const retry = useCallback(() => setTick((current) => current + 1), []);
+  if (resolved.loading && cachedRes) {
+    return {
+      profiles: cachedRes.profiles,
+      ...(cachedRes.defaultProfile ? { defaultProfile: cachedRes.defaultProfile } : {}),
+      loading: false,
+      failed: false,
+      retry,
+    };
+  }
   return {
-    ...sparseProfilesStateForTarget(snapshot, target),
-    retry: useCallback(() => setTick((current) => current + 1), []),
+    ...resolved,
+    retry,
   };
 }

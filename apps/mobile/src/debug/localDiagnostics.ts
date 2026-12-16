@@ -50,6 +50,8 @@ let debugBytes = 0;
 let dropped = 0;
 const MAX_PENDING_BYTES = 512 * 1024;
 const JANK_METRICS_EVERY_TICKS = 15;
+const SNAPSHOT_PERSIST_INTERVAL_MS = 30_000;
+let lastSnapshotPersistAt = -Infinity;
 
 function utf8ByteLength(text: string): number {
   let bytes = 0;
@@ -139,6 +141,7 @@ export function hydrateDiagnostics(): Promise<void> {
     persistedCardOpenedAt = cardOpenedAt;
     persistedCardRequestId = cardRequestId;
     persistedAutoCloseAt = autoCloseAt;
+    lastSnapshotPersistAt = Date.now();
     updateDebugSink();
   })());
 }
@@ -162,16 +165,26 @@ export function recordDiagnostic(...args: unknown[]): void {
   dirty = true;
 }
 
-export function flushDiagnostics(): Promise<void> {
-  if (flushing) return writes.then(flushDiagnostics);
+function flushDiagnosticsInternal(forceSnapshot: boolean): Promise<void> {
+  if (flushing) return writes.then(() => flushDiagnosticsInternal(forceSnapshot));
   const retained = retainedEvents(events);
   if (retained.length !== events.length) {
     events = retained;
     dirty = true;
   }
-  if (!ready || (!dirty && debugBatch.length === 0 && !dropped)) return writes;
-  const needsSnapshotWrite = dirty;
-  dirty = false;
+  const now = Date.now();
+  const metadataDirty =
+    override !== persistedOverride ||
+    cardOpenedAt !== persistedCardOpenedAt ||
+    cardRequestId !== persistedCardRequestId ||
+    autoCloseAt !== persistedAutoCloseAt;
+  const snapshotDue =
+    now < lastSnapshotPersistAt ||
+    now - lastSnapshotPersistAt >= SNAPSHOT_PERSIST_INTERVAL_MS;
+  const needsSnapshotWrite =
+    dirty && (forceSnapshot || metadataDirty || snapshotDue);
+  if (!ready || (!needsSnapshotWrite && debugBatch.length === 0 && !dropped)) return writes;
+  if (needsSnapshotWrite) dirty = false;
   flushing = true;
   const batch =
     (debugBatch.length > 0 ? debugBatch.join("") : "") +
@@ -205,6 +218,7 @@ export function flushDiagnostics(): Promise<void> {
         persistedCardOpenedAt = snapshotOpenedAt;
         persistedCardRequestId = snapshotRequestId;
         persistedAutoCloseAt = snapshotCloseAt;
+        lastSnapshotPersistAt = Date.now();
         snapshotPersisted = true;
       }
     }
@@ -217,6 +231,10 @@ export function flushDiagnostics(): Promise<void> {
       flushing = false;
     });
   return pending;
+}
+
+export function flushDiagnostics(): Promise<void> {
+  return flushDiagnosticsInternal(true);
 }
 
 export function diagnosticCardOpenedAt(requestId: string): number | undefined {
@@ -377,7 +395,7 @@ export function startLocalDiagnostics(): () => void {
       mobileDebugLog("debug", "performance", "jank metrics", takeJankMetrics());
       mobileDebugLog("debug", "performance", "sync work metrics", takeSyncWorkMetrics());
     }
-    void flushDiagnostics().catch(() => {});
+    void flushDiagnosticsInternal(false).catch(() => {});
   };
   const stopLoopSampler = () => {
     if (loopTimer !== undefined) clearInterval(loopTimer);

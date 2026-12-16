@@ -32,8 +32,18 @@ export type BotGroupChatState =
 const PUSH_COALESCE_MS = 150;
 const READ_RECOVERY_MS = 30_000;
 const NO_PENDING: readonly DurableOutboxRecord[] = [];
+const MAX_CACHED_GROUPS = 32;
 let cacheOwner = getMobileAuthOwner();
 const cachedGroups = new Map<string, BotGroupRemoteChatData>();
+function rememberCachedGroup(key: string, group: BotGroupRemoteChatData): void {
+  cachedGroups.delete(key);
+  cachedGroups.set(key, group);
+  while (cachedGroups.size > MAX_CACHED_GROUPS) {
+    const oldest = cachedGroups.keys().next().value;
+    if (oldest === undefined) break;
+    cachedGroups.delete(oldest);
+  }
+}
 export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string, threadRootId?: string, notificationResponse?: string) {
   const server = useChatServerGroup(groupId, !host.deviceId, threadRootId, notificationResponse);
   const { invoke, openLink, status, connectionEpoch, presenceVersion, getPresenceAvailability, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
@@ -78,7 +88,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     }).then(resource => {
       if (!resource || cancelled || !authority.current() || revision !== fresh.current || identityRef.current !== identity) return;
       const group = botGroupChatDataFromResource(resource)!;
-      cachedGroups.set(cacheKey, group); recovery.current.hasGroup = true;
+      rememberCachedGroup(cacheKey, group); recovery.current.hasGroup = true;
       setState({ identity, value: { kind: 'ready', group } });
     });
     return () => { cancelled = true; };
@@ -102,7 +112,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       const incoming = botGroupChatDataFromResource(resource);
       if (!incoming || incoming.id !== groupId) throw new Error('INVALID_GROUP_DATA');
       const group = reuseJsonSnapshot(cachedGroups.get(cacheKey), incoming);
-      fresh.current++; cachedGroups.set(cacheKey, group);
+      fresh.current++; rememberCachedGroup(cacheKey, group);
       void writeConversationDisk(authority, resource);
       recovery.current.hasGroup = true;
       setState(previous => previous.identity === owner && previous.verified && previous.verifiedNotification === requestNotification && previous.value.kind === 'ready' && previous.value.group === group

@@ -302,6 +302,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   const url = `ws://127.0.0.1:${server.address().port}`;
   const clients = new Set();
   let runtime;
+  let handoffProviders = [provider];
   t.after(async () => {
     for (const item of clients) item.client.stop();
     await runtime?.stop();
@@ -459,7 +460,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const worktree = createHostWorktreeLifecycle(profile);
     host = createHostDeviceLink({ getOrca: () => orca, profileDir: profile, worktree,
       sessionHandoff: isSelfDeviceId => createHostSessionHandoff({ input, worktree, isSelfDeviceId,
-        readProviders: async () => [provider], agents: () => ['codex'], hasCindyAiApiKey: () => true,
+        readProviders: async () => handoffProviders, agents: () => ['codex'], hasCindyAiApiKey: () => true,
         assertProviderExecutionSupported() {}, broadcastCreated() {} }),
       remoteWorker: request => createHostRemoteWorker({ input, modelGroups: {
         async prepare(id) {
@@ -778,6 +779,23 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const catalog = await call(desktop, ORCA_REMOTE_WORKER_MODELS_CHANNEL, { agent: 'codex' });
     assert.ok(catalog.codex.some(item => item.id === model.id));
     assert.equal(catalog.modelCatalogInvalidations, undefined);
+    const alternate = { ...provider, id: 'visible-alternate' };
+    handoffProviders = [{ ...provider, hidden: true }, alternate];
+    try {
+      const visible = await call(desktop, ORCA_REMOTE_WORKER_MODELS_CHANNEL, { agent: 'codex' });
+      assert.equal(visible.codex.find(item => item.id === model.id)?.defaultProviderId, alternate.id);
+      for (const [id, source, expected] of [
+        ['implicit-visible-worker', undefined, alternate.id],
+        ['explicit-hidden-worker', provider.id, provider.id],
+      ]) {
+        await call(desktop, ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: id, providerId: source });
+        assert.equal((await runtime.maker.getSessionMeta(id)).providerId, expected);
+        assert.equal(runtime.maker.getSession(id).options.providerId, expected);
+        await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId: id });
+      }
+    } finally {
+      handoffProviders = [provider];
+    }
     for (const [id, options, reason] of [
       ['invalid-directory', { workingDir: path.join(profile, 'missing') }, /directory|路径|目录/i],
       ['external-agent', { agentDeviceId: 'ios' }, /UNSUPPORTED_CAPABILITY/],

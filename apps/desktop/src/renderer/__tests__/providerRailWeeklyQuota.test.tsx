@@ -7,7 +7,7 @@ import { ModelPickerAccountProvider, useModelPickerAccount } from '@/components/
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
 import { ModelPoolQuotaSummary, useModelPoolQuota } from '@/components/new-chat/ModelPoolQuota';
 import { MixedBalanceLookupProvider } from '@/components/new-chat/MixedBalance';
-import type { ProviderShareReceived } from '@cindy/device-link';
+import { sharedTaskHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
@@ -351,6 +351,34 @@ describe('provider weekly quota identity and windows', () => {
     await act(async () => {});
     expect(result.current?.weightedPool).toMatchObject({ measuredMemberCount: oneLogin ? 1 : 2, usableNowPercent: oneLogin ? 100 : 50 });
     expect(result.current?.members.map((member) => member.remaining)).toEqual(oneLogin ? [100, 100] : [100, 100, 0]);
+  });
+
+  it('keeps a shared-task host account unassigned without asking the host or this computer', async () => {
+    const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    const invoke = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    let push: ((value: { deviceId: string; channel: string }, stamp?: unknown) => void) | undefined;
+    Object.assign(window, { electronAPI: {
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      deviceLink: { invoke, onRemotePush: (listener: typeof push) => { push = listener; return () => {}; } },
+    } });
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    function Account() {
+      const account = useModelPickerAccount('anthropic');
+      return <span>{account ? `${account.identity ?? 'unassigned'}` : 'none'}</span>;
+    }
+    const tree = (deviceId: string) =>
+      <ModelPickerAccountProvider enabled providerIds={['anthropic']} deviceId={deviceId} taskId="task-1"><Account /></ModelPickerAccountProvider>;
+    const view = render(tree(peer));
+    await act(async () => {});
+    act(() => window.dispatchEvent(new Event('focus')));
+    await act(async () => {});
+    expect(push).toBeUndefined();
+    expect(view.container.textContent).toBe('unassigned');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+    view.rerender(tree('another-device'));
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith('another-device', 'maker:subscription-accounts', [{ action: 'preview', providerId: 'anthropic' }]);
   });
 
   it.each(['device', 'task', 'owner'] as const)('hides retained quota after a %s change and rejects the old reply', async change => {

@@ -398,13 +398,14 @@
     "annotateImageUnavailable": "Annotate image (unavailable)"
   },
   "queue": {
+    "savingLocally": "Saving…",
     "continueSystemInstruction": "Continue the unfinished session (system instruction)",
     "systemInstruction": "System instruction",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Retry Send",
     "clearError": "Clear Error",
-    "usageLimitAutoContinueAt": "Continues automatically at {{time}}",
-    "usageLimitAutoContinueCancel": "Cancel Auto-Continue",
+    "usageLimitAutoContinueAt": "Auto-retry · {{time}}",
+    "usageLimitAutoContinueCancel": "Cancel Auto-Retry",
     "networkRecoveryAutoContinue": "Continues automatically when network returns",
     "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",

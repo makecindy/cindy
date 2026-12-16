@@ -826,6 +826,27 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
         targetSessionId: 's1', expectedGeneration: 4,
         patch: { effort: 'low', permissionMode: 'auto', agentDeviceId: null },
       }));
+      await expect(within({
+        action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
+        patch: { harness: 'acp', providerId: 'openai' },
+      })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      await expect(within({
+        action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
+        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: true },
+      })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      expect(await within({
+        action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
+        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', agentDeviceId: 'local' },
+      })).toMatchObject({ ok: true, generation: 5 });
+      expect(setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+        targetSessionId: 's1', expectedGeneration: 4,
+        patch: {
+          harness: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          model: 'default',
+          agentDeviceId: null,
+        },
+      }));
       expect(await within({ action: 'stop-turn', sessionId: 's1' })).toMatchObject({ ok: true, status: 'waiting-for-safe-point' });
       expect(await within({ action: 'control-session', sessionId: 's1', control: { action: 'pause' } })).toMatchObject({ ok: true, result: { executionPaused: true } });
 

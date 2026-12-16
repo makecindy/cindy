@@ -6,6 +6,17 @@ import { registerMakerSessionCreateHandler } from '../sessionCreateHandler';
 import { IpcHarness } from './helpers/ipcHarness';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:session-create'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 function createSessionStub(overrides: Record<string, unknown> = {}) {
   return {
     id: 'session-1',
@@ -20,12 +31,14 @@ function createDeps(overrides: Record<string, unknown> = {}) {
   return {
     bootstrapSession: vi.fn().mockResolvedValue({
       session: createSessionStub(),
+      didCreateSessionRow: true,
       didInjectOrcaInstructions: false,
       didInjectProjectContext: true,
     }),
     markOrcaRoleIfNeeded: vi.fn(),
     markKnownNonOrcaIfApplicable: vi.fn(),
     sendWorkerReadyMessage: vi.fn(),
+    notifyPluginSessionCreated: vi.fn(),
     broadcastSessionCreated: vi.fn(),
     logCreateSession: vi.fn(),
     warnStderr: vi.fn(),
@@ -34,6 +47,22 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('maker session CREATE_SESSION IPC handler', () => {
+  it.each([false, true])('notifies plugins once for a remote ACP dialogue retried with the same id (defer=%s)', async deferRuntimeStart => {
+    const harness = new IpcHarness();
+    const deps = createDeps({ prepareSession: vi.fn() });
+    const session = createSessionStub({ agentKind: 'acp' });
+    deps.bootstrapSession.mockResolvedValueOnce({ session, didCreateSessionRow: true })
+      .mockResolvedValueOnce({ session, didCreateSessionRow: false });
+    registerMakerSessionCreateHandler(harness, deps);
+    const args = { id: session.id, agentKind: 'acp', providerId: 'acp-plugin:test:harness',
+      workspaceKind: 'dialogue', workingDir: '/dialogue', model: 'm', deferRuntimeStart };
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, args);
+    expect(deps.notifyPluginSessionCreated).toHaveBeenCalledExactlyOnceWith({ sessionId: session.id });
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, args);
+    expect(deps.notifyPluginSessionCreated).toHaveBeenCalledOnce();
+    expect(deps.broadcastSessionCreated).toHaveBeenCalledTimes(2);
+  });
+
   it('durably opens a deferred dialogue without starting the Agent', async () => {
     const harness = new IpcHarness();
     const prepared = {
@@ -56,6 +85,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     await vi.waitFor(() => expect(prepareSession).toHaveBeenCalledOnce());
     await expect(pending).resolves.toEqual(prepared);
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
     expect(deps.logCreateSession).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'codex',
       model: 'gpt-5.4',
@@ -89,6 +119,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     });
     expect(prepareSession).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(deps.notifyPluginSessionCreated).toHaveBeenCalledTimes('resumeSessionId' in patch || 'orcaRole' in patch ? 0 : 1);
   });
 
   it('falls back for existing tasks and never acknowledges failed deferred persistence', async () => {
@@ -136,6 +167,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     deps.bootstrapSession.mockRejectedValue(new Error('storage unavailable'));
     await expect(harness.invoke(MAKER_INVOKE.CREATE_SESSION, { ...args, planMode: true }))
       .rejects.toThrow('storage unavailable');
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
     expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
   });
 
@@ -237,6 +269,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
   });
 
   it('maps credential mode busy from bootstrap to CREDENTIAL_SWITCH_BUSY', async () => {
+    warn.mockClear();
     const harness = new IpcHarness();
     const deps = createDeps({
       bootstrapSession: vi
@@ -255,6 +288,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
 
     expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
     expect(deps.sendWorkerReadyMessage).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -264,19 +298,24 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     ['[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE] /repo/.claude/settings.json sets ANTHROPIC_BASE_URL', 'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE'],
     ['[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)', 'REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE'],
   ])('maps remote route error %s to %s', async (message, code) => {
+    warn.mockClear();
     const harness = new IpcHarness();
     const deps = createDeps({
-      bootstrapSession: vi.fn().mockRejectedValue(new Error(message)),
+      bootstrapSession: vi.fn().mockRejectedValue(new Error(message, {
+        cause: new Error('private credential diagnostic'),
+      })),
     });
     registerMakerSessionCreateHandler(harness, deps);
 
-    await expect(
-      harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
-        agentKind: 'claude-code',
-        workingDir: 'C:\\repo',
-        model: 'claude-opus-4-6',
-      }),
-    ).rejects.toMatchObject({ code });
+    const result = harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      agentKind: 'claude-code',
+      workingDir: 'C:\\repo',
+      model: 'claude-opus-4-6',
+    });
+    await expect(result).rejects.toMatchObject({ code, message: `[${code}] ${message}` });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    if (code === 'REMOTE_PROVIDER_UPDATING') expect(warn).not.toHaveBeenCalled();
+    else expect(warn).toHaveBeenCalledExactlyOnceWith('session create route admission failed %j', { code });
   });
 
   it('rethrows non-remote errors unchanged', async () => {
@@ -326,6 +365,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
       orcaRole: 'lead',
     });
     expect(deps.markOrcaRoleIfNeeded).toHaveBeenCalledWith('session-1', 'lead');
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
   });
 
   it('does not mark worker role until addWorker creates the team link', async () => {
@@ -341,6 +381,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
       orcaRole: 'worker',
     });
     expect(deps.markOrcaRoleIfNeeded).not.toHaveBeenCalled();
+    expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
     expect(deps.sendWorkerReadyMessage).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'session-1' }),
     );
@@ -421,6 +462,7 @@ it('closes the returned instance once when terminal cancellation interrupts publ
   expect(String(failure)).toContain('REMOTE_AGENT_EXPIRED');
   expect(close).toHaveBeenCalledExactlyOnceWith((await deps.bootstrapSession.mock.results[0]!.value).session);
   finishRole(); await Promise.resolve(); await Promise.resolve();
+  expect(deps.notifyPluginSessionCreated).not.toHaveBeenCalled();
   expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
   expect(deps.sendWorkerReadyMessage).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();

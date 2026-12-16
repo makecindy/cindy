@@ -210,6 +210,33 @@ describe('模型面板底部「配置模型」', () => {
       providerId: 's-shared', modelId: 's-model', agentDevice: share,
     }));
   });
+  it.each([
+    ['[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner]', 'chat.remoteError.MODEL_CATALOG_UNCONFIRMED'],
+    ['[DEVICE_LINK_DEVICE_OFFLINE] offline', 'providerShare.received.offlineNote'],
+    ['[REMOTE_AGENT_SHARE_REMOVED] removed', 'chat.remoteError.REMOTE_AGENT_SHARE_REMOVED'],
+    ['[DEVICE_LINK_TIMEOUT] timed out', 'newChat.modelSelector.remoteLoadFailed'],
+  ])('explains the catalog failure without exposing the raw error: %s', async (error, message) => {
+    catalogs.shareError = error;
+    renderPanel();
+    await browse(share.name);
+    expect(screen.getByRole('alert').textContent).toContain(message);
+    expect(screen.getByRole('alert').textContent).not.toContain(error);
+  });
+
+  it('keeps the shared source reachable when the host returns an empty provider list', async () => {
+    const original = catalogs.byDevice['share:abc'];
+    catalogs.byDevice['share:abc'] = [];
+    try {
+      const panel = renderPanel();
+      await browse(share.name);
+      expect(screen.getByRole('alert').textContent).toContain('newChat.modelSelector.remoteEmpty');
+      expect(screen.getByRole('button', { name: 'newChat.modelSelector.retryRemoteModels' })).toBeTruthy();
+      expect(panel.onUnifiedSelect).not.toHaveBeenCalled();
+    } finally {
+      catalogs.byDevice['share:abc'] = original;
+    }
+  });
+
   it('keeps a share whose owner computer is offline in the rail and explains it instead of an empty list', async () => {
     catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: false }];
     shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',

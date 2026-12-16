@@ -56,6 +56,7 @@ export interface WorktreeMaintenanceOptions {
   onReady?(): Promise<void>;
   recycleCurrentSession(sessionId: string, status: string): Promise<void>;
   onAttemptComplete?(): Promise<void>;
+  onWorktreeChanged?(sessionId: string): void;
 }
 
 const unsafeResourceReasons = new Set([
@@ -464,7 +465,7 @@ export class WorktreeRecycleMaintenance {
   }
 
   private async reconcileGitLockPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
-    let changed = false;
+    const changedSessionIds = new Set<string>();
     for (const candidate of records) {
       if (!candidateForGitLockRelabel(candidate)) continue;
       try {
@@ -484,7 +485,7 @@ export class WorktreeRecycleMaintenance {
             resourceId: record.id,
             lockName,
           });
-          changed = true;
+          changedSessionIds.add(record.meta.sessionId);
         });
       } catch (error) {
         log.warn('worktree git-lock reclassification postponed', {
@@ -493,7 +494,8 @@ export class WorktreeRecycleMaintenance {
         });
       }
     }
-    return changed;
+    for (const sessionId of changedSessionIds) this.options.onWorktreeChanged?.(sessionId);
+    return changedSessionIds.size > 0;
   }
 
   private async releaseObsoleteSnapshots(): Promise<void> {
@@ -583,10 +585,15 @@ export class WorktreeRecycleMaintenance {
           const ownerRows = rowsByOwner.get(record.meta.sessionId) ?? [];
           if (!ownerRows.length || ownerRows.some((row) => row.source === 'bot'
             || (row.status !== 'archived' && row.status !== 'deleted'))) continue;
+          const currentRow = ownerRows.find((row) => row.currentDatabase);
+          if (currentRow?.status === 'archived' && latest.phase === 'pending' && latest.meta.pendingCommit
+            && store.get(latest.meta.sessionId)?.pendingCommit === latest.meta.pendingCommit) {
+            this.attempts.set(this.key(latest), { count: 0, checks: 0, notBefore: Infinity });
+            continue;
+          }
           this.chargeAttempt(record);
           charged = true;
           attempted = true;
-          const currentRow = ownerRows.find((row) => row.currentDatabase);
           if (currentRow) {
             await this.options.recycleCurrentSession(record.meta.sessionId, currentRow.status!);
           } else {

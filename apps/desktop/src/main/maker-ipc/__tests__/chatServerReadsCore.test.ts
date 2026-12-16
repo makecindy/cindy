@@ -35,7 +35,7 @@ describe('chatServerReadsCore', () => {
 
   it('projects thread rows and backs off after a rate limit without calling the server again', async () => {
     let offset = 0;
-    const api = vi.fn(async (route: string) => {
+    const api = vi.fn(async (route: string): Promise<unknown> => {
       if (route.includes('/threads?')) return {
         threads: [{ replyCount: 1, lastReplySeq: '12', lastReplyAt: '', root: msg(ROOT, 10, 'root'), latestReply: msg('r', 12, '', BOB),
           unread: { count: 2, mentioned: true, latestSeq: '12' }, recentResponders: [{ id: 'r', authorId: ANN, authorName: 'old' }] },
@@ -56,6 +56,16 @@ describe('chatServerReadsCore', () => {
       rootId: ROOT, rootText: 'root', unread: { count: 2, mentioned: true, latest: 12 },
       responders: [{ id: 'r', authorBotId: 'bot-ann', authorName: 'Ann' }], lastReply: { authorName: 'Bob', text: '[file]' },
     });
+    api.mockResolvedValueOnce({
+      threads: [{ replyCount: 0, lastReplySeq: '15', lastReplyAt: '', following: true, participated: true,
+        root: { ...msg(ROOT, 15, 'body text'), title: 'Topic Title', threadRootId: null }, latestReply: null,
+        unread: { count: 0, mentioned: false, latestSeq: null } }],
+      hasMore: false, nextBefore: null,
+    });
+    const topicList = await list({ groupId: ROOM, scope: 'mine' });
+    expect(topicList.threads).toEqual([expect.objectContaining({
+      rootId: ROOT, rootText: 'Topic Title', replyCount: 0, following: true, participated: true, lastReply: null, lastReplySeq: '15',
+    })]);
     const retryAt = Date.now() + 60_000;
     api.mockRejectedValueOnce(new ChatResponseError('RATE_LIMITED', 429, retryAt));
     await expect(list({ groupId: ROOM })).rejects.toMatchObject({ at: retryAt });

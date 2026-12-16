@@ -13,6 +13,7 @@ const requireFromMain = createRequire(__filename);
 const binaryName = 'cindy-windows-taskbar.node';
 
 export interface WindowsTaskbarNative extends WindowsDeepLinkNative {
+  isServiceSession(): boolean;
   readBrowserManifest(key: string): string | null;
   setOverlayIcon(handle: Buffer, png: Buffer | null, description: string): void;
   taskbarButtonCreatedMessage(): number;

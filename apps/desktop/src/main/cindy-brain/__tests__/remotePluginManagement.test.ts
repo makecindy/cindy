@@ -1474,13 +1474,14 @@ describe('interactive page consent transactions', () => {
     expect(f.ghosts[0].uiCapabilityApproved).toBeUndefined();
     expect(await f.invoke('operation', { operationId: f.input.operationId })).toMatchObject({ phase: 'failed', errorCode: 'NOT_FOUND' });
   });
-  it.each([false, true])('ordinary install carries negotiated page approval=%s into the existing prompt', async negotiated => {
+  it.each([undefined, 1, 2])('ordinary install negotiates page and pet consent separately (version=%s)', async version => {
     const f = pages();
     f.deps.market.install = vi.fn(async (_id, _options, prompt) => {
-      expect(prompt.uiCapabilityApproval).toBe(negotiated);
+      expect(prompt.uiCapabilityApproval).toBe(version !== undefined);
+      expect(prompt.composerPetApproval).toBe(version === 2);
       return { ghost: f.ghosts[0] };
     });
-    await f.invoke('begin', { operationId: 'install-page', kind: 'install', pluginId: 'weather', expectedReleaseId: 'r1', ...(negotiated ? { uiConsentVersion: 1 } : {}) });
+    await f.invoke('begin', { operationId: 'install-page', kind: 'install', pluginId: 'weather', expectedReleaseId: 'r1', ...(version ? { uiConsentVersion: version } : {}) });
     await flush(); expect(f.deps.market.install).toHaveBeenCalledOnce();
   });
 });

@@ -58,6 +58,7 @@ export interface MobileRemoteMediaFetchOptions {
   playback?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
+  onFileExportStart?: () => void;
   retainBackground?: (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => Promise<void>;
   onProgress?: (loaded: number, total: number) => void;
   stream?: boolean;
@@ -85,6 +86,7 @@ export interface MobileRemoteMediaResolverDeps {
 export interface MobileRemoteMediaResolveOptions {
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
+  onFileExportStart?: () => void;
   discardBackgroundOssKey?: (key: string) => void;
   onProgress?: (loaded: number, total: number) => void;
   stream?: boolean;
@@ -222,6 +224,7 @@ export async function resolveMobileRemoteMedia(
   const fetchOpts = {
     ...(media.kind === 'video' && opts?.stream !== false ? { playback: true } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
+    ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
     ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
     ...(stream === false && !opts?.thumbnail && !opts?.preview ? { retainBackground: async (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => {
       if (!result.ossKey || isCurrent?.() === false) return;

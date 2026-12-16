@@ -43,6 +43,7 @@ export type BotSkillErrorCode =
   | 'SKILL_NAME_UNUSABLE'
   | 'SKILL_BODY_TOO_LARGE'
   | 'SKILL_LIMIT_REACHED'
+  | 'READ_FAILED'
   | 'NOT_FOUND'
   | 'OWNER_SCOPE_CHANGED';
 
@@ -306,12 +307,13 @@ function settingsSkillDir(userDataDir: string, botId: string, slug: string, enab
   return result;
 }
 
-async function readSkillFilePath(skillDir: string, unlinked = false): Promise<string | null> {
+async function readSkillFilePath(skillDir: string, unlinked = false, strict = false): Promise<string | null> {
   for (const candidate of ['SKILL.md', 'skill.md']) {
     const filePath = path.join(skillDir, candidate);
     try {
       if ((await (unlinked ? fs.lstat(filePath) : fs.stat(filePath))).isFile()) return filePath;
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
   return null;
@@ -323,41 +325,48 @@ export async function listBotSkills(
   includeDisabled = true,
   enabled = true,
   access?: BotSkillAccess,
+  unreadable?: Set<string>,
 ): Promise<BotSkillSummary[]> {
   const dir = settingsSkillRoot(userDataDir, botId, enabled, access);
   if (access) assertBotSkillDirectory(settingsSkillAnchor(userDataDir, enabled, access), dir);
-  const out = await listBotSkillsInDirectory(dir, enabled, access !== undefined);
-  if (includeDisabled && enabled) out.push(...await listBotSkills(userDataDir, botId, false, false, access));
+  const out = await listBotSkillsInDirectory(dir, enabled, access !== undefined, undefined, unreadable);
+  if (includeDisabled && enabled) out.push(...await listBotSkills(userDataDir, botId, false, false, access, unreadable));
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function listBotSkillsInDirectory(dir: string, enabled: boolean, readOnly: boolean,
   includeSlug?: (slug: string) => boolean,
+  unreadable?: Set<string>,
 ): Promise<BotSkillSummary[]> {
   let entries: string[];
   try {
     entries = (await fs.readdir(dir, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => entry.name);
-  } catch {
-    entries = [];
+  } catch (error) {
+    if (unreadable && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new BotSkillStoreError('READ_FAILED', 'Could not list personal skills');
+    }
+    return [];
   }
   const out: BotSkillSummary[] = [];
   for (const slug of entries.sort()) {
     if (includeSlug && !includeSlug(slug)) continue;
     const skillDir = path.join(dir, slug);
-    const filePath = await readSkillFilePath(skillDir, readOnly);
-    if (!filePath) continue;
+    let filePath: string | null;
     let parsed: ReturnType<typeof parseBotSkillFile>;
     let frontmatterBytes: number;
     let bodyStartLine: number;
     try {
+      filePath = await readSkillFilePath(skillDir, readOnly, unreadable !== undefined);
+      if (!filePath) continue;
       const source = await readCompatibleBotSkillSource(filePath, slug, !readOnly);
       parsed = parseBotSkillFile(source);
       const header = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(source)?.[0] ?? '';
       frontmatterBytes = Buffer.byteLength(header || source);
       bodyStartLine = header ? header.split('\n').length : 1;
     } catch {
+      unreadable?.add(slug);
       continue;
     }
     out.push({
