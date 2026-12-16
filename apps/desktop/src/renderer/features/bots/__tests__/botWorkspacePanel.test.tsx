@@ -12,7 +12,7 @@ import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveSchedul
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
-import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
+import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
@@ -32,6 +32,10 @@ const h = vi.hoisted(() => ({
   openBotGlanceTab: vi.fn(async () => 'tab-1'),
   patchState: vi.fn(),
   sessions: [] as Session[],
+  sessionsLoading: false,
+  realCreators: false,
+  discoverySettled: true,
+  remoteLoading: new Set<string>(),
   remoteSessions: [] as Session[],
   attention: new Map<string, 'done' | 'awaiting' | 'error'>(),
   runningIds: new Set<string>(),
@@ -113,7 +117,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ dataOwnerId: 'fixture-owner', isAuthenticated: true }),
 }));
 vi.mock('@/hooks/useCCSessions', () => ({
-  useCCSessions: () => ({ sessions: h.sessions, patchLocal: vi.fn(), refreshSessions: vi.fn() }),
+  useCCSessions: () => ({ sessions: h.sessions, isLoading: h.sessionsLoading, patchLocal: vi.fn(), refreshSessions: vi.fn() }),
 }));
 vi.mock('@/cindy-brain/PluginUiContributions', () => ({
   readPluginUiEntries: () => [],
@@ -146,6 +150,8 @@ vi.mock('@/features/cc-agent/lib/sessionBindingAction', () => ({
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => h.remoteSessions,
+  useRemoteInitialDiscoverySettled: () => h.discoverySettled,
+  useRemoteBootstrapLoadingDeviceIds: () => h.remoteLoading,
   useRemoteSessionScheduleInfo: () => undefined,
   useRemoteSessionScheduleBindings: () => [],
   remoteProjectsStore: {
@@ -204,12 +210,17 @@ vi.mock('@/lib/orcaSessionIdentity', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/orcaSessionIdentity')>()),
   resolveSessionRoute: async (id: string) => `/cc-agent/${id}`,
 }));
-vi.mock('../botFollowScopes', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../botFollowScopes')>()),
-  useTaskCreatorIndex: () => new Map([['creator:["local","bot-1"]', new Set(['local:bot-1'])]]),
-  matchesTaskCreators: () => true,
-}));
+vi.mock('../botFollowScopes', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../botFollowScopes')>();
+  return { ...actual,
+    useTaskCreatorIndex: () => h.realCreators ? actual.useTaskCreatorIndex()
+      : new Map([['creator:["local","bot-1"]', new Set(['local:bot-1'])]]),
+    matchesTaskCreators: () => true,
+  };
+});
 vi.mock('../botStore', () => ({
+  hasLoadedBotProfiles: () => true,
+  ensureBotProfilesLoaded: async () => {},
   useBotProfiles: () => [{ id: 'bot-1', name: 'Cindy', sessions: [{ id: 'root-s1', role: 'canonical' }] }],
   useBotUnreadCounts: () => ({}),
 }));
@@ -272,6 +283,10 @@ function makeSession(overrides: Partial<Session> & { id: string; title: string }
 
 beforeEach(() => {
   h.sessions = [];
+  h.sessionsLoading = false;
+  h.realCreators = false;
+  h.discoverySettled = true;
+  h.remoteLoading = new Set();
   h.remoteSessions = [];
   h.attention = new Map();
   h.runningIds = new Set();
@@ -296,6 +311,41 @@ afterEach(() => {
 });
 
 describe('classifyBotWorkspaceTasks', () => {
+  it('waits for delegated ownership before publishing the initial partner snapshot', async () => {
+    let resolveScopes!: (scopes: Array<{ botId: string; delegatedSessionIds: string[] }>) => void;
+    const followScopes = vi.fn(() => new Promise<Array<{ botId: string; delegatedSessionIds: string[] }>>(resolve => { resolveScopes = resolve; }));
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: { localDb: { bots: { workbench: { followScopes } } } } });
+    setDataOwnerGeneration('delegated-hydration-owner');
+    h.realCreators = true;
+    h.sessions = [makeSession({ id: 'delegated-only', title: 'Delegated old result', lastTurnEndedAt: 1000 })];
+    h.attention = new Map([['delegated-only', 'done']]);
+    const partners = [{ rowKey: 'local:bot-1', bot: { id: 'bot-1', sessionId: 'root-s1' } }];
+    const view = renderHook(() => useBotNestedTasksMap(partners));
+    try {
+      await waitFor(() => expect(followScopes).toHaveBeenCalledTimes(1));
+      expect(view.result.current.get('local:bot-1')?.initialSnapshotReady).not.toBe(true);
+      await act(async () => { resolveScopes([{ botId: 'bot-1', delegatedSessionIds: ['delegated-only'] }]); });
+      await waitFor(() => expect(view.result.current.get('local:bot-1')).toMatchObject({ initialSnapshotReady: true, unreadDoneCount: 1 }));
+    } finally { view.unmount(); Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: previous }); }
+  });
+  it('distinguishes initial loading from a loaded empty partner snapshot, including remote bootstrap', () => {
+    h.sessionsLoading = true;
+    const partners = [{ rowKey: 'local:bot-1', bot: { id: 'bot-1', sessionId: 'root-s1' } }];
+    const view = renderHook(() => useBotNestedTasksMap(partners));
+    expect(view.result.current.has('local:bot-1')).toBe(false);
+    h.sessionsLoading = false;
+    h.discoverySettled = false;
+    view.rerender();
+    expect(view.result.current.has('local:bot-1')).toBe(false);
+    h.discoverySettled = true;
+    h.remoteLoading = new Set(['remote-host']);
+    view.rerender();
+    expect(view.result.current.has('local:bot-1')).toBe(false);
+    h.remoteLoading = new Set();
+    view.rerender();
+    expect(view.result.current.get('local:bot-1')).toMatchObject({ initialSnapshotReady: true, unreadDoneKeys: [] });
+  });
   it('limits archived history without losing older active inbox/working tasks or remote unread project completions', () => {
     const old = '2026-12-01T09:00:00Z';
     const running = makeSession({ id: 'old-running', title: 'Running', userSendAt: old, updatedAt: old });
@@ -354,6 +404,7 @@ describe('classifyBotWorkspaceTasks', () => {
       ['t-arch', 'done'],
     ]);
     expect(summary.unreadDoneCount).toBe(1);
+    expect(summary.unreadDoneKeys).toHaveLength(summary.unreadDoneCount);
   });
 
   it('keeps a read collaboration in the left sidebar of its partner until it is archived', () => {

@@ -10,6 +10,8 @@ const state = vi.hoisted(() => ({
   uploads: [] as string[],
   reads: 0,
   syncAttempts: [] as Array<string | undefined>,
+  preferenceOwners: [] as string[],
+  storage: new Map<string, string>(),
   failNextSync: false,
   failSyncAlways: false,
   tokenRead: undefined as { token: string } | undefined,
@@ -23,6 +25,13 @@ const state = vi.hoisted(() => ({
   foregroundListeners: new Set<(state: string) => void>(),
   auth: { initialized: true, isAuthenticated: true, accountGeneration: 1,
     user: { id: 'fixture-user' }, apiFetch: async () => ({}) },
+}));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => state.storage.get(key) ?? null,
+    setItem: async (key: string, value: string) => { state.storage.set(key, value); },
+    removeItem: async (key: string) => { state.storage.delete(key); },
+  },
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }),
   usePathname: () => '/', useGlobalSearchParams: () => ({}) }));
@@ -44,6 +53,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en
 vi.mock('@/notifications/notificationActionRunner', () => ({ handleNotificationActionResponse: () => false }));
 vi.mock('@/notifications/pushNotifications', () => ({
   configureForegroundNotificationBehavior() {}, registerNotificationActionCategories: async () => {}, isPushSupported: () => true,
+  setPushTaskBadgePreferenceOwner: (owner: string) => { state.preferenceOwners.push(owner); },
   captureActivePushTokenRead: () => state.tokenRead,
   readPushEnabled: async () => state.readRotationEnabled ? state.readRotationEnabled() : state.enabled,
   retryPendingUnregister: async () => {
@@ -88,7 +98,7 @@ const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(async () => {
   await act(async () => { for (const root of roots) root.unmount(); });
   roots.length = 0; state.uploads = []; state.reads = 0; state.failNextSync = false; state.enabled = true; state.confirmed = false;
-  state.syncAttempts = []; state.failSyncAlways = false;
+  state.syncAttempts = []; state.preferenceOwners = []; state.storage.clear(); state.failSyncAlways = false;
   state.nativeToken = 'initial-token'; state.unregisterAttempts = 0; state.pendingUnregister = false;
   state.tokenRead = undefined; state.readRotationEnabled = undefined; state.failAfterNativeRead = false;
   state.finishNativeRead = undefined;
@@ -312,4 +322,18 @@ it.each(['fails', 'succeeds'] as const)('coalesces directory refreshes while the
     installMobileAgentNetPush({ selected: () => false, mutate: async () => {}, clear: () => {},
       scope: () => null, refreshPreferences: async () => {} });
   }
+});
+
+it('reconciles push registration immediately when Home filter preferences change', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+  const root = createRoot(document.createElement('div'));
+  roots.push(root);
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  expect(state.preferenceOwners.at(-1)).toContain('fixture-user');
+  const attemptsBefore = state.syncAttempts.length;
+  await act(async () => {
+    await saveHomeViewPreferences({ hideAutomations: true });
+  });
+  expect(state.syncAttempts.length).toBeGreaterThan(attemptsBefore);
 });

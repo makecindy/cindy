@@ -246,6 +246,17 @@ export function sessionRuntimeGenerationMatches(
   return expectedGeneration === undefined || getSessionRuntimeGeneration(sessionId) === expectedGeneration;
 }
 
+export function captureSessionRuntimeOverrideCleanup(sessionId: string): (() => void) | undefined {
+  const state = states.get(sessionId);
+  if (!state?.effectiveOverride || state.pending) return;
+  const { generation, effectiveOverride } = state;
+  return () => {
+    if (states.get(sessionId) !== state || state.generation !== generation
+      || state.pending || state.effectiveOverride !== effectiveOverride) return;
+    state.effectiveOverride = null;
+  };
+}
+
 export function recordUserSessionRuntimeMutation(
   sessionId: string,
   options?: { preserveEffective?: boolean },

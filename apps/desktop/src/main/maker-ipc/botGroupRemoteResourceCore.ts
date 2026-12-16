@@ -398,6 +398,7 @@ export interface BotGroupRemoteResourcePorts {
   runWrite?(context: RemoteResourceHostContext, run: () => Promise<RemoteActionInvokeResponse>): Promise<RemoteActionInvokeResponse>;
   executionAvailable?: boolean;
   hostExecutionReady?(): boolean;
+  topicLockManagement?: boolean;
 }
 
 type ExecutionMethods = Pick<BotGroupChatService,
@@ -458,6 +459,8 @@ export function createBotGroupRemoteResourceProvider(
     client.primitives.includes(BOT_GROUP_EXECUTION_PRIMITIVE) && ports.hostExecutionReady?.() === true;
   const readOnlyUnsupported = (client: { primitives: readonly string[] }) =>
     ports.executionAvailable === false && !client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE) && !executionNegotiated(client);
+  const topicLockManaged = (group: BotGroupDetail) =>
+    ports.topicLockManagement === true && group.serverBacked === true && group.supportsTopicLock === true;
 
   const readVisibleGroup = async (groupId: string, execution = false): Promise<BotGroupDetail> => {
     const owner = requireService();
@@ -520,6 +523,7 @@ export function createBotGroupRemoteResourceProvider(
                 : executionAvailable ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_READ_ONLY_PRIMITIVE,
               fallbackMarkdown: fallbackMarkdown(detail),
               data: { ...botGroupRemoteChatData(detail, executionAvailable),
+                ...(topicLockManaged(detail) ? { supportsTopicLockManagement: true } : {}),
                 ...(hostExecution ? {
                 supportsGroupExecution: true, supportsPersonalMask: false, supportsAttachments: false,
               } : {}) },
@@ -673,6 +677,16 @@ export function createBotGroupRemoteResourceProvider(
           const receipt = await current.chatServer.manage({ groupId, action: { type: 'notifications', mode: input.mode as 'all' | 'mentions' | 'none' } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
+        }
+        case 'lockTopic': {
+          if (!topicLockManaged(visibleGroup) || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
+          if (typeof input.messageId !== 'string' || typeof input.locked !== 'boolean')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'lockTopic', messageId: input.messageId, locked: input.locked } });
+          if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
+          result = { ok: true };
+          break;
         }
         case 'readers': {
           if (!visibleGroup.serverBacked || !current.chatServer?.readers || typeof input.messageId !== 'string')

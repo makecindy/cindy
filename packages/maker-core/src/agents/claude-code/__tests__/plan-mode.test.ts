@@ -267,6 +267,22 @@ describe('ClaudeCodeAgent plan mode', () => {
     expect(validateBuffer).toHaveBeenCalledOnce();
   });
 
+  it('explains a rejected image without creating a native file mention or losing user text', async () => {
+    const workingDir = await makeTempDir();
+    const imagePath = path.join(workingDir, '@broken.png');
+    await fs.writeFile(imagePath, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const validateBuffer = vi.fn(async () => false);
+    const content = await toClaudeSdkContent([
+      { type: 'text', text: 'FIRST_TEXT keep this request' },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ], { process: async input => input, validateBuffer });
+    expect(content).toEqual(expect.stringContaining('FIRST_TEXT keep this request'));
+    expect(content).toEqual(expect.stringContaining('failed image validation'));
+    expect(content).not.toContain('@');
+    expect(content).not.toContain(workingDir);
+    expect(validateBuffer).toHaveBeenCalledOnce();
+  });
+
   it('keeps review text, file references, and a native image in one real SDK turn', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(
       false,
@@ -889,8 +905,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  it('keeps a truncated image as a path reference instead of native inline data', async () => {
+  it('explains a truncated image without sending a path for native hydration', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(false);
+    const iterator = handle.events()[Symbol.asyncIterator]();
     const imagePath = path.join(workingDir, 'truncated.png');
     await fs.writeFile(
       imagePath,
@@ -907,7 +924,15 @@ describe('ClaudeCodeAgent plan mode', () => {
     });
 
     const sdkInput = (await nextInput).value;
-    expect(sdkInput?.message?.content).toBe(`@"${imagePath}" Inspect this image.`);
+    expect(sdkInput?.message?.content).toContain('Inspect this image.');
+    expect(sdkInput?.message?.content).toContain('failed image validation');
+    expect(sdkInput?.message?.content).not.toContain('@');
+    expect(sdkInput?.message?.content).not.toContain(imagePath);
+    const events = [await nextEvent(iterator), await nextEvent(iterator)];
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'error',
+      data: { message: expect.stringContaining('was omitted because its data is invalid'), isTerminal: false },
+    }));
     await handle.close();
   });
 

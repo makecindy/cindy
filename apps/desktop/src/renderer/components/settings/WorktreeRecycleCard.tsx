@@ -6,6 +6,7 @@ import {
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import {
   isDeviceLinkDirectoryStopped,
   isDeviceLinkPermissionDeniedError,
@@ -54,9 +55,17 @@ function remoteRecordKey(record: PendingRemotePrecreatedWorktree): string {
   return `${record.deviceId}:${record.sessionId}:${record.createdAt}`;
 }
 
+const worktreeRecycleOverviewCache = createOwnerScopedLruCache<
+  string,
+  { policy?: WorktreeAutoCleanupPolicy; overview?: WorktreeStorageOverviewResponse }
+>(16);
+const WORKTREE_RECYCLE_CACHE_KEY = 'local';
+const overviewCacheKey = (project: string | undefined) => `overview:${project ?? ''}`;
+
 export function WorktreeRecycleCard() {
   const { t, i18n } = useTranslation();
   const confirmDialog = useOptionalConfirmDialog();
+  const cachedGovernance = worktreeRecycleOverviewCache.get(WORKTREE_RECYCLE_CACHE_KEY);
   const [rows, setRows] = useState<WorktreeRecycleStatus[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [remoteRecords, setRemoteRecords] = useState<PendingRemotePrecreatedWorktree[]>([]);
@@ -71,7 +80,7 @@ export function WorktreeRecycleCard() {
   const deviceLinkDirectoryBlockedRef = useRef(false);
   const statusRevisionRef = useRef(0);
 
-  const [policy, setPolicy] = useState<WorktreeAutoCleanupPolicy>({
+  const [policy, setPolicy] = useState<WorktreeAutoCleanupPolicy>(() => cachedGovernance?.policy ?? {
     ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
     customized: false,
   });
@@ -90,8 +99,13 @@ export function WorktreeRecycleCard() {
 
   const refreshPolicy = useCallback(async () => {
     const epochAtStart = policyWriteEpoch.current;
+    const owner = getDataOwnerGeneration();
     const nextPolicy = await window.electronAPI?.worktreeGetAutoCleanupPolicy?.().catch(() => undefined);
-    if (nextPolicy && policyWriteEpoch.current === epochAtStart) setPolicy(nextPolicy);
+    if (nextPolicy && policyWriteEpoch.current === epochAtStart && isDataOwnerGenerationCurrent(owner)) {
+      const previous = worktreeRecycleOverviewCache.get(WORKTREE_RECYCLE_CACHE_KEY, owner);
+      worktreeRecycleOverviewCache.set(WORKTREE_RECYCLE_CACHE_KEY, { ...previous, policy: nextPolicy }, owner);
+      setPolicy(nextPolicy);
+    }
   }, []);
 
   const refreshGovernance = useCallback(async (refreshSizes = false, nextCursor?: string): Promise<void> => {
@@ -110,6 +124,7 @@ export function WorktreeRecycleCard() {
           ? readWorktreeOverview(refreshSizes, false, view.id, view.project, { cursor: nextCursor ?? view.cursor, forceRefresh: refreshSizes }).then((nextOverview) => {
               if (nextOverview && mountedRef.current && viewRef.current === view && isDataOwnerGenerationCurrent(owner)) {
                 if (nextCursor) view.cursor = nextCursor;
+                else worktreeRecycleOverviewCache.set(overviewCacheKey(view.project), { overview: nextOverview }, owner);
                 setOverview(nextOverview);
               }
             }).catch(() => undefined)
@@ -131,7 +146,7 @@ export function WorktreeRecycleCard() {
       void refreshPolicy();
       return;
     }
-    setOverview(null);
+    setOverview(worktreeRecycleOverviewCache.get(overviewCacheKey(project))?.overview ?? null);
     const viewId = crypto.randomUUID();
     viewRef.current = { id: viewId, project };
     void refreshGovernance();

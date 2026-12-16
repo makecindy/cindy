@@ -268,20 +268,40 @@ const settle = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
 
-it('keeps the Windows 26300 taskbar-compatible mask opaque and capture-excluded', async () => {
+it.each(['10.0.22000', '10.0.22631', '10.0.26100', '10.0.26200', '10.0.26300'])(
+  'keeps the Windows 11 %s taskbar-compatible mask opaque and capture-excluded',
+  async (windowsRelease) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    vi.mocked(release).mockReturnValueOnce(windowsRelease);
+    excludeMask.mockClear();
+    const f = fixture();
+    try {
+      await f.masks.set(true, () => true);
+      const window = state.windows[0];
+      expect(window.options).toMatchObject({ transparent: true, backgroundColor: '#000000' });
+      expect(window.setOpacity).toHaveBeenCalledWith(1);
+      expect(window.setOpacity).toHaveBeenCalledBefore(excludeMask);
+      expect(excludeMask).toHaveBeenCalledWith(window.getNativeWindowHandle());
+      expect(window.getBounds()).toEqual(state.displays[0].bounds);
+      expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+    } finally {
+      f.masks.stop();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it('keeps the Windows 10 mask on its default opaque surface', async () => {
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
-  vi.mocked(release).mockReturnValueOnce('10.0.26300');
+  vi.mocked(release).mockReturnValueOnce('10.0.19045');
   excludeMask.mockClear();
   const f = fixture();
   try {
     await f.masks.set(true, () => true);
     const window = state.windows[0];
-    expect(window.options).toMatchObject({ transparent: true, backgroundColor: '#000000' });
-    expect(window.setOpacity).toHaveBeenCalledWith(1);
-    expect(window.setOpacity).toHaveBeenCalledBefore(excludeMask);
+    expect(window.options).not.toHaveProperty('transparent');
+    expect(window.setOpacity).not.toHaveBeenCalled();
     expect(excludeMask).toHaveBeenCalledWith(window.getNativeWindowHandle());
-    expect(window.getBounds()).toEqual(state.displays[0].bounds);
-    expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
   } finally {
     f.masks.stop();
     vi.unstubAllGlobals();
