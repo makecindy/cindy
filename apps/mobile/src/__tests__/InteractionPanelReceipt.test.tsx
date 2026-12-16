@@ -105,7 +105,7 @@ vi.mock('lucide-react-native', async () => {
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended'
+    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.pluginPublish.remove'
       ? i18n.t(key, { ...options, lng: 'en' }) : key,
     i18n: { language: 'en' },
   }),
@@ -1979,4 +1979,86 @@ it('clears only the matching publish draft on desktop dismissal or an authoritat
   remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'still-pending', reason: 'resolved' });
   expect(readPluginPublishDraft('s1', 'still-pending')).toBeUndefined();
   expect(readPluginPublishDraft('s2', 'other-task')).toEqual(draft);
+});
+
+function colleague(membershipId: string, email: string | null) {
+  return { membershipId, email, displayName: 'Alex', department: { id: 'design', name: 'Design' }, active: true };
+}
+
+async function searchPublishMembers(members: ReturnType<typeof colleague>[]) {
+  publishDirectory.mockImplementation(async (path: string) => path.startsWith('/api/me/colleagues?') ? { members } : { departments: [] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'tool', name: 'Tool', version: '1', sizeBytes: 1 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny' }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  vi.useFakeTimers();
+  try {
+    const input = host.querySelector('input')!;
+    await act(async () => {
+      input.value = 'Alex';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(publishDirectory.mock.calls.map(([path]) => path)).toEqual(['/api/me/skill-audience-departments', '/api/me/colleagues?q=Alex']);
+  return () => Array.from(host.querySelectorAll('button')).filter(button => button.textContent?.includes('Alex'));
+}
+
+it('distinguishes namesakes when adding and removing mobile publish recipients', async () => {
+  const first = colleague('one', 'first@example.test');
+  const second = colleague('two', 'second@example.test');
+  const rows = await searchPublishMembers([first, second, { ...first, membershipId: 'inactive', active: false }]);
+  const labels = rows().map(button => button.textContent);
+  expect(labels).toHaveLength(2);
+  expect(labels[0]).toContain(first.email);
+  expect(labels[1]).toContain(second.email);
+  expect(rows().map(button => button.getAttribute('aria-label'))).toEqual(labels);
+  await act(async () => rows()[0]!.click());
+  await act(async () => rows().find(button => button.textContent === labels[1])!.click());
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness />));
+  expect(rows()).toHaveLength(2);
+  const removeFirst = rows().find(button => button.textContent?.includes('first@example.test'))!;
+  expect(removeFirst.getAttribute('aria-label')).toBe(removeFirst.textContent);
+  await act(async () => removeFirst.click());
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]!.textContent).toContain(second.email);
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true,
+    visibilityAudience: { type: 'matchAny', membershipIds: ['two'] },
+  });
+});
+
+it('keeps a single selectable row when the directory repeats the same member', async () => {
+  const member = colleague('one', null);
+  const rows = await searchPublishMembers([member, member]);
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]!.disabled).toBe(false);
+  await act(async () => rows()[0]!.click());
+  expect(readPluginPublishDraft('s1', requestId)?.members.map(item => item.membershipId)).toEqual(['one']);
+  expect(resolveInteraction).not.toHaveBeenCalled();
+});
+
+it('does not guess a publish recipient from indistinguishable rows', async () => {
+  const first = colleague('one', null);
+  const rows = await searchPublishMembers([first, colleague('two', null)]);
+  expect(rows()).toHaveLength(2);
+  for (const row of rows()) {
+    expect(row.textContent).toBe('Alex · Design');
+    expect(row.disabled).toBe(true);
+    await act(async () => row.click());
+  }
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="interaction.publish.confirm"]')?.disabled).toBe(true);
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  const cancel = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'interaction.pluginPublish.cancel')!;
+  await act(async () => cancel.click());
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, { sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: false });
 });

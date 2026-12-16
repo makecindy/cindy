@@ -13,7 +13,8 @@ import { AUTH_API_BASE_URL } from '@/config/env';
 import { spacing, textStyles, useTheme } from '@/theme';
 
 function memberName(member: AudienceMember) {
-  return [memberLabel(member), memberDetail(member)].filter(Boolean).join(' · ');
+  const parts = new Set([memberLabel(member), memberDetail(member), member.email]);
+  return [...parts].filter(Boolean).join(' · ');
 }
 
 export function TeamAudiencePicker({ draft, onChange, disabled }: {
@@ -72,6 +73,22 @@ export function TeamAudiencePicker({ draft, onChange, disabled }: {
     [byId.get(id)?.name ?? id, departmentParentName(id, byId)].filter(Boolean).join(' · ');
   const filtered = departments.filter(item => item.name.toLowerCase().includes(search.toLowerCase()));
   const email = audienceEmailCandidate(search, matches, searchError);
+  const results = [...new Map(matches?.map(member => [member.membershipId, member])).values()];
+  const labelOwners = new Map<string, string | null>();
+  for (const member of [...draft.members, ...results]) {
+    const label = memberName(member);
+    const owner = labelOwners.get(label);
+    labelOwners.set(label, owner === undefined || owner === member.membershipId ? member.membershipId : null);
+  }
+  const memberButton = (member: AudienceMember, removing: boolean) => {
+    const name = memberName(member);
+    const picked = removing || draft.members.some(item => item.membershipId === member.membershipId);
+    const covered = !removing && isMemberCovered(member, selected, byId);
+    const ambiguous = !picked && labelOwners.get(name) === null;
+    return <MainWindowActionButton key={(removing ? 'remove-member:' : 'member:') + member.membershipId} numberOfLines={0}
+      action={{ label: removing ? t(copy + '.remove', { name }) : name, active: picked || covered,
+        disabled: disabled || covered || ambiguous, onPress: () => onChange(toggleMember(draft, member, !picked)) }} />;
+  };
   const action = (label: string, onPress: () => void, active = false, key = label, covered = false) => (
     <MainWindowActionButton key={key} numberOfLines={2} action={{ label, active: active || covered, disabled: disabled || covered, onPress }} />
   );
@@ -83,7 +100,7 @@ export function TeamAudiencePicker({ draft, onChange, disabled }: {
     {specified && <View style={{ gap: spacing.xs }}>
       <Text style={body}>{t(copy + '.selected', { count: draftItemCount(draft) })}</Text>
       {draft.departmentIds.map(id => remove(departmentName(id), 'remove-dept:' + id, () => toggleDepartment(draft, id, false, byId)))}
-      {draft.members.map(m => remove(memberName(m), 'remove-member:' + m.membershipId, () => toggleMember(draft, m, false)))}
+      {draft.members.map(member => memberButton(member, true))}
       {draft.emails.map(value => remove(value, 'remove-email:' + value, () => toggleEmail(draft, value, false)))}
       {draft.roles.map(role => remove(t(copy + '.roleLabels.' + role), 'remove-role:' + role, () => removeRole(draft, role)))}
       {limitError && <Text style={body}>{t(copy + '.tooMany', { ...limitError, kind: t(copy + '.specified') })}</Text>}
@@ -94,11 +111,7 @@ export function TeamAudiencePicker({ draft, onChange, disabled }: {
         {action(t(copy + '.retry'), () => setRetry(value => value + 1))}
       </>}
       {!!matches?.length && <Text style={body}>{t(copy + '.members')}</Text>}
-      {matches?.map(member => {
-        const picked = draft.members.some(m => m.membershipId === member.membershipId);
-        return action(memberName(member), () => onChange(toggleMember(draft, member, !picked)), picked,
-          'member:' + member.membershipId, isMemberCovered(member, selected, byId));
-      })}
+      {results.map(member => memberButton(member, false))}
       {email &&
         action(t(copy + '.addEmail', { email }), () => onChange(toggleEmail(draft, email, !draft.emails.includes(email))), draft.emails.includes(email))}
       {filtered.length > 0 && <Text style={body}>{t(copy + '.departments')}</Text>}
