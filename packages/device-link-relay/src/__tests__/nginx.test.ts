@@ -218,6 +218,9 @@ it.each([
   ['if ( $https != "on" ) { return 302 /secure; }', ''],
   ['include snippets/redirect.conf;', 'if ($scheme = http) { return 308 https://$host$request_uri; }'],
   ['if ($http_x_forwarded_proto != https) { include snippets/redirect.conf; }', 'return https://private.example.test;'],
+  ['if ($http_x_forwarded_proto != https) { include snippets/redirect.conf; }', 'return 301 https://$host$request_uri;'],
+  [`${conditionalRedirect} include snippets/redirect.conf;`, 'if ($scheme = http) { return 308 /secure; }'],
+  [`if ($https != on) { return 302 /secure; } ${conditionalRedirect}`, ''],
 ])('rejects a server redirect before applying HTTP-01 configuration (%s)', (rule, snippet) => {
   h.files.set(site, `server { listen 80 default_server; ${rule} }`);
   if (snippet) h.files.set('/etc/nginx/snippets/redirect.conf', snippet);
@@ -228,6 +231,18 @@ it.each([
   expect(h.files).toEqual(before);
   expect(h.tests).toBe(0);
   expect(h.signals).toEqual([]);
+});
+
+it('isolates captures in another HTTP site and restores both sites on rollback', () => {
+  const other = 'server { listen 80; server_name other.example.test; location ~ ^/(.+) { return 200 "$1"; } }';
+  const original = `server { listen 80 default_server; ${conditionalRedirect} }\n${other}`;
+  h.files.set(site, original);
+  prepare();
+  expect(h.files.get(site)).toContain(other);
+  expect(h.files.get(site)).toContain('if ($cindy_relay_forwarded_proto != https) { return 301 https://$host$request_uri; }');
+  manageNginx('rollback');
+  expect(h.files.get(site)).toBe(original);
+  expect(h.files.get(main)).toBe(originalMain);
 });
 
 it('preserves unrelated conditions, location redirects and other HTTP sites', () => {
@@ -388,6 +403,23 @@ it('rejects a conditional redirect when the preserved HTTP-01 fallback uses a nu
     .replace('return 301 https://$host$request_uri;', `if ($host ~ ^([^.]+)) { set $tenant $1; } ${conditionalRedirect}`)
     .replace('root /var/www/acme;', 'root /var/www/acme/$1;');
   h.files.set(site, source);
+  const before = new Map(h.files);
+  expect(() => prepare()).toThrow('Cannot safely preserve the Nginx conditional redirect');
+  expect(h.files).toEqual(before);
+  expect(h.tests).toBe(0);
+  expect(h.signals).toEqual([]);
+});
+
+it.each([
+  ['direct', 'return 200 "tenant=$1";'],
+  ['included', 'include snippets/tenant.conf;'],
+])('rejects %s capture references in a location declared before a conditional redirect', (_, handler) => {
+  if (handler.startsWith('include')) h.files.set('/etc/nginx/snippets/tenant.conf', 'return 200 "tenant=$1";');
+  h.files.set(site, `server { listen 80;
+    if ($host ~ ^([^.]+)) { set $matched 1; }
+    location / { ${handler} }
+    ${conditionalRedirect}
+  }`);
   const before = new Map(h.files);
   expect(() => prepare()).toThrow('Cannot safely preserve the Nginx conditional redirect');
   expect(h.files).toEqual(before);

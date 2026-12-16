@@ -277,6 +277,7 @@ export interface QueueProjectionSource {
 }
 
 export interface InputProjection {
+  clearBoundary?: { deviceId: string; value: number | null };
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];

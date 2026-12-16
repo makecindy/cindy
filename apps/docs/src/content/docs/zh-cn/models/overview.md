@@ -16,8 +16,13 @@ sources:
   - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
-verified: 2026-12-05
-verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
+  - "apps/desktop/src/main/maker-host/auth-adapters.ts"
+  - "apps/desktop/src/main/maker-host/codex-global-rules.ts"
+  - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
+  - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
+verified: 2026-12-16
+verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -42,3 +47,14 @@ verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
 3. 若希望复用登录但隔离历史，请在反馈中说明这一需求。不要为清除 Recents 手动删除或搬移 Codex 状态库、会话文件或整个配置目录，以免影响原生任务和旧会话恢复。
 
 反馈只需包含 Cindy 版本、接入经过和新任务是否可见；无需提交凭据、完整目录或会话正文。
+
+## 切换 OpenAI 订阅账号后，为什么 Codex 没有沿用个人规则？
+
+本机 Codex 任务可以同时使用项目规则和账号目录中的个人规则。切换账号后，即使项目里的 `AGENTS.md` 仍然生效，也要单独核对个人规则。
+
+- **Cindy 创建的独立订阅账号**使用各自的配置目录（如 `~/.codex-cindy-…`）。这类目录不会自动同步 `~/.codex/AGENTS.md`。只给某个账号使用的规则，可以在确认该账号实际使用的目录后，维护其中的 `AGENTS.md`。
+- **连接已有登录**时，个人规则来自连接时选定的 Codex 目录。如果 Cindy 使用独立的历史目录，会从所选目录准备规则副本。请在源目录维护规则，已有的自管文件会保留。
+
+如果想在 Cindy 内的多个账号间沿用同一条偏好，打开 **设置 → 个性化**，找到 **自定义提示词**，输入偏好并点 **保存**。这项设置也适用于 Cindy 内的 Claude 会话。新建一个本机 Codex 任务验证效果，例如先设置“回答开头用一句话概括结论”，再提出一个普通问题。
+
+若结果与预期不符，核对这次任务实际使用的账号，并检查对应目录中是否另有 `AGENTS.override.md`。反馈时只需说明账号接入方式和相关文件是否存在，省略完整路径、规则正文和登录凭据。
