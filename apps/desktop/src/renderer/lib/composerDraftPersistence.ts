@@ -178,12 +178,19 @@ function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: numbe
 export function clearMigratedPersistedComposerDrafts(
   ownerPrefix: string,
   sessionIds: readonly string[],
+  through?: number,
 ): void {
   const store = storage();
   if (!store) return;
   for (const sessionId of sessionIds) {
     try {
-      store.removeItem(storageKeyFor(`${ownerPrefix}${sessionId}`));
+      const key = storageKeyFor(`${ownerPrefix}${sessionId}`);
+      if (through !== undefined) {
+        const raw = store.getItem(key);
+        const draft = raw && parseStored(raw);
+        if (!draft || draft.updatedAt > through) continue;
+      }
+      store.removeItem(key);
     } catch {
     }
   }
