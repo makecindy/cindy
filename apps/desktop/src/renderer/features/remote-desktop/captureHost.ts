@@ -1266,12 +1266,19 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         cancelDeferredMove = discardMove;
         const submitMove = (message: MoveBatch) => {
-          if (current !== generation || releasing || pendingMove >= 8) return;
+          if (current !== generation || releasing) return;
+          if (pendingMove >= 8) {
+            deferredMove = message.after === undefined ? { ...message, after: lastReliableSequence } : message;
+            return;
+          }
           noteInteractiveInput(message.events);
           pendingMove++;
           void api.input(lease, message.sequence, message.events, true)
             .catch(() => {})
-            .finally(() => { pendingMove--; });
+            .finally(() => {
+              pendingMove--;
+              if (deferredMove && moveDeadline === undefined) flushMove();
+            });
         };
         const flushMove = () => {
           const move = deferredMove;
@@ -1280,6 +1287,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         rtc.ondatachannel = ({ channel }) => {
           if (channel.label === 'input-move-v1') {
+            channel.onclose = discardMove;
             channel.onmessage = ({ data }) => {
               if (current !== generation || channel.readyState !== 'open') return;
               if (typeof data !== 'string' || data.length > 32_768) {
@@ -1324,6 +1332,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             return;
           }
           inputChannel = channel;
+          channel.onclose = discardMove;
           const inputOpened = () => {
             if (current !== generation || inputChannel !== channel || channel.readyState !== 'open') return;
             enablePortraitCrop();

@@ -1443,6 +1443,54 @@ it('coalesces moves that overtake a reliable press and discards moves overtaken 
   expect(h.api.input).toHaveBeenLastCalledWith('lease', 4, [motion], true);
 });
 
+it.each(['drain', 'release', 'close', 'hide', 'stop', 'overtake'] as const)(
+  'keeps only the latest saturated move without crossing a control boundary (%s)',
+  async (end) => {
+    const h = setup();
+    h.capture.mockResolvedValueOnce(h.video);
+    h.offer(false, false, false, 'auto', 60);
+    await flush();
+    const peer = h.peers[0] as any;
+    const reliable = { label: 'input-v1', readyState: 'open', close: vi.fn(), onmessage: null as any };
+    const move = { ...reliable, label: 'input-move-v1', onclose: null as any };
+    peer.ondatachannel({ channel: reliable });
+    peer.ondatachannel({ channel: move });
+    const complete: (() => void)[] = [];
+    h.api.input.mockImplementation(() => new Promise<void>((resolve) => complete.push(resolve)));
+    const motion = (sequence: number) => ({ kind: 'move', x: sequence / 100, y: 0.5 });
+    const send = (sequence: number, after = 0) => move.onmessage({
+      data: JSON.stringify({ sequence, after, events: [motion(sequence)] }),
+    });
+    for (let sequence = 1; sequence <= 20; sequence++) send(sequence);
+    expect(h.api.input).toHaveBeenCalledTimes(8);
+    if (end === 'release')
+      reliable.onmessage({ data: JSON.stringify({ sequence: 1, events: [{ kind: 'release' }] }) });
+    else if (end === 'close') {
+      move.readyState = 'closed';
+      move.onclose?.();
+    } else if (end === 'hide') h.hide(true);
+    else if (end === 'stop') h.stop();
+    else if (end === 'overtake') send(21, 1);
+    complete[0]();
+    await flush();
+    if (end === 'overtake') {
+      expect(h.api.input).toHaveBeenCalledTimes(8);
+      const press = { kind: 'button', button: 0, x: 0.3, y: 0.5, down: true };
+      reliable.onmessage({ data: JSON.stringify({ sequence: 1, events: [press] }) });
+      expect(h.api.input.mock.calls.slice(-2)).toEqual([
+        ['lease', 1, [press]], ['lease', 21, [motion(21)], true],
+      ]);
+    } else if (end === 'drain') {
+      expect(h.api.input).toHaveBeenLastCalledWith('lease', 20, [motion(20)], true);
+    }
+    for (const finish of complete) finish();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(h.api.input).toHaveBeenCalledTimes(
+      end === 'overtake' ? 10 : end === 'release' || end === 'drain' ? 9 : 8,
+    );
+  },
+);
+
 it('backs off during a queued drag and restores the idle ceiling on release', async () => {
   const h = setup();
   Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
