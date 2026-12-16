@@ -6,9 +6,7 @@ import {
   appleScreenSharingProbe,
   detectExternalRemoteSessions,
   hasAppleScreenSharingProcess,
-  hasEstablishedLocalTcpPort,
   hasRustDeskConnectionManager,
-  parseNetstatTcpOutput,
   parsePsArgsOutput,
   probeMacExternalRemoteSessions,
   rustDeskProbe,
@@ -18,51 +16,60 @@ import {
 import type { ExternalRemoteProviderId } from '../../../shared/awayGuard';
 
 describe('externalRemoteDetector parsers and probes', () => {
-  it('parses macOS netstat TCP output without matching outbound connections to port 5900', () => {
-    const stdout = [
-      'Active Internet connections (including servers)',
-      'Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)',
-      'tcp4       0      0  *.5900                 *.*                    LISTEN',
-      'tcp6       0      0  *.5900                 *.*                    LISTEN',
-      'tcp4       0      0  192.168.1.10.54321     192.168.1.20.5900      ESTABLISHED',
-      'tcp4       0      0  192.168.1.10.5900      192.168.1.30.60122     TIME_WAIT',
-      'tcp6       0      0  fe80::1%en0.5900       fe80::2%en0.51234      ESTABLISHED',
-    ].join('\n');
+  const idle = { apple: false, appleActive: false, uu: false, yosei: false };
+  const active = { ...idle, apple: true, appleActive: true };
+  const connected = 'pid 91(screensharingd): [0x01] 00:00:05 PreventSystemSleep named: "Remote user is connected"';
+  const user = 'pid 91(screensharingd): [0x02] 00:00:04 UserIsActive named: "Remote user active"';
+  const uu = 'pid 21(UURemoteServer): [0x03] 00:00:05 PreventUserIdleDisplaySleep named: "UURemote Disable Display Sleep"';
+  const yosei = 'pid 42(Yosei): [0x04] 00:00:04 PreventUserIdleDisplaySleep named: "Yosei: a device is showing this display"';
+  const reachable = 'pid 42(Yosei): [0x05] 12:00:00 PreventUserIdleSystemSleep named: "Yosei: keeping this Mac reachable"';
+  const snapshot = (...rows: string[]) => [
+    'Assertion status system-wide:',
+    'PreventSystemSleep ' + Number(rows.includes(connected)),
+    'PreventUserIdleDisplaySleep ' + Number(rows.includes(uu) || rows.includes(yosei)),
+    'Listed by owning process:', ...rows, 'No kernel assertions.',
+  ].join('\n');
+  const runner = (out: string, ps = 'screensharingd') =>
+    async (file: string) => file === '/bin/ps' ? ps : out;
 
-    const entries = parseNetstatTcpOutput(stdout);
-    expect(entries).toEqual([
-      { proto: 'tcp4', localPort: 5900, state: 'LISTEN' },
-      { proto: 'tcp6', localPort: 5900, state: 'LISTEN' },
-      { proto: 'tcp4', localPort: 54321, state: 'ESTABLISHED' },
-      { proto: 'tcp4', localPort: 5900, state: 'TIME_WAIT' },
-      { proto: 'tcp6', localPort: 5900, state: 'ESTABLISHED' },
-    ]);
-    expect(hasEstablishedLocalTcpPort(entries, 5900)).toBe(true);
-    expect(
-      hasEstablishedLocalTcpPort(
-        parseNetstatTcpOutput(
-          [
-            'tcp4 0 0 *.5900 *.* LISTEN',
-            'tcp4 0 0 192.168.1.10.54321 192.168.1.20.5900 ESTABLISHED',
-          ].join('\n'),
-        ),
-        5900,
-      ),
-    ).toBe(false);
+  it('never infers a session from an outbound connection or a listening daemon', async () => {
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(), 'screensharingd\nScreen Sharing'))).resolves.toEqual([]);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(user)))).resolves.toEqual([]);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected)))).resolves.toBe('apple-pending');
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, user),'ARDAgent'))).rejects.toThrow('Unconfirmed');
   });
 
-  it('detects Apple Screen Sharing and ARD only when both session process and local port 5900 are established', () => {
-    const established5900 = parseNetstatTcpOutput(
-      'tcp4 0 0 192.168.1.10.5900 192.168.1.30.60122 ESTABLISHED',
-    );
-    const listenOnly5900 = parseNetstatTcpOutput('tcp4 0 0 *.5900 *.* LISTEN');
+  it('recognizes standalone UU, combined remote sessions and the last remaining provider', async () => {
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(uu)))).resolves.toEqual(['uu-remote']);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(uu, connected, user)))).resolves.toEqual(['apple-screen-sharing', 'uu-remote']);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, user)))).resolves.toEqual(['apple-screen-sharing']);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(uu, connected)))).resolves.toEqual(['uu-remote']);
+  });
 
+  it('detects Yosei alongside other incoming tools without treating the resident app as a viewer', async () => {
+    const ps = '/Applications/Yosei.app/Contents/MacOS/Yosei';
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(reachable), ps))).resolves.toEqual([]);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(reachable, yosei), ps))).resolves.toEqual(['yosei']);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, yosei)))).resolves.toEqual(['yosei']);
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(connected, user, uu, yosei),
+      ps + '\nscreensharingd\n/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm'))).resolves.toEqual([
+      'apple-screen-sharing', 'rustdesk', 'uu-remote', 'yosei',
+    ]);
+  });
+
+  it('rejects missing process lists and damaged snapshots', async () => {
+    await expect(probeMacExternalRemoteSessions(runner(snapshot(), ''))).rejects.toThrow('Incomplete');
+    await expect(probeMacExternalRemoteSessions(runner(''))).rejects.toThrow('Incomplete');
+    await expect(probeMacExternalRemoteSessions(runner('truncated'))).rejects.toThrow('Incomplete');
+  });
+
+  it('detects Apple on matching session processes and confirmed activity', () => {
     expect(
       appleScreenSharingProbe.detect({
         processes: [
           '/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd',
         ],
-        tcpConnections: established5900,
+        assertions: active,
       }),
     ).toBe(true);
 
@@ -71,7 +78,7 @@ describe('externalRemoteDetector parsers and probes', () => {
         processes: [
           '/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent',
         ],
-        tcpConnections: established5900,
+        assertions: active,
       }),
     ).toBe(true);
 
@@ -80,7 +87,7 @@ describe('externalRemoteDetector parsers and probes', () => {
         processes: [
           '/System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle/Contents/MacOS/AppleVNCServer',
         ],
-        tcpConnections: established5900,
+        assertions: active,
       }),
     ).toBe(true);
 
@@ -89,7 +96,7 @@ describe('externalRemoteDetector parsers and probes', () => {
         processes: [
           '/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd',
         ],
-        tcpConnections: listenOnly5900,
+        assertions: idle,
       }),
     ).toBe(false);
 
@@ -101,7 +108,7 @@ describe('externalRemoteDetector parsers and probes', () => {
           '/usr/bin/ssh -L 5900:127.0.0.1:5900 host',
           '/usr/bin/grep screensharingd',
         ],
-        tcpConnections: established5900,
+        assertions: active,
       }),
     ).toBe(false);
 
@@ -117,7 +124,7 @@ describe('externalRemoteDetector parsers and probes', () => {
     expect(
       rustDeskProbe.detect({
         processes: ['/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm'],
-        tcpConnections: [],
+        assertions: idle,
       }),
     ).toBe(true);
 
@@ -137,7 +144,7 @@ describe('externalRemoteDetector parsers and probes', () => {
           '/Applications/RustDesk.app/Contents/MacOS/RustDesk --connect 123456',
           '/usr/bin/grep RustDesk --cm',
         ],
-        tcpConnections: [],
+        assertions: idle,
       }),
     ).toBe(false);
   });
@@ -150,7 +157,7 @@ describe('externalRemoteDetector parsers and probes', () => {
           '/Applications/RustDesk.app/Contents/MacOS/RustDesk --cm',
         ].join('\n');
       }
-      return 'tcp4 0 0 10.0.0.2.5900 10.0.0.9.55555 ESTABLISHED\n';
+      return snapshot(connected, user);
     });
 
     await expect(probeMacExternalRemoteSessions(runCommand)).resolves.toEqual([
@@ -158,7 +165,7 @@ describe('externalRemoteDetector parsers and probes', () => {
       'rustdesk',
     ]);
     expect(runCommand).toHaveBeenCalledWith('/bin/ps', ['-axo', 'args=']);
-    expect(runCommand).toHaveBeenCalledWith('/usr/sbin/netstat', ['-an', '-p', 'tcp']);
+    expect(runCommand).toHaveBeenCalledWith('/usr/bin/pmset', ['-g', 'assertions']);
 
     const customProbe: ExternalRemoteProviderProbe = {
       id: 'rustdesk',
@@ -166,7 +173,7 @@ describe('externalRemoteDetector parsers and probes', () => {
     };
     expect(
       detectExternalRemoteSessions(
-        { processes: parsePsArgsOutput('  custom-marker \n\n'), tcpConnections: [] },
+        { processes: parsePsArgsOutput('  custom-marker \n\n'), assertions: idle },
         [customProbe],
       ),
     ).toEqual(['rustdesk']);
@@ -230,6 +237,113 @@ describe('ExternalRemoteSessionWatcher', () => {
     await step(10_000);
     expect(probe).toHaveBeenCalledTimes(3);
     expect(cover).not.toHaveBeenCalled();
+  });
+
+  it.each(['yosei', 'uu-remote', 'apple-screen-sharing', 'rustdesk'] as const)(
+    'shields on the first confirmed %s disconnect even during keyboard or mouse activity',
+    async (provider) => {
+      const msSinceHidInput = vi.fn(async () => 0);
+      const msSinceOwnerInput = vi.fn(() => 0);
+      const { state, step, cover, confirmActive } = setup({
+        protectImmediately: true, msSinceOwnerInput, msSinceHidInput,
+      });
+      await confirmActive([provider]);
+      state.providers = [];
+      await step(1);
+      expect(cover).toHaveBeenCalledTimes(1);
+      expect(msSinceOwnerInput).not.toHaveBeenCalled();
+      expect(msSinceHidInput).not.toHaveBeenCalled();
+      await step(1);
+      expect(cover).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('requires a real, complete last disconnect after a display change or an interrupted probe', async () => {
+    const { state, step, watcher, cover, confirmActive } = setup({ protectImmediately: true });
+    await confirmActive(['uu-remote', 'yosei']);
+    state.providers = ['uu-remote'];
+    await watcher.displaysChanged();
+    state.providers = [];
+    state.probeError = new Error('incomplete');
+    await step();
+    expect(cover).not.toHaveBeenCalled();
+    state.probeError = null;
+    await watcher.displaysChanged();
+    expect(cover).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['lock', 'disable', 'cindy'] as const)('cancels an immediate cover across %s', async (change) => {
+    const { state, watcher, step, cover, confirmActive } = setup({ protectImmediately: true });
+    await confirmActive(['yosei']);
+    state.providers = [];
+    const checking = step(1);
+    if (change === 'disable') state.enabled = false;
+    if (change === 'lock') watcher.screenLockedNow();
+    if (change === 'cindy') state.cindyRemote = true;
+    await checking;
+    state.enabled = true;
+    state.cindyRemote = false;
+    await step(4_000);
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it('coalesces display removal during a running poll and covers on the queued recheck', async () => {
+    const { state, probe, watcher, cover, confirmActive } = setup({ protectImmediately: true });
+    await confirmActive(['yosei']);
+    const running = watcher.tick();
+    state.providers = [];
+    void watcher.displaysChanged();
+    void watcher.displaysChanged();
+    await running;
+    expect(probe).toHaveBeenCalledTimes(EXTERNAL_REMOTE_CONFIRM_SAMPLES + 2);
+    expect(cover).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to the system lock if a cover cannot start, without reporting cover success', async () => {
+    const lockOnFailure = vi.fn(async () => {});
+    const { state, confirmActive, step, logs, onCoverFailure } = setup({ protectImmediately: true, lockOnFailure });
+    await confirmActive(['yosei']);
+    state.coverError = new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    state.providers = [];
+    await step(1);
+    expect(lockOnFailure).toHaveBeenCalledOnce();
+    expect(onCoverFailure).toHaveBeenCalledOnce();
+    expect(logs).toContain('external remote fallback locked');
+    expect(logs).not.toContain('external remote disconnect covered');
+  });
+
+  it.each(['recover', 'reconnect', 'failed'] as const)(
+    'checks the connection before one recovery attempt when system lock also fails (%s)',
+    async (outcome) => {
+      const lockOnFailure = vi.fn(async () => {
+        if (outcome === 'reconnect') state.providers = ['yosei'];
+        if (outcome === 'recover') state.coverError = null;
+        throw new Error('DESKTOP_LOCK_FAILED');
+      });
+      const { state, confirmActive, step, cover, onCoverFailure } = setup({ protectImmediately: true, lockOnFailure });
+      await confirmActive(['yosei']);
+      state.coverError = new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      state.providers = [];
+      await step(1);
+      expect(lockOnFailure).toHaveBeenCalledOnce();
+      expect(cover).toHaveBeenCalledTimes(outcome === 'reconnect' ? 1 : 2);
+      expect(onCoverFailure).toHaveBeenCalledTimes(outcome === 'recover' ? 0 : 1);
+    },
+  );
+
+  it('does not re-lock the Mac after a lock and unlock during cover startup', async () => {
+    const lockOnFailure = vi.fn();
+    const { state, watcher, step, confirmActive } = setup({
+      protectImmediately: true, lockOnFailure,
+      cover: async () => {
+        watcher.screenLockedNow();
+        throw new Error('DESKTOP_LEASE_EXPIRED');
+      },
+    });
+    await confirmActive(['yosei']);
+    state.providers = [];
+    await step(1);
+    expect(lockOnFailure).not.toHaveBeenCalled();
   });
 
   it('ignores transient single-sample connections below confirmation threshold', async () => {
@@ -412,16 +526,104 @@ describe('ExternalRemoteSessionWatcher', () => {
     expect(cover).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['yosei', 'uu-remote'] as const)('waits for the last session when %s remains after overlap', async (last) => {
+    const { state, confirmActive, step, cover } = setup({ msSinceHidInput: async () => 60_000 });
+    await confirmActive(['uu-remote', 'yosei']);
+    state.providers = [last];
+    await step(EXTERNAL_REMOTE_SETTLE_MS + 1);
+    await step(EXTERNAL_REMOTE_SETTLE_MS + 1);
+    expect(cover).not.toHaveBeenCalled();
+    state.providers = [];
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    await step();
+    expect(cover).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the active Yosei session on system lock even if the service releases its assertion later', async () => {
+    const { state, confirmActive, watcher, step, cover } = setup();
+    await confirmActive(['yosei']);
+    state.locked = true;
+    watcher.screenLockedNow();
+    state.providers = [];
+    await step();
+    state.locked = false;
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(cover).not.toHaveBeenCalled();
+    expect(watcher.activeProviders).toEqual([]);
+  });
+
+  it('cancels the pending Yosei cover after local input before the first missing sample', async () => {
+    const { state, confirmActive, step, cover } = setup({ msSinceHidInput: async () => 5_500 });
+    await confirmActive(['yosei']);
+    state.providers = [];
+    await step(2_000);
+    await step(4_000);
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [15_000, 15_050, true],
+    [2_000, 15_050, false],
+    [15_000, 10, false],
+    [null, 15_050, false],
+    [15_000, null, false],
+    [null, null, false],
+  ] as const)('verifies a Yosei session idle reset against both HID readings (%s, %s)', async (first, last, expected) => {
+    const msSinceHidInput = vi.fn<() => Promise<number | null>>()
+      .mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+    const { state, cover, confirmActive, step } = setup({ msSinceHidInput });
+    await confirmActive(['yosei']);
+    state.providers = [];
+    state.sinceOwner = 11_000;
+    await step();
+    state.sinceOwner = 0;
+    await step(1_973);
+    expect(cover).not.toHaveBeenCalled();
+    expect(msSinceHidInput).not.toHaveBeenCalled();
+    state.sinceOwner = 2_000;
+    await step();
+    expect(msSinceHidInput).toHaveBeenCalledTimes(2);
+    await step(4_000);
+    expect(cover).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+
+  it.each([
+    { providers: ['yosei'], hid: false },
+    { providers: ['uu-remote'], hid: true },
+    { providers: ['yosei', 'uu-remote'], hid: true },
+  ] satisfies { providers: ExternalRemoteProviderId[]; hid: boolean }[])(
+    'keeps the session idle veto for $providers with HID available $hid',
+    async ({ providers, hid }) => {
+      const { state, cover, confirmActive, step } = setup(hid ? { msSinceHidInput: async () => 18_000 } : {});
+      await confirmActive(providers);
+      state.providers = [];
+      state.sinceOwner = 11_000;
+      await step();
+      state.sinceOwner = 0;
+      await step();
+      state.sinceOwner = 2_000;
+      await step();
+      expect(cover).not.toHaveBeenCalled();
+    },
+  );
+
   it('never treats probe errors as a disconnect and forwards cover failures cleanly', async () => {
     const { state, cover, onCoverFailure, step, confirmActive } = setup();
     await confirmActive(['apple-screen-sharing']);
 
-    state.probeError = new Error('netstat timeout');
+    state.probeError = new Error('process timeout');
     await step();
     await step(EXTERNAL_REMOTE_SETTLE_MS + 2_000);
     expect(cover).not.toHaveBeenCalled();
 
     state.probeError = null;
+    state.providers = [];
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(cover).not.toHaveBeenCalled();
+    await confirmActive(['uu-remote']);
     state.providers = [];
     state.coverError = new Error('DESKTOP_ACCESSIBILITY_REQUIRED');
     await step();
@@ -442,6 +644,225 @@ describe('ExternalRemoteSessionWatcher', () => {
     await step(EXTERNAL_REMOTE_SETTLE_MS);
     state.enabled = true;
     await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { clickAt: 4_400, jitter: 0 },
+    { clickAt: 4_400, jitter: 35 },
+    { clickAt: 5_700, jitter: 0 },
+    { clickAt: 6_150, jitter: 0 },
+    { clickAt: 7_500, jitter: 0 },
+  ])('cancels on HID input at $clickAt ms after loss at 4300 ms (jitter $jitter)', async ({ clickAt, jitter }) => {
+    const { state, watcher, cover } = setup({
+      msSinceHidInput: async () => state.now - clickAt,
+    });
+    for (const time of [2_000, 4_000, 6_000, 8_000 + jitter, 10_000 + jitter, 12_000 + jitter]) {
+      state.now = time;
+      state.providers = time < 4_300 ? ['apple-screen-sharing'] : [];
+      state.sinceOwner = time < clickAt ? 40_000 : Math.floor((time - clickAt) / 1_000) * 1_000;
+      await watcher.tick();
+    }
+    expect(cover).not.toHaveBeenCalled();
+    expect(watcher.activeProviders).toEqual([]);
+  });
+
+  it('keeps old HID activity and a final remote input distinct from local takeover', async () => {
+    const msSinceHidInput = vi.fn(async () => 8_035);
+    const { state, cover, confirmActive, step } = setup({ msSinceHidInput });
+    await confirmActive(['rustdesk']);
+    state.providers = [];
+    state.sinceOwner = 0;
+    await step();
+    state.sinceOwner = 2_000;
+    await step(2_035);
+    expect(msSinceHidInput).not.toHaveBeenCalled();
+    state.sinceOwner = 4_000;
+    await step();
+    await step();
+    expect(msSinceHidInput).toHaveBeenCalledTimes(2);
+    expect(cover).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates stale session history across probe errors', async () => {
+    const { state, cover, confirmActive, step } = setup({ msSinceHidInput: async () => 7_600 });
+    await confirmActive();
+    state.probeError = new Error('timeout');
+    await step();
+    state.probeError = null;
+    state.providers = [];
+    await step();
+    await step(4_000);
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it('does not reuse a prior takeover after reconnecting during the final HID check', async () => {
+    const { state, cover, confirmActive, step } = setup({
+      msSinceHidInput: vi.fn().mockImplementationOnce(async () => {
+        state.providers = ['rustdesk'];
+        return 4_600;
+      }).mockResolvedValue(10_600),
+    });
+    await confirmActive();
+    state.providers = [];
+    await step();
+    await step(4_000);
+    expect(cover).not.toHaveBeenCalled();
+    state.providers = [];
+    await step();
+    await step(4_000);
+    expect(cover).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, -1, Number.NaN, Infinity, 'error'])('skips ambiguous input if HID is unavailable (%s)', async (value) => {
+    const { state, cover, confirmActive, step } = setup({
+      msSinceHidInput: async () => {
+        if (typeof value === 'string') throw new Error('timeout');
+        return value;
+      },
+    });
+    await confirmActive();
+    state.providers = [];
+    state.sinceOwner = 1_000;
+    await step();
+    state.sinceOwner = 5_000;
+    await step(4_000);
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it('still covers after a HID failure when session idle predates the last active probe', async () => {
+    const { state, cover, confirmActive, step } = setup({ msSinceHidInput: async () => null });
+    await confirmActive();
+    state.providers = [];
+    state.sinceOwner = 8_000;
+    await step();
+    state.sinceOwner = 12_000;
+    await step(4_000);
+    expect(cover).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count pending Apple logins as active or join isolated active samples across them', async () => {
+    let result: 'apple-pending' | ExternalRemoteProviderId[] = 'apple-pending';
+    const { step, watcher, cover } = setup({ probe: async () => result });
+    await step();
+    await step();
+    expect(watcher.activeProviders).toEqual([]);
+    result = [];
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(cover).not.toHaveBeenCalled();
+
+    result = ['uu-remote'];
+    await step();
+    result = 'apple-pending';
+    await step();
+    result = ['uu-remote'];
+    await step();
+    expect(watcher.activeProviders).toEqual([]);
+    result = [];
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('waits for an Apple login to end and settles again after UU (gap %s)', async (gap) => {
+    let result: 'apple-pending' | ExternalRemoteProviderId[] = ['uu-remote'];
+    const { step, cover } = setup({ probe: async () => result, msSinceHidInput: async () => 60_000 });
+    await step();
+    await step();
+    if (gap) {
+      result = [];
+      await step();
+    }
+    result = 'apple-pending';
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS + 1);
+    expect(cover).not.toHaveBeenCalled();
+    result = [];
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS - 1);
+    expect(cover).not.toHaveBeenCalled();
+    await step(1);
+    await step();
+    expect(cover).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the last confirmed activity time across an Apple login when checking local takeover', async () => {
+    let result: 'apple-pending' | ExternalRemoteProviderId[] = ['uu-remote'];
+    let inputAt = 0;
+    const { state, step, cover } = setup({
+      probe: async () => result,
+      msSinceHidInput: async () => state.now - inputAt,
+    });
+    await step();
+    await step();
+    inputAt = state.now + 500;
+    result = 'apple-pending';
+    await step();
+    await step();
+    result = [];
+    await step();
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    await step();
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('rechecks HID around the final probe with owner idle unavailable (input %s)', async (input) => {
+    const calls: string[] = [];
+    let idle = 60_000;
+    const { state, confirmActive, step, cover, probe } = setup({
+      msSinceHidInput: async () => {
+        calls.push('hid');
+        return idle;
+      },
+    });
+    await confirmActive(['uu-remote']);
+    state.providers = [];
+    state.sinceOwner = Infinity;
+    await step();
+    probe.mockImplementationOnce(async () => {
+      calls.push('probe');
+      state.now += 50;
+      idle = input ? 10 : idle + 50;
+      return [];
+    });
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(calls).toEqual(['hid', 'probe', 'hid']);
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(cover).toHaveBeenCalledTimes(input ? 0 : 1);
+  });
+
+  it.each(['lock', 'cindy'])('cancels on %s during the second HID sample', async (event) => {
+    const msSinceHidInput = vi.fn(async () => 60_000);
+    const { state, watcher, confirmActive, step, cover } = setup({ msSinceHidInput });
+    await confirmActive(['uu-remote']);
+    state.providers = [];
+    await step();
+    msSinceHidInput.mockResolvedValueOnce(60_000).mockImplementationOnce(async () => {
+      if (event === 'lock') watcher.screenLockedNow();
+      else state.cindyRemote = true;
+      return 60_000;
+    });
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(msSinceHidInput).toHaveBeenCalledTimes(2);
+    state.cindyRemote = false;
+    await step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a pending HID check when the screen locks and unlocks', async () => {
+    let finish!: (ms: number) => void;
+    const { state, cover, confirmActive, step, watcher } = setup({
+      msSinceHidInput: () => new Promise((resolve) => { finish = resolve; }),
+    });
+    await confirmActive();
+    state.providers = [];
+    await step();
+    const checking = step(4_000);
+    watcher.screenLockedNow();
+    finish(45_000);
+    await checking;
+    await step();
     expect(cover).not.toHaveBeenCalled();
   });
 });

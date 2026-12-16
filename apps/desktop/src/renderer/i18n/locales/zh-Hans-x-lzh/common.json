@@ -2826,7 +2826,7 @@
         },
         "externalRemote": {
           "label": "外控断联即启隐私画面",
-          "hint": "察觉 Apple 屏幕共享、Apple Remote Desktop 或 RustDesk 既断，即启隐私画面蔽之。余无系统级会期之器，仍从上设闲时。"
+          "hint": "适用于 Apple 屏幕共享、Apple Remote Desktop、Yosei、RustDesk 及网易 UU 远程。确认诸连接尽断，即试遮屏。本机键鼠操作不能中止。侦测或迟或漏。遮屏未成，则试锁定 Mac。隐私画面不可代系统锁屏。"
         },
         "hintWindows": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",
         "hintLinux": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",

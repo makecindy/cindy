@@ -197,6 +197,7 @@ export class PrivacyScreen {
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
       this.monitor = monitor;
+      if (process.platform === 'darwin' && this.options.nonActivating) this.reconcilePreparedMasks();
       setLocalPrivacyScreenActive(this, true);
       for (const window of this.windows) this.showMask(window, windowsShell, taskbar);
       this.shown = true;
@@ -206,6 +207,30 @@ export class PrivacyScreen {
         for (const window of created) this.retire(window);
       }
       throw error;
+    }
+  }
+  private reconcilePreparedMasks(): void {
+    const displays = screen.getAllDisplays();
+    const active = new Set(displays.map(display => display.id));
+    if (!active.size || active.size !== displays.length) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    const ready = new Set<number>();
+    const removed: BrowserWindow[] = [];
+    for (const window of this.windows) {
+      const id = this.maskDisplays.get(window);
+      if (id === undefined) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      if (!active.has(id)) {
+        removed.push(window);
+        continue;
+      }
+      if (window.isDestroyed() || ready.has(id)) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      ready.add(id);
+    }
+    if (ready.size !== active.size) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    if (removed.length) {
+      for (const window of removed) this.retire(window);
+      const ids = this.maskWindowIds();
+      if (ids.length !== active.size) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      this.excluded(ids);
     }
   }
   private sessionPartition(): Electron.Session {

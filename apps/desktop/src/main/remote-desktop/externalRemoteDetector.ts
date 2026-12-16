@@ -1,25 +1,19 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parseExternalRemoteAssertions } from './externalRemoteAssertions';
 import type { ExternalRemoteProviderId } from '../../shared/awayGuard';
 
 const exec = promisify(execFile);
 
-const APPLE_SCREEN_SHARING_PORT = 5900;
 const PROBE_TIMEOUT_MS = 3_000;
 const PROBE_MAX_BUFFER_BYTES = 1024 * 1024;
 
 export const EXTERNAL_REMOTE_CONFIRM_SAMPLES = 2;
 export const EXTERNAL_REMOTE_SETTLE_MS = 3_000;
 
-export interface TcpSocketEntry {
-  proto: string;
-  localPort: number;
-  state: string;
-}
-
 export interface ExternalRemoteProbeContext {
   processes: readonly string[];
-  tcpConnections: readonly TcpSocketEntry[];
+  assertions: NonNullable<ReturnType<typeof parseExternalRemoteAssertions>>;
 }
 
 export interface ExternalRemoteProviderProbe {
@@ -48,33 +42,6 @@ export function parsePsArgsOutput(stdout: string): string[] {
     .filter((line) => line.length > 0);
 }
 
-function parseNetstatPort(endpoint: string): number | null {
-  const dotIndex = endpoint.lastIndexOf('.');
-  const colonIndex = endpoint.lastIndexOf(':');
-  const separatorIndex = Math.max(dotIndex, colonIndex);
-  if (separatorIndex < 0 || separatorIndex === endpoint.length - 1) return null;
-  const rawPort = endpoint.slice(separatorIndex + 1);
-  if (!/^\d+$/.test(rawPort)) return null;
-  const port = Number(rawPort);
-  return Number.isSafeInteger(port) && port > 0 && port <= 65535 ? port : null;
-}
-
-export function parseNetstatTcpOutput(stdout: string): TcpSocketEntry[] {
-  const entries: TcpSocketEntry[] = [];
-  for (const rawLine of stdout.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith('tcp')) continue;
-    const fields = line.split(/\s+/);
-    if (fields.length < 6) continue;
-    const [proto, , , localAddress, , state] = fields;
-    if (!proto || !localAddress || !state) continue;
-    const localPort = parseNetstatPort(localAddress);
-    if (localPort === null) continue;
-    entries.push({ proto, localPort, state });
-  }
-  return entries;
-}
-
 function executableBasename(commandLine: string): string | null {
   const trimmed = commandLine.trim();
   if (!trimmed) return null;
@@ -92,15 +59,6 @@ export function hasAppleScreenSharingProcess(processes: readonly string[]): bool
   });
 }
 
-export function hasEstablishedLocalTcpPort(
-  tcpConnections: readonly TcpSocketEntry[],
-  port: number,
-): boolean {
-  return tcpConnections.some(
-    (entry) => entry.localPort === port && entry.state.toUpperCase() === 'ESTABLISHED',
-  );
-}
-
 export function hasRustDeskConnectionManager(processes: readonly string[]): boolean {
   return processes.some((commandLine) => {
     const match = RUSTDESK_MAC_BINARY_RE.exec(commandLine);
@@ -115,7 +73,7 @@ export const appleScreenSharingProbe: ExternalRemoteProviderProbe = {
   detect(context) {
     return (
       hasAppleScreenSharingProcess(context.processes) &&
-      hasEstablishedLocalTcpPort(context.tcpConnections, APPLE_SCREEN_SHARING_PORT)
+      context.assertions.apple && context.assertions.appleActive
     );
   },
 };
@@ -127,9 +85,21 @@ export const rustDeskProbe: ExternalRemoteProviderProbe = {
   },
 };
 
+export const uuRemoteProbe: ExternalRemoteProviderProbe = {
+  id: 'uu-remote',
+  detect: ({ assertions }) => assertions.uu,
+};
+
+export const yoseiProbe: ExternalRemoteProviderProbe = {
+  id: 'yosei',
+  detect: ({ assertions }) => assertions.yosei,
+};
+
 export const MACOS_EXTERNAL_REMOTE_PROBES: readonly ExternalRemoteProviderProbe[] = [
   appleScreenSharingProbe,
   rustDeskProbe,
+  uuRemoteProbe,
+  yoseiProbe,
 ];
 
 export function detectExternalRemoteSessions(
@@ -144,28 +114,36 @@ export function detectExternalRemoteSessions(
 }
 
 const defaultMacCommandRunner: ExternalRemoteCommandRunner = async (file, args) => {
-  const { stdout } = await exec(file, [...args], {
+  const { stdout, stderr } = await exec(file, [...args], {
     timeout: PROBE_TIMEOUT_MS,
     maxBuffer: PROBE_MAX_BUFFER_BYTES,
+    env: { LC_ALL: 'C', LANG: 'C' },
   });
+  if (stderr.trim()) throw new Error('External session status unavailable');
   return stdout;
 };
+
+type ExternalRemoteSample = readonly ExternalRemoteProviderId[] | 'apple-pending';
 
 export async function probeMacExternalRemoteSessions(
   runCommand: ExternalRemoteCommandRunner = defaultMacCommandRunner,
   probes: readonly ExternalRemoteProviderProbe[] = MACOS_EXTERNAL_REMOTE_PROBES,
-): Promise<ExternalRemoteProviderId[]> {
-  const [psStdout, netstatStdout] = await Promise.all([
+): Promise<ExternalRemoteSample> {
+  const [psStdout, assertionText] = await Promise.all([
     runCommand('/bin/ps', ['-axo', 'args=']),
-    runCommand('/usr/sbin/netstat', ['-an', '-p', 'tcp']),
+    runCommand('/usr/bin/pmset', ['-g', 'assertions']),
   ]);
-  return detectExternalRemoteSessions(
-    {
-      processes: parsePsArgsOutput(psStdout),
-      tcpConnections: parseNetstatTcpOutput(netstatStdout),
-    },
-    probes,
-  );
+  const processes = parsePsArgsOutput(psStdout);
+  const assertions = parseExternalRemoteAssertions(assertionText);
+  if (!assertions || !processes.length || /[\0\uFFFD]/.test(psStdout)) {
+    throw new Error('Incomplete external session status');
+  }
+  if (assertions.apple && !hasAppleScreenSharingProcess(processes)) {
+    throw new Error('Unconfirmed Apple screen sharing session');
+  }
+  const active = detectExternalRemoteSessions({ processes, assertions }, probes);
+  if (assertions.apple && !assertions.appleActive && !active.length) return 'apple-pending';
+  return active;
 }
 
 export interface ExternalRemoteWatcherDeps {
@@ -173,8 +151,11 @@ export interface ExternalRemoteWatcherDeps {
   screenLocked(): boolean;
   cindyRemoteActive(): boolean;
   msSinceOwnerInput(): number | null;
-  probe(): Promise<readonly ExternalRemoteProviderId[]>;
+  msSinceHidInput?(): Promise<number | null>;
+  probe(): Promise<ExternalRemoteSample>;
   cover(): Promise<void>;
+  protectImmediately?: boolean;
+  lockOnFailure?(isCurrent: () => boolean): Promise<void>;
   onCoverFailure(error: unknown): void;
   now(): number;
   log(event: string, detail?: Record<string, unknown>): void;
@@ -185,6 +166,7 @@ export interface ExternalRemoteWatcherDeps {
 interface PendingDisconnect {
   detectedAt: number;
   lastObservedSince: number | null;
+  needsHidConfirmation: boolean;
   providers: readonly ExternalRemoteProviderId[];
 }
 
@@ -192,13 +174,23 @@ function readFiniteIdleMs(value: number | null): number | null {
   return value !== null && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+async function readHidIdle(sample: () => Promise<number | null>): Promise<number | null> {
+  try {
+    return readFiniteIdleMs(await sample());
+  } catch {
+    return null;
+  }
+}
+
 export class ExternalRemoteSessionWatcher {
   private ticking = false;
+  private probeRequested = false;
   private generation = 0;
   private consecutiveActive = 0;
   private confirmedActive = false;
   private lastActiveProviders: readonly ExternalRemoteProviderId[] = [];
   private pendingDisconnect: PendingDisconnect | null = null;
+  private lastActiveProbeStart = 0;
   private probeFailureLogged = false;
 
   constructor(private readonly deps: ExternalRemoteWatcherDeps) {}
@@ -207,7 +199,21 @@ export class ExternalRemoteSessionWatcher {
     return this.confirmedActive ? this.lastActiveProviders : [];
   }
 
+  get tracking(): boolean {
+    return this.confirmedActive || this.consecutiveActive > 0;
+  }
+
+  async displaysChanged(): Promise<void> {
+    if (!this.deps.protectImmediately || !this.confirmedActive) return;
+    if (this.ticking) {
+      this.probeRequested = true;
+      return;
+    }
+    await this.tick();
+  }
+
   private clearSessionState(): void {
+    this.probeRequested = false;
     this.consecutiveActive = 0;
     this.confirmedActive = false;
     this.lastActiveProviders = [];
@@ -238,9 +244,46 @@ export class ExternalRemoteSessionWatcher {
     }
     this.ticking = true;
     try {
-      await this.evaluate();
+      do {
+        this.probeRequested = false;
+        await this.evaluate();
+      } while (this.probeRequested && this.confirmedActive && this.deps.enabled());
     } finally {
       this.ticking = false;
+    }
+  }
+
+  private async protect(providers: readonly ExternalRemoteProviderId[], generation: number): Promise<void> {
+    const current = () => this.generation === generation && this.deps.enabled() &&
+      !this.deps.screenLocked() && !this.deps.cindyRemoteActive();
+    if (!current()) return;
+    try {
+      await this.deps.cover();
+      if (current()) this.deps.log('external remote disconnect covered', { providers });
+    } catch (error) {
+      if (!current()) return;
+      this.deps.log('external remote cover failed', { providers });
+      if (this.deps.protectImmediately && this.deps.lockOnFailure) {
+        try {
+          await this.deps.lockOnFailure(current);
+          this.deps.log('external remote fallback locked', { providers });
+        } catch {
+          if (!current()) return;
+          this.deps.log('external remote fallback lock failed', { providers });
+          try {
+            const sessions = await this.deps.probe();
+            if (current() && sessions !== 'apple-pending' && sessions.length === 0) {
+              await this.deps.cover();
+              if (current()) this.deps.log('external remote disconnect covered', { providers });
+              return;
+            }
+          } catch {
+            if (!current()) return;
+            this.deps.log('external remote recovery failed', { providers });
+          }
+        }
+      }
+      this.deps.onCoverFailure(error);
     }
   }
 
@@ -254,16 +297,29 @@ export class ExternalRemoteSessionWatcher {
     }
 
     const runGeneration = this.generation;
-    let providers: readonly ExternalRemoteProviderId[];
+    const sampleHid = this.deps.msSinceHidInput;
+    const pendingAtStart = this.pendingDisconnect;
+    let initialHidIdle: number | null = null;
+    const settled = pendingAtStart && this.deps.now() - pendingAtStart.detectedAt >= settleMs;
+    if (sampleHid && settled) {
+      initialHidIdle = await readHidIdle(sampleHid);
+      if (runGeneration !== this.generation) return;
+      if (!this.deps.enabled() || this.deps.screenLocked() || this.deps.cindyRemoteActive()) {
+        this.clearSessionState();
+        return;
+      }
+    }
+    const probeStart = this.deps.now();
+    let providers: ExternalRemoteSample;
     try {
       providers = await this.deps.probe();
       this.probeFailureLogged = false;
-    } catch (error) {
+    } catch {
+      if (runGeneration !== this.generation) return;
+      if (!this.deps.protectImmediately || !this.confirmedActive) this.clearSessionState();
       if (!this.probeFailureLogged) {
         this.probeFailureLogged = true;
-        this.deps.log('external remote probe failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        this.deps.log('external remote probe failed');
       }
       return;
     }
@@ -277,12 +333,23 @@ export class ExternalRemoteSessionWatcher {
       return;
     }
 
+    if (providers === 'apple-pending') {
+      this.consecutiveActive = 0;
+      if (this.pendingDisconnect) {
+        this.lastActiveProviders = this.pendingDisconnect.providers;
+        this.pendingDisconnect = null;
+        this.confirmedActive = true;
+      }
+      return;
+    }
+
     if (providers.length > 0) {
       if (this.pendingDisconnect) {
         this.pendingDisconnect = null;
         this.confirmedActive = true;
         this.deps.log('external remote session reconnected', { providers });
       }
+      this.lastActiveProbeStart = probeStart;
       this.lastActiveProviders = providers;
       if (!this.confirmedActive) {
         this.consecutiveActive += 1;
@@ -315,14 +382,20 @@ export class ExternalRemoteSessionWatcher {
         });
         return;
       }
-      this.pendingDisconnect = {
-        detectedAt: now,
-        lastObservedSince: readFiniteIdleMs(this.deps.msSinceOwnerInput()),
-        providers: disconnectedProviders,
-      };
       this.deps.log('external remote session disconnected', {
         providers: disconnectedProviders,
       });
+      if (this.deps.protectImmediately) {
+        this.clearSessionState();
+        await this.protect(disconnectedProviders, runGeneration);
+        return;
+      }
+      this.pendingDisconnect = {
+        detectedAt: now,
+        lastObservedSince: readFiniteIdleMs(this.deps.msSinceOwnerInput()),
+        needsHidConfirmation: false,
+        providers: disconnectedProviders,
+      };
     }
 
     if (!this.pendingDisconnect) return;
@@ -345,33 +418,51 @@ export class ExternalRemoteSessionWatcher {
         this.pendingDisconnect.lastObservedSince !== null &&
         sinceInput < this.pendingDisconnect.lastObservedSince;
       const inputAfterDisconnect =
-        elapsedSinceDisconnect > 0 && sinceInput < elapsedSinceDisconnect;
+        elapsedSinceDisconnect > 0 &&
+        (sampleHid ? sinceInput + 1_000 <= elapsedSinceDisconnect : sinceInput < elapsedSinceDisconnect);
       if (idleDropped || inputAfterDisconnect) {
-        const skippedProviders = this.pendingDisconnect.providers;
-        this.pendingDisconnect = null;
-        this.deps.log('external remote cover skipped', {
-          reason: 'local-input-active',
-          providers: skippedProviders,
-        });
-        return;
+        const pending = this.pendingDisconnect;
+        if (!sampleHid || pending.providers.length !== 1 || pending.providers[0] !== 'yosei') {
+          this.pendingDisconnect = null;
+          this.deps.log('external remote cover skipped', {
+            reason: 'local-input-active',
+            providers: pending.providers,
+          });
+          return;
+        }
+        pending.needsHidConfirmation = true;
       }
       this.pendingDisconnect.lastObservedSince = sinceInput;
     }
 
-    if (now - this.pendingDisconnect.detectedAt < settleMs) return;
+    if (sampleHid) {
+      if (!pendingAtStart || !settled) return;
+      const finalHidIdle = await readHidIdle(sampleHid);
+      if (runGeneration !== this.generation) return;
+      if (!this.deps.enabled() || this.deps.screenLocked() || this.deps.cindyRemoteActive()) {
+        this.clearSessionState();
+        return;
+      }
+      const elapsed = this.deps.now() - this.lastActiveProbeStart;
+      const finalIdle = readFiniteIdleMs(this.deps.msSinceOwnerInput());
+      const uncertain = pendingAtStart.needsHidConfirmation
+        ? initialHidIdle === null || finalHidIdle === null
+        : finalHidIdle === null && (finalIdle === null || finalIdle <= elapsed);
+      const recent = (initialHidIdle !== null && initialHidIdle <= probeStart - this.lastActiveProbeStart) ||
+        (finalHidIdle !== null && finalHidIdle <= elapsed);
+      if (uncertain || recent) {
+        this.pendingDisconnect = null;
+        this.deps.log('external remote cover skipped', {
+          reason: uncertain ? 'input-unverified' : 'recent-hid-input',
+          providers: pendingAtStart.providers,
+        });
+        return;
+      }
+    } else if (now - this.pendingDisconnect.detectedAt < settleMs) return;
 
     const pending = this.pendingDisconnect;
     this.pendingDisconnect = null;
 
-    try {
-      await this.deps.cover();
-      this.deps.log('external remote disconnect covered', { providers: pending.providers });
-    } catch (error) {
-      this.deps.log('external remote cover failed', {
-        providers: pending.providers,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      this.deps.onCoverFailure(error);
-    }
+    await this.protect(pending.providers, runGeneration);
   }
 }

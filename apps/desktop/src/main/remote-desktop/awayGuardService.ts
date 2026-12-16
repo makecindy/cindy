@@ -14,6 +14,7 @@ import {
   verifyDesktopOwner,
   lockDesktopScreen,
   readDesktopLockState,
+  resolveDesktopInputBinary,
   readDesktopInputPermission,
   requestDesktopInputPermission,
 } from './inputHost';
@@ -47,6 +48,7 @@ import {
 const log = createLogger('remote-desktop:away-guard');
 const exec = promisify(execFile);
 const TICK_MS = 2_000;
+const ACTIVE_REMOTE_POLL_MS = 250;
 const DEFAULT_AWAY_MS = 10 * 60_000;
 const DISPLAY_SLEEP_REFRESH_MS = 60_000;
 const LOCK_SCREEN_SETTLE_MS = 1500;
@@ -62,6 +64,7 @@ export interface AwayGuardServiceDeps {
   seedScreenLocked(locked: boolean): void;
   msSinceOwnerInput(): number | null;
   needsDisplay(): boolean;
+  probeHidIdleMs?: () => Promise<number | null>;
   probeExternalRemote?: () => Promise<readonly ExternalRemoteProviderId[]>;
 }
 
@@ -416,13 +419,22 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
 
   externalWatcher = supportsExternalRemotePrivacy()
     ? new ExternalRemoteSessionWatcher({
+        protectImmediately: true,
+        lockOnFailure: (current) => lockDesktopScreen(current, AbortSignal.timeout(9000)),
         enabled: () => supportsExternalRemotePrivacy() && deps.enabled() && deps.externalRemoteEnabled(),
         screenLocked: deps.screenLocked,
         cindyRemoteActive: deps.cindyRemoteActive,
         msSinceOwnerInput: deps.msSinceOwnerInput,
+        msSinceHidInput: deps.probeHidIdleMs ?? (async () => {
+          const { stdout } = await exec(await resolveDesktopInputBinary(), ['--hid-idle-ms'], {
+            timeout: 1_000,
+            maxBuffer: 128,
+          });
+          return stdout.trim() ? Number(stdout.trim()) : null;
+        }),
         probe: deps.probeExternalRemote ?? probeMacExternalRemoteSessions,
         cover: async () => {
-          if (!controller) return;
+          if (!controller) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
           await controller.coverRemoteExit();
           lastExternalFailure = undefined;
         },
@@ -438,7 +450,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
             deps.notifyFailure(reason);
           }
         },
-        now: Date.now,
+        now: () => performance.now(),
         log: (event, detail) => log.info(event, detail ?? {}),
       })
     : null;
@@ -483,15 +495,38 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     },
   );
 
-  screen.on('display-added', () => void controller?.displaysChanged());
+  const watcher = externalWatcher;
+  let poll: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const checkExternal = async () => {
+    if (stopped || !watcher) return;
+    await watcher.tick();
+    if (stopped || !watcher.tracking || poll) return;
+    poll = setTimeout(() => {
+      poll = undefined;
+      if (watcher.tracking) void checkExternal();
+    }, ACTIVE_REMOTE_POLL_MS);
+    poll.unref();
+  };
+  const displayAdded = () => {
+    void controller?.displaysChanged();
+    if (!watcher?.tracking) void checkExternal();
+  };
+  const displayRemoved = () => void watcher?.displaysChanged();
+  screen.on('display-added', displayAdded);
+  screen.on('display-removed', displayRemoved);
   const timer = setInterval(() => {
     void controller?.tick();
-    void externalWatcher?.tick();
+    if (!poll) void checkExternal();
     shortcut?.sync();
     lockKeys?.sync();
   }, TICK_MS);
   timer.unref();
   onQuit('away-guard', () => {
+    stopped = true;
+    clearTimeout(poll);
+    screen.removeListener('display-added', displayAdded);
+    screen.removeListener('display-removed', displayRemoved);
     shortcut?.stop();
     shortcut = null;
     lockKeys?.stop();

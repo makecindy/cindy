@@ -1,5 +1,5 @@
 export type AwayGuardFailure = 'permission' | 'unavailable';
-export type ExternalRemoteProviderId = 'apple-screen-sharing' | 'rustdesk';
+export type ExternalRemoteProviderId = 'apple-screen-sharing' | 'rustdesk' | 'uu-remote' | 'yosei';
 
 export interface AwayGuardState {
   available: boolean;

@@ -2864,7 +2864,7 @@
         },
         "externalRemote": {
           "label": "Show privacy screen after external remote control ends",
-          "hint": "Automatically shows the privacy screen when Apple Screen Sharing, Apple Remote Desktop, or RustDesk disconnects. Other remote tools without a reliable system connection signal continue to follow the idle delay above."
+          "hint": "Supports Apple Screen Sharing, Apple Remote Desktop, Yosei, RustDesk, and NetEase UU Remote. The app tries to cover the screen as soon as it confirms the last connection ended. Local input won’t cancel this. Detection can be delayed or fail. If the screen can’t be covered, the app tries to lock the Mac. A privacy screen can’t replace a system lock."
         },
         "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",

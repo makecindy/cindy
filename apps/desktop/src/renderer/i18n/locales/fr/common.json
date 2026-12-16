@@ -2912,7 +2912,7 @@
         },
         "externalRemote": {
           "label": "Afficher l’écran de confidentialité après une prise en main externe",
-          "hint": "Affiche automatiquement l’écran de confidentialité lorsque Partage d’écran Apple, Apple Remote Desktop ou RustDesk se déconnecte. Les autres outils distants sans signal de connexion système fiable continuent de suivre le délai d’inactivité ci-dessus."
+          "hint": "Compatible avec Partage d’écran Apple, Apple Remote Desktop, Yosei, RustDesk et NetEase UU Remote. Dès que la fin de la dernière connexion est confirmée, l’app tente de masquer l’écran. Utiliser le clavier ou la souris du Mac ne l’empêche pas. La détection peut tarder ou échouer. Si le masquage échoue, l’app tente de verrouiller le Mac. Le masque ne remplace pas le verrouillage du système."
         },
         "hintWindows": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",

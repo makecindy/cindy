@@ -233,7 +233,7 @@ it('rejects Windows privacy activation when one monitor cannot exclude its mask'
   }
 });
 
-function fixture(heldInput?: () => void) {
+function fixture(heldInput?: () => void, nonActivating = false) {
   const stopped = vi.fn();
   const excluded = vi.fn();
   const resume = vi.fn(async () => {});
@@ -250,7 +250,7 @@ function fixture(heldInput?: () => void) {
     failed = onFailed;
     return monitor;
   });
-  const masks = new PrivacyScreen(excluded, stopped, suspend, watch, { heldInput });
+  const masks = new PrivacyScreen(excluded, stopped, suspend, watch, { heldInput, nonActivating });
   return {
     masks,
     watch,
@@ -599,6 +599,47 @@ it.each(['closed', 'render-process-gone'] as const)(
   },
 );
 
+it.each([0, 1, 2])('keeps both Mac masks when virtual display %i vanishes during startup', async (index) => {
+  usePlatform('darwin');
+  state.displays.push({ id: 2, bounds: { x: -900, y: 0, width: 900, height: 1200 } });
+  state.displays.splice(index, 0, { id: 3, bounds: { x: 1440, y: 0, width: 950, height: 668 } });
+  const f = fixture(undefined, true);
+  f.watch.mockImplementationOnce(async () => {
+    state.displays = state.displays.filter(display => display.id !== 3).reverse();
+    state.displays[0].bounds = { x: 1440, y: 0, width: 900, height: 1200 };
+    return f.monitor;
+  });
+  await f.masks.set(true, () => true);
+  await settle();
+  const remaining = state.windows.filter(window => !window.destroyed);
+  expect(state.windows[index].destroyed).toBe(true);
+  expect(remaining.map(window => window.getBounds())).toEqual([state.displays[1].bounds, state.displays[0].bounds]);
+  expect(f.excluded).toHaveBeenLastCalledWith(remaining.map(window => window.id));
+  expect(f.monitor.stop).not.toHaveBeenCalled();
+  expect(f.stopped).not.toHaveBeenCalled();
+  expect(f.masks.active).toBe(true);
+  f.masks.stop();
+  expect(screen.listenerCount('display-metrics-changed')).toBe(0);
+});
+
+it.each(['gone', 'replacement', 'destroyed', 'duplicate'] as const)(
+  'rejects incomplete Mac coverage after a screen change (%s)', async (change) => {
+    usePlatform('darwin');
+    const f = fixture(undefined, true);
+    f.watch.mockImplementationOnce(async () => {
+      if (change === 'gone') state.displays = [];
+      if (change === 'replacement') state.displays = [{ ...state.displays[0], id: 4 }];
+      if (change === 'duplicate') state.displays = [state.displays[0], state.displays[0]];
+      if (change === 'destroyed') state.windows[0].destroy();
+      return f.monitor;
+    });
+    await expect(f.masks.set(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(f.masks.active).toBe(false);
+    expect(f.monitor.stop).toHaveBeenCalledOnce();
+    expect(f.excluded).toHaveBeenLastCalledWith([]);
+  },
+);
+
 it('covers an added display and replaces a dead mask before removing it', async () => {
   usePlatform('darwin');
   const f = fixture();
@@ -762,6 +803,7 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
   let enabled = true;
   let externalRemoteEnabled = false;
   let externalProviders: ExternalRemoteProviderId[] = [];
+  let hidIdleMs = 45_000;
   const notifyFailure = vi.fn();
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
@@ -778,6 +820,7 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       seedScreenLocked: () => {},
       msSinceOwnerInput: () => Infinity,
       probeExternalRemote: async () => [...externalProviders],
+      probeHidIdleMs: async () => hidIdleMs,
     });
     registerAwayGuardIpc({
       read: () => ({ enabled, delaySeconds: 30, externalRemoteEnabled }),
@@ -904,11 +947,35 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       externalRemoteAvailable: true,
       externalRemoteEnabled: true,
     });
+    hidIdleMs = 0;
+    externalProviders = ['yosei'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    screen.emit('display-removed');
+    await settle();
+    expect(state.windows.length).toBe(beforeExternalWindows);
+    externalProviders = [];
+    screen.emit('display-removed');
+    await settle();
+    expect(state.windows.length).toBeGreaterThan(beforeExternalWindows);
+    expect(state.windows.at(-1)?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    const beforeActivePoll = state.windows.length;
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(250);
+    expect(state.windows.length).toBeGreaterThan(beforeActivePoll);
+    expect(state.windows.at(-1)?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    const beforeIdlePoll = state.windows.length;
+    hidIdleMs = 45_000;
     externalProviders = ['apple-screen-sharing'];
     await vi.advanceTimersByTimeAsync(4_000);
     externalProviders = [];
     await vi.advanceTimersByTimeAsync(6_000);
-    expect(state.windows.length).toBeGreaterThan(beforeExternalWindows);
+    expect(state.windows.length).toBeGreaterThan(beforeIdlePoll);
     expect(state.windows.at(-1)?.destroyed).toBe(false);
     powerMonitor.emit('lock-screen');
     powerMonitor.emit('unlock-screen');
@@ -925,6 +992,7 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     powerMonitor.emit('unlock-screen');
 
     state.createFails = true;
+    const beforeFallback = away.lock.mock.calls.length;
     externalProviders = ['rustdesk'];
     await vi.advanceTimersByTimeAsync(4_000);
     externalProviders = [];
@@ -932,6 +1000,7 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     await expect(readState(event)).resolves.toMatchObject({
       backgroundFailure: 'unavailable',
     });
+    expect(away.lock).toHaveBeenCalledTimes(beforeFallback + 1);
     state.createFails = false;
     await expect(preview(event)).resolves.toEqual({ ok: true });
     await expect(readState(event)).resolves.toMatchObject({
