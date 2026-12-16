@@ -37,7 +37,7 @@ function collect(node: ts.Node) {
     callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
-    && node.arguments[0].getText(source).includes('getCachedHomeListState(homeCacheUserId)')) {
+    && node.arguments[0].getText(source).includes('getCachedHomeListState(homeCacheUserId')) {
     callbacks.set('startup', node.arguments[0].getText(source));
   }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'markDeviceViewsOffline') {
@@ -50,7 +50,7 @@ const code = ts.transpileModule([...callbacks].map(([name, value]) => `const ${n
   '\nreturn { startup, loadHome, startSilentHomeSync, commitDisplayOrder };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 const user = 'test-owner';
-const key = cache.__testing.storageKeyForUser(user);
+let key = '';
 const row = (id: string, deviceId: string) => ({
   id, title: id, userId: user, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceId, status: 'active',
   workingDir: '', workspaceKind: 'dialogue', model: 'test', agentKind: 'cc',
@@ -64,7 +64,10 @@ async function boot(preferencesReady = true) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
   const list = Promise.withResolvers<RemoteSession[]>();
-  await cache.cacheHomeListSnapshot(user, [row('old-a', 'a'), row('old-b', 'b')]);
+  setMobileAuthOwner(user);
+  const homeDeviceDirectoryScopeKey = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+  key = cache.__testing.storageKeyForUser(user, homeDeviceDirectoryScopeKey);
+  await cache.cacheHomeListSnapshot(user, [row('old-a', 'a'), row('old-b', 'b')], homeDeviceDirectoryScopeKey);
   const snapshot = JSON.parse(disk.get(key)!);
   snapshot.displayOrder = { scope: 'cached', keys: ['old-b', 'old-a'] };
   for (const device of snapshot.devices) device.projectAliases = {
@@ -72,14 +75,13 @@ async function boot(preferencesReady = true) {
   };
   const original = JSON.stringify(snapshot);
   vi.mocked(AsyncStorage.getItem).mockImplementationOnce(() => read.promise);
-  cache.prefetchCachedHomeListState(user);
+  cache.prefetchCachedHomeListState(user, homeDeviceDirectoryScopeKey);
   const devices = ['a', 'b'].map(deviceId => ({ deviceId, name: deviceId, online: deviceId === 'a',
     isSelf: false, platform: 'darwin', remoteControlEnabled: true, busy: false }));
   const directory = { devices, accountDirectory: true, partial: false, stale: false };
   const revokedDevices = new Set<string>();
   const owner = ref(1);
   const route = ref(1);
-  setMobileAuthOwner(user);
   vi.spyOn(routing, 'getSelfHostedRelayRouteGeneration').mockImplementation(() => route.current);
   const rosterVersionRef = ref(0);
   const directoryBudgetRef = ref({ expired: false, wallUntil: Infinity, monoUntil: Infinity });
@@ -92,7 +94,8 @@ async function boot(preferencesReady = true) {
     ...presence, ...sync, ...cache, remoteSessionStore, startBoundedStartupRead, withTransientRemoteRetry,
     runIndependentSnapshotReads, toDeviceListItems, observeDirectoryBudgetExpiry, isSharedTaskPeer,
     HOME_LIST_SUBSCRIPTION_OWNER: 'home', HOME_DEVICE_HYDRATE_CONCURRENCY: 2, LIST_LIMIT: 200,
-    homeCacheUserId: user, accountGeneration: 1, homeAccountGenerationRef: owner,
+    homeCacheUserId: user, homeDeviceDirectoryScopeKey, homeRelayRouteGeneration: route.current,
+    accountGeneration: 1, homeAccountGenerationRef: owner,
     getMobileAuthOwner, isMobileAuthOwnerCurrent,
     getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
@@ -152,7 +155,10 @@ async function checkRows(ids: string[]) {
   await advance(1200);
   const saved = (devices: cache.CachedHomeDeviceSnapshot[]) => devices.flatMap(d => d.sessions.map(s => s.id)).sort();
   expect(saved(JSON.parse(disk.get(key)!).devices)).toEqual(ids);
-  expect(saved((await cache.getCachedHomeListState(user)).devices)).toEqual(ids);
+  expect(saved((await cache.getCachedHomeListState(
+    user,
+    cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey),
+  )).devices)).toEqual(ids);
 }
 
 it.each(['early', 'during', 'after', 'persisted', 'queued', 'preferences'])('restores only unrefreshed Home rows (%s)', async timing => {

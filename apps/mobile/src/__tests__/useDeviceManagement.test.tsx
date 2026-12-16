@@ -8,6 +8,7 @@ import { i18n } from '@/i18n';
 import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import {
   readHomeViewPreferences,
   saveHomeViewPreferences,
@@ -16,6 +17,7 @@ import {
 import {
   cacheHomeListSnapshot,
   flushHomeListSnapshotPersist,
+  getHomeDeviceDirectoryScopeKey,
   getCachedHomeListSnapshot,
 } from '@/session/mobileHomeListCache';
 import type { RemoteSession } from '@/session/types';
@@ -61,6 +63,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({
 vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
   MOBILE_VISUAL_MOCK_ENABLED: false,
+  setDeviceLinkApiBaseOverride: vi.fn(),
 }));
 vi.mock('@/device-link/remoteStatus', () => ({
   formatRemoteError: (error: Error) => error.message,
@@ -129,6 +132,7 @@ beforeEach(() => {
   mocks.encryptedOnly = false;
   mocks.agentNetGeneration = 0;
   authOwnerTesting.reset();
+  setActiveSelfHostedRelay(null);
   mocks.getDeviceIdentity.mockReturnValue([]);
   mocks.setDeviceIdentity.mockImplementation((items) =>
     mocks.getDeviceIdentity.mockReturnValue(items),
@@ -327,6 +331,59 @@ it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=
   expect((await readHomeViewPreferences(accountId, selectedDeviceOwner)).selectedDevice).toEqual(encryptedOnly ? selectedDevice : null);
 });
 
+it('ignores a deletion receipt after switching directories and keeps the new route tasks and selection', async () => {
+  const accountId = 'relay-switch-delete-account';
+  const selectedDevice = { deviceId: 'new-choice', name: 'New choice' };
+  setMobileAuthOwner(accountId, 'cn');
+  const accountKey = getMobileAuthOwner().accountKey;
+  const officialScope = getHomeDeviceDirectoryScopeKey(accountKey);
+  const officialTask = cachedDeviceTask(accountId, device.deviceId, 'Official task');
+  await cacheHomeListSnapshot(accountId, [officialTask], officialScope);
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: device.deviceId, name: device.name }, selectedDeviceOwner: accountKey });
+  await render();
+  act(() => state.openDelete(device));
+  const removal = deferred<{ deviceId: string; deleted: boolean }>();
+  apiFetch.mockReturnValueOnce(removal.promise);
+  let request!: Promise<boolean>;
+  act(() => { request = state.confirmDelete(); });
+
+  const relay = {
+    relayId: 'relay-a',
+    name: 'Relay A',
+    baseUrl: 'https://relay-a.example.invalid',
+    credential: null,
+    signing: null,
+  };
+  try {
+    setActiveSelfHostedRelay(relay);
+    const relayScope = getHomeDeviceDirectoryScopeKey(accountKey);
+    const relayTask = cachedDeviceTask(accountId, device.deviceId, 'Relay task');
+    const offlineTask = cachedDeviceTask(accountId, 'offline-mac', 'Relay offline task');
+    await cacheHomeListSnapshot(accountId, [relayTask, offlineTask], relayScope);
+    await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: accountKey });
+
+    await act(async () => {
+      removal.resolve({ deviceId: device.deviceId, deleted: true });
+      expect(await request).toBe(false);
+    });
+
+    expect(state.devices).toEqual([device]);
+    expect(state.deleteSaving).toBe(false);
+    expect(mocks.removeDevice).not.toHaveBeenCalled();
+    expect(mocks.removeDeviceFromDirectory).not.toHaveBeenCalled();
+    expect(mocks.clearRevoked).not.toHaveBeenCalled();
+    expect((await readHomeViewPreferences(accountId, accountKey)).selectedDevice).toEqual(selectedDevice);
+    expect((await getCachedHomeListSnapshot(accountId, relayScope)).map(({ deviceId }) => deviceId))
+      .toEqual([device.deviceId, 'offline-mac']);
+
+    setActiveSelfHostedRelay(null);
+    expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
+      .toEqual([device.deviceId]);
+  } finally {
+    setActiveSelfHostedRelay(null);
+  }
+});
+
 it('keeps an authorized offline device in the home cache when a pre-delete write finishes late', async () => {
   const accountId = 'home-delete-account';
   const otherAccountId = 'other-home-account';
@@ -334,8 +391,10 @@ it('keeps an authorized offline device in the home cache when a pre-delete write
   const deletedTask = cachedDeviceTask(accountId, device.deviceId, 'Deleted device task');
   const offlineTask = cachedDeviceTask(accountId, offlineDeviceId, 'Authorized offline device task');
   setMobileAuthOwner(accountId);
-  await cacheHomeListSnapshot(accountId, [deletedTask, offlineTask]);
-  await cacheHomeListSnapshot(otherAccountId, [{ ...deletedTask, userId: otherAccountId }]);
+  const accountScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+  const otherAccountScope = getHomeDeviceDirectoryScopeKey(`global:${otherAccountId}`);
+  await cacheHomeListSnapshot(accountId, [deletedTask, offlineTask], accountScope);
+  await cacheHomeListSnapshot(otherAccountId, [{ ...deletedTask, userId: otherAccountId }], otherAccountScope);
   await render();
   const writeStarted = deferred<void>();
   const releaseWrite = deferred<void>();
@@ -344,7 +403,7 @@ it('keeps an authorized offline device in the home cache when a pre-delete write
     await releaseWrite.promise;
     homeStorage.set(key, value);
   });
-  const staleWrite = cacheHomeListSnapshot(accountId, [deletedTask, { ...offlineTask, title: 'Updated offline task' }]);
+  const staleWrite = cacheHomeListSnapshot(accountId, [deletedTask, { ...offlineTask, title: 'Updated offline task' }], accountScope);
   await writeStarted.promise;
   let deletion!: Promise<boolean>;
   try {
@@ -358,19 +417,20 @@ it('keeps an authorized offline device in the home cache when a pre-delete write
   await act(async () => expect(await deletion).toBe(true));
   await flushHomeListSnapshotPersist();
 
-  expect((await getCachedHomeListSnapshot(accountId)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
-  expect((await getCachedHomeListSnapshot(otherAccountId)).map(({ deviceId }) => deviceId)).toEqual([device.deviceId]);
+  expect((await getCachedHomeListSnapshot(accountId, accountScope)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
+  expect((await getCachedHomeListSnapshot(otherAccountId, otherAccountScope)).map(({ deviceId }) => deviceId)).toEqual([device.deviceId]);
 });
 
 it('cleans the current account after a confirmed deletion outlives the management page', async () => {
   const accountId = 'delete-from-left-page';
   const offlineDeviceId = 'still-authorized';
   setMobileAuthOwner(accountId);
+  const accountScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
   await saveHomeViewPreferences({ selectedDevice: { deviceId: device.deviceId, name: device.name } });
   await cacheHomeListSnapshot(accountId, [
     cachedDeviceTask(accountId, device.deviceId, 'Deleted device task'),
     cachedDeviceTask(accountId, offlineDeviceId, 'Authorized offline task'),
-  ]);
+  ], accountScope);
   await render();
   act(() => state.openDelete(device));
   const removal = deferred<{ deviceId: string; deleted: boolean }>();
@@ -383,7 +443,7 @@ it('cleans the current account after a confirmed deletion outlives the managemen
     expect(await request).toBe(false);
   });
   expect(mocks.removeDeviceFromDirectory).toHaveBeenCalledWith(device.deviceId);
-  expect((await getCachedHomeListSnapshot(accountId)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
+  expect((await getCachedHomeListSnapshot(accountId, accountScope)).map(({ deviceId }) => deviceId)).toEqual([offlineDeviceId]);
   expect((await readHomeViewPreferences(accountId)).selectedDevice).toBeNull();
 });
 

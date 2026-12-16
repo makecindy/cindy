@@ -8,6 +8,8 @@ import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import {
   getActiveSelfHostedRelay,
@@ -39,16 +41,43 @@ type StoredHomeListCache = {
   updatedAt: number;
   devices: CachedHomeDeviceSnapshot[];
   displayOrder?: HomeDisplayOrder | null;
+  scopeOwner?: string;
 };
 
-function storageKeyForUser(userId: string): string {
-  const relay = getActiveSelfHostedRelay();
-  if (!relay) return `${STORAGE_KEY_PREFIX}${userId}`;
-  return `${STORAGE_KEY_PREFIX}${userId}.${coldStartRelayKey(relay)}`;
+function homeListScopeOwner(scopeKey: string): string {
+  return bytesToHex(sha256(utf8ToBytes(scopeKey)));
 }
 
-export async function getCachedHomeListSnapshot(userId: string): Promise<CachedHomeDeviceSnapshot[]> {
-  return (await getCachedHomeListState(userId)).devices;
+function homeListScopeRelayKey(userId: string, scopeKey: string): string {
+  if (scopeKey === userId) return coldStartRelayKey(getActiveSelfHostedRelay());
+  try {
+    const scope = JSON.parse(scopeKey);
+    if (Array.isArray(scope) && typeof scope[1] === 'string') return scope[1];
+  } catch {
+  }
+  return coldStartRelayKey(getActiveSelfHostedRelay());
+}
+
+function legacyStorageKeyForUser(userId: string, scopeKey: string): string {
+  const relayKey = homeListScopeRelayKey(userId, scopeKey);
+  return relayKey === 'official'
+    ? `${STORAGE_KEY_PREFIX}${userId}`
+    : `${STORAGE_KEY_PREFIX}${userId}.${relayKey}`;
+}
+
+function storageKeyForUser(userId: string, scopeKey = userId): string {
+  const legacyKey = legacyStorageKeyForUser(userId, scopeKey);
+  return scopeKey === userId
+    ? legacyKey
+    : `${legacyKey}.scope.${homeListScopeOwner(scopeKey)}`;
+}
+
+export function getHomeDeviceDirectoryScopeKey(accountKey: string): string {
+  return JSON.stringify([accountKey, coldStartRelayKey(getActiveSelfHostedRelay())]);
+}
+
+export async function getCachedHomeListSnapshot(userId: string, scopeKey = userId): Promise<CachedHomeDeviceSnapshot[]> {
+  return (await getCachedHomeListState(userId, scopeKey)).devices;
 }
 
 export type CachedHomeListState = {
@@ -56,14 +85,15 @@ export type CachedHomeListState = {
   displayOrder: HomeDisplayOrder | null;
 };
 
-let prefetchedHomeList: { userId: string; promise: Promise<CachedHomeListState> } | null = null;
+let prefetchedHomeList: { key: string; promise: Promise<CachedHomeListState> } | null = null;
+let legacyScopeClaimQueue = Promise.resolve();
 
 const noDeviceDeletions: ReadonlyMap<string, symbol> = new Map();
-const deviceDeletionsByUser = new Map<string, ReadonlyMap<string, symbol>>();
+const deviceDeletionsByScope = new Map<string, ReadonlyMap<string, symbol>>();
 const deviceDeletionListeners = new Set<() => void>();
 
-export function getHomeDeviceDeletions(userId: string): ReadonlyMap<string, symbol> {
-  return deviceDeletionsByUser.get(userId) ?? noDeviceDeletions;
+export function getHomeDeviceDeletions(scopeKey: string): ReadonlyMap<string, symbol> {
+  return deviceDeletionsByScope.get(scopeKey) ?? noDeviceDeletions;
 }
 
 export function subscribeHomeDeviceDeletions(listener: () => void): () => void {
@@ -71,74 +101,112 @@ export function subscribeHomeDeviceDeletions(listener: () => void): () => void {
   return () => { deviceDeletionListeners.delete(listener); };
 }
 
-function publishHomeDeviceDeletions(userId: string, deletions: ReadonlyMap<string, symbol>): void {
-  if (deletions.size) deviceDeletionsByUser.set(userId, deletions);
-  else deviceDeletionsByUser.delete(userId);
+function publishHomeDeviceDeletions(scopeKey: string, deletions: ReadonlyMap<string, symbol>): void {
+  if (deletions.size) deviceDeletionsByScope.set(scopeKey, deletions);
+  else deviceDeletionsByScope.delete(scopeKey);
   for (const listener of deviceDeletionListeners) listener();
 }
 
 export function reconcileHomeDeviceDeletions(
-  userId: string,
+  scopeKey: string,
   devices: readonly { deviceId: string }[],
   deletionsAtRequestStart: ReadonlyMap<string, symbol>,
 ): void {
-  const current = getHomeDeviceDeletions(userId);
+  const current = getHomeDeviceDeletions(scopeKey);
   if (!current.size || !deletionsAtRequestStart.size) return;
   const remaining = new Map(current);
   for (const { deviceId } of devices) {
     if (current.get(deviceId) === deletionsAtRequestStart.get(deviceId)) remaining.delete(deviceId);
   }
-  if (remaining.size !== current.size) publishHomeDeviceDeletions(userId, remaining);
+  if (remaining.size !== current.size) publishHomeDeviceDeletions(scopeKey, remaining);
 }
 
-async function readCachedHomeListStateFromStorage(userId: string): Promise<CachedHomeListState> {
+function parseCachedHomeListState(raw: string, expectedScopeOwner?: string): CachedHomeListState | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.devices)) return null;
+    if (expectedScopeOwner && parsed.scopeOwner !== expectedScopeOwner) return null;
+    return {
+      devices: normalizeSnapshotDevices(parsed.devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
+      displayOrder: normalizeHomeDisplayOrder(parsed.displayOrder),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function claimLegacyHomeListScope(userId: string, scopeKey: string): Promise<boolean> {
+  const claim = legacyScopeClaimQueue.then(async () => {
+    if (scopeKey === userId) return true;
+    const legacyKey = legacyStorageKeyForUser(userId, scopeKey);
+    const raw = await AsyncStorage.getItem(legacyKey).catch(() => null);
+    if (!raw) return true;
+    let saved: unknown;
+    try {
+      saved = JSON.parse(raw) as unknown;
+    } catch {
+      return false;
+    }
+    if (!isRecord(saved) || saved.version !== 1 || !Array.isArray(saved.devices)) return false;
+    const owner = homeListScopeOwner(scopeKey);
+    if (typeof saved.scopeOwner === 'string') return saved.scopeOwner === owner;
+    await AsyncStorage.setItem(legacyKey, JSON.stringify({ ...saved, scopeOwner: owner })).catch(() => undefined);
+    const claimed = await AsyncStorage.getItem(legacyKey).catch(() => null);
+    const parsed = claimed ? parseCachedHomeListState(claimed, owner) : null;
+    return parsed !== null;
+  });
+  legacyScopeClaimQueue = claim.then(() => undefined, () => undefined);
+  return claim;
+}
+
+async function readCachedHomeListStateFromStorage(userId: string, scopeKey = userId): Promise<CachedHomeListState> {
   const empty: CachedHomeListState = { devices: [], displayOrder: null };
   if (typeof AsyncStorage.removeItem === 'function') {
     void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
   }
   if (!userId.trim()) return empty;
-  const raw = await AsyncStorage.getItem(storageKeyForUser(userId)).catch(() => null);
-  if (!raw) return empty;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    const devices = isRecord(parsed) && Array.isArray((parsed as StoredHomeListCache).devices)
-      ? (parsed as StoredHomeListCache).devices
-      : [];
-    return {
-      devices: normalizeSnapshotDevices(devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
-      displayOrder: isRecord(parsed) ? normalizeHomeDisplayOrder(parsed.displayOrder) : null,
-    };
-  } catch {
-    return empty;
-  }
+  const scopedKey = storageKeyForUser(userId, scopeKey);
+  const scopeOwner = scopeKey === userId ? undefined : homeListScopeOwner(scopeKey);
+  const scopedRaw = await AsyncStorage.getItem(scopedKey).catch(() => null);
+  if (scopedRaw) return parseCachedHomeListState(scopedRaw, scopeOwner) ?? empty;
+  if (scopedKey === legacyStorageKeyForUser(userId, scopeKey)) return empty;
+  if (!await claimLegacyHomeListScope(userId, scopeKey)) return empty;
+  const legacyRaw = await AsyncStorage.getItem(legacyStorageKeyForUser(userId, scopeKey)).catch(() => null);
+  if (!legacyRaw) return empty;
+  const state = parseCachedHomeListState(legacyRaw, scopeOwner);
+  if (!state) return empty;
+  await AsyncStorage.setItem(scopedKey, legacyRaw).catch(() => undefined);
+  return state;
 }
 
-export function prefetchCachedHomeListState(userId: string): void {
+export function prefetchCachedHomeListState(userId: string, scopeKey = userId): void {
   const trimmed = userId.trim();
   if (!trimmed) return;
-  if (prefetchedHomeList?.userId === trimmed) return;
+  const key = JSON.stringify([trimmed, scopeKey]);
+  if (prefetchedHomeList?.key === key) return;
   const epoch = writeEpoch;
-  const promise = readCachedHomeListStateFromStorage(trimmed).then((state) => {
+  const promise = readCachedHomeListStateFromStorage(trimmed, scopeKey).then((state) => {
     if (epoch !== writeEpoch && prefetchedHomeList?.promise === promise) {
       prefetchedHomeList = null;
     }
     return state;
   });
-  prefetchedHomeList = { userId: trimmed, promise };
+  prefetchedHomeList = { key, promise };
 }
 
-export async function getCachedHomeListState(userId: string): Promise<CachedHomeListState> {
+export async function getCachedHomeListState(userId: string, scopeKey = userId): Promise<CachedHomeListState> {
   const trimmed = userId.trim();
-  const deletionsAtReadStart = getHomeDeviceDeletions(trimmed);
+  const deletionsAtReadStart = getHomeDeviceDeletions(scopeKey);
+  const key = JSON.stringify([trimmed, scopeKey]);
   let read: Promise<CachedHomeListState>;
-  if (trimmed && prefetchedHomeList?.userId === trimmed) {
+  if (trimmed && prefetchedHomeList?.key === key) {
     read = prefetchedHomeList.promise;
     prefetchedHomeList = null;
   } else {
-    read = readCachedHomeListStateFromStorage(userId);
+    read = readCachedHomeListStateFromStorage(userId, scopeKey);
   }
   const state = await read;
-  const deletions = getHomeDeviceDeletions(trimmed);
+  const deletions = getHomeDeviceDeletions(scopeKey);
   return deletionsAtReadStart.size || deletions.size
     ? { ...state, devices: state.devices.filter(({ deviceId }) => !deletionsAtReadStart.has(deviceId) && !deletions.has(deviceId)) }
     : state;
@@ -152,18 +220,18 @@ function enqueueHomeCacheWrite(write: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
-  const deletionsAtWriteStart = getHomeDeviceDeletions(userId);
-  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, sessions, deletionsAtWriteStart));
+export function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[], scopeKey = userId): Promise<void> {
+  const deletionsAtWriteStart = getHomeDeviceDeletions(scopeKey);
+  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, sessions, scopeKey, deletionsAtWriteStart));
 }
 
-export function removeDeletedHomeDevice(userId: string, deviceId: string): Promise<void> {
+export function removeDeletedHomeDevice(userId: string, deviceId: string, scopeKey = userId): Promise<void> {
   if (!userId || !deviceId) return Promise.resolve();
-  const deletions = new Map(getHomeDeviceDeletions(userId));
+  const deletions = new Map(getHomeDeviceDeletions(scopeKey));
   deletions.set(deviceId, Symbol());
-  publishHomeDeviceDeletions(userId, deletions);
-  if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
-  const discardDevice = () => updateStoredHomeList(userId, (saved) => {
+  publishHomeDeviceDeletions(scopeKey, deletions);
+  if (prefetchedHomeList?.key === JSON.stringify([userId, scopeKey])) prefetchedHomeList = null;
+  const discardDevice = () => updateStoredHomeList(userId, scopeKey, (saved) => {
     const devices = saved.devices.filter(item => item?.deviceId !== deviceId);
     if (devices.length === saved.devices.length) return false;
     saved.devices = devices;
@@ -172,9 +240,15 @@ export function removeDeletedHomeDevice(userId: string, deviceId: string): Promi
   return enqueueHomeCacheWrite(() => discardDevice().catch(discardDevice)).catch(() => undefined);
 }
 
-export function removeMissingHomeSession(userId: string, deviceId: string, sessionId: string, isCurrent: () => boolean): Promise<void> {
+export function removeMissingHomeSession(
+  userId: string,
+  deviceId: string,
+  sessionId: string,
+  isCurrent: () => boolean,
+  scopeKey = userId,
+): Promise<void> {
   if (!userId) return Promise.resolve();
-  return enqueueHomeCacheWrite(() => updateStoredHomeList(userId, (saved) => {
+  return enqueueHomeCacheWrite(() => updateStoredHomeList(userId, scopeKey, (saved) => {
     if (!isCurrent()) return false;
     const device = saved.devices.find(item => item?.deviceId === deviceId);
     if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return false;
@@ -184,13 +258,19 @@ export function removeMissingHomeSession(userId: string, deviceId: string, sessi
   })).catch(() => undefined);
 }
 
-async function updateStoredHomeList(userId: string, update: (saved: StoredHomeListCache) => boolean): Promise<void> {
-  const key = storageKeyForUser(userId);
+async function updateStoredHomeList(
+  userId: string,
+  scopeKey: string,
+  update: (saved: StoredHomeListCache) => boolean,
+): Promise<void> {
+  if (scopeKey !== userId) await readCachedHomeListStateFromStorage(userId, scopeKey);
+  const key = storageKeyForUser(userId, scopeKey);
   const raw = await AsyncStorage.getItem(key);
   if (!raw) return;
   const saved: StoredHomeListCache = JSON.parse(raw);
+  if (scopeKey !== userId && saved.scopeOwner !== homeListScopeOwner(scopeKey)) return;
   if (saved?.version !== 1 || !Array.isArray(saved.devices) || !update(saved)) return;
-  lastPersistedContentByUser.delete(userId);
+  lastPersistedContentByUser.delete(JSON.stringify([userId, scopeKey]));
   if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
   else await AsyncStorage.removeItem(key);
 }
@@ -198,12 +278,15 @@ async function updateStoredHomeList(userId: string, update: (saved: StoredHomeLi
 async function writeHomeListSnapshot(
   userId: string,
   sessions: readonly RemoteSession[],
+  scopeKey: string,
   deletionsAtWriteStart: ReadonlyMap<string, symbol>,
 ): Promise<void> {
   if (!userId.trim()) return;
-  const storageKey = storageKeyForUser(userId);
+  if (scopeKey !== userId) await claimLegacyHomeListScope(userId, scopeKey);
+  const storageKey = storageKeyForUser(userId, scopeKey);
+  const ownerKey = JSON.stringify([userId, scopeKey]);
   const epoch = writeEpoch;
-  const deletions = getHomeDeviceDeletions(userId);
+  const deletions = getHomeDeviceDeletions(scopeKey);
   const grouped = groupSessionsByDevice(sessions).filter(({ deviceId }) => (
     !deletionsAtWriteStart.has(deviceId) && !deletions.has(deviceId)
   ));
@@ -213,31 +296,31 @@ async function writeHomeListSnapshot(
   for (const perDeviceLimit of SHRINK_STEPS) {
     const devices = normalizeSnapshotDevices(grouped, perDeviceLimit);
     if (devices.length === 0) {
-      lastPersistedContentByUser.delete(userId);
+      lastPersistedContentByUser.delete(ownerKey);
       await AsyncStorage.removeItem(storageKey).catch(() => undefined);
       return;
     }
     const contentPayload = {
       version: 1 as const,
       devices,
-      displayOrder: displayOrderOwner === userId ? displayOrder : null,
+      displayOrder: displayOrderOwner === ownerKey ? displayOrder : null,
+      ...(scopeKey === userId ? {} : { scopeOwner: homeListScopeOwner(scopeKey) }),
     };
     const contentSerialized = JSON.stringify(contentPayload);
     const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
     if (utf8ByteLength(serialized) > MAX_CACHED_HOME_LIST_BYTES) continue;
     if (epoch !== writeEpoch) return;
-    if (lastPersistedContentByUser.get(userId) === contentSerialized) return;
+    if (lastPersistedContentByUser.get(ownerKey) === contentSerialized) return;
     let wrote = false;
     await AsyncStorage.setItem(storageKey, serialized).then(
       () => { wrote = true; },
       () => undefined,
     );
     if (epoch !== writeEpoch) {
-      lastPersistedContentByUser.delete(userId);
-      await AsyncStorage.removeItem(storageKey).catch(() => undefined);
+      lastPersistedContentByUser.delete(ownerKey);
     } else if (wrote) {
-      lastPersistedContentByUser.set(userId, contentSerialized);
-      if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
+      lastPersistedContentByUser.set(ownerKey, contentSerialized);
+      if (prefetchedHomeList?.key === ownerKey) prefetchedHomeList = null;
     }
     return;
   }
@@ -246,8 +329,8 @@ async function writeHomeListSnapshot(
 let displayOrderOwner = '';
 let displayOrder: HomeDisplayOrder | null = null;
 const lastPersistedContentByUser = new Map<string, string>();
-export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder): void {
-  displayOrderOwner = userId;
+export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder, scopeKey = userId): void {
+  displayOrderOwner = JSON.stringify([userId, scopeKey]);
   displayOrder = normalizeHomeDisplayOrder(order);
 }
 
@@ -255,6 +338,7 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let writeEpoch = 0;
 let pendingPersist: {
   userId: string;
+  scopeKey: string;
   collect: () => readonly RemoteSession[];
   owner: ReturnType<typeof getMobileAuthOwner>;
   route: number;
@@ -271,7 +355,7 @@ export function flushHomeListSnapshotPersist(): Promise<void> {
     return pendingWrite;
   }
   try {
-    return cacheHomeListSnapshot(pending.userId, pending.collect()).catch(() => undefined);
+    return cacheHomeListSnapshot(pending.userId, pending.collect(), pending.scopeKey).catch(() => undefined);
   } catch {
     return Promise.resolve();
   }
@@ -281,10 +365,11 @@ export function scheduleHomeListSnapshotPersist(
   userId: string,
   collect: () => readonly RemoteSession[],
   debounceMs: number = HOME_LIST_PERSIST_DEBOUNCE_MS,
+  scopeKey = userId,
 ): void {
   const owner = getMobileAuthOwner();
   if (owner.switching || (owner.accountId && owner.accountId !== userId)) return;
-  pendingPersist = { userId, collect, owner, route: getSelfHostedRelayRouteGeneration() };
+  pendingPersist = { userId, scopeKey, collect, owner, route: getSelfHostedRelayRouteGeneration() };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     void flushHomeListSnapshotPersist();

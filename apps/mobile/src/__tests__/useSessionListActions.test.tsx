@@ -22,7 +22,8 @@ import {
   subscribeMobileReplayedScheduleReads,
 } from '@/session/remoteReadReplay';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
@@ -1064,21 +1065,23 @@ it.each([
   const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
   const original = { ...task, id: 'cold-row', status: 'active', createdAt: '2026-11-01T00:00:00Z' } as RemoteSession;
   const sibling = { ...original, id: 'untouched' };
-  await cacheHomeListSnapshot('owner', lastRow ? [original] : [original, sibling]);
-  await cacheHomeListSnapshot('second-owner', [original]);
-  expect((await getCachedHomeListSnapshot('owner'))[0].sessions.map(row => row.id)).toContain(original.id);
+  setMobileAuthOwner('owner');
+  const ownerScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+  const secondOwnerScope = getHomeDeviceDirectoryScopeKey('global:second-owner');
+  await cacheHomeListSnapshot('owner', lastRow ? [original] : [original, sibling], ownerScope);
+  await cacheHomeListSnapshot('second-owner', [original], secondOwnerScope);
+  expect((await getCachedHomeListSnapshot('owner', ownerScope))[0].sessions.map(row => row.id)).toContain(original.id);
   remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
   vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
   mocks.invoke.mockRejectedValue(new Error('[NOT_FOUND] Session 不存在'));
-  setMobileAuthOwner('owner');
   mount();
   await act(async () => { await actions.patchSession(original, { status }); });
   remoteSessionStore.clear();
-  for (const device of await getCachedHomeListSnapshot('owner')) {
+  for (const device of await getCachedHomeListSnapshot('owner', ownerScope)) {
     remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, device.deviceName, device.sessions);
   }
   expect(remoteSessionStore.getSessions().map(row => row.id)).toEqual(lastRow ? [] : [sibling.id]);
-  expect((await getCachedHomeListSnapshot('second-owner'))[0].sessions[0].id).toBe(original.id);
+  expect((await getCachedHomeListSnapshot('second-owner', secondOwnerScope))[0].sessions[0].id).toBe(original.id);
 });
 
 it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {

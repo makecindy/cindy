@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cacheHomeListSnapshot,
+  getHomeDeviceDirectoryScopeKey,
   getCachedHomeListSnapshot,
   getHomeDeviceDeletions,
   reconcileHomeDeviceDeletions,
@@ -9,6 +10,7 @@ import {
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 
 const store = vi.hoisted(() => new Map<string, string>());
 const USER_ID = 'user-1';
@@ -112,6 +114,58 @@ describe('mobileHomeListCache', () => {
     await cacheHomeListSnapshot(accountId, [makeSession('fresh-task', 'removed-device'), offline]);
     const snapshot = await getCachedHomeListSnapshot(accountId);
     expect(snapshot.find(({ deviceId }) => deviceId === 'removed-device')?.sessions.map(({ id }) => id)).toEqual(['fresh-task']);
+  });
+
+  it('isolates a confirmed deletion by account region and relay directory', async () => {
+    const accountId = 'same-membership-id';
+    const officialAccountKey = 'global:same-membership-id';
+    const cnAccountKey = 'cn:same-membership-id';
+    const officialScope = getHomeDeviceDirectoryScopeKey(officialAccountKey);
+    const removed = makeSession('official-task', 'shared-device');
+    const offline = makeSession('official-offline-task', 'offline-device');
+
+    try {
+      setActiveSelfHostedRelay(null);
+      const cnOfficialScope = getHomeDeviceDirectoryScopeKey(cnAccountKey);
+      await cacheHomeListSnapshot(accountId, [removed, offline]);
+      expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
+        .toEqual(['shared-device', 'offline-device']);
+      await removeDeletedHomeDevice(accountId, 'shared-device', officialScope);
+      expect(getHomeDeviceDeletions(officialScope).has('shared-device')).toBe(true);
+      expect((await getCachedHomeListSnapshot(accountId, cnOfficialScope)).map(({ deviceId }) => deviceId)).toEqual([]);
+      await cacheHomeListSnapshot(accountId, [makeSession('cn-task', 'shared-device')], cnOfficialScope);
+      expect((await getCachedHomeListSnapshot(accountId, cnOfficialScope)).map(({ deviceId }) => deviceId))
+        .toEqual(['shared-device']);
+
+      const relay = {
+        relayId: 'relay-a',
+        name: 'Relay A',
+        baseUrl: 'https://relay-a.example.invalid',
+        credential: null,
+        signing: null,
+      };
+      setActiveSelfHostedRelay(relay);
+      const relayScope = getHomeDeviceDirectoryScopeKey(officialAccountKey);
+      const cnRegionScope = getHomeDeviceDirectoryScopeKey(cnAccountKey);
+      const relayTask = makeSession('relay-task', 'shared-device');
+      const relayOfflineTask = makeSession('relay-offline-task', 'offline-device');
+      await cacheHomeListSnapshot(accountId, [relayTask, relayOfflineTask], relayScope);
+
+      expect(relayScope).not.toBe(officialScope);
+      expect(cnRegionScope).not.toBe(relayScope);
+      expect(getHomeDeviceDeletions(relayScope).has('shared-device')).toBe(false);
+      expect(getHomeDeviceDeletions(cnRegionScope).has('shared-device')).toBe(false);
+      expect((await getCachedHomeListSnapshot(accountId, relayScope)).map(({ deviceId }) => deviceId))
+        .toEqual(['shared-device', 'offline-device']);
+
+      setActiveSelfHostedRelay(null);
+      expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
+        .toEqual(['offline-device']);
+      expect((await getCachedHomeListSnapshot(accountId, cnOfficialScope)).map(({ deviceId }) => deviceId))
+        .toEqual(['shared-device']);
+    } finally {
+      setActiveSelfHostedRelay(null);
+    }
   });
 
   it('persists a confirmed device removal after one transient snapshot write error', async () => {
