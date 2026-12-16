@@ -3,32 +3,37 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppearanceMotionContext } from '@/appearance/AppearanceMotionContext';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { TokenAchievementsCard } from '../TokenAchievementsCard';
 import { toast } from '@/lib/toast';
 import { UsageFireworksProvider, useUsageFireworks } from '../UsageFireworksProvider';
-import { highestReachedMilestone, TOKEN_MILESTONES } from '../usageFireworkMilestones';
+import { tokenMilestoneProgress, TOKEN_MILESTONES } from '../usageFireworkMilestones';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, options?: { tokens: string }) => options ? key + ' ' + options.tokens : key,
+    i18n: { language: 'en' },
   }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(() => 'toast'), dismiss: vi.fn() } }));
 
 const first = TOKEN_MILESTONES[0];
 const second = TOKEN_MILESTONES[1];
-const third = TOKEN_MILESTONES[2];
-describe('Firework milestones', () => {
-  it('triggers on the exact threshold using all recorded days', () => {
-    expect(highestReachedMilestone([{ tokens: first - 1 }])).toBe(0);
-    expect(highestReachedMilestone([{ tokens: first - 1 }, { tokens: 1 }])).toBe(first);
-    expect(highestReachedMilestone([{ tokens: first }, { tokens: second - first }])).toBe(second);
+const previousDay = '2026-12-14';
+const today = '2026-12-15';
+
+describe('Token milestone progress', () => {
+  it('uses the first date at the exact threshold, including out-of-order history', () => {
+    expect(tokenMilestoneProgress([{ day: today, tokens: first - 1 }]).reached).toBe(0);
+    expect(tokenMilestoneProgress([
+      { day: today, tokens: second - first }, { day: previousDay, tokens: first },
+    ])).toEqual({ total: second, reached: second, unlocked: { [first]: previousDay, [second]: today } });
   });
 });
 
 type UsageListener = (value: unknown, stamp?: unknown) => void;
 
 function setup() {
-  const getHistory = vi.fn<() => Promise<unknown>>();
+  const getHistory = vi.fn<(options: { days: 1 | 'all' }) => Promise<unknown>>();
   const spendListeners = new Set<UsageListener>();
   const tokenListeners = new Set<UsageListener>();
   const subscribe = (listeners: Set<UsageListener>) => (listener: UsageListener) => {
@@ -50,6 +55,7 @@ function setup() {
     <AppearanceMotionContext.Provider value={reduced}>
       <UsageFireworksProvider ownerId={owner} generation={stamp.ownerGeneration}>
         <Celebration />
+        <TokenAchievementsCard />
       </UsageFireworksProvider>
     </AppearanceMotionContext.Provider>,
   );
@@ -64,7 +70,11 @@ function Celebration() {
   return milestone ? <output aria-label="Celebrating">{milestone}</output> : null;
 }
 
-const history = (tokens: number) => ({ days: [{ tokens }], stale: false });
+const history = (tokens: number, peerVersion = 1, older = 0) => ({
+  todayKey: today,
+  peerVersion,
+  days: [...(older ? [{ day: previousDay, tokens: older }] : []), { day: today, tokens }],
+});
 
 describe('desktop fireworks', () => {
   beforeEach(() => {
@@ -82,33 +92,56 @@ describe('desktop fireworks', () => {
     setDataOwnerGeneration(null);
   });
 
-  it('sets an initial baseline quietly, coalesces notices, and plays only the highest new burst', async () => {
+  it('loads all-device history quietly, shows progress, and celebrates the highest live unlock', async () => {
     const { getHistory, mount, notify } = setup();
-    getHistory.mockResolvedValue(history(first));
+    getHistory.mockResolvedValue(history(30_000_000, 1, second));
     const view = mount();
     await act(async () => {});
 
-    expect(getHistory).toHaveBeenCalledWith({ days: 'all', modelDays: 1, forceRefresh: true });
+    expect(getHistory).toHaveBeenCalledWith({ days: 'all', modelDays: 1, device: 'all', forceRefresh: true });
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
-    expect(toast.info).not.toHaveBeenCalled();
+    expect(screen.getAllByText('Dec 14, 2026')).toHaveLength(2);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('230000000');
+    expect(screen.getByText('usageHistory.achievements.remaining 270,000,000')).toBeTruthy();
 
-    getHistory.mockResolvedValue(history(third));
+    const billion = TOKEN_MILESTONES[3];
+    getHistory.mockResolvedValue(history(billion - second));
     notify();
     notify();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
 
     expect(getHistory).toHaveBeenCalledTimes(2);
-    expect(screen.getByLabelText('Celebrating').textContent).toBe(String(third));
+    expect(getHistory).toHaveBeenLastCalledWith({ days: 1, modelDays: 1, device: 'all', forceRefresh: true });
+    expect(screen.getByLabelText('Celebrating').textContent).toBe(String(billion));
+    expect(screen.getAllByText('Dec 15, 2026')).toHaveLength(2);
     expect(toast.info).not.toHaveBeenCalled();
 
     view.unmount();
+    getHistory.mockResolvedValue(history(first - 1));
     mount();
     await act(async () => {});
-    expect(screen.queryByLabelText('Celebrating')).toBeNull();
-    getHistory.mockResolvedValue(history(first - 1));
+    getHistory.mockResolvedValue(history(billion));
     notify();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    getHistory.mockResolvedValue(history(third));
+    expect(screen.queryByLabelText('Celebrating')).toBeNull();
+  });
+
+  it('recomputes dates from peer backfill and neither celebrates nor replays those tiers', async () => {
+    const { getHistory, mount, notify } = setup();
+    getHistory.mockResolvedValue(history(first));
+    mount();
+    await act(async () => {});
+    expect(screen.getByText('Dec 15, 2026')).toBeTruthy();
+
+    getHistory.mockImplementation(async ({ days }) => days === 'all'
+      ? history(first, 2, second)
+      : history(first, 2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(62_000); });
+    expect(getHistory.mock.calls.map(([options]) => options.days)).toEqual(['all', 1, 'all']);
+    expect(screen.getAllByText('Dec 14, 2026')).toHaveLength(2);
+    expect(screen.queryByText('Dec 15, 2026')).toBeNull();
+    expect(screen.queryByLabelText('Celebrating')).toBeNull();
+
     notify();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
@@ -125,7 +158,7 @@ describe('desktop fireworks', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
 
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
-    expect(toast.info).toHaveBeenCalledExactlyOnceWith('usageFireworks.surprise');
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith('usageHistory.achievements.unlocked 100,000,000', { icon: 'star', duration: 4_000 });
   });
 
   it('ignores other-account notices and late results after an account switch', async () => {

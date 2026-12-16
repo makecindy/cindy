@@ -1,3 +1,4 @@
+import { TokenAchievementsCard } from '@/features/usage-fireworks/TokenAchievementsCard';
 import { usageHistorySettings } from './UsageHistorySection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 
@@ -164,6 +165,8 @@ export function UsageHistorySection(): React.JSX.Element {
           description={t('usageHistory.description')}
         />
       </div>
+
+      <TokenAchievementsCard />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <span className="text-13 font-medium text-[var(--text-secondary)]">

@@ -12608,10 +12608,14 @@
       "lowCache": "Le taux de succès du cache est faible ; davantage de contexte a été refacturé lors de ce tour"
     }
   },
-  "usageFireworks": {
-    "surprise": "Une petite surprise !"
-  },
   "usageHistory": {
+    "achievements": {
+      "title": "Paliers de tokens",
+      "total": "Tous les appareils · {{tokens}} tokens au total",
+      "remaining": "Encore {{tokens}} jetons avant le prochain succès",
+      "locked": "Verrouillé",
+      "unlocked": "Succès débloqué · {{tokens}} jetons"
+    },
     "description": "Consommation de jetons générée dans Cindy sur vos ordinateurs, cumulée par défaut ; vous pouvez aussi afficher un appareil à la fois. Les autres ordinateurs doivent être en ligne et autoriser le contrôle à distance pour être lus ; si l'un d'eux est injoignable, ses dernières données lues sont utilisées. Les données sont enregistrées à partir de la mise en service de la fonctionnalité ; l'historique antérieur n'est pas reconstitué.",
     "empty": "Aucune consommation enregistrée pour le moment. Les données apparaîtront dès votre première conversation.",
     "loadFailed": "Impossible de charger l'historique de consommation. Rouvrez les Paramètres pour réessayer.",

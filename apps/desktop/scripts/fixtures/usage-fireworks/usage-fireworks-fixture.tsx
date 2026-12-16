@@ -3,20 +3,21 @@ import { AppearanceMotionContext } from '../../../src/renderer/appearance/Appear
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { UsageFireworks } from '../../../src/renderer/features/usage-fireworks/UsageFireworks';
 import { UsageFireworksProvider } from '../../../src/renderer/features/usage-fireworks/UsageFireworksProvider';
+import { TokenAchievementsCard } from '../../../src/renderer/features/usage-fireworks/TokenAchievementsCard';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast';
 
 const ownerId = 'usage-fixture';
 const generation = 1;
-let reads = 0;
+const todayKey = '2026-12-15';
 setDataOwnerGeneration(ownerId, generation);
 
 void mountPage({
   host: {
     maker: { usage: {
-      getHistory: async () => ({ days: [
-        { day: '2026-05-02', tokens: 100_000_000 },
-        { day: '2026-12-15', tokens: ++reads === 1 ? 50_000_000 : 4_900_000_000 },
-      ] }),
+      getHistory: async ({ days }: { days: number | 'all' }) => ({ todayKey, peerVersion: 1, days: days === 'all'
+        ? [{ day: '2026-05-02', tokens: 200_000_000 }, { day: todayKey, tokens: 30_000_000 }]
+        : [{ day: todayKey, tokens: 4_800_000_000 }],
+      }),
       onTodaySpendChanged: subscription('usageChanged'),
       onTodayTokensChanged: subscription('tokensChanged'),
     } },
@@ -26,13 +27,19 @@ void mountPage({
     <AppearanceMotionContext.Provider value={ctx.case === 'reduced-motion'}>
       <UsageFireworksProvider ownerId={ownerId} generation={generation}>
         <AppFrame header={false}>
-          <UsageFireworks />
-          <div data-fixture-chat className="mx-auto flex w-full max-w-[680px] flex-col gap-5 p-6 pt-20 text-15">
-            <div className="self-end rounded-xl bg-[var(--surface-chip)] px-4 py-3">
-              {ctx.locale.startsWith('zh') ? '把今天的笔记整理成待办。' : 'Turn today’s notes into a to-do list.'}
-            </div>
-            <p>{ctx.locale.startsWith('zh') ? '已整理好待办，按优先顺序放进了笔记。' : 'I added the to-do list to your notes in priority order.'}</p>
-          </div>
+          {ctx.case === 'milestones' ? (
+            <div className="p-6"><TokenAchievementsCard /></div>
+          ) : (
+            <section className="relative h-full w-full bg-content-area">
+              <UsageFireworks />
+              <div data-fixture-chat className="mx-auto flex w-full max-w-[680px] flex-col gap-5 p-6 pt-20 text-15">
+                <div className="self-end rounded-xl bg-[var(--surface-chip)] px-4 py-3">
+                  {ctx.locale.startsWith('zh') ? '把今天的笔记整理成待办。' : 'Turn today’s notes into a to-do list.'}
+                </div>
+                <p>{ctx.locale.startsWith('zh') ? '已整理好待办，按优先顺序放进了笔记。' : 'I added the to-do list to your notes in priority order.'}</p>
+              </div>
+            </section>
+          )}
         </AppFrame>
         <ToastContainer />
       </UsageFireworksProvider>

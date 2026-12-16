@@ -11,10 +11,23 @@ export function readReachedMilestone(value: string | null): ReachedMilestone | n
   return TOKEN_MILESTONES.find((milestone) => String(milestone) === value) ?? null;
 }
 
-export function highestReachedMilestone(days: readonly { tokens?: number }[]): ReachedMilestone {
+export interface TokenUsageDay {
+  day: string;
+  tokens?: number;
+}
+
+export function tokenMilestoneProgress(days: readonly TokenUsageDay[]) {
   let total = 0;
-  for (const { tokens } of days) {
-    if (tokens && Number.isSafeInteger(tokens) && tokens > 0) total += tokens;
+  let reached: ReachedMilestone = 0;
+  const unlocked: Partial<Record<TokenMilestone, string>> = {};
+  for (const { day, tokens } of [...days].sort((a, b) => a.day.localeCompare(b.day))) {
+    if (!tokens || !Number.isSafeInteger(tokens) || tokens <= 0) continue;
+    total += tokens;
+    for (const milestone of TOKEN_MILESTONES) {
+      if (total < milestone) break;
+      unlocked[milestone] ??= day;
+      reached = milestone;
+    }
   }
-  return TOKEN_MILESTONES.findLast((milestone) => total >= milestone) ?? 0;
+  return { total, reached, unlocked };
 }

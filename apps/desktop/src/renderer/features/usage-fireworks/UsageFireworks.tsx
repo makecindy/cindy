@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import { useUsageFireworks } from './UsageFireworksProvider';
 import type { TokenMilestone } from './usageFireworkMilestones';
@@ -42,15 +42,14 @@ function Fireworks({ milestone, onDone }: {
   );
 }
 
-export function UsageFireworks({ visible = true }: { visible?: boolean }) {
+export function UsageFireworks() {
   const fireworks = useUsageFireworks();
-  const milestone = fireworks?.celebration;
-  const finish = fireworks?.finishCelebration;
-  useEffect(() => {
-    if (!visible && milestone) finish?.(milestone);
-  }, [finish, milestone, visible]);
+  const surfaceId = useId();
+  const registerSurface = fireworks?.registerSurface;
+  useEffect(() => registerSurface?.(surfaceId), [registerSurface, surfaceId]);
 
-  return visible && milestone && finish ? (
-    <Fireworks key={milestone} milestone={milestone} onDone={finish} />
-  ) : null;
+  if (!fireworks?.celebration || fireworks.celebrationSurface !== surfaceId) return null;
+  return (
+    <Fireworks key={fireworks.celebration} milestone={fireworks.celebration} onDone={fireworks.finishCelebration} />
+  );
 }

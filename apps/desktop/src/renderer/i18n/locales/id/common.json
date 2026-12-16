@@ -12490,10 +12490,14 @@
       "lowCache": "Rasio hit cache rendah; lebih banyak konteks ditagih ulang pada giliran ini"
     }
   },
-  "usageFireworks": {
-    "surprise": "Kejutan kecil!"
-  },
   "usageHistory": {
+    "achievements": {
+      "title": "Pencapaian token",
+      "total": "Semua perangkat · total {{tokens}} token",
+      "remaining": "{{tokens}} token lagi ke pencapaian berikutnya",
+      "locked": "Terkunci",
+      "unlocked": "Pencapaian terbuka · {{tokens}} token"
+    },
     "description": "Penggunaan token yang dihasilkan Cindy di semua komputermu, digabung secara default; kamu juga bisa melihat satu perangkat saja. Komputer lain harus online dan mengizinkan kontrol jarak jauh agar bisa dibaca; jika sementara tidak bisa dibaca, data terakhir yang terbaca tetap dipakai. Catatan mulai terkumpul sejak fitur ini dirilis; riwayat sebelumnya tidak diisi secara retroaktif.",
     "empty": "Belum ada catatan penggunaan. Setelah kamu mulai obrolan, catatan akan terisi di sini.",
     "loadFailed": "Riwayat penggunaan tidak bisa dimuat. Buka ulang Pengaturan lalu coba lagi.",

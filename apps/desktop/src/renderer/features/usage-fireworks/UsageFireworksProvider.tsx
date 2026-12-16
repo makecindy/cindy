@@ -11,14 +11,20 @@ import {
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
-import { highestReachedMilestone, readReachedMilestone, type TokenMilestone } from './usageFireworkMilestones';
+import { readReachedMilestone, tokenMilestoneProgress, type TokenMilestone, type TokenUsageDay } from './usageFireworkMilestones';
 
 const REFRESH_DELAY_MS = 2_000;
+const PEER_REFRESH_MS = 60_000;
 const MAX_RETRIES = 2;
 const log = createLogger('usageFireworks');
 
+type Progress = ReturnType<typeof tokenMilestoneProgress>;
+
 interface UsageFireworksState {
+  progress: Progress | null;
   celebration: TokenMilestone | null;
+  celebrationSurface: string | null;
+  registerSurface: (id: string) => () => void;
   finishCelebration: (milestone: TokenMilestone) => void;
 }
 
@@ -33,30 +39,33 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
   generation: number;
   children: ReactNode;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const shown = useWindowShown();
   const reducedMotion = useReducedMotion();
   const storageKey = 'usageFireworks.v1.' + encodeURIComponent(ownerId);
-  const [initialMilestone] = useState(() => {
-    try {
-      return readReachedMilestone(localStorage.getItem(storageKey));
-    } catch {
-      return null;
-    }
-  });
-  const seenMilestone = useRef(initialMilestone);
-  const [celebration, setCelebration] = useState<TokenMilestone | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const seenMilestone = useRef<TokenMilestone | 0>(0);
+  const activeSurface = useRef<string | null>(null);
+  const [celebration, setCelebration] = useState<{ milestone: TokenMilestone; surface: string | null } | null>(null);
   const toastId = useRef<string | null>(null);
+  const registerSurface = useCallback((id: string) => {
+    activeSurface.current = id;
+    return () => {
+      if (activeSurface.current === id) activeSurface.current = null;
+      setCelebration((active) => active?.surface === id ? null : active);
+    };
+  }, []);
   const announce = useStableCallback((milestone: TokenMilestone) => {
     if (reducedMotion) {
       if (toastId.current) toast.dismiss(toastId.current);
-      toastId.current = toast.info(t('usageFireworks.surprise'));
+      const tokens = new Intl.NumberFormat(i18n?.resolvedLanguage || i18n?.language).format(milestone);
+      toastId.current = toast.info(t('usageHistory.achievements.unlocked', { tokens }), { icon: 'star', duration: 4_000 });
     } else {
-      setCelebration(milestone);
+      setCelebration({ milestone, surface: activeSurface.current });
     }
   });
   const finishCelebration = useCallback((milestone: TokenMilestone) => {
-    setCelebration((active) => active === milestone ? null : active);
+    setCelebration((active) => active?.milestone === milestone ? null : active);
   }, []);
 
   useEffect(() => () => {
@@ -74,72 +83,107 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
     const usage = window.electronAPI.maker.usage;
     let closed = false;
     let inFlight = false;
-    let queued = false;
+    let pending = false;
+    let pendingLive = false;
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let baseline: { todayKey: string; peerVersion?: number; earlierDays: TokenUsageDay[] } | null = null;
     const isCurrent = () => !closed && isWindowShown() && isDataOwnerGenerationCurrent(owner);
 
-    const schedule = () => {
-      if (timer !== undefined || !isCurrent()) return;
+    const read = async (days: 1 | 'all') => {
+      const result = await usage.getHistory({ days, modelDays: 1, device: 'all', forceRefresh: true }) as UsageHistoryPayload | null;
+      return result && !result.stale && !result.devicesSyncing && result.todayKey && Array.isArray(result.days) ? result : null;
+    };
+
+    const schedule = (live: boolean) => {
+      if (!isCurrent()) return;
+      pending = true;
+      pendingLive ||= live;
+      if (timer !== undefined || inFlight) return;
       timer = setTimeout(() => {
         timer = undefined;
-        void refresh();
+        const live = pendingLive;
+        pending = pendingLive = false;
+        void refresh(live);
       }, REFRESH_DELAY_MS);
     };
 
-    const refresh = async () => {
-      if (!isCurrent()) return;
-      if (inFlight) {
-        queued = true;
-        return;
-      }
-      inFlight = true;
-      try {
-        const history = await usage.getHistory({ days: 'all', modelDays: 1, forceRefresh: true }) as UsageHistoryPayload | null;
+    const applyProgress = (next: Progress, live: boolean) => {
+      setProgress(next);
+      if (next.reached <= seenMilestone.current) return;
+      seenMilestone.current = next.reached;
+      const reached = next.reached;
+      if (!reached) return;
+      const record = () => {
         if (!isCurrent()) return;
-        if (!history || history.stale || !Array.isArray(history.days)) {
-          if (retries++ < MAX_RETRIES) schedule();
-          return;
-        }
-        retries = 0;
-        const previous = seenMilestone.current;
-        const reached = highestReachedMilestone(history.days);
-        if (previous !== null && reached <= previous) return;
-        seenMilestone.current = reached;
+        let recorded = 0;
         try {
-          localStorage.setItem(storageKey, String(reached));
+          recorded = readReachedMilestone(localStorage.getItem(storageKey)) ?? 0;
+          if (reached > recorded) localStorage.setItem(storageKey, String(reached));
         } catch {
           log.warn('Could not save fireworks state on this device');
         }
-        if (previous !== null && reached !== 0) announce(reached);
+        if (live && reached > recorded) announce(reached);
+      };
+      if (navigator.locks) {
+        void navigator.locks.request(storageKey, record).catch(record);
+      } else {
+        record();
+      }
+    };
+
+    const refresh = async (live: boolean) => {
+      if (!isCurrent()) return;
+      inFlight = true;
+      try {
+        const recent = baseline ? await read(1) : null;
+        if (!isCurrent()) return;
+        if (baseline && !recent) throw new Error('Daily usage snapshot unavailable');
+        if (baseline && recent && recent.todayKey === baseline.todayKey && recent.peerVersion === baseline.peerVersion) {
+          applyProgress(tokenMilestoneProgress([...baseline.earlierDays, ...recent.days]), live);
+        } else {
+          const history = await read('all');
+          if (!isCurrent()) return;
+          if (!history) throw new Error('Usage history snapshot unavailable');
+          baseline = {
+            todayKey: history.todayKey,
+            peerVersion: history.peerVersion,
+            earlierDays: history.days.filter((day) => day.day < history.todayKey),
+          };
+          applyProgress(tokenMilestoneProgress(history.days), false);
+        }
+        retries = 0;
       } catch {
-        if (retries++ < MAX_RETRIES) schedule();
+        if (retries++ < MAX_RETRIES) schedule(live);
       } finally {
         inFlight = false;
-        if (queued) {
-          queued = false;
-          schedule();
-        }
+        if (pending) schedule(pendingLive);
       }
     };
 
     const onUsageChange = (_value: unknown, stamp?: unknown) => {
-      if (isDataOwnerPushCurrent(stamp)) schedule();
+      if (isDataOwnerPushCurrent(stamp)) schedule(true);
     };
     const offSpend = usage.onTodaySpendChanged(onUsageChange);
     const offTokens = usage.onTodayTokensChanged(onUsageChange);
-    void refresh();
+    const interval = setInterval(() => schedule(false), PEER_REFRESH_MS);
+    void refresh(false);
     return () => {
       closed = true;
       clearTimeout(timer);
+      clearInterval(interval);
       offSpend();
       offTokens();
     };
   }, [shown, ownerId, generation, storageKey, announce]);
 
+  const active = shown && !reducedMotion ? celebration : null;
   return (
     <UsageFireworksContext.Provider value={{
-      celebration: shown && !reducedMotion ? celebration : null,
+      progress,
+      celebration: active?.milestone ?? null,
+      celebrationSurface: active?.surface ?? null,
+      registerSurface,
       finishCelebration,
     }}>
       {children}

@@ -26,7 +26,6 @@ import { shouldReserveLeftChromeActions } from '@/components/layout/chromeAction
 import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { rightSidebarOwnsRailChromeActions as resolveRightSidebarRailChromeActionsOwner } from '@/components/layout/railChromeActions';
 import { FadeSwitcher } from '@/components/layout/FadeSwitcher';
-import { UsageFireworks } from '@/features/usage-fireworks/UsageFireworks';
 import { RightSidebar, type RightSidebarHandle } from '@/components/layout/RightSidebar';
 import { RightSidebarToggleWithOrcaAttention } from '@/components/layout/RightSidebarToggleWithOrcaAttention';
 import { Sidebar } from '@/components/sidebar/Sidebar';
@@ -2230,7 +2229,6 @@ export function MainLayout() {
                       : '0px',
                 }}
               >
-                <UsageFireworks visible={!isSettingsRoute && !isRightSidebarMaximized} />
                 <ContentHeaderSlot
                   sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode}
                   showCollapsedActions={!isSettingsRoute && (isSidebarCollapsed || isRailMode)}

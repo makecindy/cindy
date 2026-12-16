@@ -751,33 +751,30 @@ export function usageHistoryDepsForScope(
   snapshot: Pick<PeerUsageSnapshot, 'peerRows'>,
 ): UsageHistoryDeps {
   if (scope === 'local') return base;
-  let combined: Promise<UsageDeviceRows> | null = null;
-  const rows = (): Promise<UsageDeviceRows> => {
-    combined ??= (async () => {
-      const todayKey = base.todayKey();
-      const peer = (rows: UsageDeviceRows): UsageDeviceRows => clampPeerRowsToToday(rows, todayKey);
-      if (scope !== 'all') {
-        const one = snapshot.peerRows.get(scope);
-        return one
-          ? combineUsageDeviceRows([peer(one)])
-          : { spendDays: [], modelRows: [], sessionRows: [], tasks: [] };
-      }
-      const [spendDays, modelRows] = await Promise.all([
-        base.getAllSpendDays(),
-        base.getModelUsageSince('0000-01-01'),
-      ]);
-      return combineUsageDeviceRows([
-        { spendDays, modelRows, sessionRows: [], tasks: [] },
-        ...[...snapshot.peerRows.values()].map(peer),
-      ]);
-    })();
-    return combined;
-  };
+  const todayKey = base.todayKey();
+  const peers = [...snapshot.peerRows].filter(([deviceId]) => scope === 'all' || deviceId === scope)
+    .map(([, rows]) => rows);
   return {
     ...base,
-    getAllSpendDays: async () => (await rows()).spendDays,
-    getModelUsageSince: async (sinceDayKey) =>
-      (await rows()).modelRows.filter((row) => row.day >= sinceDayKey),
+    getAllSpendDays: async () => combineUsageDeviceRows([
+      ...(scope === 'all' ? [{ spendDays: await base.getAllSpendDays(), modelRows: [], sessionRows: [], tasks: [] }] : []),
+      ...peers.map((rows) => ({
+        spendDays: rows.spendDays.map((row) => row.day > todayKey ? { ...row, day: todayKey } : row),
+        modelRows: [], sessionRows: [], tasks: [],
+      })),
+    ]).spendDays,
+    getModelUsageSince: async (sinceDayKey) => {
+      if (todayKey < sinceDayKey) return [];
+      const local = scope === 'all' ? await base.getModelUsageSince(sinceDayKey) : [];
+      return combineUsageDeviceRows([
+        { spendDays: [], modelRows: local, sessionRows: [], tasks: [] },
+        ...peers.map((rows) => ({
+          spendDays: [], sessionRows: [], tasks: [],
+          modelRows: rows.modelRows.filter((row) => row.day >= sinceDayKey)
+            .map((row) => row.day > todayKey ? { ...row, day: todayKey } : row),
+        })),
+      ]).modelRows;
+    },
     getTaskUsageSince: async (sinceDayKey) => {
       const todayKey = base.todayKey();
       const parts: Array<{ rows: UsageHistoryTaskDay[]; tasks: UsageHistoryTask[] }> = [];

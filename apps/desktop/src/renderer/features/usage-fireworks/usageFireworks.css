@@ -1,3 +1,3 @@
-main:has(> .usage-fireworks) {
+section:has(> .usage-fireworks) {
   isolation: isolate;
 }

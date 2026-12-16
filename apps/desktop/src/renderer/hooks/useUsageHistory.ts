@@ -87,6 +87,7 @@ export interface UsageHistoryPayload {
   anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
   devices?: UsageHistoryDevice[];
   devicesSyncing?: boolean;
+  peerVersion?: number;
   taskDaily?: Array<{ day: string; taskKey: string; tokens: number; auxiliaryTokens?: number }>;
   tasks?: UsageHistoryTask[];
 }

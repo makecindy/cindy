@@ -12608,10 +12608,14 @@
       "lowCache": "A taxa de acertos do cache está baixa; mais contexto foi cobrado novamente neste turno"
     }
   },
-  "usageFireworks": {
-    "surprise": "Uma pequena surpresa!"
-  },
   "usageHistory": {
+    "achievements": {
+      "title": "Marcos de tokens",
+      "total": "Todos os dispositivos · {{tokens}} tokens no total",
+      "remaining": "Faltam {{tokens}} tokens para a próxima conquista",
+      "locked": "Bloqueada",
+      "unlocked": "Conquista desbloqueada · {{tokens}} tokens"
+    },
     "description": "Uso de tokens gerado no Cindy em seus computadores, combinado por padrão; você também pode visualizar um dispositivo por vez. Os outros computadores precisam estar online e permitir controle remoto para a leitura; quando um deles não puder ser acessado, serão usados os últimos dados lidos. Os registros começam a ser acumulados quando o recurso é lançado; o histórico anterior não é preenchido retroativamente.",
     "empty": "Nenhum uso registrado ainda. Os dados aparecerão quando você iniciar uma conversa.",
     "loadFailed": "Não foi possível carregar o histórico de uso. Reabra as Configurações para tentar novamente.",

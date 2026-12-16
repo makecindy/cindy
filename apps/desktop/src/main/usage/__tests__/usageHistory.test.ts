@@ -1310,6 +1310,21 @@ describe('multi-device scope', () => {
     expect(usageHistoryDepsForScope(base, 'local', snapshot)).toBe(base);
   });
 
+  it('passes the daily cutoff to local all-device model queries', async () => {
+    const previous = shiftDayKey(TODAY, -1);
+    const row = modelRow(TODAY, 'codex', 'gpt-5.5', actual(0), { inputTokens: 30 });
+    const getModelUsageSince = vi.fn(async () => [row]);
+    const base = makeDeps({ getModelUsageSince });
+    const peer = {
+      spendDays: [], sessionRows: [], tasks: [],
+      modelRows: [{ ...row, day: previous }, { ...row, day: shiftDayKey(TODAY, 1) }],
+    };
+    const deps = usageHistoryDepsForScope(base, 'all', { peerRows: new Map([['peer', peer]]) });
+    const payload = await readUsageHistoryWith(deps, { days: 1, modelDays: 1 });
+    expect(getModelUsageSince).toHaveBeenCalledExactlyOnceWith(TODAY);
+    expect(payload.days.map(({ day, tokens }) => [day, tokens])).toEqual([[TODAY, 60]]);
+  });
+
   it('counts a peer that is already on tomorrow into the controller today', async () => {
     const tomorrow = shiftDayKey(TODAY, 1);
     const ahead = {

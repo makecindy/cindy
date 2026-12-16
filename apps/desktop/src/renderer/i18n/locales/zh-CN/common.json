@@ -12443,10 +12443,14 @@
       "lowCache": "缓存命中率偏低，本轮较多上下文重新计费"
     }
   },
-  "usageFireworks": {
-    "surprise": "发现了一个小彩蛋"
-  },
   "usageHistory": {
+    "achievements": {
+      "title": "Token 里程碑",
+      "total": "全部设备累计 {{tokens}} Token",
+      "remaining": "距离下一档还差 {{tokens}} Token",
+      "locked": "未解锁",
+      "unlocked": "已解锁成就 · {{tokens}} Token"
+    },
     "description": "你各台电脑上 Cindy 内部产生的 token 用量，默认合并显示，也可以只看某一台。其它电脑需要在线并允许远程控制才能读取，暂时读不到时沿用上次读到的数据。记录从该功能上线起积累，不回填更早的历史。",
     "empty": "还没有用量记录。跑过对话之后，这里会开始积累。",
     "loadFailed": "无法加载用量历史。请重新打开设置后重试。",
