@@ -3,7 +3,7 @@
 > **读取时机**：改动交互视图隔离、授权、跨端兼容、作者契约或共享消息投影、设备通道、安装批准、权限展示前
 > **适用路径**：`apps/desktop/src/main/mcp-apps/**`、`apps/desktop/src/main/mcp-integrations/pluginAppRegistryCore.ts`、`apps/desktop/src/main/device-link/{sharedTaskDispatch,sharedTaskMessageOrigin}.ts`、`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`、`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`、`apps/mobile/src/session/{McpAppCard,McpAppViews,NativeMcpAppSurface}.tsx`、`apps/mobile/src/session/{mcpAppView,mcpAppNativeDocument}.ts`、`apps/mobile/modules/cindy-html-preview/**`、`apps/host/src/plugins/gateway.ts`、`packages/maker-shared/src/{mcpApps,mcpAppSdk,mcpAppSdkCache,mcpAppController}.ts`、`packages/plugin-protocol/src/{toolUi,appCsp,hostUi,manifest}.ts`、`packages/plugin-protocol/scripts/authorManifest.mjs`、`packages/plugin-protocol/author/**`
 
-- **隔离。** 宿主桥只给可信代理。页面保留来源时须与宿主、代理不同源；无独立资源 URL 不给 `allow-same-origin`。特权请求核验发起帧、调用方、当前 View，页面和子页无代理权。
+- **隔离。** 宿主桥只给可信代理。页面保留来源时须与宿主、代理不同源；无独立资源 URL 不给 `allow-same-origin`。特权请求核验发起帧、调用方、当前 View，页面和子页无代理权。桌面可信代理的直接插件子帧沿用入口导航限制。成功加载后若 CSP 拒绝换页并以错误文档替换子帧，释放旧视图并按已保存状态重新打开。独立来源页面的代理消息须核验窗口和来源，回包指定该来源。已有不透明源页面仍使用其独立的沙箱消息路径。
 - **页面权限。** 宿主分用途校验来源、生成 CSP。插件外部来源限于 `network.hosts`，自定义 MCP 无此清单约束。可处理 submit 或用 `method=dialog` 关闭对话框，禁止导航或外发的原生提交。本机计算按资源声明启用，不扩张网络、设备权限，不开 JavaScript `eval`；摄像头、麦克风、定位和写剪贴板另受限制。
 - **归属与审批。** 普通工具卡只从宿主标记的有效助手消息打开。执行端掌握 MCP 连接、账号、工具可见性和授权；工具卡与具名页分别授权。查看端可获准打开链接，不能代为授权。操作生效及异步交付前复核任务、来源（含卡片、配置版本）和当前文档；换页后旧审批、请求、回复失效。断线不重放工具调用或消息。页面专用工具、结果 `_meta` 不因展示为卡片而传给模型。
 - **本机与远程。** 可信通道判定本机身份；执行端专属能力和上下文，远程端不宣称也不提供，执行入口独立校验。宿主按使用条件提示，页面按实际能力降级。只读当前 View 已批准安装版本为它声明的文件；核验帧、限制路径和读取量，View 失效即拒绝在途读取。见[产品规则](../product-rules/plugin-views.md)。

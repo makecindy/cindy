@@ -104,6 +104,7 @@ interface UploadDeps {
 
 const PRESIGN_TIMEOUT_MS = 12_000;
 const PRESIGN_MAX_ATTEMPTS = 2;
+const SMALL_MEDIA_STREAM_FALLBACK_BYTES = 256 * 1024;
 
 export { effectiveUploadMimeType } from '@/session/attachments';
 
@@ -674,19 +675,15 @@ export async function uploadMobileAttachmentFromFile(
       }
       assertCurrent();
     };
-    const attemptDirectEncryptedPeer = peerCandidate
-      && peerStreamTransport(options.deviceId!)
-      && peerStreamPath(options.deviceId!) === 'direct'
-      && canAttemptMobilePeerUpload(options.deviceId!, candidate.size)
-      && canUploadEncryptedMobileMedia(options.deviceId);
-    if (attemptDirectEncryptedPeer) {
-      const sha256 = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
+    let snapshotHash: string | undefined;
+    const uploadBySession = async (directOnly: boolean) => {
+      const sha256 = snapshotHash ??= await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
         readChunk: options.deps?.readFileChunk,
         openFile: options.deps?.openFile,
         signal: options.signal,
       });
       assertDirectEncryptedCurrent();
-      let peerRef: string | null = null;
+      let peerRef: string | null;
       try {
         peerRef = await tryMobilePeerUpload(
           options.deviceId!,
@@ -694,27 +691,33 @@ export async function uploadMobileAttachmentFromFile(
           { size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name },
           options.signal,
           options.onProgress,
-          { requireDirectStream: true },
+          { ...(directOnly ? { requireDirectStream: true } : { requireAgentNetStream: true }), assertCurrent: assertDirectEncryptedCurrent },
         );
       } catch (error) {
-        if (options.signal?.aborted || isDirectPeerAbortError(error)) {
-          throw error;
-        }
-        assertDirectEncryptedCurrent();
+        if (!directOnly || options.signal?.aborted || isDirectPeerAbortError(error)) throw error;
         mobileDebugLog('warn', 'files', 'direct encrypted peer upload fallback', {
           error: summarizeTransportError(error),
         });
-      }
-      if (peerRef) {
-        assertDirectEncryptedCurrent();
-        const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });
-        if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
-        return await retain(attachment);
+        peerRef = null;
       }
       assertDirectEncryptedCurrent();
+      if (!peerRef) return null;
+      const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });
+      if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
+      return retain(attachment);
+    };
+    const attemptDirectEncryptedPeer = peerCandidate
+      && peerStreamTransport(options.deviceId!)
+      && peerStreamPath(options.deviceId!) === 'direct'
+      && canAttemptMobilePeerUpload(options.deviceId!, candidate.size)
+      && canUploadEncryptedMobileMedia(options.deviceId);
+    if (attemptDirectEncryptedPeer) {
+      const attachment = await uploadBySession(true);
+      if (attachment) return attachment;
     }
     let nativeEncryptedReadHandle: { offset: number | null; readBytes(length: number): Promise<Uint8Array>; close(): void } | undefined;
-    let encrypted: { key: string; sha256: string } | null;
+    let encrypted: { key: string; sha256: string } | null = null;
+    let cloudFailure: unknown;
     try {
       encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
         size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
@@ -736,11 +739,26 @@ export async function uploadMobileAttachmentFromFile(
             : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
           return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
         } }, prepared);
+    } catch (error) {
+      const failure = error as { status?: number; code?: string } | null;
+      if (failure?.status !== 0 || (failure.code !== 'AGENT_NET_REQUEST_TIMEOUT' && failure.code !== 'AGENT_NET_NETWORK_ERROR')
+        || !peerCandidate || candidate.size > SMALL_MEDIA_STREAM_FALLBACK_BYTES) throw error;
+      cloudFailure = error;
     } finally {
       try {
         nativeEncryptedReadHandle?.close();
       } catch {
       }
+    }
+    if (cloudFailure) {
+      assertDirectEncryptedCurrent();
+      const path = peerStreamPath(options.deviceId!);
+      if (!path || (attemptDirectEncryptedPeer && path === 'direct') || !peerStreamTransport(options.deviceId!)
+        || !canAttemptMobilePeerUpload(options.deviceId!, candidate.size)
+        || !canUploadEncryptedMobileMedia(options.deviceId)) throw cloudFailure;
+      const attachment = await uploadBySession(false);
+      if (attachment) return attachment;
+      throw cloudFailure;
     }
     if (encrypted) {
       const attachment = buildMobileUploadedAttachment({ ...candidate, id: options.id, ossKey: encrypted.key, sha256: encrypted.sha256 });

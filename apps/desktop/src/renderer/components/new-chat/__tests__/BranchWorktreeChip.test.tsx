@@ -706,6 +706,44 @@ it('lazy-loads branches on menu open and does not refetch them on focus', async 
   expect(listBranches).toHaveBeenCalledTimes(1);
   expect(checkout).toHaveBeenCalled();
 });
+it('distinguishes a failed request from an empty branch list and refreshes after the first commit', async () => {
+  setupCheckout(true, { current: 'HEAD', head: '' });
+  const retry = Promise.withResolvers<{ current: string; branches: string[] }>();
+  vi.mocked(window.electronAPI.worktreeListBranches)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockReturnValueOnce(retry.promise)
+    .mockResolvedValueOnce({ current: 'main', branches: ['main'] });
+  const onEnabledChange = vi.fn();
+  render(<CheckoutRow onEnabledChange={onEnabledChange} />);
+  await waitFor(() => expect(branchName()).toBe('HEAD'));
+  await openPopover();
+  fireEvent.click(await screen.findByRole('button', { name: 'newChat.branchChip.loadFailed' }));
+  expect(screen.getByText('newChat.branchChip.loading')).toBeTruthy();
+  await act(async () => retry.resolve({ current: '', branches: [] }));
+  expect(screen.queryByText('newChat.branchChip.loadFailed')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.branchChip.empty' }));
+  expect(await screen.findByRole('option', { name: 'main' })).toBeTruthy();
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+  expect(onEnabledChange).not.toHaveBeenCalled();
+});
+
+it.each([
+  { remoteDefaultBranch: 'refs/remotes/origin/main', linkedWorktrees: [] },
+  {
+    remoteDefaultBranch: undefined,
+    linkedWorktrees: [
+      { branch: 'feature', path: '/repo/feature', managed: true, dirtyFiles: 0, sessions: [] },
+    ],
+  },
+])('keeps the only available candidate searchable without local branches %j', async (options) => {
+  render(<BranchWorktreeChip {...props} branches={[]} {...options} />);
+  await openPopover();
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'missing' } });
+  expect(screen.getByText('newChat.branchChip.noMatch')).toBeTruthy();
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+});
+
 it('shows actual checkout when off and the remembered source when on; toggles never mutate Git', async () => {
   const checkout = setupCheckout();
   const branchView = vi.fn();
@@ -839,6 +877,36 @@ it('hides worktree controls when a project-mode draft has no selected project', 
     sourceBranch="main" onSourceBranchChange={vi.fn()} variant="advancedOnly" />);
   expect(screen.queryByTestId('create-agent-branch-chip')).toBeNull();
   expect(onEnabledChange).not.toHaveBeenCalled();
+});
+
+it('enables on demand when supported and still allows immediate checkout or switching off', async () => {
+  setupCheckout();
+  const onEnabledChange = vi.fn();
+  const onIsolationChange = vi.fn();
+  const row = (enabled: boolean, onDemand: boolean) => (
+    <WorktreeChipsRow
+      cwd="/repo"
+      enabled={enabled}
+      onEnabledChange={onEnabledChange}
+      onDemand={onDemand}
+      onIsolationChange={onIsolationChange}
+      sourceBranch="main"
+      onSourceBranchChange={vi.fn()}
+      variant="advancedOnly"
+    />
+  );
+  const view = render(row(false, false));
+  await waitFor(() => expect(branchName()).toBe('main'));
+  await toggleWorktreeSwitch();
+  expect(onIsolationChange).toHaveBeenCalledExactlyOnceWith(true);
+  expect(onEnabledChange).not.toHaveBeenCalled();
+  await act(async () => view.rerender(row(true, true)));
+  await openPopover();
+  fireEvent.click(screen.getByTestId('worktree-immediate'));
+  expect(onIsolationChange).toHaveBeenLastCalledWith(false);
+  await act(async () => view.rerender(row(true, false)));
+  await toggleWorktreeSwitch();
+  expect(onEnabledChange).toHaveBeenCalledExactlyOnceWith(false);
 });
 
 it('allows promoting a one-off worktree fallback into the persisted default switch explicitly', async () => {

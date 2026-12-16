@@ -510,7 +510,7 @@ import { consumePendingRemoteCollab } from './remoteCollabHandoff';
 import { startNewTaskTeam } from './startNewTaskTeam';
 import { canShowOrcaLeadComposerTeam, OrcaLeadComposerTeam } from './OrcaLeadComposerTeam';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun, type OrcaTeamFirstRequest } from './OrcaTeamEnableDialog';
-import { OrcaTeamProgressViewContext } from './OrcaTeamEnableChatCard';
+import { OrcaTeamCardActionsContext } from './OrcaTeamEnableChatCard';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { createOrcaEnableRequest } from './orcaMemberCreation';
@@ -1861,10 +1861,12 @@ function CCAgentSessionContent({
     reconnectHandoff,
     toolLoop,
     outputLimit,
+    actionRequired,
     insertSystemCard,
     updateSystemCardData,
     error,
     usageLimitRecovery,
+    errorSourceProviderId,
     usageLimitWait,
     networkRecoveryWait,
     cancelUsageLimitWait,
@@ -2522,6 +2524,13 @@ function CCAgentSessionContent({
   );
   const { providers: deviceProviders } = useDeviceProviders(catalogDeviceId);
   const providers = catalogDeviceId ? deviceProviders : localProviders;
+  const errorPluginEngines = pluginEngineAgentDeviceId ? agentDevicePluginEngines : pluginEngines;
+  const errorProviderDirectory = useMemo(
+    () => errorPluginEngines?.length
+      ? [...providers, ...errorPluginEngines.map(engine => ({ id: engine.providerId, name: engine.name }))]
+      : providers,
+    [errorPluginEngines, providers],
+  );
   const { availableVendors: localRuntimeVendors } = useAvailableAgents();
   const savedRuntimeRoute = session?.runtimeEffective;
   const silentSwitchProvider = localProviders.find(provider => provider.id === 'xd' && !provider.removed);
@@ -2591,7 +2600,7 @@ function CCAgentSessionContent({
     },
     [navigate, rightSidebarDeviceLinkDeviceId, session?.deviceLinkDeviceName, sessionId, t],
   );
-  const liveErrorSourceProviderId = useLiveErrorSourceProvider(
+  const legacyLiveErrorSourceProviderId = useLiveErrorSourceProvider(
     error,
     sessionId,
     session?.providerId ?? null,
@@ -2747,6 +2756,14 @@ function CCAgentSessionContent({
     () => findErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
   );
+  const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
+    && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
+  const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
+  const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
+    ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
+  const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
+  const liveUsageLimitRecovery = !usageLimitRecovery?.resetAtMs && boundAcpResetAt !== undefined
+    ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt } : usageLimitRecovery;
   const dismissedErrorTailMsg = useMemo(
     () => findDismissedErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
@@ -6633,9 +6650,11 @@ function CCAgentSessionContent({
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
                   errorCreatedAt={errorTailMsg?.createdAt}
+                  usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
+                  actionRequired={errorTailMsg?.actionRequired}
                   onContinue={handleErrorTailContinue}
                   onDismiss={handleErrorTailDismiss}
                   onSilentStopContinue={handleSilentStopContinue}
@@ -6648,6 +6667,7 @@ function CCAgentSessionContent({
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                   errorSourceProviderId={errorTailMsg?.errorProviderId ?? null}
+                  errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], errorTailMsg?.errorProviderId)?.name}
                   onSwitchToClaudeSubscription={
                     canSwitchToClaudeSubscription ? handleSwitchToClaudeSubscription : undefined
                   }
@@ -6712,10 +6732,11 @@ function CCAgentSessionContent({
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
-                errorReason={errorReason}
+                errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
+                actionRequired={actionRequired}
                 isRecoverable={errorIsRecoverable}
                 retryText={errorRetryText}
                 queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
@@ -6728,7 +6749,7 @@ function CCAgentSessionContent({
                 usageLimitWait={usageLimitWait}
                 networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
-                usageLimitRecovery={usageLimitRecovery}
+                usageLimitRecovery={liveUsageLimitRecovery}
                 modelGroupSwitch={claudeSessionOwnerRecovery.switchBack ?? modelGroupSwitch}
                 onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                 providerGroupSwitch={providerGroupSwitch}
@@ -6745,6 +6766,7 @@ function CCAgentSessionContent({
                 }
                 onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                 errorSourceProviderId={liveErrorSourceProviderId}
+                errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], liveErrorSourceProviderId)?.name}
                 silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
                 onForkStripEncrypted={
                   !readOnly && canNavigateSession && !isSharedTaskPeer(remoteDeviceId) ? handleForkStripEncrypted : undefined
@@ -6782,8 +6804,13 @@ function CCAgentSessionContent({
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
+  const teamCardActionsEnabled = viewVisible && !readOnly && !remoteWritesBlocked;
+  const teamCardActions = useMemo(
+    () => teamCardActionsEnabled ? { viewId: teamProgressViewId } : null,
+    [teamCardActionsEnabled, teamProgressViewId],
+  );
   const messageStreamEl = (
-    <OrcaTeamProgressViewContext.Provider value={viewVisible && !readOnly && !remoteWritesBlocked ? teamProgressViewId : null}>
+    <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <SessionMessageStream
@@ -6828,7 +6855,7 @@ function CCAgentSessionContent({
       ownerDeviceId={rightSidebarDeviceLinkDeviceId}
       viewerAccountId={authUser?.id ?? null}
       catalogDeviceId={controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId ?? selfDeviceId}
-      errorProviderDirectory={providers}
+      errorProviderDirectory={errorProviderDirectory}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
       canOpenPluginSettings={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
@@ -6881,7 +6908,7 @@ function CCAgentSessionContent({
     />
     </MessageReadAloudContext.Provider>
     </BotChatQuoteProvider>
-    </OrcaTeamProgressViewContext.Provider>
+    </OrcaTeamCardActionsContext.Provider>
   );
 
   const quickSend = useMemo<SessionQuickSend>(() => ({
