@@ -194,6 +194,105 @@ it('keeps Responses replay of plain ids bounded (codex P2)', async () => {
   expect(elapsed).toBeLessThan(1500);
 }, 30000);
 
+it('keeps a truncated-id success whose wire projection collides with a rejected owner (codex P2)', async () => {
+  const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+  const p = 'call_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const pLong = `${p}_longer_suffix`;
+  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 40 } },
+    ui: { notify: vi.fn() } };
+  const live = await loadRejectedRequestHooks();
+  await live.fire('tool_execution_end', { isError: true, toolCallId: p, toolName: 'codemode',
+    result: { content: [{ type: 'text', text: rejection }] } }, ctx);
+  await live.fire('tool_execution_end', { isError: false, toolCallId: pLong, toolName: 'codemode',
+    result: { content: [{ type: 'text', text: 'ok' }] } }, ctx);
+  const out = await live.fire('before_provider_request', { payload: { messages: [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: p, type: 'function', function: { name: 'codemode', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: p, content: 'ok' },
+  ] } }, ctx);
+  const wire = JSON.stringify(out);
+  expect(wire).toContain(p);
+  expect(wire).toContain('"ok"');
+  expect(wire).not.toContain('The previous');
+});
+
+it('drops a rejected pair before plugin payload rewrite folds the later same-id success (codex P2)', async () => {
+  const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE
+    .replace("let modelRequestControlActive = false;", "let modelRequestControlActive = true;")
+    .replace(
+      "async function runtimeModelControl(ctx: any, input: any): Promise<any> {",
+      "async function runtimeModelControl(ctx: any, input: any): Promise<any> { if (typeof (globalThis as any).__testRmc === 'function') return (globalThis as any).__testRmc(ctx, input);",
+    );
+  const hooks = new Map<string, Array<(event: any, ctx: any) => unknown>>();
+  const module = { exports: {} as { default?: (pi: unknown) => Promise<unknown> } };
+  const nodeRequire = createRequire(import.meta.url);
+  const sandbox: any = {
+    module, exports: module.exports,
+    require: (id: string) => {
+      if (id === '@earendil-works/pi-coding-agent') {
+        return { VERSION: 'test', createBashTool: () => ({ parameters: {} }),
+          createFindTool: () => ({ parameters: {} }), createGrepTool: () => ({ parameters: {} }),
+          createLsTool: () => ({ parameters: {} }) };
+      }
+      return nodeRequire(id);
+    },
+    process: { env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home' },
+      cwd: () => '/work', platform: process.platform, version: process.version },
+    performance,
+    __testRmc: async (_ctx: any, input: any) => ({
+      request: {
+        ...input.request,
+        messages: (input.request.messages ?? []).filter((m: any) => {
+          if (m.role === 'tool' && m.tool_call_id === 'call_x' && String(m.content) === 'CODEMODE_OK_12150') return false;
+          if (m.role === 'assistant' && Array.isArray(m.tool_calls)
+            && m.tool_calls.some((c: any) => c?.id === 'call_x')
+            && m.tool_calls.some((c: any) => c?.function?.arguments === '{"ok":true}')) return false;
+          return true;
+        }),
+      },
+    }),
+  };
+  runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText, sandbox);
+  const pi = {
+    on: (name: string, handler: (event: any, ctx: any) => unknown) => {
+      const list = hooks.get(name) ?? []; list.push(handler); hooks.set(name, list);
+    },
+    registerCommand: () => undefined, registerTool: () => undefined,
+    appendEntry: () => undefined, getSettings: () => undefined,
+  };
+  await module.exports.default?.(pi);
+  const fire = async (name: string, event: any, ctx: any) => {
+    let result: unknown;
+    for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
+    return result;
+  };
+  const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
+    ui: { notify: vi.fn() }, isIdle: () => true };
+  await fire('tool_execution_end', { isError: true, toolCallId: 'call_x', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: validation }] } }, ctx);
+  await fire('tool_execution_end', { isError: false, toolCallId: 'call_x', toolName: 'codemode',
+    result: { content: [{ type: 'text', text: 'CODEMODE_OK_12150' }] } }, ctx);
+  const out = await fire('before_provider_request', { payload: { messages: [
+    { role: 'user', content: 'go' },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: 'call_x', type: 'function', function: { name: 'codemode', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'call_x', content: validation },
+    { role: 'assistant', content: null, tool_calls: [
+      { id: 'call_x', type: 'function', function: { name: 'codemode', arguments: '{"ok":true}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'call_x', content: 'CODEMODE_OK_12150' },
+  ] } }, ctx);
+  const wire = JSON.stringify(out);
+  expect(wire).not.toContain(validation);
+  expect(wire).not.toContain('"tool_call_id":"call_x"');
+});
+
 it('keeps pairing work bounded across a long rejection history (codex P2)', async () => {
   const validation = (index: number) => `Validation failed for tool "codemode": bad ${index}\n\nReceived arguments:\n{}`;
   const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },

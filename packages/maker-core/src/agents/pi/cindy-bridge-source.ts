@@ -5657,13 +5657,23 @@ export default async function cindyBridge(piApi: any) {
       return statuses!.has(id) ? id : undefined;
     };
     const statusOwnerCache = new Map<string, string | undefined>();
+    const truncationCollision = (owner: string, value: string): boolean => {
+      const wireComparable = comparableToolCallId(value);
+      for (const nativeId of statuses!.keys()) {
+        if (nativeId === owner) continue;
+        const nativeComparable = comparableToolCallId(nativeId);
+        if (wireComparable.length >= nativeComparable.length) continue;
+        if (sharesTruncatedComparableId(wireComparable, nativeComparable)) return true;
+      }
+      return false;
+    };
     const resolveStatusOwner = (id: string): string | undefined => {
       const direct = resolveStatusKey(id);
-      if (direct !== undefined) return direct;
+      if (direct !== undefined) return truncationCollision(direct, id) ? undefined : direct;
       const head = id.slice(0, Math.max(0, id.indexOf('|')));
       if (head && head !== id) {
         const headOwner = resolveStatusKey(head);
-        if (headOwner !== undefined) return headOwner;
+        if (headOwner !== undefined) return truncationCollision(headOwner, head) ? undefined : headOwner;
       }
       const candidates = [...statuses!.keys()].filter((nativeId) => sharesTruncatedId(nativeId, id));
       return candidates.length === 1 ? candidates[0] : undefined;
@@ -5927,6 +5937,8 @@ export default async function cindyBridge(piApi: any) {
     const payload = astraResponsesPayload(event.payload, model) ?? event.payload;
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
+    next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText,
+      rejectedToolCallHashes, toolCallStatuses, { resolved: rejectionResolvedByConversation });
     if (modelRequestControlActive) {
       const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
       const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
@@ -5939,8 +5951,6 @@ export default async function cindyBridge(piApi: any) {
         } : response.request;
       }
     }
-    next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText,
-      rejectedToolCallHashes, toolCallStatuses, { resolved: rejectionResolvedByConversation });
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
