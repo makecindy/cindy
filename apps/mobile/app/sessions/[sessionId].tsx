@@ -1538,9 +1538,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const makerTurnRunning = useSessionMakerTurnRunning(sessionId);
   const recommendationSession = currentSession;
   const remoteSessionRunStatus = useSessionRunStatus(sessionId);
-  const activeErrorClientId = inputProjection.error
-    && remoteSessionRunStatus.terminalError?.message === inputProjection.error
-    ? remoteSessionRunStatus.terminalError.clientId : null;
+  const readCurrentRecoveryClientId = useCallback((): string | null => {
+    const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
+    const rawRecoveryClientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
+    return typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
+      ? rawRecoveryClientId.trim()
+      : null;
+  }, [inputProjection.recovery]);
+
+  const activeError = useMemo(() => {
+    const message = inputProjection.error;
+    if (!message) return null;
+    const terminal = remoteSessionRunStatus.terminalError;
+    return {
+      message,
+      reason: inputProjection.errorReason,
+      targetClientId: inputProjection.tailRecovery?.targetClientId ?? readCurrentRecoveryClientId(),
+      clientId: inputProjection.errorPersistId ?? (terminal?.message === message ? terminal.clientId : null),
+    };
+  }, [inputProjection.error, inputProjection.errorReason, inputProjection.errorPersistId, remoteSessionRunStatus.terminalError,
+    inputProjection.tailRecovery?.targetClientId, readCurrentRecoveryClientId]);
   const taskUpdates = useSessionTaskUpdates(sessionId);
   const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);
   const preservesTeammateDraftEdits = Platform.OS === 'ios' && readRouteParam(params.resourceKind) === 'bot'
@@ -5411,10 +5428,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           streaming: isMessageListStreaming, sessionId, sessionSource: currentSession?.source, taskUpdates, pendingQuestionIds,
           pendingHandoff: handoff.pending, staleTail: handoff.tail, localUserClientIds,
         },
-        forkOrigin, errorTailClientId, activeErrorClientId, previousRenderState: previousRenderItemsRef.current,
+        forkOrigin, errorTailClientId, activeError, previousRenderState: previousRenderItemsRef.current,
       });
     },
-    [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
+    [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
   const renderItems = useMemo(() => !companionChat && optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
     !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
@@ -5434,7 +5451,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const renderItemsStructureKey = useMemo(
     () => ({}),
-    [pendingQuestionIds, effectiveOptimisticUsers, historyView.snapshot, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
+    [pendingQuestionIds, effectiveOptimisticUsers, historyView.snapshot, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
   );
   useLayoutEffect(() => {
     if (
@@ -9557,14 +9574,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelQueueEdit();
     }
   }, [cancelQueueEdit, inputProjection.pendingQueue, queueEditing]);
-
-  const readCurrentRecoveryClientId = useCallback((): string | null => {
-    const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
-    const rawRecoveryClientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
-    return typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
-      ? rawRecoveryClientId.trim()
-      : null;
-  }, [inputProjection.recovery]);
 
   const retryQueueErrorWithRecovery = (capturedRecoveryClientId?: string | null, capturedTailRecoveryId?: string) => {
     if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
@@ -14476,6 +14485,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           providerId={currentSession?.providerId}
                           providerName={errorProviderName(currentSession?.providerId)}
                           onClearError={clearQueueError}
+                          onChangeModel={canConfigureSessionModel && !controlBusy ? toggleComposerModelPicker : undefined}
                           onCancelUsageLimitWait={cancelUsageLimitWait}
                           onResume={resumeQueue}
                           onRetryError={retryQueueError}
