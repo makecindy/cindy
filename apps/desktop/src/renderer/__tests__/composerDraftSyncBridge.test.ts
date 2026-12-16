@@ -9,6 +9,7 @@ import {
   COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
+  type ComposerDraftMutateResult,
   type ComposerDraftMutation,
   type ComposerDraftRecord,
 } from '@cindy/device-link';
@@ -3249,6 +3250,81 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it('does not replay a confirmed text when a duplicate save has a newer timestamp', async () => {
+    const sessionKey = 'remote-sess-identical-confirmation';
+    const textDoc = plainTextToComposerDocument('same text');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const bridge = createBridge();
+    let resolveFirst!: (result: ComposerDraftMutateResult) => void;
+    try {
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      remoteInvoke.mockImplementationOnce(() => new Promise<ComposerDraftMutateResult>((resolve) => {
+        resolveFirst = resolve;
+      }));
+      const firstPush = bridge.pushText(sessionKey, textDoc);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(2000);
+      await bridge.pushText(sessionKey, textDoc);
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)[0]?.snapshot).toMatchObject({
+        text: textDoc,
+        updatedAt: 2000,
+        dirtyText: true,
+      });
+
+      const acknowledgedDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: 'same text',
+        richDoc: textDoc,
+        richDocText: 'same text',
+        attachments: [],
+        revision: 1,
+        updatedAt: 3000,
+      };
+      resolveFirst({ applied: true, draft: acknowledgedDraft, revision: 1 });
+      await firstPush;
+
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)[0]?.snapshot.dirtyText).toBeUndefined();
+
+      bridge.resetForTest();
+      activeText.clear();
+      const newerHostDoc = plainTextToComposerDocument('newer Host draft');
+      let hostDraft: ComposerDraftRecord = {
+        ...acknowledgedDraft,
+        text: 'newer Host draft',
+        richDoc: newerHostDoc,
+        richDocText: 'newer Host draft',
+        revision: 2,
+        updatedAt: 4000,
+      };
+      remoteInvoke.mockClear();
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as Extract<ComposerDraftMutation, { op: 'setText' }>;
+          hostDraft = {
+            ...hostDraft,
+            text: mutation.text,
+            richDoc: mutation.richDoc,
+            richDocText: mutation.text,
+            revision: hostDraft.revision + 1,
+          };
+          return { applied: true, draft: hostDraft, revision: hostDraft.revision };
+        }
+        return { sessionKey, draft: hostDraft, revision: hostDraft.revision };
+      });
+
+      const restarted = createBridge();
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      await restarted.syncRemoteDraft('mac-mini', sessionKey);
+
+      expect(remoteInvoke.mock.calls.map(([, channel]) => channel)).toEqual([COMPOSER_DRAFT_GET_CHANNEL]);
+      expect(hostDraft.text).toBe('newer Host draft');
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer Host draft');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('keeps a newer unsynced snapshot saved by another window while a Host edit is in flight', async () => {
     const sessionKey = 'remote-sess-legacy-confirm-race';
     const key = `${ownerPrefix}${sessionKey}`;
@@ -3350,6 +3426,46 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it('keeps older unsynced remote drafts when confirmed empty snapshots reach retention limits', () => {
+    const offlineKey = 'remote-sess-offline-retained';
+    const offlineText = plainTextToComposerDocument('offline draft');
+    const offlineUpdatedAt = Date.now() - 1000;
+    expect(writePersistedRemoteComposerDraft(`${ownerPrefix}${offlineKey}`, {
+      v: 1,
+      deviceId: 'offline-device',
+      sessionKey: offlineKey,
+      text: offlineText,
+      updatedAt: offlineUpdatedAt,
+      revision: 0,
+      dirtyText: true,
+    })).toBe(true);
+
+    for (let index = 0; index < 200; index += 1) {
+      const sessionKey = `remote-sess-confirmed-empty-${index}`;
+      expect(writePersistedRemoteComposerDraft(`${ownerPrefix}${sessionKey}`, {
+        v: 1,
+        deviceId: 'mac-mini',
+        sessionKey,
+        text: null,
+        updatedAt: offlineUpdatedAt + 2000 + index,
+        revision: 1,
+      })).toBe(true);
+    }
+
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([{
+      localKey: offlineKey,
+      snapshot: {
+        v: 1,
+        deviceId: 'offline-device',
+        sessionKey: offlineKey,
+        text: offlineText,
+        updatedAt: offlineUpdatedAt,
+        revision: 0,
+        dirtyText: true,
+      },
+    }]);
+  });
 
   it.each([false, true])('invalidates superseded text on an offline empty edit (concurrent edit: %s)', async (concurrentEdit) => {
     const sessionKey = 'remote-sess-legacy-empty';

@@ -337,10 +337,23 @@ export function writePersistedRemoteComposerDraft(
       previousRaw = store.getItem(key);
       const current = previousRaw ? parseStoredRemoteSnapshot(previousRaw) : null;
       if (current?.deviceId === snapshot.deviceId && current.sessionKey === snapshot.sessionKey) {
-        if (confirmation && (current.revision > confirmation.revision ||
-            (current.dirtyText && current.updatedAt > confirmation.localUpdatedAt) ||
-            (current.pendingClear && current.pendingClear.clearedAt > confirmation.localUpdatedAt))) {
-          return false;
+        if (confirmation) {
+          const currentRemovedAttachmentIds = [...(current.pendingRemovedAttachmentIds ?? [])].sort();
+          const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();
+          const sameSnapshotIntent =
+            JSON.stringify(current.text ?? null) === JSON.stringify(snapshot.text ?? null) &&
+            current.pendingClear?.reason === snapshot.pendingClear?.reason &&
+            current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
+            current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
+            currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
+            currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
+          if (
+            current.revision > confirmation.revision ||
+            ((current.dirtyText && current.updatedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent) ||
+            ((current.pendingClear && current.pendingClear.clearedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent)
+          ) {
+            return false;
+          }
         }
         previous = current;
       }
@@ -397,10 +410,13 @@ export function readPersistedRemoteComposerDrafts(
       const localKey = key.slice(prefix.length);
       const raw = store.getItem(key);
       const snapshot = raw ? parseStoredRemoteSnapshot(raw) : null;
+      const confirmedEmpty = snapshot !== null && snapshot.text === null && !snapshot.dirtyText &&
+        !snapshot.pendingClear && !snapshot.pendingRemovedAttachmentIds?.length;
       if (
         !snapshot ||
         !isPersistableRemoteLocalKey(localKey) ||
-        now - snapshot.updatedAt > COMPOSER_DRAFT_TTL_MS
+        now - snapshot.updatedAt > COMPOSER_DRAFT_TTL_MS ||
+        confirmedEmpty
       ) {
         stale.push(key);
         continue;
