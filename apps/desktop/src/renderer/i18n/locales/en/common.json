@@ -1567,7 +1567,7 @@
     "SSH_CONFIG_RELOAD_REQUIRED": "The SSH config was saved, but Cindy could not refresh it. Reload the SSH configuration.",
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy cannot safely manage this SSH configuration. Reload it, then verify the Cindy ownership marker and that the host alias is unique.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy cannot safely reproduce some SSH configuration rules for this host. Terminal SSH may still work; review Match, conditional Include, IdentityAgent, IdentitiesOnly, and public-key settings.",
-    "SSH_AGENT_UNAVAILABLE": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key. See Manage keys for troubleshooting.",
+    "SSH_AGENT_UNAVAILABLE": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key, or see Manage keys for troubleshooting. For an unencrypted IdentityFile, you can also opt into direct key authentication in the SSH config file that first declares that alias (~/.ssh/config or an Include file such as ~/.ssh/cindy.conf) and click Reload ~/.ssh/config.",
     "SSH_HOST_PREFS_WRITE_FAILED": "The host is still saved, but its display name or Agent Proxy settings could not be saved. Check local storage permissions and try again.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "This session has reached its tab limit. Close some tabs first",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "Tab content is too large to add",
@@ -2246,7 +2246,8 @@
       "agentError": {
         "environmentUnset": "The environment variable referenced by IdentityAgent is not set for Cindy. Set it or correct IdentityAgent in your SSH config.",
         "endpointEmpty": "IdentityAgent resolves to an empty endpoint. Correct IdentityAgent in your SSH config.",
-        "endpointUnavailable": "The SSH key agent endpoint configured by IdentityAgent is unavailable. Check that endpoint and its agent; the default ssh-agent may use a different endpoint."
+        "endpointUnavailable": "The SSH key agent endpoint configured by IdentityAgent is unavailable. Check that endpoint and its agent; the default ssh-agent may use a different endpoint.",
+        "defaultUnavailable": "The local SSH key agent (ssh-agent) is unavailable. Check that it is running and that ssh-add -l lists the required key, or see Manage keys for troubleshooting. If you want Cindy to read an unencrypted private key into process memory for signing instead, edit the actual SSH config file that first declares that alias (~/.ssh/config or an Include file such as ~/.ssh/cindy.conf; do not append a duplicate Host block after Include): replace any existing auth marker (such as {{agentMarker}}) with {{marker}} — or add {{marker}} on its own line if none is present — inside that first declaration (keeping its IdentityFile), then click Reload ~/.ssh/config. Direct key mode supports unencrypted private keys only."
       },
       "configWarning": "Cindy cannot evaluate some SSH configuration rules. The host list or connection details may differ from terminal SSH.",
       "configDiagnostic": {
@@ -19002,6 +19003,7 @@
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
+      "imageOmitted": "Skipped “{{name}}” because the image is damaged. Your text was kept. Send a replacement image if needed.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -27823,7 +27825,9 @@
       "cancel": "Cancel",
       "undo": "Undo alignment",
       "close": "Close",
-      "moveList": "Sessions to move",
+      "ratioMoves": "Moves to match the ratio · {{count}}",
+      "disabledMoves": "Moves from disabled sources · {{count}}",
+      "rangeSources": "Sources in the selected range",
       "pendingList": "Sessions waiting to switch",
       "waiting": "Waiting for the next message",
       "taskCount_one": "{{count}} session",

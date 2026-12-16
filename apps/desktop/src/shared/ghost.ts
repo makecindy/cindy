@@ -7355,7 +7355,7 @@ export type GhostRuntimeControlPointResult = GhostControlPointResult
   | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown>; readbackTool?: string };
 
 
-export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number }
+export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number; reason?: 'heartbeat' }
 
 export interface GhostPipeRoutineSubscriptions {
   type: 'routine-subscriptions';
