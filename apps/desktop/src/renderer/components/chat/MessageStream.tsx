@@ -2,8 +2,8 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { appendPendingQueueItems } from './pendingQueueItems';
-import { projectAnswersOnly } from './answersOnlyProjection';
-import { useAnswersOnly } from './useAnswersOnly';
+import { projectAnswersOnly, projectDensityStandard } from './answersOnlyProjection';
+import { useDisplayDensity } from './useAnswersOnly';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
@@ -3061,7 +3061,8 @@ export function MessageStream({
   const isSessionStreaming = !section && tailStreaming;
   const [connecting, setConnecting] = useState(false);
   const pendingMessages = section ? undefined : tailPendingMessages;
-  const answersOnly = useAnswersOnly();
+  const displayDensity = useDisplayDensity();
+  const answersOnly = displayDensity === 'minimal';
   const fullHistorySnapshot = useSyncExternalStore(
     historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
     historyView?.getSnapshot ?? NOOP_HISTORY_VIEW_SNAPSHOT,
@@ -3275,7 +3276,7 @@ export function MessageStream({
 
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
   const { enabled: navRailPreference } = useMessageNavRailPreference();
-  const navRailEnabled = navRailPreference && !answersOnly;
+  const navRailEnabled = navRailPreference && displayDensity === 'detailed';
 
   const visibleMessages = useMemo(
     () => (navRailEnabled ? visibleMessagesProjection(displayMessages) : EMPTY_CHAT_MESSAGES),
@@ -3442,9 +3443,12 @@ export function MessageStream({
         isSessionStreaming,
       );
     }
+    const filteredUngrouped = displayDensity === 'standard'
+      ? projectDensityStandard(ungroupedRenderItems, isSessionStreaming)
+      : ungroupedRenderItems;
     const grouped = insertForkOriginItem(
       workGroupProjection(
-        ungroupedRenderItems,
+        filteredUngrouped,
         isSessionStreaming,
         Boolean(historySnapshot?.ready),
       ),
@@ -3461,6 +3465,7 @@ export function MessageStream({
     );
   }, [
     answersOnly,
+    displayDensity,
     ungroupedRenderItems,
     isSessionStreaming,
     forkOrigin,

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { setAnswersOnly, useAnswersOnly } from '../../chat/useAnswersOnly';
+import { setAnswersOnly, setDisplayDensity, useAnswersOnly, useDisplayDensity } from '../../chat/useAnswersOnly';
 import { AnswersOnlySetting } from '../ChatLayoutSettings';
 
 vi.mock('react-i18next', () => ({
@@ -12,49 +12,71 @@ vi.mock('react-i18next', () => ({
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  setAnswersOnly(false);
+  localStorage.clear();
+  setDisplayDensity('standard');
 });
 
-describe('AnswersOnlySetting', () => {
-  it('keeps full history by default and updates mounted chats and later views', () => {
-    const chat = renderHook(() => useAnswersOnly());
-    const settings = render(<AnswersOnlySetting />);
-    const toggle = screen.getByRole('switch', { name: 'settings.appearance.answersOnly.label' });
-    expect(chat.result.current).toBe(false);
-    fireEvent.click(toggle);
-    expect(chat.result.current).toBe(true);
-    expect(localStorage.getItem('chat.answersOnly')).toBe('true');
-    settings.unmount();
+describe('AnswersOnlySetting (display density)', () => {
+  it('defaults to standard and switches through all three tiers live', () => {
+    const density = renderHook(() => useDisplayDensity());
     render(<AnswersOnlySetting />);
-    const restored = screen.getByRole('switch');
-    expect(restored.getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(restored);
-    expect(chat.result.current).toBe(false);
-    expect(localStorage.getItem('chat.answersOnly')).toBeNull();
+    expect(density.result.current).toBe('standard');
+    const group = screen.getByRole('radiogroup', { name: 'settings.appearance.answersOnly.label' });
+    expect(group).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.appearance.answersOnly.minimal' }));
+    expect(density.result.current).toBe('minimal');
+    expect(localStorage.getItem('chat.displayDensity')).toBe('minimal');
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.appearance.answersOnly.detailed' }));
+    expect(density.result.current).toBe('detailed');
+    expect(localStorage.getItem('chat.displayDensity')).toBe('detailed');
   });
 
-  it('receives changes and resets from another window', () => {
-    const { result } = renderHook(() => useAnswersOnly());
+  it('restores the persisted density in a later view', () => {
+    const first = render(<AnswersOnlySetting />);
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.appearance.answersOnly.minimal' }));
+    first.unmount();
+    render(<AnswersOnlySetting />);
+    expect(screen.getByRole('radio', { name: 'settings.appearance.answersOnly.minimal' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('migrates the legacy answers-only boolean to minimal', () => {
     act(() => {
       localStorage.setItem('chat.answersOnly', 'true');
       window.dispatchEvent(new StorageEvent('storage', { key: 'chat.answersOnly' }));
     });
-    expect(result.current).toBe(true);
-    act(() => {
-      localStorage.removeItem('chat.answersOnly');
-      window.dispatchEvent(new StorageEvent('storage', { key: null }));
-    });
-    expect(result.current).toBe(false);
+    const { result } = renderHook(() => useDisplayDensity());
+    expect(result.current).toBe('minimal');
+    // Legacy boolean hook still maps minimal → true.
+    expect(renderHook(() => useAnswersOnly()).result.current).toBe(true);
+    act(() => setDisplayDensity('standard'));
+    expect(localStorage.getItem('chat.answersOnly')).toBeNull();
   });
 
-  it('keeps the toggle usable when the browser blocks writes', () => {
+  it('treats a missing or legacy-off value as standard, not detailed', () => {
+    const { result } = renderHook(() => useDisplayDensity());
+    expect(result.current).toBe('standard');
+    act(() => {
+      localStorage.setItem('chat.answersOnly', 'true');
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+    expect(result.current).toBe('minimal');
+    act(() => {
+      localStorage.clear();
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+    expect(result.current).toBe('standard');
+  });
+
+  it('keeps the control usable when the browser blocks writes', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('Storage disabled');
     });
-    const { result } = renderHook(() => useAnswersOnly());
+    const { result } = renderHook(() => useDisplayDensity());
+    act(() => setDisplayDensity('detailed'));
+    expect(result.current).toBe('detailed');
     act(() => setAnswersOnly(true));
-    expect(result.current).toBe(true);
-    act(() => setAnswersOnly(false));
-    expect(result.current).toBe(false);
+    expect(result.current).toBe('minimal');
+    act(() => setDisplayDensity('standard'));
+    expect(result.current).toBe('standard');
   });
 });

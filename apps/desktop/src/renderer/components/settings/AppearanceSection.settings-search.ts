@@ -83,7 +83,12 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.appearance.answersOnly.label',
     descriptionKey: 'settings.appearance.answersOnly.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
-    aliases: ['clean chat', 'hide internal messages', '纯净对话', '回信胶囊'],
+    aliases: ['clean chat', 'hide internal messages', 'display density', 'zen mode', '纯净对话', '回信胶囊', '界面密度'],
+    options: [
+      { value: 'minimal', labelKey: 'settings.appearance.answersOnly.minimal' },
+      { value: 'standard', labelKey: 'settings.appearance.answersOnly.standard' },
+      { value: 'detailed', labelKey: 'settings.appearance.answersOnly.detailed' },
+    ],
   },
   chatLayout: {
     id: 'appearance.chatLayout',

@@ -2595,8 +2595,11 @@
         "hint": "Se ajusta al modo claro y oscuro para que el texto siga siendo legible. Guardado solo en este dispositivo."
       },
       "answersOnly": {
-        "label": "Mostrar solo preguntas y respuestas",
-        "hint": "Oculta los mensajes internos y los pasos de ejecución. Desactiva esta opción para ver el historial completo."
+        "label": "Densidad de visualización",
+        "hint": "Cuánto del historial del chat se muestra. Solo se guarda en este dispositivo.",
+        "minimal": "Mínima",
+        "standard": "Estándar",
+        "detailed": "Detallada"
       },
       "chatLayout": {
         "label": "Diseño del chat",

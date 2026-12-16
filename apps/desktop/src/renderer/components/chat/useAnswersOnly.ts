@@ -1,22 +1,34 @@
 import { useSyncExternalStore } from 'react';
 
-const STORAGE_KEY = 'chat.answersOnly';
-const CHANGE_EVENT = 'cindy-chat-answers-only-changed';
+export type DisplayDensity = 'minimal' | 'standard' | 'detailed';
 
-let fallback: boolean | undefined;
+const DENSITY_STORAGE_KEY = 'chat.displayDensity';
+const LEGACY_ANSWERS_ONLY_KEY = 'chat.answersOnly';
+const CHANGE_EVENT = 'cindy-chat-display-density-changed';
 
-function getSnapshot(): boolean {
-  if (fallback !== undefined) return fallback;
+let fallback: DisplayDensity | undefined;
+
+function readStored(): DisplayDensity {
   try {
-    return window.localStorage.getItem(STORAGE_KEY) === 'true';
+    // Migrate the legacy answers-only boolean: on → minimal. The legacy key
+    // wins while present so the first read after upgrading keeps the old choice.
+    if (window.localStorage.getItem(LEGACY_ANSWERS_ONLY_KEY) === 'true') return 'minimal';
+    const stored = window.localStorage.getItem(DENSITY_STORAGE_KEY);
+    if (stored === 'minimal' || stored === 'standard' || stored === 'detailed') return stored;
+    return 'standard';
   } catch {
-    return false;
+    return 'standard';
   }
+}
+
+function getSnapshot(): DisplayDensity {
+  if (fallback !== undefined) return fallback;
+  return readStored();
 }
 
 function subscribe(notify: () => void) {
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    if (event.key !== DENSITY_STORAGE_KEY && event.key !== LEGACY_ANSWERS_ONLY_KEY && event.key !== null) return;
     fallback = undefined;
     notify();
   };
@@ -28,17 +40,26 @@ function subscribe(notify: () => void) {
   };
 }
 
-export function setAnswersOnly(enabled: boolean) {
+export function setDisplayDensity(density: DisplayDensity) {
   try {
-    if (enabled) window.localStorage.setItem(STORAGE_KEY, 'true');
-    else window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.setItem(DENSITY_STORAGE_KEY, density);
+    window.localStorage.removeItem(LEGACY_ANSWERS_ONLY_KEY);
     fallback = undefined;
   } catch {
-    fallback = enabled;
+    fallback = density;
   }
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
+export function useDisplayDensity(): DisplayDensity {
+  return useSyncExternalStore(subscribe, getSnapshot, () => 'standard');
+}
+
+// Backwards-compatible boolean view: answers-only maps to the minimal density.
+export function setAnswersOnly(enabled: boolean) {
+  setDisplayDensity(enabled ? 'minimal' : 'standard');
+}
+
 export function useAnswersOnly(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+  return useDisplayDensity() === 'minimal';
 }

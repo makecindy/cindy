@@ -106,7 +106,7 @@ In a desktop task or a private conversation with a buddy, tick marks appear to t
 
 ## Show only your questions and the final answers
 
-On desktop, open **Settings → Appearance → Sidebar & panels** and turn on **Show questions and answers only**. Cindy hides internal messages and intermediate steps on this computer. Turn the switch off to see the full history again.
+On desktop, open **Settings → Appearance → Sidebar & panels** and pick a **Display density**: **Minimal** hides tasks, internal messages and intermediate steps so only your questions, final answers and prompts remain; **Standard** folds tasks into expandable status rows and hides machine receipts; **Detailed** shows the full timeline. The choice is saved on this computer only.
 
 ## See where a message came from
 

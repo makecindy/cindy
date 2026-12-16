@@ -2,7 +2,7 @@ import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ChatBubble } from '@/components/chat/ChatBubble';
-import { setAnswersOnly, useAnswersOnly } from '@/components/chat/useAnswersOnly';
+import { setDisplayDensity, useDisplayDensity } from '@/components/chat/useAnswersOnly';
 import { ComposerCard } from '@/components/new-chat/ComposerCard';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsBlock, SettingsRow } from '@/components/ui/settings-rows';
@@ -12,7 +12,6 @@ import { CHAT_WIDTH_PERCENT, useChatLayoutPreference } from '@/hooks/useChatLayo
 import { getChatColumnWidths, STANDARD_CHAT_MESSAGE_WIDTH } from '@/hooks/useProportionalWidth';
 
 import { appearanceSettings } from './AppearanceSection.settings-search';
-import { BehaviorRow } from './BehaviorRow';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 
 function ChatLayoutPreview({ width }: { width: number }) {
@@ -46,18 +45,24 @@ function ChatLayoutPreview({ width }: { width: number }) {
 
 export function AnswersOnlySetting() {
   const { t } = useTranslation();
-  const checked = useAnswersOnly();
+  const density = useDisplayDensity();
   const setting = appearanceSettings.answersOnly;
   const title = t(setting.titleKey);
   return (
-    <BehaviorRow
+    <SettingsRow
       id={appearanceSettings.answersOnly.targetId}
-      data-setting-id={setting.id}
-      label={title}
-      ariaLabel={title}
-      hint={t(setting.descriptionKey)}
-      checked={checked}
-      onCheckedChange={setAnswersOnly}
+      className="cindy-segmented-row"
+      wrap
+      title={title}
+      trailing={
+        <SegmentedControl
+          data-setting-id={setting.id}
+          aria-label={title}
+          value={density}
+          onValueChange={(value) => setDisplayDensity(value as 'minimal' | 'standard' | 'detailed')}
+          options={(setting.options ?? []).map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+        />
+      }
     />
   );
 }

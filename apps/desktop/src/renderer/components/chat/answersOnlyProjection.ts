@@ -92,3 +92,48 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
   if (!isSessionStreaming) finishTurn();
   return result;
 }
+
+/**
+ * Standard density: tasks fold into their collapsible work-group status rows.
+ * Internal (machine) letters and their receipts are hidden, but unlike the
+ * minimal tier the work rows stay visible so progress remains glanceable and
+ * expandable. Personal messages, confirmations and risk prompts are untouched.
+ */
+export function projectDensityStandard(items: readonly RenderItem[], isSessionStreaming: boolean): RenderItem[] {
+  const result: RenderItem[] = [];
+  const personalByInput = new Map<string, boolean>();
+  let personalTurn = true;
+
+  for (const item of items) {
+    if (item.type !== 'message') {
+      result.push(item);
+      continue;
+    }
+    const message = item.message;
+    if (message.role === 'user') {
+      const personal = isPersonalInput(message);
+      if (!item.pending) {
+        personalByInput.set(message.clientId, personal || (message.isContinuationTrigger === true && personalTurn));
+        if (message.delivery !== 'steer' && !message.isContinuationTrigger) personalTurn = personal;
+        else if (personal) personalTurn = true;
+      }
+      if (personal || message.blockedByGhost || message.askUserStatus === 'pending') result.push(item);
+      continue;
+    }
+    if (message.role === 'ask_user' || message.role === 'plan_review' ||
+      message.systemCardType === 'bot-authorization' || message.actionRequired) {
+      result.push(item);
+      continue;
+    }
+    const personal = message.replyToClientId
+      ? personalByInput.get(message.replyToClientId) ?? personalTurn
+      : personalTurn;
+    if (!personal) {
+      // Machine turns live inside their work rows; drop the receipt bubbles.
+      continue;
+    }
+    result.push(item);
+  }
+  void isSessionStreaming;
+  return result;
+}

@@ -2595,8 +2595,11 @@
         "hint": "S’adapte aux modes clair et sombre pour que le texte reste lisible. Enregistré uniquement sur cet appareil."
       },
       "answersOnly": {
-        "label": "Afficher uniquement les questions et réponses",
-        "hint": "Masquez les messages internes et les étapes de travail. Désactivez cette option pour retrouver tout l’historique."
+        "label": "Densité d’affichage",
+        "hint": "Quelle part du fil de discussion afficher. Enregistré uniquement sur cet appareil.",
+        "minimal": "Minimale",
+        "standard": "Standard",
+        "detailed": "Détaillée"
       },
       "chatLayout": {
         "label": "Disposition du chat",

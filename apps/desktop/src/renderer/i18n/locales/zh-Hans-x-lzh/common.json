@@ -2509,8 +2509,11 @@
         "hint": "深浅模式下自调明暗，以保文字清晰。仅存于此设备。"
       },
       "answersOnly": {
-        "label": "惟见问答",
-        "hint": "隐内讯及行事之详。关之则复见全录。"
+        "label": "繁简之度",
+        "hint": "择对话所现多寡。惟存于此器。",
+        "minimal": "极简",
+        "standard": "标准",
+        "detailed": "详录"
       },
       "chatLayout": {
         "label": "对谈布置",

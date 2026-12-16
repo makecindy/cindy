@@ -91,3 +91,29 @@ describe('answers-only timeline', () => {
     expect(answer.message.botStartedTasks).toBe(botStartedTasks);
   });
 });
+
+describe('standard density timeline', () => {
+  it('hides machine letters and receipts but keeps work rows and personal turns', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const workRow = { type: 'work_group', key: 'group-0', children: [], isStreaming: false } as const;
+    const items: RenderItem[] = [question, reply, internal, workRow, receipt];
+    expect(projectDensityStandard(items, false)).toEqual([question, reply, workRow]);
+  });
+
+  it('keeps confirmations, risk prompts and personal steers in machine turns', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const confirmation = row('confirm', 'ask_user', { askUserStatus: 'pending' });
+    const steer = row('steer', 'user', { delivery: 'steer' });
+    const answer = row('answer', 'assistant', { replyToClientId: 'steer', assistantPhase: 'final_answer' });
+    expect(projectDensityStandard([internal, confirmation, steer, answer, receipt], false)).toEqual(
+      [confirmation, steer, answer],
+    );
+  });
+
+  it('keeps everything except machine-turn assistant bubbles in detailed-equivalent input', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const personal = row('p-reply', 'assistant', { replyToClientId: 'question' });
+    const items: RenderItem[] = [question, personal];
+    expect(projectDensityStandard(items, true)).toEqual(items);
+  });
+});
