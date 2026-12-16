@@ -139,7 +139,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'rememberLocalWorkdirModelChoice', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareWorkdirModelRestore'].includes(name)) {
+    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'workdirModelMemoryTarget', 'rememberLocalWorkdirModelChoice', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -5285,6 +5285,58 @@ describe('per-workdir model memory end-to-end linkage', () => {
       clear: () => { map.clear(); },
     };
   }
+
+  it.each([false, true])('updates only local project memory in the same selection that leaves a remote model (reset %s)', (resetToRecommended) => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+    draftStore.__resetForTest();
+    workdirModelMemory.__resetForTest();
+    const workingDir = '/work/remote-to-local';
+    const dataOwnerId = 'owner-reselect';
+    const previous = { kind: 'model-group', modelGroup: { type: 'route', id: 'previous' } } as const;
+    try {
+      workdirModelMemory.setWorkdirModelMemoryOwner(dataOwnerId);
+      draftStore.setNewMakerDraftOwner(dataOwnerId);
+      for (const remoteHostId of [null, 'studio']) {
+        workdirModelMemory.setWorkdirModelChoice(workingDir, previous, { ownerId: dataOwnerId, remoteHostId });
+      }
+      draftStore.patchDraft({ workingDir, agentDeviceId: 'remote', agentDeviceName: 'Other computer' });
+      const scope = {
+        isDeviceLinkDraft: false, effectiveWorkingDir: workingDir, effectiveRemoteHostId: null,
+        effectiveAgentDeviceId: draftStore.getDraft().agentDeviceId,
+      };
+      const clearPendingLocalWorkdirModelRestore = vi.fn();
+      const rememberLocalWorkdirModelChoice = runInNewContext(executable('rememberLocalWorkdirModelChoice'), {
+        clearPendingLocalWorkdirModelRestore, dataOwnerId, getDraft: draftStore.getDraft,
+        workdirModelMemoryTarget: runInNewContext(executable('workdirModelMemoryTarget'), scope)(),
+        setWorkdirModelChoice: workdirModelMemory.setWorkdirModelChoice,
+      });
+      expect(scope.effectiveAgentDeviceId).toBe('remote');
+      rememberLocalWorkdirModelChoice(null);
+      expect(workdirModelMemory.getWorkdirModelChoice(workingDir)).toEqual(previous);
+      const select = runInNewContext(executable('handleUnifiedDraftSelect'), {
+        ...scope, ...draftStore, normalizeDbAgentKind, usesDeviceCatalog: true, catalogDeviceId: 'remote',
+        localAlternate: null, localModelIssue: null, setAlternateModel: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
+        forgetRemoteAlternateDraftModel: vi.fn(), setRemoteDraftPluginEngine: vi.fn(), setDlSel: vi.fn(),
+        dlSeedKeyRef: { current: 'remote' }, dlSeedCapabilitiesRef: { current: null },
+        dlRuntimeTouchedRef: { current: true }, dlExplicitChoiceRef: { current: true },
+        hasAnyModelEngineOverride: () => false, hasAnyProviderModelOverride: () => false,
+        rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore,
+        buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,
+      });
+      select({ vendor: 'pi', modelId, providerId, effort: 'high', fast: false, favoriteUid: null, resetToRecommended });
+      expect(draftStore.getDraft().agentDeviceId).toBeNull();
+      expect(workdirModelMemory.getWorkdirModelChoice(workingDir, { remoteHostId: 'studio' })).toEqual(previous);
+      expect(workdirModelMemory.getWorkdirModelChoice(workingDir)).toStrictEqual(resetToRecommended ? null : {
+        kind: 'builtin', vendor: 'pi', model: modelId, providerId, effort: 'high', fastMode: false,
+      });
+    } finally {
+      draftStore.__resetForTest();
+      workdirModelMemory.__resetForTest();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('replaces the SSH project builtin preference when the user selects a model group', () => {
     const storage = makeStorage();

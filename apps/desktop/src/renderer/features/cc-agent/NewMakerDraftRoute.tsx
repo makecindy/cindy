@@ -1197,10 +1197,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const taskComputerAcceptsAgentDevicePref =
     taskComputerCapabilities.capabilities?.supportsNewMakerAgentDevicePref === true;
   const workdirModelMemoryTarget = useMemo(
-    () => !isDeviceLinkDraft && !effectiveAgentDeviceId && effectiveWorkingDir
+    () => !isDeviceLinkDraft && effectiveWorkingDir
       ? { workingDir: effectiveWorkingDir, remoteHostId: effectiveRemoteHostId ?? null }
       : null,
-    [isDeviceLinkDraft, effectiveAgentDeviceId, effectiveWorkingDir, effectiveRemoteHostId],
+    [isDeviceLinkDraft, effectiveWorkingDir, effectiveRemoteHostId],
   );
   const dirPickBeforeSignatureRef = useRef<string | null>(null);
   const pendingWorkdirRestoreRef = useRef<{
@@ -1229,7 +1229,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const rememberLocalWorkdirModelChoice = useCallback(
     (choice: WorkdirModelChoice | null, options?: { keepRestoredOverlay?: boolean }) => {
       clearPendingLocalWorkdirModelRestore(options);
-      if (!workdirModelMemoryTarget) return;
+      if (!workdirModelMemoryTarget || (!workdirModelMemoryTarget.remoteHostId && getDraft().agentDeviceId)) return;
       setWorkdirModelChoice(workdirModelMemoryTarget.workingDir, choice, {
         ownerId: dataOwnerId,
         remoteHostId: workdirModelMemoryTarget.remoteHostId,
