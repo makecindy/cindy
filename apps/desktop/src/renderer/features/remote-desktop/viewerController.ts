@@ -189,6 +189,7 @@ export class DesktopViewerController {
   private epoch = 0;
   private resuming = false;
   private hasPresentedFrame = false;
+  private recoveryRelease: { presented: string | null } | null = null;
   private pendingDisplayId: string | null = null;
   private retryAt = 0;
   private retryDelay = 1000;
@@ -468,6 +469,7 @@ export class DesktopViewerController {
   }
   private cancel(preserveFrame = false, preserveLease = false): void {
     this.epoch++;
+    this.recoveryRelease = null;
     this.showWindowHint(null);
     this.cancelWindowResize();
     this.lastWindowRequest = null;
@@ -1424,6 +1426,7 @@ export class DesktopViewerController {
     }
   }
   private waitForMedia(): void {
+    if (this.recoveryRelease) this.recoveryRelease.presented = null;
     this.publish({ ready: false, status: 'reconnecting', videoQuality: null });
     this.syncControl(true);
   }
@@ -1579,25 +1582,35 @@ export class DesktopViewerController {
           this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
           return;
         }
-        void this.request({
-          op: 'input',
-          lease: lease.lease,
-          sequence: message.sequence as number,
-          events: message.events,
-        })
-          .catch((error) => {
-            if (
-              this.session.lease === lease &&
-              (this.scope.target?.handoff ||
-                !(error instanceof Error && error.message === 'INVOKE_TIMEOUT'))
-            )
-              this.fail(error, 'input');
-          })
-          .finally(() => {
-            if (this.session.lease === lease)
-              this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
-          });
+        void this.sendInput(lease, message.sequence as number, message.events, message.recoveryRelease === true);
         break;
+    }
+  }
+  private async sendInput(
+    lease: RemoteDesktopLease,
+    sequence: number,
+    events: DesktopInput[],
+    recoveryRelease: boolean,
+  ): Promise<void> {
+    const recovery = recoveryRelease ? { presented: null } : null;
+    if (recovery) this.recoveryRelease = recovery;
+    try {
+      await this.request({ op: 'input', lease: lease.lease, sequence, events });
+    } catch (error) {
+      if (this.session.lease !== lease || (recovery && this.recoveryRelease !== recovery)) return;
+      if (error instanceof Error && error.message === 'INVOKE_TIMEOUT') {
+        if (recovery) this.fail(new Error('DESKTOP_INPUT_TIMEOUT'), 'input');
+        else if (this.scope.target?.handoff) this.fail(error, 'input');
+      } else this.fail(error, 'input');
+      return;
+    } finally {
+      if (this.session.lease === lease)
+        this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence });
+    }
+    if (recovery && this.recoveryRelease === recovery && this.session.lease === lease) {
+      const { presented } = this.recoveryRelease;
+      this.recoveryRelease = null;
+      if (presented !== null) this.present(presented);
     }
   }
   private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {
@@ -1686,6 +1699,10 @@ export class DesktopViewerController {
     }
   }
   private present(status: string): void {
+    if (this.recoveryRelease) {
+      this.recoveryRelease.presented = status;
+      return;
+    }
     this.hasPresentedFrame = true;
     if (status === 'live') this.mediaChanging = false;
     this.retryDelay = 1000;

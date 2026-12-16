@@ -397,6 +397,21 @@ it('orders host paste before later input and restores held modifiers across the 
   ]);
 });
 
+it('sends a recovery release through the acknowledged path even while a host paste is pending', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, pasteOnHost: true });
+  viewer.receive({ type: 'control', enabled: true });
+  messages = [];
+  viewer.receive({ type: 'hostPaste' });
+  const paste = messages.find((m) => m.type === 'clipboardIntent')!;
+  expect(paste).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
+  viewer.receive({ type: 'control', enabled: false, release: true });
+  expect(messages.at(-1)).toMatchObject({ type: 'input', epoch: 'lease', recoveryRelease: true });
+  expect(events()).toEqual([{ kind: 'release' }]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: paste.pasteId });
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([{ kind: 'release' }]);
+});
+
 it('orders panel and shortcut paste intents with intervening input in the same queue', () => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true });
   viewer.receive({ type: 'control', enabled: true });

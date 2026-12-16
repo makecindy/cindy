@@ -2770,6 +2770,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "control": {
         const releaseHost =
           control && message.enabled !== true && message.release === true;
+        if (releaseHost) control = false;
         release();
         seq++;
         sending = false;
@@ -2778,9 +2779,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (!control) showKeyboard(false);
         pending = [];
         if (releaseHost) {
-          pending = [{ kind: "release" }];
-          pendingSince = performance.now();
-          flush();
+          sending = true;
+          post({ type: "input", sequence: ++seq, events: [{ kind: "release" }], recoveryRelease: true });
         }
         updateMouseButtons();
         render();

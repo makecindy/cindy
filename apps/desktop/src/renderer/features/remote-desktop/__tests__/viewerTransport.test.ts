@@ -138,6 +138,75 @@ it.each(['reconnecting', 'fallback'])('releases held input on %s without waiting
   expect(snapshot).toMatchObject({ status: 'reconnecting', ready: false, controlling: false });
 });
 
+function holdRecoveryRelease() {
+  let finish!: () => void;
+  let reject!: (error: Error) => void;
+  const release = new Promise<void>((resolve, fail) => {
+    finish = resolve;
+    reject = fail;
+  });
+  const original = api.request;
+  const request = vi.spyOn(api, 'request').mockImplementation((generation, message, attempt) =>
+    message.op === 'input' && message.sequence === 5 ? release : original(generation, message, attempt),
+  );
+  receive({ type: 'streaming' });
+  receive({ type: 'input', sequence: 3, events: [{ kind: 'release' }] });
+  receive({ type: 'reconnecting' });
+  receive({ type: 'input', sequence: 5, events: [{ kind: 'release' }], recoveryRelease: true });
+  expect(request.mock.calls.at(-1)?.[1]).toEqual({
+    op: 'input', lease: 'lease', sequence: 5, events: [{ kind: 'release' }],
+  });
+  return { finish, reject, request };
+}
+
+it.each(['streaming', 'framePresented'])('waits for the recovery release even after %s', async (type) => {
+  const { finish, request } = holdRecoveryRelease();
+  if (type === 'framePresented') receive({ type: 'fallback', reason: 'disconnected' });
+  runtime.receive.mockClear();
+  receive({ type });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'ack', epoch: 'lease', sequence: 3 });
+  expect(runtime.receive).not.toHaveBeenCalledWith({ type: 'control', enabled: true });
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, status: 'reconnecting' });
+  receive({ type: 'input', sequence: 6, events: [{ kind: 'key', code: 'ArrowDown', down: true }] });
+  expect(request.mock.calls.filter(([, r]) => r.op === 'input')).toHaveLength(2);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'ack', epoch: 'lease', sequence: 5 });
+  expect(snapshot).toMatchObject({ ready: true, controlling: true });
+  receive({ type: 'input', sequence: 7, events: [{ kind: 'move', x: 0.3, y: 0.5 }] });
+  expect(request.mock.calls.at(-1)?.[1]).toMatchObject({ op: 'input', sequence: 7 });
+});
+
+it('waits for a new presentation if media is lost again during the release', async () => {
+  const { finish } = holdRecoveryRelease();
+  receive({ type: 'streaming' });
+  receive({ type: 'reconnecting' });
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ ready: false, controlling: false });
+  receive({ type: 'streaming' });
+  expect(snapshot).toMatchObject({ ready: true, controlling: true });
+});
+
+it('does not mistake a release timeout for permission to resume input', async () => {
+  const { reject } = holdRecoveryRelease();
+  receive({ type: 'streaming' });
+  reject(new Error('[PRECONDITION_FAILED] INVOKE_TIMEOUT'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, status: 'stopped', error: 'controlUnavailable' });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+});
+
+it('does not restore an expired release when the reconnect deadline elapses', async () => {
+  const { finish } = holdRecoveryRelease();
+  receive({ type: 'streaming' });
+  await vi.advanceTimersByTimeAsync(60_000);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, status: 'stopped', error: 'connectionTimeout' });
+});
+
 it('clears the retained image at the reconnect deadline and ignores a late video notification', async () => {
   receive({ type: 'streaming' });
   runtime.receive.mockClear();
