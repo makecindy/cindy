@@ -810,6 +810,35 @@ it.each(['permission.extra', '__proto__', 'constructor', 'unknown'])('normalizes
   expect(host.textContent).not.toContain('interaction.kinds.' + kind + '.title');
 });
 
+it.each([
+  { action: 'replace', multiSelect: false, option: 'option.2', answer: 'Blue' },
+  { action: 'add', multiSelect: true, option: 'option.2', answer: '["Red","Blue"]' },
+  { action: 'clear', multiSelect: true, option: 'option.1', answer: null },
+  { action: 'switch to custom', multiSelect: false, option: 'showCustomButton', answer: null },
+])('submits only the latest choice when presses share a render: $action', async ({ multiSelect, option, answer }) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [
+      { question: 'Colors?', multiSelect, options: [{ label: 'Red' }, { label: 'Blue' }] },
+    ],
+  } }]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+  await click('interaction.ask.option.1');
+  const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="interaction.ask.${id}"]`)!;
+  await act(async () => {
+    button(option).click();
+    button('submitButton').click();
+  });
+  if (answer === null) {
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    expect(button('submitButton').disabled).toBe(true);
+    return;
+  }
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question', answers: { 'Colors?': answer },
+  });
+});
+
 it('keeps multiple selections and the free answer when moving back, remounting, and retrying', async () => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
     kind: 'ask_user_question', requestId, questions: [
