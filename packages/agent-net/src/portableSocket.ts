@@ -882,7 +882,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             const refusal = this.confirmRevocation();
             this.closeWithCode(refusal.then(code => {
               if (code === 'DEVICE_REVOKED') return this.identityRefusalCode('AGENT_NET_CLOSED_4410');
-              if (code !== null) return this.identityRefusalCode(message);
+              if (code !== null) {
+                this.options.onIdentityRefused?.(message);
+                return 1006;
+              }
               return 1006;
             }));
             const confirmedCode = await refusal;
@@ -907,7 +910,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.replacedReconnectUntil = 0;
       const connectedAt = Date.now();
       this.options.onRelayConnected?.(attempt);
-      if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.(); }
+      if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.({ resetWebRtcBackoff: false }); }
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
       uplink.onDatagram((id, data) => this.receive(id, data));

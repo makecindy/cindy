@@ -16,8 +16,8 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-10
-verifiedRevision: bf953bcb04411d85484e3b80c836e5e89c5e2377
+verified: 2026-12-16
+verifiedRevision: 3079a27b0ca54ffd993649ef1f6f8d70a4506303
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
@@ -31,6 +31,8 @@ verifiedRevision: bf953bcb04411d85484e3b80c836e5e89c5e2377
 - **`LAZY_CREATE_FAILED`**：任务会话启动失败。查看代码后面更具体的报错；如果提示账号额度受限，先检查该账号的可用额度，或选择其他可用连接后重试。手机提示「Pi 恢复任务超时。消息未发送，仍在队列」时，点 **重试发送** 可重试队首的原消息，无需重新输入。
 
 群自带的 Cindy 提示「当前没有可用模型」时，请发起请求的成员打开群设置，确认自己为群助手选择的**执行电脑**。在那台电脑的**新建任务**中选择可用模型或智能路由，然后在新话题里 @ 群助手验证。已有话题可能沿用原任务。若报错的是受邀伙伴，请其所属成员在伙伴设置中检查模型。
+
+在群里 @ 自己的伙伴后，如果它没能回复，请在运行该伙伴的电脑上点开原消息旁的失败提示。若提示模型不支持所选推理强度，在**伙伴设置**中重新选择模型或推理强度。如果为这个群单独选过模型，请改在**本群运行设置**中调整。保存后，在原话题再次 @ 这位伙伴。
 
 群里点名的伙伴如果达到远程任务上限，点开原消息旁该伙伴的失败提示即可查看原因。请伙伴的所属成员归档暂时不用的远程任务，腾出名额后再点名。
 

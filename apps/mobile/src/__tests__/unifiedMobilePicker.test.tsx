@@ -4,6 +4,12 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
 import {
+  commitAgentCapabilities,
+  getAgentCapabilitiesGeneration,
+  markAgentCapabilitiesStaleForDevice,
+  resetAgentCapabilitiesCache,
+} from '@/session/agentCapabilitiesCache';
+import {
   providerShareFavoriteSource,
   providerShareFavoriteWireKey,
   type ProviderShareFavoriteSource,
@@ -2905,4 +2911,103 @@ it('auto-retries an empty online share once on selection, allows re-tap retry, a
 
   await act(async () => test.view.onFilter(shareFilter));
   expect(onRetry).toHaveBeenCalledTimes(3);
+});
+
+it('seeds retained capabilities from cache on open, updates on cache commits, and auto-retries transient failures', async () => {
+  vi.useFakeTimers();
+  resetAgentCapabilitiesCache();
+  try {
+    const devId = 'dev-seeded';
+    const gen = getAgentCapabilitiesGeneration(devId);
+    commitAgentCapabilities(devId, 'codex', gen, {
+      availableModels: [],
+      hasFastMode: true,
+      effortLevels: [],
+      permissionModes: [],
+      planModeSupported: false,
+    });
+    markAgentCapabilitiesStaleForDevice(devId);
+
+    const pendingCodex = new Promise<{ hasFastMode: boolean }>(() => {});
+    const onSelect = vi.fn(async () => true);
+    await mount(onSelect, {
+      agentKind: 'claude-code',
+      activeModelId: '',
+      selectedProviderId: null,
+      capabilities: null,
+      existingSessionRoute: false,
+      unified: {
+        scope: JSON.stringify(['u1', devId]),
+        agents: ['codex', 'claude-code'],
+        loadCapabilities: (agent: string) =>
+          agent === 'codex' ? pendingCodex : Promise.reject(new Error('DEVICE_OFFLINE')),
+        onSelect,
+      },
+    });
+    expect(test.view.groups[0].rows[0].disabled).toBe(false);
+
+    resetAgentCapabilitiesCache();
+    let attempts = 0;
+    const loadCapabilities = vi.fn(async (agent: string) => {
+      if (agent === 'claude-code') throw new Error('Pi not installed');
+      attempts += 1;
+      if (attempts === 1) throw new Error('[DEVICE_OFFLINE] offline');
+      return { hasFastMode: true };
+    });
+    await mount(onSelect, {
+      agentKind: 'codex',
+      capabilities: null,
+      unified: {
+        scope: JSON.stringify(['u1', 'dev-retry']),
+        agents: ['codex', 'claude-code'],
+        loadCapabilities,
+        onSelect,
+      },
+    });
+    expect(test.view.groups[0].rows[0].disabled).toBe(true);
+    expect(loadCapabilities).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(test.view.groups[0].rows[0].disabled).toBe(false);
+    expect(loadCapabilities.mock.calls.filter(([agent]) => agent === 'codex')).toHaveLength(2);
+    expect(loadCapabilities.mock.calls.filter(([agent]) => agent === 'claude-code')).toHaveLength(1);
+  } finally {
+    resetAgentCapabilitiesCache();
+    vi.useRealTimers();
+  }
+});
+
+it('rereads an agent capability snapshot that is retired while the picker stays open', async () => {
+  resetAgentCapabilitiesCache();
+  try {
+    const devId = 'dev-retired';
+    const loadCapabilities = vi.fn(async () => ({ hasFastMode: true }));
+    await mount(vi.fn(async () => true), {
+      agentKind: 'codex',
+      capabilities: null,
+      unified: {
+        scope: JSON.stringify(['u1', devId]),
+        agents: ['codex'],
+        loadCapabilities,
+        onSelect: vi.fn(async () => true),
+      },
+    });
+    const before = loadCapabilities.mock.calls.length;
+    commitAgentCapabilities(devId, 'codex', getAgentCapabilitiesGeneration(devId), {
+      availableModels: [],
+      hasFastMode: true,
+      effortLevels: [],
+      permissionModes: [],
+      planModeSupported: false,
+    });
+    await act(async () => {
+      resetAgentCapabilitiesCache();
+      await Promise.resolve();
+    });
+    expect(loadCapabilities.mock.calls.length).toBeGreaterThan(before);
+  } finally {
+    resetAgentCapabilitiesCache();
+  }
 });

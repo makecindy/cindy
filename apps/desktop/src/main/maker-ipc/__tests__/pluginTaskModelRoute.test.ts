@@ -5,6 +5,7 @@ import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.j
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,
+  resolveRemotePluginTaskRoute,
   resolvePluginTaskReadRoute,
   resolveSharedImProjectPluginRoute,
   type PluginTaskModelRouteWriterDeps,
@@ -14,8 +15,42 @@ import {
 import { PluginTaskError } from '../pluginTaskService.js';
 import type { PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler.js';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:plugin-task-model-route'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 const ACP_ENGINE_A = 'acp-plugin:antigravity:agy';
 const ACP_ENGINE_B = 'acp-plugin:dsh-acp:dsh';
+
+describe('resolveRemotePluginTaskRoute', () => {
+  it.each([
+    ['acp', 'read-engines', '远程插件引擎不可用，请恢复连接或重新选择模型'],
+    ['codex', 'read-providers', '远程模型来源不可用，请恢复连接或重新选择模型'],
+  ] as const)('logs only the stage and transport code for a failed %s catalog read', async (agentKind, stage, message) => {
+    warn.mockClear();
+    const cause = Object.assign(new Error('private credential diagnostic'), { code: 'ECONNRESET' });
+    const failure = new SyntaxError('private response body', { cause });
+    const readCatalog = vi.fn().mockRejectedValue(failure);
+    const result = resolveRemotePluginTaskRoute({
+      agentDeviceId: 'another-device', agentKind, providerId: ACP_ENGINE_A,
+      model: 'model', effort: '', fastMode: false,
+    }, {
+      assertCurrent: () => {},
+      readProviders: readCatalog,
+      readPluginEngines: readCatalog,
+    });
+    await expect(result).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE', message });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('remote plugin task model route read failed %j', { stage, code: 'ECONNRESET' });
+  });
+});
 
 function makeWriterDeps(
   overrides: Partial<PluginTaskModelRouteWriterDeps> = {},

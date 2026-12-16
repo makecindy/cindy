@@ -6,7 +6,7 @@ import { readSharingVault, publishSharingVault, validSharingRoute, VaultDecryptE
 import { createHash, randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
-import { createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
+import { classifyAgentNetSharingError, createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
 import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport, buildAgentNetSharingInvitation,
   parseAgentNetSharingInvitation,
@@ -1423,6 +1423,7 @@ async function listLegacyProviderSharesWithoutVault(
       received,
       failureDurationMs: Math.max(0, Date.now() - health.failed.wall, performance.now() - health.failed.mono),
       retainedSnapshot: remainingAuthorityGraceMs(health.confirmed) > 0,
+      ...classifyAgentNetSharingError(result.reason),
     });
   }
   authority.providerListHealth.set(legacyKey, health);
@@ -1676,6 +1677,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         source: source.route ? 'agent-net' : 'device-link', received,
         failureDurationMs: Math.max(0, Date.now() - health.failed.wall, performance.now() - health.failed.mono),
         retainedSnapshot: remainingAuthorityGraceMs(health.confirmed) > 0,
+        ...classifyAgentNetSharingError(result.reason),
       });
     }
     state.providerListHealth.set(source.key, health);

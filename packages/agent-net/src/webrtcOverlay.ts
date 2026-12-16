@@ -397,7 +397,6 @@ export class AgentNetWebRtcOverlay {
         clearTimeout(peer.retryTimer);
         peer.retryTimer = null;
       }
-      peer.retryAt = null;
       if (peer.attempt) {
         this.teardownAttempt(peer, peer.attempt, true);
       } else {
@@ -409,9 +408,7 @@ export class AgentNetWebRtcOverlay {
       peer.peerResponds &&
       !peer.attempt
     ) {
-      peer.failures = 0;
-      peer.retryAt = null;
-      this.startOffer(peer);
+      this.resumeOffer(peer);
     }
   }
 
@@ -440,7 +437,6 @@ export class AgentNetWebRtcOverlay {
         clearTimeout(peer.retryTimer);
         peer.retryTimer = null;
       }
-      peer.retryAt = null;
       if (peer.attempt) {
         this.teardownAttempt(peer, peer.attempt, true);
       } else if (peer.active) {
@@ -458,9 +454,7 @@ export class AgentNetWebRtcOverlay {
       !peer.attempt &&
       !peer.retryTimer
     ) {
-      peer.failures = 0;
-      peer.retryAt = null;
-      this.startOffer(peer);
+      this.resumeOffer(peer);
     }
   }
 
@@ -588,7 +582,6 @@ export class AgentNetWebRtcOverlay {
       }
       return;
     }
-    const nowMs = this.now();
     for (const peer of this.peers.values()) {
       if (
         this.options.role === 'initiator' &&
@@ -600,19 +593,22 @@ export class AgentNetWebRtcOverlay {
         !peer.attempt &&
         !peer.retryTimer
       ) {
-        if (peer.failures > 0) {
-          const remaining = peer.retryAt !== null
-            ? Math.max(0, Math.round(peer.retryAt - nowMs))
-            : this.computeFailureRetryDelayMs(peer.failures, '');
-          if (remaining > 0) {
-            this.scheduleRetry(peer, remaining);
-            continue;
-          }
-        }
-        peer.retryAt = null;
-        this.startOffer(peer);
+        this.resumeOffer(peer);
       }
     }
+  }
+
+  private resumeOffer(peer: PeerRtcState): void {
+    if (peer.failures > 0) {
+      const remaining = peer.retryAt !== null
+        ? Math.max(0, Math.ceil(peer.retryAt - this.now()))
+        : this.computeFailureRetryDelayMs(peer.failures, '');
+      if (remaining > 0) {
+        this.scheduleRetry(peer, remaining);
+        return;
+      }
+    }
+    this.startOffer(peer);
   }
 
   close(): void {

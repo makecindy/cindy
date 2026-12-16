@@ -2,6 +2,11 @@
 
 import { EventEmitter } from 'node:events';
 import { useEffect } from 'react';
+import { createInstance } from 'i18next';
+import { I18nextProvider } from 'react-i18next';
+import english from '@/i18n/locales/en/common.json';
+import { buildEnvironmentHealthAlerts } from '@/features/cc-agent/sidebar/environmentHealth';
+import { EnvironmentHealthStrip } from '@/features/cc-agent/sidebar/EnvironmentHealthStrip';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -1090,6 +1095,8 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
 });
 
 it('only escalates expired configured GitLab credentials (including fallback no-token) and reports all expired hosts sorted', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: english } } });
   const unconfigured = {
     id: 'mr-unconfigured',
     sessionId: 'sess-gl',
@@ -1114,6 +1121,7 @@ it('only escalates expired configured GitLab credentials (including fallback no-
     firstSeenAt: 3,
     lastSeenAt: 4,
   };
+  const duplicate = { ...expired, id: 'mr-second-link', sessionId: 'sess-gl-second' };
   const expiredFallbackError = {
     id: 'mr-expired-fallback',
     sessionId: 'sess-gl',
@@ -1126,6 +1134,11 @@ it('only escalates expired configured GitLab credentials (including fallback no-
     firstSeenAt: 5,
     lastSeenAt: 6,
   };
+  onTestFinished(() => dataOwnerGenerationTesting.reset());
+  mocks.dataOwnerId = 'gitlab-owner';
+  setDataOwnerGeneration('gitlab-owner', 3);
+  const stamp = { dataOwnerId: 'gitlab-owner', ownerGeneration: 3 };
+  let push!: (status: Record<string, unknown>, ownerStamp: typeof stamp) => void;
   let includeExpired = false;
   let includeFallbackExpired = false;
   const getPrStatuses = vi.fn(async (queries: Array<{ host?: string; owner: string; repo: string; prNumber: number; provider?: 'github' | 'gitlab' }>) =>
@@ -1141,23 +1154,35 @@ it('only escalates expired configured GitLab credentials (including fallback no-
   );
   window.electronAPI = {
     gitContext: {
-      listAllPrRefs: vi.fn().mockResolvedValue([unconfigured, expired, expiredFallbackError]),
+      listAllPrRefs: vi.fn().mockResolvedValue([unconfigured, expired, expiredFallbackError, duplicate]),
       listPrRefs: vi.fn().mockResolvedValue([unconfigured, expired, expiredFallbackError]),
       onPrRefsChanged: vi.fn(() => () => undefined),
-      onPrStatusChanged: vi.fn(() => () => undefined),
+      onPrStatusChanged: (cb: typeof push) => {
+        push = cb;
+        return () => {};
+      },
       getPrStatuses,
     },
   } as unknown as typeof window.electronAPI;
 
-  const localIds = new Set(['sess-gl']);
+  const localIds = new Set(['sess-gl', duplicate.sessionId]);
   function Probe() {
     const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
     const auth = useLocalPrAuthAlerts(localIds);
     useEffect(() => registerPrConsumer('sess-gl'), [registerPrConsumer]);
     return (
       <div>
+        <I18nextProvider i18n={i18n}>
+          <EnvironmentHealthStrip
+            alerts={buildEnvironmentHealthAlerts({ prAuth: auth })}
+            onAction={() => {}}
+            onDismiss={() => {}}
+          />
+        </I18nextProvider>
         <span data-testid="auth">{JSON.stringify(auth)}</span>
-        <button onClick={() => fetchStatusesForSession('sess-gl')}>refresh</button>
+        <button onClick={() => {
+          for (const id of localIds) fetchStatusesForSession(id);
+        }}>refresh</button>
       </div>
     );
   }
@@ -1172,6 +1197,7 @@ it('only escalates expired configured GitLab credentials (including fallback no-
 
   includeExpired = true;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
+  expect(getPrStatuses).toHaveBeenCalledWith([expect.objectContaining({ host: expired.host, prNumber: expired.prNumber })]);
   await waitFor(() =>
     expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({
       gitlab: {
@@ -1183,6 +1209,9 @@ it('only escalates expired configured GitLab credentials (including fallback no-
     }),
   );
 
+  expect(screen.getByText('GitLab connection expired')).toBeTruthy();
+  expect(screen.getByText('Affects status updates for 1 PR.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Configure GitLab' })).toBeTruthy();
   includeFallbackExpired = true;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
   await waitFor(() =>
@@ -1195,6 +1224,21 @@ it('only escalates expired configured GitLab credentials (including fallback no-
       },
     }),
   );
+  expect(screen.getByText('Affects status updates for 2 PRs.')).toBeTruthy();
+  const recovered = { ok: true, status: 'merged', observedAt: 4000 };
+  await act(async () => push({ ...expired, ...recovered }, stamp));
+  expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({
+    gitlab: {
+      reason: 'glab-not-logged-in',
+      affectedPrCount: 1,
+      host: expiredFallbackError.host,
+      hosts: [expiredFallbackError.host],
+    },
+  });
+  expect(screen.getByText('Affects status updates for 1 PR.')).toBeTruthy();
+  await act(async () => push({ ...expiredFallbackError, ...recovered }, stamp));
+  expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({});
+  expect(screen.queryByTestId('inbox-environment-health')).toBeNull();
   view.unmount();
 });
 
