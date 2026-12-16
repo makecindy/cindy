@@ -72,8 +72,8 @@ vi.mock('../../device-link/subscriptions.js', () => ({
   setTopicsSubscribedListener: vi.fn(),
   setTopicsReleasedListener: vi.fn(),
 }));
-vi.mock('../../localDb/client/current.js', () => ({
-  getDbClient: () => ({
+vi.mock('../../localDb/client/current.js', () => {
+  const mockDbClient = {
     drizzle: {
       select: () => ({
         from: () => ({
@@ -86,8 +86,17 @@ vi.mock('../../localDb/client/current.js', () => ({
         }),
       }),
     },
-  }),
-}));
+  };
+  const mockDbSnapshot = {
+    client: mockDbClient,
+    userId: 'owner-a',
+    clientEpoch: 1,
+  };
+  return {
+    getDbClient: () => mockDbClient,
+    getCurrentDbClientSnapshot: () => mockDbSnapshot,
+  };
+});
 const sharedWorkdirMock = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<{ remoteHostId: string | null }>>(async () => ({
     remoteHostId: null,

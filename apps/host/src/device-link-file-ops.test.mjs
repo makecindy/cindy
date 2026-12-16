@@ -22,6 +22,7 @@ import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { sessions, botSessionLinks, botProfiles } from '../../desktop/src/main/localDb/schema.ts';
+import { normalizeWorkingDirForStorage } from '../../desktop/src/shared/workingDir.ts';
 import {
   TEXT_PREVIEW_INLINE_LIMIT_MB,
   TEXT_PREVIEW_MAX_BYTES,
@@ -558,6 +559,68 @@ test('Node Host Device Link wires file, path, and file-browser channels with sec
       );
     } finally {
       fs.promises.realpath = originalRealpath;
+    }
+  });
+
+  await t.test('rejects SSH-owned workdirs as ambiguous or unavailable instead of mutating Host-local files', async () => {
+    const sshGuardFile = path.join(workdir, 'ssh-collision-guard.txt');
+    fs.writeFileSync(sshGuardFile, 'local-untouched');
+    const normalizedLocalWorkdir = normalizeWorkingDirForStorage(workdir);
+    const remoteOnlyWorkdir = '/remote/only/project';
+    const insertSession = sqlite.prepare(
+      'INSERT INTO sessions (id, working_dir, remote_host_id) VALUES (?, ?, ?)',
+    );
+    const deleteSession = sqlite.prepare('DELETE FROM sessions WHERE id IN (?, ?)');
+    insertSession.run('ssh-collision-session', normalizedLocalWorkdir, 'ssh-host-1');
+    insertSession.run('ssh-remote-only-session', remoteOnlyWorkdir, 'ssh-host-1');
+    try {
+      const delRes = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'deleteEntry', workdir, relPath: 'ssh-collision-guard.txt' },
+      ]);
+      assert.equal(delRes.ok, false, JSON.stringify(delRes));
+      assert.match(delRes.error.message, /\[INVALID_PARAMS\].*ambiguous/i);
+      assert.equal(fs.existsSync(sshGuardFile), true);
+      assert.equal(fs.readFileSync(sshGuardFile, 'utf8'), 'local-untouched');
+
+      const writeRes = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'writeFile', workdir, relPath: 'ssh-collision-guard.txt', content: 'clobbered' },
+      ]);
+      assert.equal(writeRes.ok, false, JSON.stringify(writeRes));
+      assert.match(writeRes.error.message, /\[INVALID_PARAMS\].*ambiguous/i);
+      assert.equal(fs.readFileSync(sshGuardFile, 'utf8'), 'local-untouched');
+
+      const readRes = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'listDir', workdir, relPath: '' },
+      ]);
+      assert.equal(readRes.ok, false, JSON.stringify(readRes));
+      assert.match(readRes.error.message, /\[INVALID_PARAMS\].*ambiguous/i);
+
+      const remoteListRes = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'listDir', workdir: remoteOnlyWorkdir, relPath: '' },
+      ]);
+      assert.equal(remoteListRes.ok, false, JSON.stringify(remoteListRes));
+      assert.match(remoteListRes.error.message, /\[REMOTE_WORKDIR_UNAVAILABLE\]/);
+
+      const remoteWriteRes = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'writeFile', workdir: remoteOnlyWorkdir, relPath: 'a.txt', content: 'x' },
+      ]);
+      assert.equal(remoteWriteRes.ok, false, JSON.stringify(remoteWriteRes));
+      assert.match(remoteWriteRes.error.message, /\[REMOTE_WORKDIR_UNAVAILABLE\]/);
+    } finally {
+      deleteSession.run('ssh-collision-session', 'ssh-remote-only-session');
+    }
+
+    clearCurrentDbClient(db);
+    try {
+      const noDbWrite = await invoke(FILE_BROWSER_REMOTE_OP_CHANNEL, [
+        { op: 'writeFile', workdir, relPath: 'ssh-collision-guard.txt', content: 'no-db-write' },
+      ]);
+      assert.equal(noDbWrite.ok, false, JSON.stringify(noDbWrite));
+      assert.match(noDbWrite.error.message, /\[REMOTE_WORKDIR_UNAVAILABLE\]/);
+      assert.equal(fs.readFileSync(sshGuardFile, 'utf8'), 'local-untouched');
+    } finally {
+      setCurrentDbClient(db, 'host-file-ops-owner');
+      fs.rmSync(sshGuardFile, { force: true });
     }
   });
 

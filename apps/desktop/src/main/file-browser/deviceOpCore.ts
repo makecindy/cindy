@@ -2,6 +2,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import {
   listAllFiles,
   listDir,
@@ -18,6 +19,14 @@ import {
   type SearchMatch,
 } from '@cindy/file-browser-core';
 import { createLogger } from '../logger.js';
+import {
+  getCurrentDbClientSnapshot,
+  getDbClient,
+  type CurrentDbClientSnapshot,
+} from '../localDb/client/current.js';
+import { sessions } from '../localDb/schema.js';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import {
   remoteWorkingDirRejectionToIpcError,
   type RemoteWorkingDirCheckResult,
@@ -114,6 +123,105 @@ export type WorkdirExecution =
   | { kind: 'ssh'; hostId: string }
   | { kind: 'ambiguous'; reason: string }
   | { kind: 'unavailable'; reason: 'unavailable' | 'timeout' };
+
+export interface ResolveWorkdirExecutionOptions {
+  assertCurrent?: () => void;
+  getDb?: () => { drizzle: ReturnType<typeof getDbClient>['drizzle'] };
+  getDbSnapshot?: () => CurrentDbClientSnapshot | null;
+}
+
+function resolveDefaultDbSnapshotReader(): (() => CurrentDbClientSnapshot | null) | undefined {
+  try {
+    return typeof getCurrentDbClientSnapshot === 'function'
+      ? getCurrentDbClientSnapshot
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function resolveWorkdirExecution(
+  workdir: string,
+  localProbe: RemoteWorkingDirCheckResult,
+  options: ResolveWorkdirExecutionOptions = {},
+): Promise<WorkdirExecution> {
+  options.assertCurrent?.();
+  const isLocalDir = localProbe.allowed;
+  const normalizedWorkdir = normalizeWorkingDirForStorage(workdir);
+  if (!normalizedWorkdir) return { kind: 'local' };
+  const expandedWorkdir =
+    localProbe.allowed && localProbe.workingDir
+      ? normalizeWorkingDirForStorage(localProbe.workingDir)
+      : null;
+  const lookupDirs =
+    expandedWorkdir && expandedWorkdir !== normalizedWorkdir
+      ? [normalizedWorkdir, expandedWorkdir]
+      : [normalizedWorkdir];
+
+  const readDbSnapshot =
+    options.getDbSnapshot ?? (!options.getDb ? resolveDefaultDbSnapshotReader() : undefined);
+  const snapshotBefore = readDbSnapshot ? readDbSnapshot() : undefined;
+  if (readDbSnapshot && !snapshotBefore) {
+    log.warn('workdir execution lookup skipped: database unavailable');
+    options.assertCurrent?.();
+    if (!localProbe.allowed && localProbe.reason === 'timeout') {
+      return { kind: 'unavailable', reason: 'timeout' };
+    }
+    return { kind: 'unavailable', reason: 'unavailable' };
+  }
+
+  let sshHosts: string[] = [];
+  try {
+    const db = options.getDb
+      ? options.getDb().drizzle
+      : snapshotBefore
+        ? snapshotBefore.client.drizzle
+        : getDbClient().drizzle;
+    const workdirCondition =
+      lookupDirs.length === 1
+        ? eq(sessions.workingDir, normalizedWorkdir)
+        : inArray(sessions.workingDir, lookupDirs);
+    const rows = await db
+      .selectDistinct({ remoteHostId: sessions.remoteHostId })
+      .from(sessions)
+      .where(and(workdirCondition, isNotNull(sessions.remoteHostId)));
+    sshHosts = rows.map((r) => r.remoteHostId).filter((h): h is string => !!h);
+  } catch (err) {
+    log.warn('workdir execution lookup failed', { error: describeErrorChain(err) });
+    options.assertCurrent?.();
+    if (!localProbe.allowed && localProbe.reason === 'timeout') {
+      return { kind: 'unavailable', reason: 'timeout' };
+    }
+    return { kind: 'unavailable', reason: 'unavailable' };
+  }
+
+  options.assertCurrent?.();
+  if (readDbSnapshot && readDbSnapshot() !== snapshotBefore) {
+    return { kind: 'unavailable', reason: 'unavailable' };
+  }
+
+  if (isLocalDir && sshHosts.length > 0) {
+    return {
+      kind: 'ambiguous',
+      reason: `workdir exists locally and belongs to SSH session(s) [${sshHosts.join(', ')}]`,
+    };
+  }
+  if (sshHosts.length > 1) {
+    return {
+      kind: 'ambiguous',
+      reason: `workdir belongs to multiple SSH hosts [${sshHosts.join(', ')}]`,
+    };
+  }
+  if (isLocalDir) return { kind: 'local' };
+  if (sshHosts.length === 1) return { kind: 'ssh', hostId: sshHosts[0] };
+  if (
+    !localProbe.allowed &&
+    (localProbe.reason === 'timeout' || localProbe.reason === 'unavailable')
+  ) {
+    return { kind: 'unavailable', reason: localProbe.reason };
+  }
+  return { kind: 'local' };
+}
 
 export interface FileBrowserRemoteOpPorts {
   checkRemoteWorkingDir: (workdir: string) => Promise<RemoteWorkingDirCheckResult>;
@@ -234,6 +342,7 @@ export function createFileBrowserRemoteOpHandler(
         ? { kind: 'ssh', hostId: sharedTaskEndpoint.remoteHostId }
         : { kind: 'local' }
       : await ports.resolveWorkdirExecution(args.workdir, guardResult);
+    ports.assertCurrent();
     const workdir =
       exec.kind === 'local' && guardResult.allowed && guardResult.workingDir
         ? guardResult.workingDir

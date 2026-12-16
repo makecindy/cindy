@@ -801,11 +801,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return result;
   });
   registry.register('fs:mkdir-p', async ([arg]) => {
-    const checkAccess = captureFileOpAccess(true);
-    checkAccess();
+    const checkWrite = captureFileOpAccess(true);
+    const checkReply = captureFileOpAccess(false);
+    checkWrite();
     const obj = requireObject(arg);
     const result = await mkdirP(requireString(obj.path, 'path'));
-    checkAccess();
+    checkReply();
     return result;
   });
   registerHostFileOpChannels(registry, {

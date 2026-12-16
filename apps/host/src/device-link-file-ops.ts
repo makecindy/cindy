@@ -11,6 +11,7 @@ import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
   createFileBrowserRemoteOpHandler,
   READ_ONLY_FILE_BROWSER_REMOTE_OPS,
+  resolveWorkdirExecution,
   type RemoteOpArgs,
 } from '../../desktop/src/main/file-browser/deviceOpCore.js';
 
@@ -30,8 +31,8 @@ export interface HostInvokeRegistrar {
 }
 
 const log = createLogger('host-device-link-file-ops');
-const TEXT_PREVIEW_ChanNEL = 'text-file:read-preview';
-const FS_RESOLVE_PATH_ChanNEL = 'fs:resolve-path';
+const TEXT_PREVIEW_CHANNEL = 'text-file:read-preview';
+const FS_RESOLVE_PATH_CHANNEL = 'fs:resolve-path';
 
 function isPathAllowed(filePath: string): boolean {
   return isPathAllowedAgainst(filePath, getSystemPathBlocklistWithRealpaths());
@@ -47,8 +48,8 @@ export function registerHostFileOpChannels(
     return injected;
   };
 
-  registry.register(TEXT_PREVIEW_ChanNEL, async ([params]) => {
-    deps.assertCaller(TEXT_PREVIEW_ChanNEL);
+  registry.register(TEXT_PREVIEW_CHANNEL, async ([params]) => {
+    deps.assertCaller(TEXT_PREVIEW_CHANNEL);
     const checkAccess = deps.captureAccess(false);
     checkAccess();
     const result = await readTextFilePreview(params, {
@@ -59,8 +60,8 @@ export function registerHostFileOpChannels(
     return result;
   });
 
-  registry.register(FS_RESOLVE_PATH_ChanNEL, async ([raw]) => {
-    deps.assertCaller(FS_RESOLVE_PATH_ChanNEL);
+  registry.register(FS_RESOLVE_PATH_CHANNEL, async ([raw]) => {
+    deps.assertCaller(FS_RESOLVE_PATH_CHANNEL);
     const checkAccess = deps.captureAccess(false);
     checkAccess();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -95,24 +96,20 @@ export function registerHostFileOpChannels(
       dirExport: false,
       folderAttachment: false,
     },
-    resolveWorkdirExecution: (_workdir, localProbe) =>
-      Promise.resolve(
-        localProbe.allowed
-          ? { kind: 'local' as const }
-          : localProbe.reason === 'timeout' || localProbe.reason === 'unavailable'
-            ? { kind: 'unavailable' as const, reason: localProbe.reason }
-            : { kind: 'local' as const },
-      ),
+    resolveWorkdirExecution: (workdir, localProbe) =>
+      resolveWorkdirExecution(workdir, localProbe, {
+        assertCurrent: () => deps.assertCurrent(),
+      }),
   });
 
   registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, async ([args]) => {
     const op = (args as RemoteOpArgs | undefined)?.op;
-    const checkAccess = deps.captureAccess(
-      !(typeof op === 'string' && READ_ONLY_FILE_BROWSER_REMOTE_OPS.has(op)),
-    );
-    checkAccess();
+    const isWrite = !(typeof op === 'string' && READ_ONLY_FILE_BROWSER_REMOTE_OPS.has(op));
+    const checkEntry = deps.captureAccess(isWrite);
+    const checkReply = isWrite ? deps.captureAccess(false) : checkEntry;
+    checkEntry();
     const result = await handleFileBrowserRemoteOp(args as RemoteOpArgs);
-    checkAccess();
+    checkReply();
     return result;
   });
 }

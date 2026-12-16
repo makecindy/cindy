@@ -1,7 +1,6 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { ipcMain } from 'electron';
-import { eq, inArray, isNotNull, and } from 'drizzle-orm';
 import {
   isDirectoryArchiveAllowed,
   statEntry,
@@ -19,13 +18,7 @@ import { FileServiceRpcError, WorkdirWatchManager } from '@cindy/remote-file-ser
 import type { FsRpcMethods } from '@cindy/remote-file-service/protocol';
 
 import { createLogger } from '../logger.js';
-import { getDbClient } from '../localDb/client/current.js';
-import { sessions } from '../localDb/schema.js';
-import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
-import {
-  checkRemoteWorkingDir,
-  type RemoteWorkingDirCheckResult,
-} from '../device-link/remote-workdir-guard.js';
+import { checkRemoteWorkingDir } from '../device-link/remote-workdir-guard.js';
 import { uploadLocalFile } from '../device-link/mediaTransfer.desktop.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -52,73 +45,13 @@ import {
   badRemoteOp,
   createFileBrowserRemoteOpHandler,
   encodeReadFileResult,
+  resolveWorkdirExecution,
   SEARCH_COLLECT_MAX_MATCHES,
   SEARCH_COLLECT_TIMEOUT_MS,
   type RemoteOpArgs,
-  type WorkdirExecution,
 } from './deviceOpCore.js';
 
 const log = createLogger('file-browser/device-op');
-
-async function resolveWorkdirExecution(
-  workdir: string,
-  localProbe: RemoteWorkingDirCheckResult,
-): Promise<WorkdirExecution> {
-  const isLocalDir = localProbe.allowed;
-  const normalizedWorkdir = normalizeWorkingDirForStorage(workdir);
-  if (!normalizedWorkdir) return { kind: 'local' };
-  const expandedWorkdir =
-    localProbe.allowed && localProbe.workingDir
-      ? normalizeWorkingDirForStorage(localProbe.workingDir)
-      : null;
-  const lookupDirs =
-    expandedWorkdir && expandedWorkdir !== normalizedWorkdir
-      ? [normalizedWorkdir, expandedWorkdir]
-      : [normalizedWorkdir];
-  let sshHosts: string[] = [];
-  try {
-    const db = getDbClient().drizzle;
-    const workdirCondition =
-      lookupDirs.length === 1
-        ? eq(sessions.workingDir, normalizedWorkdir)
-        : inArray(sessions.workingDir, lookupDirs);
-    const rows = await db
-      .selectDistinct({ remoteHostId: sessions.remoteHostId })
-      .from(sessions)
-      .where(and(workdirCondition, isNotNull(sessions.remoteHostId)));
-    sshHosts = rows.map((r) => r.remoteHostId).filter((h): h is string => !!h);
-  } catch (err) {
-    log.warn('workdir execution lookup failed', { error: String(err) });
-    if (
-      !localProbe.allowed &&
-      (localProbe.reason === 'timeout' || localProbe.reason === 'unavailable')
-    ) {
-      return { kind: 'unavailable', reason: localProbe.reason };
-    }
-    return { kind: 'local' };
-  }
-  if (isLocalDir && sshHosts.length > 0) {
-    return {
-      kind: 'ambiguous',
-      reason: `workdir exists locally and belongs to SSH session(s) [${sshHosts.join(', ')}]`,
-    };
-  }
-  if (sshHosts.length > 1) {
-    return {
-      kind: 'ambiguous',
-      reason: `workdir belongs to multiple SSH hosts [${sshHosts.join(', ')}]`,
-    };
-  }
-  if (isLocalDir) return { kind: 'local' };
-  if (sshHosts.length === 1) return { kind: 'ssh', hostId: sshHosts[0] };
-  if (
-    !localProbe.allowed &&
-    (localProbe.reason === 'timeout' || localProbe.reason === 'unavailable')
-  ) {
-    return { kind: 'unavailable', reason: localProbe.reason };
-  }
-  return { kind: 'local' };
-}
 
 const bad = badRemoteOp;
 
@@ -361,7 +294,10 @@ const handleRemoteOp = createFileBrowserRemoteOpHandler({
     dirExport: true,
     folderAttachment: true,
   },
-  resolveWorkdirExecution: (workdir, localProbe) => resolveWorkdirExecution(workdir, localProbe),
+  resolveWorkdirExecution: (workdir, localProbe) =>
+    resolveWorkdirExecution(workdir, localProbe, {
+      assertCurrent: assertFileBrowserCurrent,
+    }),
   executeSshOp: (params) => executeDesktopSshRemoteOp(params),
   fileUrl: async (workdir, relPath) => {
     const st = await statEntry(workdir, relPath);
@@ -537,14 +473,15 @@ function isFsWatchStartCurrent(workdir: string, token: symbol): boolean {
 }
 
 async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise<void> {
+  if (isAppSessionBoundaryPending()) return;
   const guardResult = await checkRemoteWorkingDir(workdir);
-  if (!isFsWatchStartCurrent(workdir, token)) return;
+  if (!isFsWatchStartCurrent(workdir, token) || isAppSessionBoundaryPending()) return;
   if (!guardResult.allowed && guardResult.reason === 'invalid') {
     log.warn('fs-watch subscribe rejected by guard', { workdir, reason: guardResult.reason });
     return;
   }
   const exec = await resolveWorkdirExecution(workdir, guardResult);
-  if (!isFsWatchStartCurrent(workdir, token)) return;
+  if (!isFsWatchStartCurrent(workdir, token) || isAppSessionBoundaryPending()) return;
   if (exec.kind === 'unavailable') {
     log.warn('device fs-watch skipped: workdir unavailable', { workdir, reason: exec.reason });
     return;
