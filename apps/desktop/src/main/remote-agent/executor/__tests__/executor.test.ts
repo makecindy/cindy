@@ -316,6 +316,43 @@ describe('permission ceiling', () => {
     }
   });
 
+  it('asks before full-mode trailing-slash glob deletes of the workspace parent, like bare globs', async () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\qa21026' : '/Users/qa21026';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, { homeDir: fakeHome, shell: 'posix' });
+    const bareAction = { kind: 'exec' as const, command: 'cd .. && rm -rf *', cwd: project };
+    const slashAction = { kind: 'exec' as const, command: 'cd .. && rm -rf */', cwd: project };
+    const subdirAction = { kind: 'exec' as const, command: 'rm -rf */', cwd: project };
+
+    const bareMatch = gate.catastrophicDeleteTarget(bareAction);
+    expect(bareMatch).not.toBeNull();
+    expect(gate.catastrophicDeleteTarget(slashAction)).toMatchObject({
+      resolvedPath: bareMatch?.resolvedPath,
+      reason: bareMatch?.reason,
+    });
+    expect(gate.catastrophicDeleteTarget(subdirAction)).toBeNull();
+    expect(gate.authorize(subdirAction)).toEqual({ ok: true, elevated: true });
+    const denied = gate.authorize(slashAction);
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toContain(bareMatch?.resolvedPath);
+
+    const ask = vi.fn().mockResolvedValue(false);
+    const interactive = new RemoteExecutor({ workspace, gate, rgPath: 'unused', confirm: ask });
+    try {
+      expect(await interactive.confirm(slashAction)).toBe(false);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenLastCalledWith(
+        slashAction,
+        expect.any(AbortSignal),
+        false,
+        expect.objectContaining({ resolvedPath: bareMatch?.resolvedPath, reason: bareMatch?.reason }),
+      );
+      expect(gate.authorize(slashAction).ok).toBe(false);
+    } finally {
+      await interactive.close();
+    }
+  });
+
   it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {
     const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
     const fsRoot = path.parse(project).root;
