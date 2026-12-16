@@ -122,7 +122,10 @@ function HookBackedSheet({ deviceId, baseRepo, expose }: {
   deviceId: string; baseRepo: string; expose(checkout: MobileCheckoutController): void;
 }) {
   const checkout = useMobileCheckout({
-    invoke: invoke as Parameters<typeof useMobileCheckout>[0]['invoke'],
+    invoke: async <T,>(deviceId: string, channel: string, args: unknown[]): Promise<T> => {
+      const [request] = args as [MobileCheckoutRequest];
+      return await invoke(deviceId, channel, [request]) as unknown as T;
+    },
     deviceId, baseRepo, supported: true, autoRefresh: false,
   });
   expose(checkout);
