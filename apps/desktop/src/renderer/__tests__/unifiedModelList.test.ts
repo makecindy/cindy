@@ -65,11 +65,15 @@ afterEach(() => {
 
 describe('buildUnionRows', () => {
   it('keeps discovered embeddings configurable without offering them to new chats', () => {
-    const ids = ['bge-m3', 'qwen3.7-text-embedding', 'qwen3.7-text-embedding-flash'];
+    const ids = [
+      'bge-m3', 'qwen3.7-text-embedding', 'qwen3.7-text-embedding-flash',
+      'jina-embeddings-v3', 'google/embeddinggemma-300m',
+    ];
     const discovered = parseModelsListResponse({ data: [
       ...ids.map(id => ({ id })), { id: 'local-chat', name: 'bge-m3' },
       { id: 'BAAI/bge-m3', mode: 'chat' }, { id: 'bge-reranker-v2-m3', mode: 'rerank' },
-      { id: 'other/bge-m3', group: 'image' },
+      { id: 'other/bge-m3', group: 'image' }, { id: 'embeddings/chat' },
+      { id: 'embeddinggemma-300m', mode: 'chat' },
     ] })!;
     const models = mergeDiscoveredRuntimeModels([], discovered);
     const projected = buildUserProvider({ id: 'demo', name: 'Demo', runtimes: {
@@ -93,7 +97,9 @@ describe('buildUnionRows', () => {
     const sections = buildProviderSections({
       providers: [view], agent: 'claude-code', isVisible: () => true,
     });
-    expect(sections.flatMap(section => section.models.map(m => m.id))).toEqual(['local-chat', 'BAAI/bge-m3']);
+    expect(sections.flatMap(section => section.models.map(m => m.id))).toEqual([
+      'local-chat', 'BAAI/bge-m3', 'embeddings/chat', 'embeddinggemma-300m',
+    ]);
   });
 
   it('classifies ElevenLabs capability declarations as TTS or other in model management', () => {

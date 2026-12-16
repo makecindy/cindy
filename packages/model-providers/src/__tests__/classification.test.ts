@@ -27,7 +27,8 @@ describe('isModelSelectableForNewRoute', () => {
   it.each([
     'bge-m3', 'BAAI/BGE-M3', 'org/BAAI/bge-m3', 'qwen3.7-text-embedding',
     'qwen3.7-text-embedding-flash', 'Qwen/Qwen3-Embedding-8B', 'cohere/embed-english-v3.0',
-    'voyage/voyage-4',
+    'voyage/voyage-4', 'jina-embeddings-v3', 'org/JinaAI/JINA-Embeddings-v3',
+    'google/embeddinggemma-300m', 'EmbeddingGemma:300m', 'local/embeddings',
   ])('keeps %s out of chat even in a custom provider group without mode', (id) => {
     const model = { id, group: 'custom:mine' };
     expect(classifyModel(model)).toBe('embedding');
@@ -42,7 +43,10 @@ describe('isModelSelectableForNewRoute', () => {
     expect(isModelSelectableForNewRoute({ ...model, disabled: true }, { userProvider: true })).toBe(false);
   });
 
-  it.each(['bge-m3-chat', 'embedding-team/chat', 'myembeddingbot', 'gpt-4o-audio-preview'])(
+  it.each([
+    'bge-m3-chat', 'embedding-team/chat', 'myembeddingbot', 'gpt-4o-audio-preview',
+    'embeddings/chat', 'myembeddingsbot', 'embeddinggemmabot',
+  ])(
     'preserves custom chat aliases such as %s', (id) => {
       expect(isAgentSelectableModel({ id, group: 'custom:mine' }, { userProvider: true })).toBe(true);
     },

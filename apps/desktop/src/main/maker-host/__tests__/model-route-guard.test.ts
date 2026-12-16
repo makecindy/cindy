@@ -77,7 +77,9 @@ function views(
 describe('checkModelRoute', () => {
   it('rejects untyped custom embeddings and skips them for automatic fallback', () => {
     const group = 'custom:demo';
-    const embeddings = ['BAAI/BGE-M3', 'qwen3.7-text-embedding-flash'].map(id => model(id, { group }));
+    const embeddings = [
+      'BAAI/BGE-M3', 'qwen3.7-text-embedding-flash', 'jina-embeddings-v3', 'google/embeddinggemma-300m',
+    ].map(id => model(id, { group }));
     const catalog = { version: 'test', providers: [
       provider('demo', [...embeddings, model('chat-alias', { group })], 'user'),
     ] };
