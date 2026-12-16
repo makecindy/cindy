@@ -728,6 +728,11 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
       && !await confirmBoundByokCreation(record, deps.maker(record))) return { kind: 'paused' };
+    if (request.worktree && !request.modelRoute && !record.creation.hostCreateStarted
+      && !record.enqueueStarted && record.sendAtMs === undefined
+      && (request.agentDeviceId || request.agentKind === 'acp')) {
+      return { kind: 'unsupported' };
+    }
     let currentRecord = record;
     if (!currentRecord.creation?.hostCreateStarted) {
       currentRecord = await updateRecord({

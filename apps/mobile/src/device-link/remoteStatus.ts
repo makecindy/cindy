@@ -158,6 +158,8 @@ export function describeOutboxEnqueueRefusal(error: unknown): string | undefined
 const RETRYABLE_UPLOAD_AND_LINK_CODES = new Set([
   'SESSION_REFERENCE_OFFLINE',
   'REQUEST_TIMEOUT',
+  'AGENT_NET_REQUEST_TIMEOUT',
+  'AGENT_NET_NETWORK_ERROR',
   'NETWORK_UNAVAILABLE',
   'UPLOAD_RETRYABLE_HTTP',
   'PEER_RESET',

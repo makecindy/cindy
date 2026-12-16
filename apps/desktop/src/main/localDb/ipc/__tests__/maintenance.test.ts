@@ -7,10 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../client/DbClient';
 import { archiveCutoffForAge, createDbMaintenanceCommands } from '../maintenance';
 import {
+  dbSlimmingRequestPath,
   readDbSlimmingRequest,
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
 } from '../../maintenanceStore';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../../logger.js', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('../../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => ({ ...logger.createLogger(scope), warn }) };
+});
 
 let tmpDir: string;
 let dbFilePath: string;
@@ -198,6 +205,22 @@ describe('local database maintenance IPC', () => {
     });
     await expect(harness.handlers.schedule({ scanId, backupEnabled: false })).rejects.toThrow('database changed');
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
+  it('logs an invalid request marker without copying its contents or replacing it', async () => {
+    warn.mockClear();
+    const harness = createHarness();
+    const { scanId } = await harness.handlers.scan({ archiveAgeMonths: 1 });
+    const marker = dbSlimmingRequestPath(tmpDir);
+    fs.writeFileSync(marker, 'private invalid marker');
+
+    await expect(harness.handlers.schedule({ scanId, backupEnabled: false }))
+      .rejects.toThrow('[PRECONDITION_FAILED] database maintenance request marker is unavailable');
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'database maintenance request marker read failed: invalid database slimming request marker <- SyntaxError',
+    );
+    expect(fs.readFileSync(marker, 'utf8')).toBe('private invalid marker');
+    expect(harness.relaunch).not.toHaveBeenCalled();
   });
 
   it('invalidates a scan when the owner scope changes before scheduling', async () => {

@@ -167,6 +167,10 @@ import {
   withAccessRevokedHandling,
 } from '@/device-link/accessRevoked';
 import {
+  clearDeviceDirectoryCache,
+  putCachedDeviceDirectory,
+} from '@/device-link/deviceDirectoryCache';
+import {
   clearAllDeviceProviders,
   evictDeviceProviders,
   getCachedDeviceProviders,
@@ -210,6 +214,7 @@ import {
   liftRehydrateSuppressionOnExplicitOpen,
   updateRehydrateSuppressionOnLinkClose,
 } from '@/device-link/linkClose';
+import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
 import {
   assertMobilePrReadAllowed,
@@ -945,6 +950,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const presenceEpochAtStart = presenceAvailabilityEpochsRef.current.next;
     const apply = rosterConsumerRef.current?.();
     const owner = auth.accountGeneration;
+    const authOwner = getMobileAuthOwner();
     const rosterGeneration = rosterGenerationRef.current;
     const promise = rosterContinuity.read({ key: JSON.stringify([owner, DEVICE_LINK_API_BASE_URL, route, rosterGeneration]), joinPending: false,
       current: () => clientRef.current === client && accountGenerationRef.current === owner
@@ -979,6 +985,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (!snapshot.stale) {
         rosterDeniedRef.current = false;
         if (rosterRequestGenerationRef.current === generation) apply?.(rawDevices);
+        if (snapshot.value.partial !== true && isMobileAuthOwnerCurrent(authOwner) && getSelfHostedRelayRouteGeneration() === route) {
+          putCachedDeviceDirectory(authOwner, route, rawDevices);
+        }
       }
       return { ...result, ...(snapshot.stale ? { stale: true as const } : {}),
         ...(snapshot.value.partial === true ? { partial: true as const } : {}),
@@ -1004,6 +1013,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     revokedDevicesStore.clearAll();
     resetDeviceResponsivenessTracking();
     clearAllDeviceProviders();
+    clearDeviceDirectoryCache();
     clearAllProviderShareCatalogs();
     clearAllDeviceModelMeta();
     resetAgentCapabilitiesCache();
@@ -1770,7 +1780,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         const handlers = sessionLinks.handlers(deviceId);
         queueMicrotask(() => {
           if (disposed || !mobileAgentNetSession(deviceId)) return;
-          if (!isScopedPeer(deviceId)) sessionUpgrade?.noteSessionReady(deviceId);
+          if (!isScopedPeer(deviceId)) {
+            sessionUpgrade?.noteSessionReady(deviceId);
+            if (scopeCurrent() && client === clientRef.current) notifyPeerDeliveryRecovery(deviceId);
+          }
           if (
             !backgroundReleaseInFlightRef.current
             && getEffectiveAppState() === 'active'
@@ -2406,7 +2419,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       onProviderChanged: (deviceId) => {
         const topicFreeLink = !isScopedPeer(deviceId) && openLinkInFlightRef.current.has(deviceId)
           && !registryRef.current.hasTopic(deviceId, 'sessions');
-        catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog');
+        catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog', 'provider-push');
       },
       onProviderGroupChanged: (deviceId) => {
         if (scopeCurrent() && !revokedDevicesStore.has(deviceId)

@@ -2,8 +2,8 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import { withCrossProcessLock } from '../../device-link/crossProcessLock.js';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as locks from '../../device-link/crossProcessLock.js';
 import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
 import { createCollaborationSettingsCommands } from '../collaborationSettingsCore.js';
 
@@ -47,7 +47,7 @@ it.each(['set','reset'] as const)('rechecks original admission after the real se
   await commands('set', args('workerIdleReleaseMinutes', 7), allow, allow);
   const before = await fs.readFile(file);
   const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-  const held = withCrossProcessLock(file + '.lock', { label: 'collaboration-test' }, async status => {
+  const held = locks.withCrossProcessLock(file + '.lock', { label: 'collaboration-test' }, async status => {
     expect(status.held).toBe(true);
     entered.resolve();
     await resume.promise;
@@ -60,6 +60,32 @@ it.each(['set','reset'] as const)('rechecks original admission after the real se
   owner = 'B'; resume.resolve();
   await Promise.all([held, rejected]);
   expect(await fs.readFile(file)).toEqual(before);
+});
+
+it('orders a delayed edit before reset across command instances for the same profile', async () => {
+  const other = createCollaborationSettingsCommands(profile, { info() {}, warn() {} });
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const acquire = locks.withCrossProcessLock;
+  const lock = vi.spyOn(locks, 'withCrossProcessLock').mockImplementationOnce(async (...params) => {
+    entered.resolve();
+    await resume.promise;
+    return acquire(...params);
+  });
+  try {
+    const edit = commands('set', args('workerHardLimit', 12), allow, allow);
+    await entered.promise;
+    const reset = other('reset', [], allow, allow);
+    const attempts = lock.mock.calls.length;
+    resume.resolve();
+    const [saved, restored] = await Promise.all([edit, reset]);
+    expect(attempts).toBe(1);
+    expect(saved.workerHardLimit).toBe(12);
+    expect(restored.isCustomized).toBe(false);
+    expect(await readHostCollaborationSettings(profile)).toEqual(restored);
+  } finally {
+    resume.resolve();
+    lock.mockRestore();
+  }
 });
 
 it('serializes independent edits, preserves the read projection and resets once', async () => {

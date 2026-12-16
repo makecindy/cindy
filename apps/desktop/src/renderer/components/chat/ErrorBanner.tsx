@@ -1,3 +1,5 @@
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
@@ -97,6 +99,7 @@ interface ErrorBannerProps {
   onChooseComputer?: () => void;
   error: string;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -155,6 +158,7 @@ export function ErrorBanner({
   onChooseComputer,
   error,
   errorReason,
+  actionRequired,
   reconnectHandoff,
   toolLoop,
   outputLimit,
@@ -955,6 +959,31 @@ export function ErrorBanner({
       setSyncing(false);
     }
   };
+
+  if (errorReason === ACP_ACTION_REQUIRED_REASON) {
+    const retry = retryText ? () => onRetry(retryText) : !isRecoverable ? onContinueAfterError : undefined;
+    return (
+      <PluginActionRequiredNotice
+        noticeRef={bannerRef}
+        className={cn('mx-auto', className)}
+        style={style}
+        message={error}
+        details={error}
+        onDismiss={onCancel}
+        providerId={authProviderId}
+        deviceId={agentDeviceId ?? deviceLinkDeviceId ?? undefined}
+        canOpenPluginSettings={isLocalAuthSession}
+        actionRequired={actionRequired}
+        actions={retry && (
+          <Button size="sm" compact loading={retrying} onClick={() => void executeRetry(retryText ?? null, retry)}
+            title={t('chat.errorBanner.retryTitle')}>
+            <RotateCcw size={12} />
+            {t('chat.errorBanner.retry')}
+          </Button>
+        )}
+      />
+    );
+  }
 
   return (
     <ErrorNotice

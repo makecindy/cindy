@@ -127,15 +127,20 @@ function stripNamespace(id: string): string {
   return idx === -1 ? id : id.slice(idx + 1);
 }
 
+function hasEmbeddingId(id: string): boolean {
+  const name = stripNamespace(id);
+  return (
+    name === 'bge-m3' ||
+    name.startsWith('embed-') ||
+    /(?:^|[-_.:])embedding(?:s|gemma)?(?:$|[-_.:])/.test(name) ||
+    id.startsWith('voyage/voyage-')
+  );
+}
+
 export function categorize(rawId: string): ModelCategory {
   const id = rawId.toLowerCase();
   if (id.startsWith('claude-') || stripNamespace(id).startsWith('claude-')) return 'anthropic';
-  if (
-    /embedding/.test(id) ||
-    id.startsWith('voyage/') ||
-    id.startsWith('embed-') ||
-    stripNamespace(id).startsWith('embed-')
-  )
+  if (hasEmbeddingId(id) || /embedding/.test(id) || id.startsWith('voyage/') || id.startsWith('embed-'))
     return 'embedding';
   if (/image/.test(id) || id.startsWith('dall-e') || stripNamespace(id).startsWith('dall-e'))
     return 'image';
@@ -180,6 +185,16 @@ export function categorize(rawId: string): ModelCategory {
 
 const KNOWN_CATEGORIES = new Set<string>(CATEGORY_ORDER);
 
+function isCapabilityGroup(group: string | undefined): boolean {
+  return !!group && KNOWN_CATEGORIES.has(group) && !CHAT_VENDOR_CATEGORIES.has(group as ModelCategory);
+}
+
+export function isImplicitEmbeddingModel(model: { id: string; group?: string; mode?: string }): boolean {
+  if (model.mode !== undefined) return false;
+  if (isCapabilityGroup(model.group)) return model.group === 'embedding';
+  return hasEmbeddingId(model.id.toLowerCase());
+}
+
 export function groupOf(model: { id: string; group?: string }): ModelCategory {
   if (model.group) {
     if (KNOWN_CATEGORIES.has(model.group)) return model.group as ModelCategory;
@@ -196,10 +211,7 @@ export function classifyModel(model: { id: string; group?: string; mode?: string
 
 export function isChatEligible(model: { id: string; group?: string; mode?: string }): boolean {
   if (model.mode !== undefined) return CHAT_CAPABLE_MODES.has(model.mode);
-  const group = model.group;
-  if (group && KNOWN_CATEGORIES.has(group) && !CHAT_VENDOR_CATEGORIES.has(group as ModelCategory)) {
-    return false;
-  }
+  if (isCapabilityGroup(model.group)) return false;
   return CHAT_VENDOR_CATEGORIES.has(categorize(model.id));
 }
 
@@ -209,7 +221,7 @@ export function isAgentSelectableModel(
 ): boolean {
   if (model.mode !== undefined) return isChatEligible(model);
   if (opts?.userProvider === true && model.group && !KNOWN_CATEGORIES.has(model.group)) {
-    return true;
+    return !isImplicitEmbeddingModel(model);
   }
   return isChatEligible(model);
 }
