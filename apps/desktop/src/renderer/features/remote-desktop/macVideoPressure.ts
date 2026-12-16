@@ -3,9 +3,19 @@ type Counters = {
   packetsSent: number;
   totalPacketSendDelay: number;
   framesEncoded: number;
+  pliCount?: number;
+  firCount?: number;
 };
 
-export function macVideoPressure(maxBitrate: number, retune: () => void) {
+export function keyframeRequests(row: Pick<Counters, 'pliCount' | 'firCount'>) {
+  return (row.pliCount ?? 0) + (row.firCount ?? 0);
+}
+
+export function macVideoPressure(
+  maxBitrate: number,
+  retune: () => void,
+  onIdleRequest?: (requests: number) => void,
+) {
   let previous: Counters | undefined;
   let ceiling = maxBitrate;
   let queued = 0;
@@ -58,6 +68,9 @@ export function macVideoPressure(maxBitrate: number, retune: () => void) {
     drained = sent > 0 && waitMs <= 5 ? drained + 1 : 0;
     if (drained >= 4 && ceiling < maxBitrate)
       adjust(Math.min(maxBitrate, Math.round(ceiling * 1.35)));
+    const requests = keyframeRequests(row);
+    if (frames === 0 && row.framesEncoded > 1 && requests > keyframeRequests(last))
+      onIdleRequest?.(requests);
   };
   return {
     ceiling: () => ceiling,

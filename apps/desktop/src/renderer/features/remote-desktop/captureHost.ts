@@ -1,5 +1,5 @@
 import { dragFeedback, WINDOWS_AUTO_MIN_KBPS } from './dragFeedback';
-import { macVideoPressure } from './macVideoPressure';
+import { keyframeRequests, macVideoPressure } from './macVideoPressure';
 import {
   isDesktopInput,
   isLinkLocalHostIceCandidate,
@@ -771,8 +771,18 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           bundlePolicy: 'max-bundle',
         });
         peer = rtc;
-        if (native && fps === 60 && (command.settings?.quality ?? 'auto') === 'auto' && !command.liveScreen)
-          macPressure = macVideoPressure(profile.maxBitrate, () => void tune());
+        let lastKeyframeRequests = 0;
+        let readingFeedback = false;
+        if (native && fps === 60 && (command.settings?.quality ?? 'auto') === 'auto' && !command.liveScreen) {
+          const owner = native;
+          macPressure = macVideoPressure(profile.maxBitrate, () => void tune(), (requests) => {
+            if (current !== generation || owner !== native || background || viewerHidden ||
+                readingFeedback || requests <= lastKeyframeRequests || !owner.recentMacTexture ||
+                rtc.connectionState !== 'connected') return;
+            lastKeyframeRequests = requests;
+            owner.refresh();
+          });
+        }
         const samplePressure = () => {
           if (current !== generation || background || viewerHidden) return;
           if (macPressure) {
@@ -1164,8 +1174,6 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             disconnectedTimer = undefined;
           }
         };
-        let lastKeyframeRequests = 0;
-        let readingFeedback = false;
         let initialFeedbackDue = false;
         let checkedOpeningPicture = false;
         const checkOpeningPicture = (
@@ -1219,7 +1227,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                 rtc.connectionState !== 'connected' || sender.track !== track) return;
             for (const stat of stats.values()) {
               if (stat.type !== 'outbound-rtp' || stat.kind !== 'video') continue;
-              const requests = (stat.pliCount ?? 0) + (stat.firCount ?? 0);
+              const requests = keyframeRequests(stat);
               const requested = requests > lastKeyframeRequests;
               lastKeyframeRequests = requests;
               const legacy = inputChannel?.readyState === 'open' && inputChannel.protocol === '';

@@ -3,7 +3,8 @@ import { macVideoPressure } from '../macVideoPressure';
 
 function harness() {
   const retune = vi.fn();
-  const monitor = macVideoPressure(20_000_000, retune);
+  const onIdleRequest = vi.fn();
+  const monitor = macVideoPressure(20_000_000, retune, onIdleRequest);
   let packetsSent = 0;
   let framesEncoded = 0;
   let totalPacketSendDelay = 0;
@@ -26,8 +27,29 @@ function harness() {
     await monitor.sample(peer);
     return monitor.ceiling();
   };
-  return { monitor, retune, peer, getStats, report, sample };
+  return { monitor, retune, onIdleRequest, peer, getStats, report, sample };
 }
+
+it('limits fast feedback to new requests on a stalled established stream', async () => {
+  const { monitor, peer, getStats, report, onIdleRequest } = harness();
+  const observe = async (pliCount: number, frames: number, id = 'v') => {
+    const stats = report(0, 0, frames, 20_000_000, id);
+    Object.assign(stats.get(id), { pliCount });
+    getStats.mockResolvedValueOnce(stats);
+    await monitor.sample(peer);
+  };
+  await observe(0, 1);
+  await observe(1, 0);
+  await observe(3, 12);
+  await observe(3, 0);
+  await observe(5, 0, 'replacement');
+  monitor.reset();
+  await observe(7, 0, 'replacement');
+  expect(onIdleRequest).not.toHaveBeenCalled();
+  await observe(8, 0, 'replacement');
+  await observe(8, 0, 'replacement');
+  expect(onIdleRequest).toHaveBeenCalledExactlyOnceWith(8);
+});
 
 it('requires two busy windows, steps down once more for severe backlog and probes upward only after draining', async () => {
   const { sample, retune } = harness();

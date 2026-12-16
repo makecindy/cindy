@@ -434,6 +434,45 @@ it.each([
   expect(getStats).not.toHaveBeenCalled();
 });
 
+it('reuses Mac pressure samples to serve a new request after motion stops before the next heartbeat', async () => {
+  const h = setup();
+  h.nativeSource.recentMacTexture = true;
+  h.offer(false, true, false, 'auto', 60);
+  await flush();
+  const [peer] = h.peers as any[];
+  const row = {
+    type: 'outbound-rtp', id: 'v', kind: 'video', transportId: 't',
+    framesEncoded: 40, packetsSent: 940, totalPacketSendDelay: 3, pliCount: 0, firCount: 0,
+  };
+  const stats = () => new Map<string, unknown>([
+    ['v', { ...row }], ['t', { selectedCandidatePairId: 'pair' }],
+    ['pair', { availableOutgoingBitrate: 20_000_000 }],
+  ]);
+  peer.getStats = vi.fn(async () => stats());
+  peer.video.getStats = vi.fn(async () => stats());
+  peer.connectionState = 'connected';
+  vi.stubGlobal('crypto', { randomUUID: () => 'challenge' });
+  peer.ondatachannel({
+    channel: { label: 'input-v1', protocol: 'portrait-crop-v1', readyState: 'open', bufferedAmount: 0, send: vi.fn() },
+  });
+  await vi.advanceTimersByTimeAsync(250);
+  row.framesEncoded += 12;
+  row.pliCount++;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.refresh).not.toHaveBeenCalled();
+  row.pliCount += 2;
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.refresh).toHaveBeenCalledOnce();
+  expect(peer.video.getStats).not.toHaveBeenCalled();
+  expect(peer.getStats).toHaveBeenCalledTimes(4);
+  row.firCount++;
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.refresh).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(peer.video.getStats).toHaveBeenCalledOnce();
+  expect(h.refresh).toHaveBeenCalledTimes(2);
+});
+
 it('keeps full resolution while the screen is still only for tiers that ask for it', async () => {
   const h = setup();
   h.offer(false, true, false, 'auto');
