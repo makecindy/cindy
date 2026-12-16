@@ -173,15 +173,25 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal, onAbort?: 
 export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   const reviewing = new AsyncLocalStorage<AuthorReviewContext>();
   const held = new AsyncLocalStorage<HeldRequest>();
+  const submissionSignals = new AsyncLocalStorage<AbortSignal>();
   const flights = new Map<string, AuthorReviewFlight>();
   const reviewFlights = new Map<string, { request: HeldRequest; task: Promise<PluginReviewUpdate[]> }>();
   const pending = new Set<Promise<unknown>>();
+  const activeSubmissions = new Map<string, PromiseWithResolvers<void>>();
+  const submissionControllers = new Map<string, AbortController>();
+  const pendingReleases = new Set<Promise<void>>();
   let closed = false;
+  const withSubmissionSignal = (signal?: AbortSignal | null) => {
+    const submission = submissionSignals.getStore();
+    if (!submission) return signal ?? undefined;
+    return signal ? AbortSignal.any([signal, submission]) : submission;
+  };
   const serverFetch = createServerApiClient({
     fetch(input, init) {
       reviewing.getStore()?.write();
       dispatch(held.getStore(), init?.method);
-      return ports.fetch(input, init);
+      const signal = withSubmissionSignal(init?.signal);
+      return ports.fetch(input, signal ? { ...init, signal } : init);
     },
     locale: ports.locale,
     auth: { getAccessToken: ports.auth.accessToken, refresh: ports.auth.refresh, invalidateSession: ports.auth.invalidateSession },
@@ -224,6 +234,27 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     tempDir: ports.tempDir,
   });
 
+  function settleSubmission(id: string): void {
+    const waiter = activeSubmissions.get(id);
+    if (waiter) {
+      activeSubmissions.delete(id);
+      waiter.resolve();
+    }
+    submissionControllers.delete(id);
+  }
+
+  function releasePreparedContribution(id: string): Promise<void> {
+    const work = prepared.releasePreparedContribution(id);
+    const settled = work.then(() => undefined, () => undefined).finally(() => {
+      pendingReleases.delete(settled);
+      settleSubmission(id);
+    });
+    pendingReleases.add(settled);
+    return work;
+  }
+
+  const trackedPrepared = { ...prepared, releasePreparedContribution };
+
   const apiPorts: ContributionApiPorts = {
     ownerKey: prepared.contributionOwnerKey,
     assertOwner: prepared.assertContributionOwner,
@@ -233,7 +264,8 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     user: () => ports.auth.state().user,
     issuerFetch(url, init) {
       dispatch(held.getStore());
-      return ports.fetch(url, init);
+      const signal = withSubmissionSignal(init.signal);
+      return ports.fetch(url, signal ? { ...init, signal } : init);
     },
     async serverFetch<T>(route: string, options: ApiFetchOptions): Promise<T> {
       const request = held.getStore();
@@ -242,7 +274,11 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
         if (!reading || !request.responses.has(route)) throwIpcError('PRECONDITION_FAILED', 'Review snapshot unavailable');
         return request.responses.get(route) as T;
       }
-      const result = await serverFetch<T>(route, options);
+      const submission = submissionSignals.getStore();
+      const merged = submission
+        ? { ...options, signal: options.signal ? AbortSignal.any([options.signal, submission]) : submission }
+        : options;
+      const result = await serverFetch<T>(route, merged);
       if (request && reading) request.responses.set(route, result);
       return result;
     },
@@ -520,7 +556,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
 
   const contributions = createContributionsRuntime({
     api,
-    prepared,
+    prepared: trackedPrepared,
     manager: ports.manager,
     contributionPath,
     ledgerPath,
@@ -537,10 +573,71 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     },
     outboundFetch: (url, init) => ports.fetch(url, init),
     watch({ authChanged, quit }) {
-      ports.auth.onChange(authChanged);
-      quitHandlers.push(quit);
+      ports.auth.onChange(() => {
+        authChanged();
+        for (const [id, controller] of submissionControllers) {
+          try { contributions.contributionTransferStatus(id); }
+          catch { controller.abort(); }
+        }
+      });
+      quitHandlers.push(() => {
+        for (const controller of submissionControllers.values()) controller.abort();
+        quit();
+      });
     },
   });
+
+  async function submitContribution(
+    preparedId: string,
+    assertCaller?: () => Promise<void>,
+    scope?: ContributionRuntimeScope,
+  ) {
+    if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
+    if (activeSubmissions.has(preparedId)) {
+      return contributions.submitContribution(preparedId, assertCaller, scope);
+    }
+    const waiter = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    activeSubmissions.set(preparedId, waiter);
+    submissionControllers.set(preparedId, controller);
+    try {
+      const view = await submissionSignals.run(controller.signal, () =>
+        contributions.submitContribution(preparedId, assertCaller, scope));
+      if (view.localId !== preparedId) settleSubmission(preparedId);
+      return view;
+    } catch (error) {
+      settleSubmission(preparedId);
+      throw error;
+    }
+  }
+
+  function cancelContribution(id: string): void {
+    contributions.cancelContribution(id);
+    submissionControllers.get(id)?.abort();
+  }
+
+  function abortAllSubmissions(): void {
+    for (const controller of submissionControllers.values()) controller.abort();
+    contributions.abortAllSubmissions();
+  }
+
+  function abortForeignSubmissions(): void {
+    contributions.abortForeignSubmissions();
+    for (const [id, controller] of submissionControllers) {
+      try { contributions.contributionTransferStatus(id); }
+      catch { controller.abort(); }
+    }
+  }
+
+  async function drainContributions(): Promise<void> {
+    while (activeSubmissions.size > 0 || pendingReleases.size > 0) {
+      const snapshot = [
+        ...[...activeSubmissions.values()].map(item => item.promise),
+        ...pendingReleases,
+      ];
+      await Promise.allSettled(snapshot);
+    }
+  }
 
   async function cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string },
     assertCaller?: () => Promise<void>, scope?: ContributionRuntimeScope) {
@@ -628,15 +725,19 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
 
   async function dispose(): Promise<void> {
     closed = true;
+    for (const controller of submissionControllers.values()) controller.abort();
     for (const handler of quitHandlers.splice(0)) handler();
+    await drainContributions();
     const [drained] = await Promise.allSettled([prepared.dispose(), ...pending]);
+    await drainContributions();
     reviewing.disable();
     if (drained.status === 'rejected') throw drained.reason;
     for (const handler of quitHandlers.splice(0)) handler();
   }
 
-  return { api, prepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates, reviewUpdates, markReviewRead },
-    authorReviewUpdates, contributions: { ...contributions, cancelPluginReview }, publisher, dispose };
+  return { api, prepared: trackedPrepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates, reviewUpdates, markReviewRead },
+    authorReviewUpdates, contributions: { ...contributions, submitContribution, cancelContribution, abortAllSubmissions, abortForeignSubmissions, cancelPluginReview },
+    publisher, drainContributions, dispose };
 }
 
 export type HostPluginContribRuntime = ReturnType<typeof createHostPluginContribRuntime>;
