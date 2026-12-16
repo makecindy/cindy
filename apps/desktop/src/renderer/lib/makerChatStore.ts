@@ -231,7 +231,7 @@ import {
 } from '@/lib/messageAttachmentPayload';
 import {
   fromOutboxAttachments,
-  hasPendingRemoteCreation,
+  isRemoteCreationBlockingSend,
   hasPersistedRemoteOutboxMessage,
   hasPersistedRemoteOutboxSession,
   isDesktopRemoteOutboxHydrated,
@@ -11926,7 +11926,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 }
 
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
-  if (hasPendingRemoteCreation(sessionId)) return;
+  if (isRemoteCreationBlockingSend(sessionId)) return;
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
   const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
@@ -11935,7 +11935,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   // eslint-disable-next-line prefer-const
   run = (async () => {
     while (true) {
-      if (hasPendingRemoteCreation(sessionId)) return;
+      if (isRemoteCreationBlockingSend(sessionId)) return;
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
       if (!record || record.dispatching || record.localDelivery) return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
