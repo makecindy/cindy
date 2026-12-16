@@ -225,7 +225,7 @@ it.each([false, true])('reconciles a WebView detach with no timely receipt, exec
   expect(onChangeDocument).toHaveBeenLastCalledWith(editor);
 });
 
-it.each(['snapshot', 'change'] as const)('recovers a late detach with a newer editor request still pending via %s', async (proof) => {
+it.each(['snapshot', 'change', 'negative-snapshot'] as const)('resolves a late detach with a newer editor request still pending via %s', async (proof) => {
   vi.useFakeTimers();
   const { ref, page, send, onChangeDocument } = mount();
   send({ type: 'ready' });
@@ -247,16 +247,20 @@ it.each(['snapshot', 'change'] as const)('recovers a late detach with a newer ed
   send({ type: 'change', documentId: page.id, document: latest, editRevision: 4 });
   page.snapshot.mockImplementation(() => {});
   const pendingRead = ref.current!.flushDocument!();
-  const delayed = { type: proof, documentId: page.id, editRevision: 2, document: textComposerDocument('B old'),
-    ...(proof === 'snapshot' ? { requestId: detachedRequestId, pendingPaste: false } : { detachedRequestId }),
+  void pendingRead.catch(() => {});
+  const negative = proof === 'negative-snapshot';
+  const delayed = { type: proof === 'change' ? 'change' : 'snapshot', documentId: page.id, editRevision: 2,
+    document: textComposerDocument(negative ? 'A plus an old B' : 'B old'),
+    ...(proof === 'change' ? { detachedRequestId } : { requestId: detachedRequestId, pendingPaste: negative }),
   };
   send({ ...delayed, documentId: page.id + 1 });
-  send({ type: 'snapshot', requestId: detachedRequestId, documentId: page.id,
-    document: first, editRevision: 1, pendingPaste: true });
+  send({ ...delayed, requestId: detachedRequestId + 100, detachedRequestId: detachedRequestId + 100 });
+  send({ ...delayed, document: null });
+  send({ ...delayed, type: 'snapshot', requestId: detachedRequestId, pendingPaste: negative, editRevision: undefined });
   expect(onLateDetach).not.toHaveBeenCalled();
   send(delayed);
   send(delayed);
-  expect(onLateDetach).toHaveBeenCalledOnce();
+  expect(onLateDetach).toHaveBeenCalledExactlyOnceWith(negative ? 'not-detached' : 'detached');
   expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
   send({ type: 'snapshot', requestId: page.snapshot.mock.lastCall![0], documentId: page.id,
     document: latest, editRevision: 4, pendingPaste: false });

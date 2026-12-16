@@ -159,10 +159,21 @@ export async function readDetachedComposerSend(
 }
 
 export function discardDetachedComposerSend(sessionId: string, clientId: string, guard: () => void): Promise<void> {
+  return discardComposerSend(sessionId, clientId, guard, false);
+}
+
+export function discardUnconfirmedWebComposerSend(sessionId: string, clientId: string, guard: () => void): Promise<void> {
+  return discardComposerSend(sessionId, clientId, guard, true);
+}
+
+function discardComposerSend(
+  sessionId: string, clientId: string, guard: () => void, requireAwaitingWebDetach: boolean,
+): Promise<void> {
   const id = normalizeSessionId(sessionId);
   return enqueueStorageOperation(id, async () => {
     guard();
-    if (draftSends.get(id)?.clientId !== clientId) return;
+    const pending = draftSends.get(id);
+    if (pending?.clientId !== clientId || (requireAwaitingWebDetach && !pending.awaitingWebDetach)) return;
     const stored = documentDrafts.has(id) ? undefined : await readStoredDraftDocument(id);
     guard();
     const document = documentDrafts.get(id) ?? stored?.document ?? emptyComposerDocument();

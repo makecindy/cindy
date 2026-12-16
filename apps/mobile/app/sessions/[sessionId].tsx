@@ -563,6 +563,7 @@ import {
   composerDraftEditedAt,
   confirmLateWebComposerSend,
   discardDetachedComposerSend,
+  discardUnconfirmedWebComposerSend,
   persistComposerDraftBeforeDetach,
   persistDetachedComposerSend,
   persistWebComposerSendBeforeDetach,
@@ -7397,7 +7398,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
       }, holdBackgroundConnection, beginBackgroundWork);
     }
-    let detachWebDraftAtClick: ((onLateDetach?: () => void) => Promise<ComposerDraftDetachOutcome>) | undefined;
+    let detachWebDraftAtClick: ((onLateDetach?: (outcome: 'detached' | 'not-detached') => void) => Promise<ComposerDraftDetachOutcome>) | undefined;
     if (detachDraftAtClick) {
       visibleDocument = draftAtClick;
     } else if (!independent && options.documentOverride === undefined && options.draftOverride === undefined
@@ -7859,7 +7860,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }
               try {
                 const detachedRecord = record;
-                const onLateDetach = () => {
+                const discardUnconfirmed = () => discardUnconfirmedWebComposerSend(sessionId, detachedRecord.item.clientId, guardDraft);
+                const onLateDetach = (outcome: 'detached' | 'not-detached') => {
+                  if (outcome === 'not-detached') {
+                    void discardUnconfirmed().catch((error: unknown) => {
+                      if (sendScopeStillAlive() && isMobileAuthOwnerCurrent(ownerAtSend)) setError(formatRemoteError(error));
+                    });
+                    return;
+                  }
                   void confirmLateWebComposerSend(detachedRecord, guardDraft).then((confirmed) => {
                     if (confirmed && isMobileAuthOwnerCurrent(ownerAtSend)) {
                       mobileDurableOutbox.restoreLocalSave(detachedRecord, t('session.screen.inputSyncFailed'));
@@ -7872,7 +7880,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 };
                 const outcome = sendScopeStillAlive() ? await detachWebDraftAtClick(onLateDetach) : 'not-detached';
                 if (outcome === 'not-detached') {
-                  await discardDetachedComposerSend(sessionId, record.item.clientId, guardDraft);
+                  await discardUnconfirmed();
                   mobileDurableOutbox.dismissLocalSave(record);
                 } else if (outcome === 'detached') {
                   detachedTeammateDraft = true;

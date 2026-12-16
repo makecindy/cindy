@@ -241,6 +241,55 @@ describe('composerDraftStore', () => {
     expect(await restarted.readComposerDocumentDraft(sessionId)).toEqual(continued);
   });
 
+  it.each(['message A and B', ''])('discards only the matching unconfirmed WebView send while retaining draft %j', async (draft) => {
+    const drafts = await import('@/session/composerDraftStore');
+    const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');
+    const sessionId = draft ? 'discard-detach-edited' : 'discard-detach-cleared';
+    const guard = () => {};
+    const before = textComposerDocument('message A');
+    const latest = textComposerDocument(draft);
+    const first = {
+      accountId: 'account-a', deviceId: 'device-a',
+      item: { sessionId, clientId: 'send-a', text: 'message A' },
+      draftHandoff: { before, after: emptyComposerDocument(), detached: true },
+    } as DurableOutboxRecord;
+    const next = {
+      ...first,
+      item: { ...first.item, clientId: 'send-next', text: draft },
+      draftHandoff: { ...first.draftHandoff!, before: latest },
+    };
+    const key = drafts.__testing.documentStorageKeyForSession(sessionId);
+    await drafts.persistWebComposerSendBeforeDetach(first, guard);
+    drafts.saveComposerDocumentDraft(sessionId, latest);
+    await drafts.flushComposerDraftWrites(sessionId);
+    const awaiting = store.get(key);
+    expect(JSON.parse(awaiting!).pendingSend.awaitingWebDetach).toBe(true);
+
+    await drafts.discardUnconfirmedWebComposerSend(sessionId, 'send-other', guard);
+    expect(store.get(key)).toBe(awaiting);
+
+    await drafts.discardUnconfirmedWebComposerSend(sessionId, first.item.clientId, guard);
+    const discarded = JSON.parse(store.get(key)!);
+    expect(discarded.nodes).toEqual(latest.nodes);
+    expect(discarded.pendingSend?.recovery).toBeUndefined();
+    expect(discarded.pendingSend?.awaitingWebDetach).toBeUndefined();
+
+    await drafts.persistWebComposerSendBeforeDetach(next, guard);
+    const nextAwaiting = store.get(key);
+    expect(JSON.parse(nextAwaiting!).pendingSend).toMatchObject({
+      clientId: next.item.clientId, awaitingWebDetach: true,
+    });
+    await drafts.discardUnconfirmedWebComposerSend(sessionId, first.item.clientId, guard);
+    expect(store.get(key)).toBe(nextAwaiting);
+
+    expect(await drafts.confirmLateWebComposerSend(next, guard)).toBe(true);
+    const confirmed = store.get(key);
+    await drafts.discardUnconfirmedWebComposerSend(sessionId, next.item.clientId, guard);
+    expect(store.get(key)).toBe(confirmed);
+    expect(await drafts.readDetachedComposerSend(sessionId, 'account-a', 'device-a')).toEqual(next);
+    expect(await drafts.readComposerDocumentDraft(sessionId)).toEqual(latest);
+  });
+
   it('propagates a recovery write failure and retains the last persisted and active drafts', async () => {
     const drafts = await import('@/session/composerDraftStore');
     const { emptyComposerDocument, textComposerDocument } = await import('@/session/composerDocument');

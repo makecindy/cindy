@@ -36,14 +36,15 @@ interface ComposerInputSnapshot {
   send?: { document: ComposerDocument; revision: number };
 }
 
-export type ComposerDraftDetachOutcome = 'detached' | 'not-detached' | 'unknown';
+type ConfirmedComposerDraftDetachOutcome = 'detached' | 'not-detached';
+export type ComposerDraftDetachOutcome = ConfirmedComposerDraftDetachOutcome | 'unknown';
 
 export interface ComposerRichInputHandle {
   flushDocument?(isCurrent?: () => boolean): Promise<ComposerDocument>;
   captureDraftForSend?(clickedAt: number, isCurrent: () => boolean): Promise<{
     document: ComposerDocument;
     detach(): Promise<boolean>;
-    detachWithOutcome?(onLateDetach?: () => void): Promise<ComposerDraftDetachOutcome>;
+    detachWithOutcome?(onLateDetach?: (outcome: ConfirmedComposerDraftDetachOutcome) => void): Promise<ComposerDraftDetachOutcome>;
   }>;
   detachDraftForSend?(expected: ComposerDocument): Promise<boolean>;
   captureDraftDetachForSend?(expected: ComposerDocument, clickedAt: number): () => Promise<boolean>;
@@ -144,7 +145,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
       requestId: number;
       documentId: number;
       generation: number;
-      confirm(): void;
+      resolve(outcome: ConfirmedComposerDraftDetachOutcome): void;
     } | null>(null);
     const pendingSnapshotRef = useRef<{
       requestId: number;
@@ -269,7 +270,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         injectSnapshot: (requestId: number, expiresAt: number) => void,
         isCurrent?: () => boolean,
         intent?: 'capture' | 'detach',
-        onLateDetach?: () => void,
+        onLateDetach?: (outcome: ConfirmedComposerDraftDetachOutcome) => void,
       ): Promise<ComposerInputSnapshot> => {
         if (!readyRef.current || disposedRef.current) return Promise.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
         rejectSnapshot();
@@ -288,7 +289,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
             }
             pending.timer = setTimeout(() => {
               if (pendingSnapshotRef.current?.requestId !== requestId) return;
-              if (onLateDetach) timedOutDetachRef.current = { requestId, documentId, generation: requestGeneration, confirm: onLateDetach };
+              if (onLateDetach) timedOutDetachRef.current = { requestId, documentId, generation: requestGeneration, resolve: onLateDetach };
               rejectSnapshot();
             }, 3000);
             inject(`window.cindyComposer.reconcileDraftDetach(${requestId}, ${documentId});`);
@@ -297,7 +298,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           injectSnapshot(requestId, expiresAt);
         });
       };
-      const prepareDetach = (expected: ComposerDocument, id: number, revision: number, clickedAt: number) => async (onLateDetach?: () => void): Promise<ComposerDraftDetachOutcome> => {
+      const prepareDetach = (expected: ComposerDocument, id: number, revision: number, clickedAt: number) => async (onLateDetach?: (outcome: ConfirmedComposerDraftDetachOutcome) => void): Promise<ComposerDraftDetachOutcome> => {
         if (webDocumentRef.current.id !== id || !readyRef.current || disposedRef.current) return 'not-detached';
         try {
           await requestSnapshot(
@@ -536,13 +537,13 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         const timedOut = timedOutDetachRef.current;
         const lateProof = timedOut && timedOut.generation === generation && message.documentId === timedOut.documentId
           && (message.type === 'change' ? message.detachedRequestId === timedOut.requestId
-            : message.type === 'snapshot' && message.requestId === timedOut.requestId && !message.pendingPaste)
+            : message.type === 'snapshot' && message.requestId === timedOut.requestId)
           && 'editRevision' in message && message.editRevision !== undefined && parseStoredComposerDocument(message.document)
-          ? timedOut.confirm : undefined;
+          ? timedOut.resolve : undefined;
         if (lateProof) {
           timedOutDetachRef.current = null;
           if (message.type === 'snapshot') {
-            lateProof();
+            lateProof(message.pendingPaste ? 'not-detached' : 'detached');
             return;
           }
         }
@@ -563,7 +564,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
           }
         }
         if ((message.documentId ?? 0) !== webDocumentRef.current.id) {
-          lateProof?.();
+          lateProof?.('detached');
           return;
         }
         let send: ComposerInputSnapshot['send'];
@@ -580,7 +581,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
               clearTimeout(pending.timer);
               pending.resolve({ document: webDocumentRef.current.document, send });
             }
-            lateProof?.();
+            lateProof?.('detached');
             return;
           }
           editRevisionRef.current = message.editRevision;
@@ -598,7 +599,7 @@ const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputPr
         localDocumentsRef.current.add(normalized);
         onChangeDocument(normalized);
         pending?.resolve({ document: normalized, send });
-        lateProof?.();
+        lateProof?.('detached');
         return;
       }
       if (message.type === 'selection') {
