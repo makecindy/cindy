@@ -10,8 +10,20 @@ import { resolvePnpmInvocation, resolveWindowsPnpmThroughCmd } from "./shared/pn
 
 export const EXIT_ISOLATION_STOP = 78;
 export const EXIT_CLEANUP_INCOMPLETE = 79;
+export const SANDBOX_MARKER_FILENAME = ".cindy-isolated-sandbox.json";
 export const HEAVY_DIR_NAMES = new Set(["node_modules", "offline-deps"]);
 export const HEAVY_FILE_NAMES = new Set(["deps.tar"]);
+const SANDBOX_MARKER_SCHEMA = "cindy-isolated-sandbox";
+const SANDBOX_MARKER_VERSION = 1;
+const SANDBOX_MARKER_MAX_BYTES = 4096;
+const SANDBOX_MARKER_PAYLOAD = `${JSON.stringify({
+  schema: SANDBOX_MARKER_SCHEMA,
+  version: SANDBOX_MARKER_VERSION,
+})}\n`;
+const SANDBOX_ISOLATION_ERROR_CODES = new Set([
+  "ISOLATION_INVALID_SANDBOX",
+  "ISOLATION_UNOWNED_SANDBOX",
+]);
 export const STRIPPED_ENV_KEYS = new Set([
   "LC_ALL",
   "LC_CTYPE",
@@ -198,12 +210,298 @@ function readDirectoryRestoringAccess(dirPath, { restore = true } = {}) {
   return fs.readdirSync(dirPath, { withFileTypes: true });
 }
 
-export function slimSandboxDirectory(sandboxRoot, { dryRun = false } = {}) {
-  const root = path.resolve(sandboxRoot);
-  const rootStat = fs.lstatSync(root);
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error(`sandbox root must be a physical directory: ${root}`);
+function createIsolationError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+export function isFilesystemRoot(targetPath, pathImpl = path) {
+  const resolved = pathImpl.resolve(targetPath);
+  return pathImpl.parse(resolved).root === resolved;
+}
+
+function sameResolvedPath(a, b, platform = process.platform) {
+  return platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function resolvePhysicalPath(targetPath, platform = process.platform) {
+  const pathImpl = platform === "win32" ? path.win32 : path;
+  const resolved = pathImpl.resolve(targetPath);
+  const tail = [];
+  let cursor = resolved;
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return tail.length > 0 ? pathImpl.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = pathImpl.dirname(cursor);
+      if (parent === cursor) return resolved;
+      tail.push(pathImpl.basename(cursor));
+      cursor = parent;
+    }
   }
+}
+
+function isPathWithinDirectory(targetPath, dirPath, platform = process.platform) {
+  const pathImpl = platform === "win32" ? path.win32 : path;
+  const resolvedTarget = resolvePhysicalPath(targetPath, platform);
+  const resolvedDir = resolvePhysicalPath(dirPath, platform);
+  const comparableTarget = platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const comparableDir = platform === "win32" ? resolvedDir.toLowerCase() : resolvedDir;
+  const rel = pathImpl.relative(comparableDir, comparableTarget);
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${pathImpl.sep}`) && !pathImpl.isAbsolute(rel))
+  );
+}
+
+function readBigIntLstat(targetPath) {
+  try {
+    return fs.lstatSync(targetPath, { bigint: true });
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function isProtectedHostDirectory(resolvedPath, existingStat = null, platform = process.platform) {
+  const protectedDirs = [];
+  for (const candidate of [os.tmpdir(), os.homedir()]) {
+    if (!candidate) continue;
+    const resolvedCandidate = path.resolve(candidate);
+    if (sameResolvedPath(resolvedPath, resolvedCandidate, platform)) return true;
+    protectedDirs.push(resolvedCandidate);
+  }
+  if (!existingStat || existingStat.isSymbolicLink() || !existingStat.isDirectory()) return false;
+  for (const candidate of protectedDirs) {
+    try {
+      const candidateStat = fs.statSync(candidate, { bigint: true });
+      if (candidateStat.dev === existingStat.dev && candidateStat.ino === existingStat.ino) {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function inspectSandboxMarker(root) {
+  const markerPath = path.join(root, SANDBOX_MARKER_FILENAME);
+  let st;
+  try {
+    st = fs.lstatSync(markerPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return { valid: false, reason: "missing" };
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `cannot inspect sandbox marker in ${root} (${err?.code ?? "UNKNOWN"})`,
+    );
+  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > SANDBOX_MARKER_MAX_BYTES) {
+    return { valid: false, reason: "invalid" };
+  }
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  let raw;
+  try {
+    fd = fs.openSync(markerPath, openFlags);
+    if (!fs.fstatSync(fd).isFile()) return { valid: false, reason: "invalid" };
+    raw = fs.readFileSync(fd, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return { valid: false, reason: "missing" };
+    if (err?.code === "ELOOP") return { valid: false, reason: "invalid" };
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `cannot read sandbox marker in ${root} (${err?.code ?? "UNKNOWN"})`,
+    );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      parsed.schema === SANDBOX_MARKER_SCHEMA &&
+      parsed.version === SANDBOX_MARKER_VERSION
+    ) {
+      return { valid: true, reason: "ok" };
+    }
+  } catch {}
+  return { valid: false, reason: "invalid" };
+}
+
+function hasValidSandboxMarker(root) {
+  return inspectSandboxMarker(root).valid;
+}
+
+function writeSandboxMarker(root) {
+  const markerPath = path.join(root, SANDBOX_MARKER_FILENAME);
+  const openFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_CREAT |
+    fs.constants.O_EXCL |
+    (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(markerPath, openFlags, 0o600);
+    fs.writeFileSync(fd, SANDBOX_MARKER_PAYLOAD, "utf8");
+  } catch (err) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `cannot initialize sandbox marker in ${root}: ${err?.message ?? err}`,
+    );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function inspectSandboxForPrepare(sandboxRoot) {
+  const root = path.resolve(sandboxRoot);
+  if (isFilesystemRoot(root)) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `refusing to use filesystem root as sandbox: ${root}`,
+    );
+  }
+  let st;
+  try {
+    st = readBigIntLstat(root);
+  } catch (err) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `cannot inspect sandbox path ${root}: ${err?.message ?? err}`,
+    );
+  }
+  if (isProtectedHostDirectory(root, st)) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `refusing to use host directory as sandbox: ${root}`,
+    );
+  }
+  if (!st) return { root, state: "missing" };
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `sandbox root must be a physical directory: ${root}`,
+    );
+  }
+  if (hasValidSandboxMarker(root)) return { root, state: "reused" };
+  let entries;
+  try {
+    entries = fs.readdirSync(root);
+  } catch (err) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `cannot read sandbox directory ${root}: ${err?.message ?? err}`,
+    );
+  }
+  if (entries.length === 0) return { root, state: "empty" };
+  throw createIsolationError(
+    "ISOLATION_UNOWNED_SANDBOX",
+    `refusing to use existing non-empty directory without sandbox marker (${SANDBOX_MARKER_FILENAME}): ${root}`,
+  );
+}
+
+export function prepareSandboxDirectory(sandboxRoot) {
+  const inspected = inspectSandboxForPrepare(sandboxRoot);
+  if (inspected.state === "missing") {
+    try {
+      fs.mkdirSync(path.dirname(inspected.root), { recursive: true });
+      fs.mkdirSync(inspected.root, { mode: 0o700 });
+    } catch (err) {
+      throw createIsolationError(
+        "ISOLATION_INVALID_SANDBOX",
+        `cannot create sandbox directory ${inspected.root}: ${err?.message ?? err}`,
+      );
+    }
+    writeSandboxMarker(inspected.root);
+    return { root: inspected.root, status: "created" };
+  }
+  if (inspected.state === "empty") {
+    writeSandboxMarker(inspected.root);
+    return { root: inspected.root, status: "adopted" };
+  }
+  return { root: inspected.root, status: "reused" };
+}
+
+function assertOwnedSandboxDirectory(sandboxRoot, expectedIdentity = null) {
+  const root = path.resolve(sandboxRoot);
+  if (isFilesystemRoot(root)) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `refusing to clean filesystem root: ${root}`,
+    );
+  }
+  let st;
+  try {
+    st = fs.lstatSync(root, { bigint: true });
+  } catch (err) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `sandbox root is unavailable for cleanup: ${root} (${err?.code ?? "UNKNOWN"})`,
+    );
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `sandbox root must be a physical directory: ${root}`,
+    );
+  }
+  if (isProtectedHostDirectory(root, st)) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `refusing to clean host directory: ${root}`,
+    );
+  }
+  if (
+    expectedIdentity &&
+    (st.dev !== expectedIdentity.dev || st.ino !== expectedIdentity.ino)
+  ) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `sandbox root identity changed during execution: ${root}`,
+    );
+  }
+  if (!hasValidSandboxMarker(root)) {
+    throw createIsolationError(
+      "ISOLATION_UNOWNED_SANDBOX",
+      `refusing to clean directory without sandbox marker (${SANDBOX_MARKER_FILENAME}): ${root}`,
+    );
+  }
+  return root;
+}
+
+function removeOwnedSandboxDirectory(sandboxRoot, { expectedIdentity = null } = {}) {
+  const root = path.resolve(sandboxRoot);
+  let st;
+  try {
+    st = readBigIntLstat(root);
+  } catch (err) {
+    throw createIsolationError(
+      "ISOLATION_INVALID_SANDBOX",
+      `cannot inspect sandbox for removal: ${root} (${err?.code ?? "UNKNOWN"})`,
+    );
+  }
+  if (!st) return { removedRoot: root, alreadyMissing: true };
+  assertOwnedSandboxDirectory(root, expectedIdentity);
+  removeNoFollow(root);
+  return { removedRoot: root };
+}
+
+export function slimSandboxDirectory(
+  sandboxRoot,
+  { dryRun = false, expectedIdentity = null } = {},
+) {
+  const root = assertOwnedSandboxDirectory(sandboxRoot, expectedIdentity);
   const removed = [];
   const failed = [];
   const stack = [root];
@@ -410,12 +708,13 @@ const HELP_TEXT = `Usage: node scripts/run-isolated-test.mjs [options] -- <comma
 
 Runs a test command in an isolated environment:
   - Fails closed (exit 78) if any GIT_* variable is inherited (use --scrub-git-env to strip instead)
+  - Fails closed (exit 78) if --sandbox points to an existing non-empty directory without ${SANDBOX_MARKER_FILENAME}
   - Isolates HOME, TMPDIR, XDG_*, and NODE_COMPILE_CACHE under the sandbox directory
   - Forces TSX_DISABLE_CACHE=1 to prevent shared /tmp/tsx-<uid> cache bloat
   - Strips heavy rebuildable assets (node_modules, offline-deps, deps.tar) on exit while keeping logs
 
 Options:
-  --sandbox <dir>         Sandbox root (auto-created under os.tmpdir() if omitted)
+  --sandbox <dir>         Sandbox root: new, empty, or previously marked directory (auto-created under os.tmpdir() if omitted)
   --cwd <dir>             Working directory for the command (default: current directory)
   --cleanup <mode>        slim (default) | all | none
   --strict-git-env        Reject inherited GIT_* variables with exit 78 (default)
@@ -441,16 +740,35 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
 
   let autoCreated = false;
   let sandboxRoot;
-  if (options.sandbox) {
-    sandboxRoot = path.resolve(options.sandbox);
-    fs.mkdirSync(sandboxRoot, { recursive: true, mode: 0o700 });
-  } else {
-    sandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-isolated-test-"));
-    autoCreated = true;
-  }
-
   let built;
   try {
+    if (options.sandbox) {
+      sandboxRoot = inspectSandboxForPrepare(options.sandbox).root;
+    } else {
+      sandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-isolated-test-"));
+      autoCreated = true;
+    }
+    if (options.receipt) {
+      const receiptPath = path.resolve(options.receipt);
+      const markerPath = path.join(sandboxRoot, SANDBOX_MARKER_FILENAME);
+      if (
+        sameResolvedPath(
+          resolvePhysicalPath(receiptPath),
+          resolvePhysicalPath(markerPath),
+        )
+      ) {
+        throw createIsolationError(
+          "ISOLATION_INVALID_SANDBOX",
+          `--receipt cannot overwrite sandbox marker: ${receiptPath}`,
+        );
+      }
+      if (options.cleanup === "all" && isPathWithinDirectory(receiptPath, sandboxRoot)) {
+        throw createIsolationError(
+          "ISOLATION_INVALID_SANDBOX",
+          `--receipt cannot be inside sandbox when --cleanup all is used: ${receiptPath}`,
+        );
+      }
+    }
     built = buildIsolatedEnv({
       sandboxRoot,
       baseEnv,
@@ -458,11 +776,15 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
       extraPath: options.extraPath,
       extraEnv: options.extraEnv,
     });
+    prepareSandboxDirectory(sandboxRoot);
   } catch (err) {
-    if (autoCreated) removeNoFollow(sandboxRoot);
+    if (autoCreated && sandboxRoot) removeNoFollow(sandboxRoot);
     process.stderr.write(`ISOLATION STOP ${err.message}\n`);
     return EXIT_ISOLATION_STOP;
   }
+
+  const rootStat = fs.lstatSync(sandboxRoot, { bigint: true });
+  const sandboxIdentity = { dev: rootStat.dev, ino: rootStat.ino };
 
   for (const dir of built.dirs) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -492,11 +814,32 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
   const durationMs = Date.now() - startedAt;
 
   let cleanupSummary = { mode: options.cleanup, removed: [] };
-  if (options.cleanup === "all") {
-    removeNoFollow(sandboxRoot);
-    cleanupSummary = { mode: "all", removedRoot: sandboxRoot };
-  } else if (options.cleanup === "slim") {
-    cleanupSummary = { mode: "slim", ...slimSandboxDirectory(sandboxRoot) };
+  let cleanupBlocked = false;
+  try {
+    if (options.cleanup === "all") {
+      cleanupSummary = {
+        mode: "all",
+        ...removeOwnedSandboxDirectory(sandboxRoot, { expectedIdentity: sandboxIdentity }),
+      };
+    } else if (options.cleanup === "slim") {
+      cleanupSummary = {
+        mode: "slim",
+        ...slimSandboxDirectory(sandboxRoot, { expectedIdentity: sandboxIdentity }),
+      };
+    }
+  } catch (err) {
+    if (SANDBOX_ISOLATION_ERROR_CODES.has(err?.code)) {
+      cleanupBlocked = true;
+      cleanupSummary = {
+        mode: options.cleanup,
+        blocked: true,
+        error: err.message,
+        removed: [],
+      };
+      process.stderr.write(`ISOLATION STOP ${err.message}\n`);
+    } else {
+      throw err;
+    }
   }
 
   const cleanupIncomplete = (cleanupSummary.failed?.length ?? 0) > 0;
@@ -514,26 +857,47 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
 
   if (options.receipt) {
     const receiptPath = path.resolve(options.receipt);
-    fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
-    fs.writeFileSync(
-      receiptPath,
-      `${JSON.stringify(
-        {
-          sandboxRoot,
-          command: options.command,
-          exitCode,
-          durationMs,
-          tsxDisableCache: built.env.TSX_DISABLE_CACHE,
-          cleanupIncomplete,
-          cleanup: cleanupSummary,
-        },
-        null,
-        2,
-      )}\n`,
-      "utf8",
-    );
+    const receiptInsideSandbox = isPathWithinDirectory(receiptPath, sandboxRoot);
+    if (receiptInsideSandbox && !cleanupBlocked && options.cleanup === "none") {
+      try {
+        assertOwnedSandboxDirectory(sandboxRoot, sandboxIdentity);
+      } catch (err) {
+        if (SANDBOX_ISOLATION_ERROR_CODES.has(err?.code)) {
+          cleanupBlocked = true;
+          process.stderr.write(`ISOLATION STOP ${err.message}\n`);
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (cleanupBlocked && receiptInsideSandbox) {
+      process.stderr.write(
+        `ISOLATION STOP skipping receipt write inside rejected sandbox: ${receiptPath}\n`,
+      );
+    } else {
+      fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
+      fs.writeFileSync(
+        receiptPath,
+        `${JSON.stringify(
+          {
+            sandboxRoot,
+            command: options.command,
+            exitCode,
+            durationMs,
+            tsxDisableCache: built.env.TSX_DISABLE_CACHE,
+            cleanupIncomplete,
+            cleanupBlocked,
+            cleanup: cleanupSummary,
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+    }
   }
 
+  if (cleanupBlocked) return EXIT_ISOLATION_STOP;
   if (cleanupIncomplete && exitCode === 0) return EXIT_CLEANUP_INCOMPLETE;
   return exitCode;
 }
