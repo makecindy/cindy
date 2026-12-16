@@ -80,7 +80,8 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
     if (!shown) return;
     const owner = getDataOwnerGeneration();
     if (owner.dataOwnerId !== ownerId || owner.generation !== generation) return;
-    const usage = window.electronAPI.maker.usage;
+    const usage = window.electronAPI?.maker?.usage;
+    if (!usage) return;
     let closed = false;
     let inFlight = false;
     let pending = false;
