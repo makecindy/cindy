@@ -476,6 +476,7 @@ import {
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
   mobileMessageListBottomPadding,
+  mobileMessageListEffectiveContentHeight,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
@@ -1357,10 +1358,12 @@ export function MessageRenderer({
   }, [initialRevealProgress]);
 
   const normalizeMessageScrollMetrics = useCallback((metrics: MessageScrollMetrics): MessageScrollMetrics => {
-    const listContentLength = listRef.current?.getState()?.contentLength;
-    return typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-      ? { ...metrics, contentHeight: listContentLength } : metrics;
+    const listState = listRef.current?.getState();
+    const trailingGap = Platform.OS === 'android' && listState?.data?.length ? spacing.lg : 0;
+    const contentHeight = mobileMessageListEffectiveContentHeight(
+      metrics.contentHeight, listState?.contentLength, trailingGap,
+    );
+    return contentHeight === metrics.contentHeight ? metrics : { ...metrics, contentHeight };
   }, []);
 
   const getTailFollower = useCallback(() => {
