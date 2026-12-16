@@ -1,6 +1,6 @@
 import { builtinToolsSettings } from './BuiltinToolsSection.settings-search';
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Puzzle, ChevronDown, Check, Folder, UserRound } from 'lucide-react';
 
@@ -64,7 +64,9 @@ function useRecentWorkdirs(): RecentWorkdirEntry[] {
 
 export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
   const { t } = useTranslation();
-  const [plugins, setPlugins] = useState<PluginListItem[] | null>(null);
+  const [plugins, setPlugins] = useState<PluginListItem[] | 'loading' | 'failed'>('loading');
+  const activeScope = useRef<{ workingDir?: string } | null>(null);
+  const requestId = useRef(0);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
   const [selectedScope, setSelectedScope] = useState<string | null | undefined>();
 
@@ -76,18 +78,28 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
     ) ?? undefined;
 
   const reload = useCallback(async () => {
+    const scope = activeScope.current;
+    if (!scope) return;
+    const request = ++requestId.current;
     try {
-      const list = await window.electronAPI.maker.plugins.list(effectiveWorkingDir);
-      setPlugins(list);
+      const list = await window.electronAPI.maker.plugins.list(scope.workingDir);
+      if (request === requestId.current) setPlugins(list);
     } catch (err) {
+      if (request !== requestId.current) return;
       log.warn('plugins.list failed', err);
-      toast.error(t('settings.builtinTools.loadFailed'));
+      setPlugins('failed');
     }
-  }, [t, effectiveWorkingDir]);
+  }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    activeScope.current = { workingDir: effectiveWorkingDir };
+    setPlugins('loading');
     void reload();
-  }, [reload]);
+    return () => {
+      activeScope.current = null;
+      requestId.current++;
+    };
+  }, [effectiveWorkingDir, reload]);
 
   const handleToggle = useCallback(
     async (id: string, next: boolean, label: string) => {
@@ -155,11 +167,31 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
     [effectiveWorkingDir, reload, t],
   );
 
-  if (!plugins) return null;
-
   return (
     <BuiltinToolsSectionView
-      plugins={plugins}
+      plugins={Array.isArray(plugins) ? plugins : []}
+      emptyState={
+        plugins === 'failed' ? (
+          <div role="alert" className="flex flex-col items-center gap-3 text-13 text-[var(--text-secondary)]">
+            {t('settings.builtinTools.loadFailed')}
+            <Button
+              data-settings-search-action="Retry loading the selected scope’s built-in tools"
+              variant="secondary"
+              size="md"
+              onClick={() => {
+                setPlugins('loading');
+                void reload();
+              }}
+            >
+              {t('commonUi.retry')}
+            </Button>
+          </div>
+        ) : plugins === 'loading' ? (
+          <p role="status" className="text-13 text-[var(--text-secondary)]">
+            {t('ccAgent.common.loading')}
+          </p>
+        ) : undefined
+      }
       pendingIds={pendingIds}
       effectiveWorkingDir={effectiveWorkingDir}
       handleToggle={handleToggle}
@@ -184,6 +216,7 @@ export function BuiltinToolsSectionView({
   handleClearOverride,
   scopePicker,
   headingStatus,
+  emptyState,
 }: {
   plugins: BuiltinToolListItem[];
   pendingIds: Set<string>;
@@ -192,6 +225,7 @@ export function BuiltinToolsSectionView({
   handleClearOverride: (id: string, label: string) => void;
   scopePicker?: React.ReactNode;
   headingStatus?: React.ReactNode;
+  emptyState?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const toggleHint = t('settings.builtinTools.toggleHint');
@@ -223,9 +257,11 @@ export function BuiltinToolsSectionView({
 
         {plugins.length === 0 && (
           <div className="flex items-center justify-center px-4 py-10">
-            <p className="text-13 text-[var(--settings-section-desc)]">
-              {t('settings.builtinTools.empty')}
-            </p>
+            {emptyState ?? (
+              <p className="text-13 text-[var(--settings-section-desc)]">
+                {t('settings.builtinTools.empty')}
+              </p>
+            )}
           </div>
         )}
       </SettingsCard>
