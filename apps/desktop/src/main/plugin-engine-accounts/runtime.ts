@@ -149,7 +149,11 @@ interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
-  usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean }>;
+  usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean; hydrated?: boolean }>;
+  usageGeneration: Map<string, number>;
+  usageSkipHydration: Set<string>;
+  usageHydrationPending: Map<string, number>;
+  usageInvalidationWaiters: Map<string, Set<() => void>>;
   usageFlights: Map<string, {
     complete: Promise<GhostHarnessUsage | null>;
     firstReading: Promise<GhostHarnessUsage | null>;
@@ -189,6 +193,10 @@ function currentRuntime(): RuntimeState {
       status: new Map(),
       statusFlights: new Map(),
       usage: new Map(),
+      usageGeneration: new Map(),
+      usageSkipHydration: new Set(),
+      usageHydrationPending: new Map(),
+      usageInvalidationWaiters: new Map(),
       usageFlights: new Map(),
       running: new Map(),
       pendingStarts: new Map(),
@@ -353,7 +361,7 @@ export async function warmPluginEnginePoolAccounts(providerId: string): Promise<
       && ![...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id)
       && (!isStatusFresh(state.status.get(accountKey(ref.engineKey, account.id)), now)
         || (reportsUsage && !isUsageFresh(state.usage.get(accountKey(ref.engineKey, account.id)), now))))
-    .map((account) => Promise.all([readStatus(state, ref, account.id), readUsage(state, ref, account.id)]).catch(() => undefined));
+    .map((account) => readAccountStatusAndUsage(state, ref, account.id).catch(() => undefined));
   if (reads.length === 0) return;
   await Promise.all(reads);
 }
@@ -462,10 +470,10 @@ export async function probeLocalPluginEngineCandidateAvailable(
     const statusFresh = isStatusFresh(state.status.get(key), now);
     const usageFresh = !reportsUsage || isUsageFresh(state.usage.get(key), now);
     if (statusFresh && usageFresh) continue;
-    const read = Promise.all([
-      statusFresh ? Promise.resolve() : readStatus(state, ref, id),
-      usageFresh ? Promise.resolve() : readUsage(state, ref, id),
-    ]);
+    const read = readAccountStatusAndUsage(state, ref, id, {
+      skipStatus: statusFresh,
+      skipUsage: usageFresh,
+    });
     pending.add(read);
     void read.finally(() => pending.delete(read)).catch(() => {});
   }
@@ -573,6 +581,19 @@ function dirOf(ref: { ghostId: string; harnessId: string }, accountId: string): 
   return accountId === 'default' ? undefined : pluginEngineAccountDir(ref.ghostId, ref.harnessId, accountId);
 }
 
+function invalidateAccountHarnessUsage(
+  ref: { engineKey: string; ghostId: string; harnessId: string },
+  accountId: string,
+): void {
+  let dir: string | undefined;
+  try {
+    dir = dirOf(ref, accountId);
+  } catch {
+    return;
+  }
+  invalidatePluginHarnessUsage(ref.engineKey, dir);
+}
+
 export function displayIdentity(status: GhostHarnessAccountStatus | null | undefined): string | undefined {
   return status?.identity?.email ?? status?.identity?.name ?? status?.identity?.detail;
 }
@@ -652,14 +673,59 @@ async function readStatus(
       changed(ref.engineKey);
     else if (previous && identityChanged) quotaModelsChanged();
     const hadUsage = !!state.usage.get(key)?.usage;
-    if (blocksUsage(snapshot) && (hadUsage || (previous?.status?.state === 'signed-in' && !blocksUsage(previous)))) {
-      invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
-      if (hadUsage) {
-        state.usage.set(key, { usage: null, at: Date.now() });
-        changed(ref.engineKey, 'usage');
+    const identity = displayIdentity(snapshot.status);
+    const previousSignedInIdentity = previous?.status?.state === 'signed-in'
+      ? displayIdentity(previous.status)?.trim()
+      : undefined;
+    const currentIdentity = snapshot.status?.state === 'signed-in'
+      ? identity?.trim()
+      : undefined;
+    const baselineIdentity = previousSignedInIdentity
+      || ((!previous || previous.failed || previous.status?.state === 'signed-in')
+        ? poolAccount?.lastConfirmedIdentity?.trim()
+        : undefined);
+    const displayIdentityChanged = Boolean(baselineIdentity && currentIdentity)
+      && baselineIdentity!.toLowerCase() !== currentIdentity!.toLowerCase();
+    const coldIdentityUnverified = (!previous || previous.failed)
+      && snapshot.status?.state === 'signed-in'
+      && (!baselineIdentity || !currentIdentity)
+      && canReadPersistedUsageSnapshots();
+    const accountIdentityChanged = Boolean(
+      (previous?.quotaLogin && snapshot.quotaLogin && identityChanged)
+      || displayIdentityChanged,
+    );
+    if (blocksUsage(snapshot) && (hadUsage || previous === undefined || (previous.status?.state === 'signed-in' && !blocksUsage(previous)))) {
+      invalidateAccountHarnessUsage(ref, accountId);
+      invalidatePoolAccountUsage(state, ref.engineKey, accountId, { keepNullEntry: hadUsage });
+      if (hadUsage) changed(ref.engineKey, 'usage');
+    } else if (accountIdentityChanged) {
+      invalidateAccountHarnessUsage(ref, accountId);
+      invalidatePoolAccountUsage(state, ref.engineKey, accountId);
+      if (hadUsage) changed(ref.engineKey, 'usage');
+      if (snapshot.status?.state === 'signed-in' && !blocksUsageFor(snapshot, ref.engineKey, accountId) && isPoolMember(ref.engineKey, accountId)) {
+        void readUsage(state, ref, accountId, true).catch(() => {});
+      }
+    } else if (coldIdentityUnverified) {
+      const existingUsage = state.usage.get(key);
+      const hydrationPending = (state.usageHydrationPending.get(key) ?? 0) > 0;
+      const liveProbeRunning = state.usageFlights.has(key) && !hydrationPending;
+      const liveValuePresent = Boolean(existingUsage && !existingUsage.hydrated);
+      if (existingUsage?.hydrated || hydrationPending) {
+        invalidateAccountHarnessUsage(ref, accountId);
+        invalidatePoolAccountUsage(state, ref.engineKey, accountId);
+        if (hadUsage) changed(ref.engineKey, 'usage');
+        if (!blocksUsageFor(snapshot, ref.engineKey, accountId) && isPoolMember(ref.engineKey, accountId)) {
+          void readUsage(state, ref, accountId, true).catch(() => {});
+        }
+      } else if (!liveProbeRunning && !liveValuePresent) {
+        invalidateAccountHarnessUsage(ref, accountId);
+        invalidatePoolAccountUsage(state, ref.engineKey, accountId);
+      } else {
+        state.usageSkipHydration.add(key);
       }
     }
-    if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
+    if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in') {
+      const verificationGen = state.usageGeneration.get(key) ?? 0;
       void (async () => {
         await state.usageFlights.get(key)?.complete.catch(() => {});
         const current = state.status.get(key);
@@ -667,13 +733,16 @@ async function readStatus(
           runtime !== state
           || state.owner !== activeOwnerScopeKey()
           || isAppSessionBoundaryPending()
+          || (state.usageGeneration.get(key) ?? 0) !== verificationGen
+          || !isPoolMember(ref.engineKey, accountId)
           || current?.status?.state !== 'signed-in'
-          || blocksUsage(current)
+          || blocksUsageFor(current, ref.engineKey, accountId)
         ) return;
-        invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+        invalidateAccountHarnessUsage(ref, accountId);
+        invalidatePoolAccountUsage(state, ref.engineKey, accountId);
         await readUsage(state, ref, accountId, true);
       })().catch(() => {});
-    const identity = displayIdentity(snapshot.status);
+    }
     if (snapshot.status?.state === 'signed-in' && identity) void rememberIdentity(ref.engineKey, accountId, identity);
     return snapshot;
   });
@@ -702,6 +771,108 @@ async function rememberIdentity(engineKey: string, accountId: string, identity: 
   }
 }
 
+function isPoolMember(engineKey: string, accountId: string): boolean {
+  return effectivePluginEnginePool(engineKey).accounts.some(entry => entry.id === accountId);
+}
+
+async function readAccountStatusAndUsage(
+  state: RuntimeState,
+  ref: { engineKey: string; ghostId: string; harnessId: string },
+  accountId: string,
+  options: {
+    statusForce?: boolean | 'retry';
+    usageForce?: boolean | 'usage-only';
+    skipStatus?: boolean;
+    skipUsage?: boolean;
+    firstReading?: boolean;
+  } = {},
+): Promise<{ status: StatusSnapshot | undefined; usage: GhostHarnessUsage | null }> {
+  const key = accountKey(ref.engineKey, accountId);
+  const genBefore = state.usageGeneration.get(key) ?? 0;
+  let releaseWaiter: (() => void) | undefined;
+  const usageRead = options.skipUsage
+    ? Promise.resolve(state.usage.get(key)?.usage ?? null)
+    : (() => {
+      const invalidated = new Promise<null>((resolve) => {
+        const wake = () => resolve(null);
+        let waiters = state.usageInvalidationWaiters.get(key);
+        if (!waiters) {
+          waiters = new Set();
+          state.usageInvalidationWaiters.set(key, waiters);
+        }
+        waiters.add(wake);
+        releaseWaiter = () => {
+          const active = state.usageInvalidationWaiters.get(key);
+          if (!active) return;
+          active.delete(wake);
+          if (active.size === 0) state.usageInvalidationWaiters.delete(key);
+        };
+      });
+      return Promise.race([
+        readUsage(state, ref, accountId, options.usageForce, options.firstReading).catch(() => null),
+        invalidated,
+      ]).finally(() => { releaseWaiter?.(); });
+    })();
+  const [status, usage] = await Promise.all([
+    options.skipStatus
+      ? Promise.resolve(state.status.get(key))
+      : readStatus(state, ref, accountId, options.statusForce).catch(() => undefined),
+    usageRead,
+  ]);
+  if ((state.usageGeneration.get(key) ?? 0) === genBefore) {
+    return { status, usage };
+  }
+  const latestStatus = state.status.get(key) ?? status;
+  if (
+    runtime !== state
+    || state.owner !== activeOwnerScopeKey()
+    || isAppSessionBoundaryPending()
+    || !latestStatus
+    || blocksUsageFor(latestStatus, ref.engineKey, accountId)
+    || hasActiveLogin(state, ref.engineKey, accountId)
+    || !isPoolMember(ref.engineKey, accountId)
+  ) {
+    return { status: latestStatus, usage: null };
+  }
+  const refreshed = await readUsage(
+    state,
+    ref,
+    accountId,
+    options.usageForce ?? true,
+    options.firstReading,
+  ).catch(() => null);
+  return { status: latestStatus, usage: refreshed };
+}
+
+function invalidatePoolAccountUsage(
+  state: RuntimeState,
+  engineKey: string,
+  accountId: string,
+  options?: { keepNullEntry?: boolean },
+): void {
+  const key = accountKey(engineKey, accountId);
+  const nextGen = (state.usageGeneration.get(key) ?? 0) + 1;
+  state.usageGeneration.set(key, nextGen);
+  state.usageSkipHydration.add(key);
+  state.usageFlights.delete(key);
+  const waiters = state.usageInvalidationWaiters.get(key);
+  if (waiters) {
+    state.usageInvalidationWaiters.delete(key);
+    for (const wake of waiters) wake();
+  }
+  if (options?.keepNullEntry) {
+    state.usage.set(key, { usage: null, at: Date.now() });
+  } else {
+    state.usage.delete(key);
+  }
+  const persistKey = usagePersistenceKey('plugin-pool-usage', [engineKey, accountId]);
+  void writePersistedUsageSnapshot(persistKey, null, {
+    isCurrent: () => runtime === state
+      && state.owner === activeOwnerScopeKey()
+      && !isAppSessionBoundaryPending(),
+  }).catch(() => undefined);
+}
+
 async function readUsage(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
@@ -712,15 +883,29 @@ async function readUsage(
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
   const persistKey = usagePersistenceKey('plugin-pool-usage', [ref.engineKey, accountId]);
+  const startGen = state.usageGeneration.get(key) ?? 0;
+  const isCurrent = () =>
+    runtime === state
+    && state.owner === activeOwnerScopeKey()
+    && !isAppSessionBoundaryPending()
+    && (state.usageGeneration.get(key) ?? 0) === startGen;
   let cached = state.usage.get(key);
-  if (!cached && canReadPersistedUsageSnapshots()) {
-    const persisted = await readPersistedUsageSnapshot<GhostHarnessUsage>(persistKey, {
-      validate: (value) => parseGhostHarnessUsage(value) ?? null,
-    });
-    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
+  if (!cached && canReadPersistedUsageSnapshots() && !state.usageSkipHydration.has(key)) {
+    state.usageHydrationPending.set(key, (state.usageHydrationPending.get(key) ?? 0) + 1);
+    let persisted: { data: GhostHarnessUsage; savedAt: number } | null = null;
+    try {
+      persisted = await readPersistedUsageSnapshot<GhostHarnessUsage>(persistKey, {
+        validate: (value) => parseGhostHarnessUsage(value) ?? null,
+      });
+    } finally {
+      const remaining = (state.usageHydrationPending.get(key) ?? 1) - 1;
+      if (remaining > 0) state.usageHydrationPending.set(key, remaining);
+      else state.usageHydrationPending.delete(key);
+    }
+    if (!isCurrent()) return null;
     cached = state.usage.get(key);
-    if (!cached && persisted && !blocksUsage(state.status.get(key))) {
-      cached = { usage: persisted.data, at: persisted.savedAt, timedOut: false };
+    if (!cached && persisted && !state.usageSkipHydration.has(key) && !blocksUsageFor(state.status.get(key), ref.engineKey, accountId)) {
+      cached = { usage: persisted.data, at: persisted.savedAt, timedOut: false, hydrated: true };
       state.usage.set(key, cached);
     }
   }
@@ -741,8 +926,7 @@ async function readUsage(
         onWorkerFailure: () => { failed = true; },
         onTimeout: () => { timedOut = true; },
         onPreview: value => {
-          if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
-            || blocksUsage(state.status.get(key))) return;
+          if (!isCurrent() || blocksUsageFor(state.status.get(key), ref.engineKey, accountId)) return;
           const current = state.usageFlights.get(key);
           if (!current) return;
           current.preview = value;
@@ -758,13 +942,11 @@ async function readUsage(
       usage = cached?.usage ?? null;
     }
     const probedAt = Date.now();
-    if (force !== 'usage-only' && probeResult !== undefined && runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
+    if (force !== 'usage-only' && probeResult !== undefined && isCurrent()) {
       await state.statusFlights.get(key)?.catch(() => {});
       const snapshot = state.status.get(key);
       if (
-        runtime === state
-        && state.owner === activeOwnerScopeKey()
-        && !isAppSessionBoundaryPending()
+        isCurrent()
         && snapshot
         && !snapshot.failed
         && snapshot.status?.state === 'signed-in'
@@ -774,8 +956,8 @@ async function readUsage(
         await readStatus(state, ref, accountId, true);
       }
     }
-    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
-    if (blocksUsage(state.status.get(key))) {
+    if (!isCurrent()) return null;
+    if (blocksUsageFor(state.status.get(key), ref.engineKey, accountId)) {
       usage = null;
       timedOut = false;
       failed = false;
@@ -784,9 +966,10 @@ async function readUsage(
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
     if (!failed) {
+      if (usage !== null) state.usageSkipHydration.delete(key);
       void writePersistedUsageSnapshot(persistKey, usage, {
-        isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
-      });
+        isCurrent,
+      }).catch(() => undefined);
     }
     if (!failed && usage && state.status.get(key)?.capacityPlan === planAtRequest
       && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
@@ -930,6 +1113,17 @@ function blocksUsage(snapshot: StatusSnapshot | undefined): boolean {
   return snapshot?.status?.state === 'signed-out' || needsVerification(snapshot);
 }
 
+function blocksUsageFor(
+  snapshot: StatusSnapshot | undefined,
+  engineKey: string,
+  accountId: string,
+): boolean {
+  if (blocksUsage(snapshot)) return true;
+  if (snapshot?.status?.state !== 'signed-in') return false;
+  const account = effectivePluginEnginePool(engineKey).accounts.find(entry => entry.id === accountId);
+  return Boolean(account?.reloginIdentity && !signedInFor(snapshot, account));
+}
+
 function signedInFor(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): boolean {
   if (snapshot?.status?.state !== 'signed-in') return false;
   if (account.reloginIdentity) {
@@ -1002,9 +1196,9 @@ export async function checkBoundPluginAccountForNetworkRecovery(
 
 export async function refreshPluginEngineAccountForSend(engineKey: string, accountId: string): Promise<void> {
   const ref = parsePluginEngineProviderId(pluginEngineProviderId(engineKey));
-  if (!ref) return;
+  if (!ref || !isPoolMember(ref.engineKey, accountId)) return;
   const state = currentRuntime();
-  const read = Promise.all([readStatus(state, ref, accountId), readUsage(state, ref, accountId)]).catch(() => {});
+  const read = readAccountStatusAndUsage(state, ref, accountId).catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([read, new Promise<void>(resolve => { timer = setTimeout(resolve, SELECTION_READ_BUDGET_MS); })]);
@@ -1111,11 +1305,13 @@ export async function acquirePluginEngineAccount(
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
   const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
 
-  const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
-    .filter(account => !account.paused).map(account => account.id));
+  const reads = (pinnedTarget
+    ? (pool.accounts.some(account => account.id === pinnedTarget) ? [pinnedTarget] : [])
+    : providerAccounts(pool, selectionSuffix)
+        .filter(account => !account.paused).map(account => account.id));
   const pending = new Set<Promise<unknown>>();
   for (const id of reads) {
-    const read = Promise.all([readStatus(state, ref, id), readUsage(state, ref, id)]);
+    const read = readAccountStatusAndUsage(state, ref, id);
     pending.add(read);
     void read.finally(() => pending.delete(read)).catch(() => {});
   }
@@ -1532,10 +1728,7 @@ export async function readPluginEngineSessionAccount(
   if (!initialAccount.paused && hasOtherCandidate) {
     const budget = switchDeadline - performance.now();
     if (budget > 0) {
-      const read = Promise.all([
-        readStatus(state, ref, initialAccount.id),
-        readUsage(state, ref, initialAccount.id),
-      ]).catch(() => {});
+      const read = readAccountStatusAndUsage(state, ref, initialAccount.id).catch(() => {});
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([read, new Promise<void>(resolve => { timer = setTimeout(resolve, budget); })]);
@@ -1651,8 +1844,9 @@ export async function readPluginEngineTaskUsage(
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
   const binding = readPluginEngineTaskAccount(ref.engineKey, sessionId);
   if (!binding) return options.fallbackToOriginal ? readPluginHarnessUsage(ref.engineKey) : null;
+  if (!isPoolMember(ref.engineKey, binding.accountId)) return null;
   const state = currentRuntime();
-  const usage = await readUsage(state, ref, binding.accountId);
+  const { usage } = await readAccountStatusAndUsage(state, ref, binding.accountId);
   assertOwner(state);
   return usage;
 }
@@ -1688,11 +1882,10 @@ export async function readPluginEnginePoolAccountUsages(
   if (accounts.length === 0) return [];
   const reads = await Promise.all(
     accounts.map(async (account) => {
-      const [status, usage] = await Promise.all([
-        readStatus(state, ref, account.id).catch(() => undefined),
-        readUsage(state, ref, account.id).catch(() => null),
-      ]);
-      return { account, status, usage };
+      const key = accountKey(ref.engineKey, account.id);
+      const { status, usage } = await readAccountStatusAndUsage(state, ref, account.id);
+      const genAfter = state.usageGeneration.get(key) ?? 0;
+      return { account, status, usage, genAfter };
     }),
   );
   assertOwner(state);
@@ -1714,7 +1907,10 @@ export async function readPluginEnginePoolAccountUsages(
   return reads
     .filter((entry) => {
       const latestAccount = latestServing.get(entry.account.id);
-      return latestAccount !== undefined && admissibleFor(entry.status, latestAccount);
+      if (latestAccount === undefined) return false;
+      const key = accountKey(latestRef.engineKey, entry.account.id);
+      const latestStatus = state.status.get(key) ?? entry.status;
+      return admissibleFor(latestStatus, latestAccount);
     })
     .map((entry) => {
       const key = accountKey(latestRef.engineKey, entry.account.id);
@@ -1722,7 +1918,9 @@ export async function readPluginEnginePoolAccountUsages(
       const loggingIn = [...state.logins.values()].some(login =>
         login.engineKey === latestRef.engineKey && login.accountId === entry.account.id);
       return {
-        usage: entry.usage,
+        usage: (state.usageGeneration.get(key) ?? 0) === entry.genAfter
+          ? entry.usage
+          : (state.usage.get(key)?.usage ?? null),
         routing: {
           admissible: !loggingIn && admissibleFor(snapshot, latestServing.get(entry.account.id)!),
           supportedModels: snapshot?.status?.models,
@@ -1842,12 +2040,13 @@ export async function readPluginEnginePoolView(
       throw new Error('Account not found');
     await readUsage(state, ref, target.id, 'usage-only');
   } else {
-    await Promise.all(accounts.map(account => {
+    await Promise.all(accounts.map(async account => {
       const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
-      return Promise.all([
-        readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
-        readUsage(state, ref, account.id, refresh === true, displayRead),
-      ]).catch(() => {});
+      await readAccountStatusAndUsage(state, ref, account.id, {
+        statusForce: retry ? 'retry' : refresh === true,
+        usageForce: refresh === true,
+        firstReading: displayRead,
+      }).catch(() => {});
     }));
   }
   assertOwner(state);
@@ -2014,7 +2213,15 @@ async function runLogin(
     assertOwner(state);
     if (login.cancelled) throw new Error('login_cancelled');
     login.started = true;
-    const result = await loginPluginHarnessAccount(ref.engineKey, dir, methodId, secret);
+    invalidatePoolAccountUsage(state, ref.engineKey, accountId);
+    let result: Awaited<ReturnType<typeof loginPluginHarnessAccount>>;
+    try {
+      result = await loginPluginHarnessAccount(ref.engineKey, dir, methodId, secret);
+    } finally {
+      if (runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
+        invalidatePoolAccountUsage(state, ref.engineKey, accountId);
+      }
+    }
     assertOwner(state);
     if (login.cancelled) throw new Error('login_cancelled');
     if (!result.ok) {
@@ -2032,16 +2239,30 @@ async function runLogin(
     if (login.cancelled) throw new Error('login_cancelled');
     if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
     if (confirmed.status?.state !== 'signed-in') throw new Error('login_failed');
-    void refreshUsageAfterLogin(state, ref, accountId);
+    if (created || isPoolMember(ref.engineKey, accountId)) {
+      void refreshUsageAfterLogin(state, ref, accountId, created);
+    }
   } finally {
     if (state.logins.get(fullKey)?.accountId === accountId) state.logins.delete(fullKey);
     changed(ref.engineKey);
   }
 }
 
-async function refreshUsageAfterLogin(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
-  await state.usageFlights.get(accountKey(ref.engineKey, accountId))?.complete.catch(() => null);
-  if (runtime !== state) return;
+async function refreshUsageAfterLogin(
+  state: RuntimeState,
+  ref: PluginEngineProviderRef,
+  accountId: string,
+  created: boolean,
+): Promise<void> {
+  const key = accountKey(ref.engineKey, accountId);
+  await state.usageFlights.get(key)?.complete.catch(() => null);
+  if (
+    runtime !== state
+    || state.owner !== activeOwnerScopeKey()
+    || isAppSessionBoundaryPending()
+    || (!created && !isPoolMember(ref.engineKey, accountId))
+    || blocksUsageFor(state.status.get(key), ref.engineKey, accountId)
+  ) return;
   await readUsage(state, ref, accountId, true).catch(() => null);
 }
 
@@ -2174,6 +2395,8 @@ export async function runPluginEngineAccountCommand(
       state.cooling.delete(key);
       state.coolingRecordedAt.delete(key);
       void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
+      invalidateAccountHarnessUsage(ref, command.accountId);
+      invalidatePoolAccountUsage(state, ref.engineKey, command.accountId);
       return readPluginEnginePoolView(command.providerId);
     }
     case 'reorder': {
@@ -2253,6 +2476,17 @@ export async function runPluginEngineAccountCommand(
         delete providers[ref.suffix!];
         return { ...current, accounts: current.accounts.filter(account => !ids.has(account.id)), placement, providers };
       });
+      for (const id of ids) {
+        clearPluginEngineAccountCapacity(ref.engineKey, id);
+        const key = accountKey(ref.engineKey, id);
+        const login = state.status.get(key)?.quotaLogin;
+        if (login) login.recent = undefined;
+        state.cooling.delete(key);
+        state.coolingRecordedAt.delete(key);
+        void clearPluginEngineAccountCooling(ref.engineKey, id);
+        invalidateAccountHarnessUsage(ref, id);
+        invalidatePoolAccountUsage(state, ref.engineKey, id);
+      }
       return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey));
     }
     default:

@@ -8,9 +8,12 @@ import type { NodeWorkerProcess } from '../nodeRuntimeBroker.js';
 import {
   configurePluginHarnessRegistry,
   createPluginHarnessRegistry,
+  invalidatePluginHarnessUsage,
+  loginPluginHarnessAccount,
   PLUGIN_HARNESS_REFRESH_COOLDOWN_MS,
   PLUGIN_USAGE_TIMEOUT,
   PLUGIN_USAGE_WORKER_FAILURE,
+  readPluginHarnessUsage,
   requestPluginHarnessRefresh,
   resetPluginHarnessRefreshForTests,
   type PluginHarnessRegistryDeps,
@@ -196,7 +199,12 @@ describe('plugin harness registry', () => {
       windows: [{ label: '5h', remainingPercent, resetsAt: resetAt }],
     });
     const read = vi.fn(async () => usage(80));
-    const callAccount = vi.fn(async () => ({ ok: true }));
+    let activeEmail = 'alice@example.com';
+    const callAccount = vi.fn(async (_ghostId: string, method: string) => {
+      if (method === 'accountStatus') return { state: 'signed-in', identity: { email: activeEmail } };
+      activeEmail = 'bob@example.com';
+      return { ok: true };
+    });
     const { registry, publish, setGhosts } = setup(
       [ghost()],
       { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods: [{ id: 'api-key', label: 'Key', kind: 'secret' }] } }] },
@@ -399,7 +407,12 @@ describe('plugin harness registry', () => {
     const read = vi.fn()
       .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve; }))
       .mockResolvedValueOnce(newUsage);
-    const callAccount = vi.fn(async () => ({ ok: true }));
+    let activeEmail = 'alice@example.com';
+    const callAccount = vi.fn(async (_ghostId: string, method: string) => {
+      if (method === 'accountStatus') return { state: 'signed-in', identity: { email: activeEmail } };
+      activeEmail = 'bob@example.com';
+      return { ok: true };
+    });
     const { registry } = setup(
       [ghost()],
       { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods: [{ id: 'api-key', label: 'Key', kind: 'secret' }] } }] },
@@ -744,5 +757,386 @@ describe('plugin harness registry', () => {
       cause: { info: { hostStopReason: 'byok-model-relay-revoked' } },
     });
     expect(r.deps.spawn).toHaveBeenCalledOnce();
+  });
+
+  it('clears persisted usage and cooldown on loginAccount and invalidateUsage without restoring stale account quota', async () => {
+    let now = 1_800_000_000_000;
+    const accountRoot = path.resolve('/tmp/plugin-accounts');
+    const accountDir = path.join(accountRoot, 'acct-slot-1');
+    const persisted = new Map<string, { value: { updatedAt: number; windows: Array<{ label: string; remainingPercent: number }> }; savedAt: number }>([
+      [`dsh-plugin:dsh\0${accountDir}\0v:1.0.0\u001f`, { value: { updatedAt: now - 5_000, windows: [{ label: 'Legacy Persisted', remainingPercent: 12 }] }, savedAt: now - 5_000 }],
+    ]);
+    const usagePersistence = {
+      read: vi.fn(async (cacheKey: string) => persisted.get(cacheKey) ?? null),
+      write: vi.fn(async (cacheKey: string, value: any, isCurrent: () => boolean) => {
+        if (!isCurrent()) return;
+        if (value === null) persisted.delete(cacheKey);
+        else persisted.set(cacheKey, { value, savedAt: now });
+      }),
+    };
+    const oldUsage = { updatedAt: now, windows: [{ label: 'Old Account', remainingPercent: 10 }] };
+    const newUsage = { updatedAt: now + 2_000, windows: [{ label: 'New Account', remainingPercent: 95 }] };
+    const thirdUsage = { updatedAt: now + 3_000, windows: [{ label: 'Fresh Account', remainingPercent: 88 }] };
+    let probeCount = 0;
+    const readUsage = vi.fn(async () => {
+      probeCount += 1;
+      if (probeCount === 1) return oldUsage;
+      if (probeCount === 2) return newUsage;
+      return thirdUsage;
+    });
+    const callAccount = vi.fn(async () => ({ ok: true }));
+    const r = setup(
+      [ghost()],
+      {
+        harnesses: [{
+          id: 'dsh',
+          available: true,
+          reportsUsage: true,
+          accounts: { methods: [{ id: 'secret', label: 'Key', kind: 'secret' }] },
+        }],
+      },
+      'en',
+      {
+        now: () => now,
+        readUsage,
+        callAccount,
+        accountRoot: () => accountRoot,
+        usagePersistence,
+        ownerScopeKey: () => 'owner-a:1',
+      },
+    );
+
+    expect(await r.registry.readUsage('dsh-plugin:dsh', accountDir)).toEqual(oldUsage);
+    expect(readUsage).toHaveBeenCalledTimes(1);
+
+    now += 1_000;
+    const loginRes = await r.registry.loginAccount('dsh-plugin:dsh', accountDir, 'secret', 'tok-2');
+    expect(loginRes).toEqual({ ok: true });
+    expect(persisted.size).toBe(0);
+
+    expect(await r.registry.readUsage('dsh-plugin:dsh', accountDir)).toEqual(newUsage);
+    expect(readUsage).toHaveBeenCalledTimes(2);
+    expect(persisted.size).toBe(0);
+
+    now += 1_000;
+    r.registry.invalidateUsage('dsh-plugin:dsh', accountDir);
+    expect(await r.registry.readUsage('dsh-plugin:dsh', accountDir, { force: true })).toEqual(thirdUsage);
+    expect(readUsage).toHaveBeenCalledTimes(3);
+  });
+
+  it('prevents stale in-flight probes from overwriting persistence across loginAccount and coalesces concurrent cold reads', async () => {
+    let now = 1_800_000_000_000;
+    const persisted = new Map<string, { value: any; savedAt: number }>();
+    const usagePersistence = {
+      read: vi.fn(async (cacheKey: string) => {
+        await Promise.resolve();
+        return persisted.get(cacheKey) ?? null;
+      }),
+      write: vi.fn(async (cacheKey: string, value: any, isCurrent: () => boolean) => {
+        await Promise.resolve();
+        if (!isCurrent()) return;
+        if (value === null) persisted.delete(cacheKey);
+        else persisted.set(cacheKey, { value, savedAt: now });
+      }),
+    };
+    let resolveProbe!: (value: any) => void;
+    const probeStarted = Promise.withResolvers<void>();
+    let probeCalls = 0;
+    const readUsage = vi.fn(async () => {
+      probeCalls += 1;
+      if (probeCalls === 1) {
+        probeStarted.resolve();
+        return new Promise((resolve) => {
+          resolveProbe = resolve;
+        });
+      }
+      return { updatedAt: now + 5_000, windows: [{ label: 'New', remainingPercent: 100 }] };
+    });
+    const r = setup(
+      [ghost()],
+      {
+        harnesses: [{
+          id: 'dsh',
+          available: true,
+          reportsUsage: true,
+          accounts: { methods: [{ id: 'secret', label: 'Key', kind: 'secret' }] },
+        }],
+      },
+      'en',
+      {
+        now: () => now,
+        readUsage,
+        callAccount: async (_ghostId: string, method: string) => (
+          method === 'accountStatus'
+            ? { state: 'signed-in', identity: { email: 'alice@example.com' } }
+            : { ok: true }
+        ),
+        usagePersistence,
+        ownerScopeKey: () => 'owner-a:1',
+      },
+    );
+
+    const p1 = r.registry.readUsage('dsh-plugin:dsh');
+    const p2 = r.registry.readUsage('dsh-plugin:dsh');
+    await probeStarted.promise;
+    await Promise.resolve();
+    expect(readUsage).toHaveBeenCalledTimes(1);
+
+    await r.registry.loginAccount('dsh-plugin:dsh', undefined, 'secret', 'new-tok');
+    resolveProbe({ updatedAt: now, windows: [{ label: 'Stale', remainingPercent: 5 }] });
+    expect(await p1).toBeNull();
+    expect(await p2).toBeNull();
+    await Promise.resolve();
+    expect(persisted.size).toBe(0);
+
+    const fresh = await r.registry.readUsage('dsh-plugin:dsh');
+    expect(fresh?.windows?.[0]?.label).toBe('New');
+    expect(readUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears persisted usage on plugin uninstall/upgrade and keeps snapshots version-scoped and owner-isolated', async () => {
+    let now = 1_800_000_000_000;
+    let ownerScope = 'owner-a:1';
+    const persisted = new Map<string, { value: any; savedAt: number }>([
+      ['dsh-plugin:dsh\0\0v:1.0.0\u001f1.0.0', { value: { updatedAt: now - 5_000, windows: [{ label: 'Persisted Default', remainingPercent: 70 }] }, savedAt: now - 5_000 }],
+    ]);
+    const usagePersistence = {
+      read: vi.fn(async (cacheKey: string) => persisted.get(cacheKey) ?? null),
+      write: vi.fn(async (cacheKey: string, value: any, isCurrent: () => boolean) => {
+        if (!isCurrent()) return;
+        if (value === null) persisted.delete(cacheKey);
+        else persisted.set(cacheKey, { value, savedAt: now });
+      }),
+    };
+    const readUsage = vi.fn(async () => ({ updatedAt: now, windows: [{ label: 'Live V2', remainingPercent: 90 }] }));
+    const r = setup([ghost()], {}, 'en', {
+      now: () => now,
+      readUsage,
+      usagePersistence,
+      ownerScopeKey: () => ownerScope,
+    });
+
+    r.registry.reconcile();
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        reportsUsage: true,
+        version: '1.0.0',
+      }],
+    });
+    r.registry.reconcile();
+    expect(persisted.has('dsh-plugin:dsh\0\0v:1.0.0\u001f1.0.0')).toBe(true);
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({ windows: [{ label: 'Persisted Default', remainingPercent: 70 }] });
+    expect(readUsage).not.toHaveBeenCalled();
+
+    ownerScope = 'owner-b:2';
+    r.publish({});
+    r.registry.reconcile();
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        reportsUsage: true,
+        version: '1.0.0',
+      }],
+    });
+    r.registry.reconcile();
+    expect(persisted.has('dsh-plugin:dsh\0\0v:1.0.0\u001f1.0.0')).toBe(true);
+
+    ownerScope = 'owner-a:1';
+    r.setGhosts([ghost()]);
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        reportsUsage: true,
+        version: '1.0.0',
+      }],
+    });
+    r.registry.reconcile();
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({ windows: [{ label: 'Persisted Default', remainingPercent: 70 }] });
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        reportsUsage: true,
+        version: '2.0.0',
+      }],
+    });
+    r.registry.reconcile();
+    expect(persisted.has('dsh-plugin:dsh\0\0v:1.0.0\u001f1.0.0')).toBe(false);
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({ windows: [{ label: 'Live V2', remainingPercent: 90 }] });
+    expect(readUsage).toHaveBeenCalledTimes(1);
+    expect(persisted.get('dsh-plugin:dsh\0\0v:1.0.0\u001f2.0.0')?.value).toMatchObject({ windows: [{ label: 'Live V2', remainingPercent: 90 }] });
+
+    const upgradedManifest = { ...ghost().manifest, version: '2.0.0' };
+    r.setGhosts([ghost({ manifest: upgradedManifest })]);
+    r.registry.reconcile();
+    expect(persisted.has('dsh-plugin:dsh\0\0v:1.0.0\u001f2.0.0')).toBe(false);
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({ windows: [{ label: 'Live V2', remainingPercent: 90 }] });
+    expect(readUsage).toHaveBeenCalledTimes(2);
+    expect(persisted.has('dsh-plugin:dsh\0\0v:2.0.0\u001f2.0.0')).toBe(true);
+
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        reportsUsage: true,
+        version: '2.0.0',
+        accounts: { methods: [] },
+      }],
+    });
+    r.registry.reconcile();
+    expect(persisted.has('dsh-plugin:dsh\0\0v:2.0.0\u001f2.0.0')).toBe(false);
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({ windows: [{ label: 'Live V2', remainingPercent: 90 }] });
+    expect(readUsage).toHaveBeenCalledTimes(3);
+  });
+
+  it('deletes persisted snapshot on reportsUsage capability loss and keeps invalidated probes cancelled past 128 other key invalidations', async () => {
+    let now = 1_800_000_000_000;
+    const persisted = new Map<string, { value: any; savedAt: number }>([
+      ['dsh-plugin:dsh\0\0v:1.0.0\u001f1.0.0', { value: { updatedAt: now - 5_000, windows: [{ label: 'Cold Stale', remainingPercent: 15 }] }, savedAt: now - 5_000 }],
+    ]);
+    const usagePersistence = {
+      read: vi.fn(async (cacheKey: string) => persisted.get(cacheKey) ?? null),
+      write: vi.fn(async (cacheKey: string, value: any, isCurrent: () => boolean) => {
+        if (!isCurrent()) return;
+        if (value === null) persisted.delete(cacheKey);
+        else persisted.set(cacheKey, { value, savedAt: now });
+      }),
+    };
+    let resolveSlowProbe!: (value: any) => void;
+    const slowProbeStarted = Promise.withResolvers<void>();
+    let calls = 0;
+    const readUsage = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return { updatedAt: now, windows: [{ label: 'After Capability Regain', remainingPercent: 85 }] };
+      if (calls === 2) {
+        slowProbeStarted.resolve();
+        return new Promise((resolve) => {
+          resolveSlowProbe = resolve;
+        });
+      }
+      return { updatedAt: now + 5_000, windows: [{ label: 'Fresh After Churn', remainingPercent: 99 }] };
+    });
+    const r = setup(
+      [ghost()],
+      {
+        harnesses: [{
+          id: 'dsh',
+          available: true,
+          reportsUsage: true,
+          version: '1.0.0',
+        }],
+      },
+      'en',
+      {
+        now: () => now,
+        readUsage,
+        usagePersistence,
+        ownerScopeKey: () => 'owner-a:1',
+      },
+    );
+
+    r.registry.reconcile();
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        reportsUsage: false,
+        version: '1.0.0',
+      }],
+    });
+    r.registry.reconcile();
+    expect(persisted.size).toBe(0);
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        reportsUsage: true,
+        version: '1.0.0',
+      }],
+    });
+    r.registry.reconcile();
+
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({
+      windows: [{ label: 'After Capability Regain', remainingPercent: 85 }],
+    });
+    expect(readUsage).toHaveBeenCalledTimes(1);
+
+    r.registry.invalidateUsage('dsh-plugin:dsh');
+    const slowRead = r.registry.readUsage('dsh-plugin:dsh');
+    await slowProbeStarted.promise;
+    r.registry.invalidateUsage('dsh-plugin:dsh');
+    for (let i = 0; i < 140; i += 1) {
+      r.registry.invalidateUsage(`other-plugin-${i}:h`);
+    }
+    resolveSlowProbe({ updatedAt: now, windows: [{ label: 'Stale After Churn', remainingPercent: 1 }] });
+    expect(await slowRead).toBeNull();
+    expect(persisted.has('dsh-plugin:dsh\0\0v:1.0.0\u001f1.0.0')).toBe(false);
+    expect(await r.registry.readUsage('dsh-plugin:dsh')).toMatchObject({
+      windows: [{ label: 'Fresh After Churn', remainingPercent: 99 }],
+    });
+  });
+
+  it('forwards usagePersistence through configurePluginHarnessRegistry singleton wrapper and skips unverified persistence for account-bearing harnesses', async () => {
+    const persisted = new Map<string, { value: any; savedAt: number }>();
+    const usagePersistence = {
+      read: vi.fn(async (cacheKey: string) => persisted.get(cacheKey) ?? null),
+      write: vi.fn(async (cacheKey: string, value: any, isCurrent: () => boolean) => {
+        if (!isCurrent()) return;
+        if (value === null) persisted.delete(cacheKey);
+        else persisted.set(cacheKey, { value, savedAt: 1_800_000_000_000 });
+      }),
+    };
+    const sample = { updatedAt: 1_800_000_000_000, windows: [{ label: 'Singleton Static', remainingPercent: 80 }] };
+    const bobSample = { updatedAt: 1_800_000_005_000, windows: [{ label: 'Singleton Account Live', remainingPercent: 45 }] };
+    configurePluginHarnessRegistry({
+      listGhosts: () => [ghost()],
+      isAvailable: () => true,
+      readAvailability: () => ({
+        harnesses: [{
+          id: 'dsh',
+          available: true,
+          reportsUsage: true,
+        }],
+      }),
+      uiLocale: () => 'en',
+      spawn: vi.fn(),
+      readUsage: async () => sample,
+      ownerScopeKey: () => 'owner-singleton:1',
+      now: () => 1_800_000_000_000,
+      usagePersistence,
+    });
+    expect(await readPluginHarnessUsage('dsh-plugin:dsh')).toEqual(sample);
+    expect(persisted.get('dsh-plugin:dsh\0\0v:1.0.0\u001f')?.value).toEqual(sample);
+    invalidatePluginHarnessUsage('dsh-plugin:dsh');
+    expect(persisted.size).toBe(0);
+
+    persisted.set('dsh-plugin:dsh\0\0v:1.0.0\u001f', { value: sample, savedAt: 1_800_000_000_000 });
+    configurePluginHarnessRegistry({
+      listGhosts: () => [ghost()],
+      isAvailable: () => true,
+      readAvailability: () => ({
+        harnesses: [{
+          id: 'dsh',
+          available: true,
+          reportsUsage: true,
+          accounts: { methods: [{ id: 'secret', label: 'Key', kind: 'secret' }] },
+        }],
+      }),
+      uiLocale: () => 'en',
+      spawn: vi.fn(),
+      readUsage: async () => bobSample,
+      callAccount: async () => ({ ok: true }),
+      ownerScopeKey: () => 'owner-singleton:2',
+      now: () => 1_800_000_005_000,
+      usagePersistence,
+    });
+    expect(await readPluginHarnessUsage('dsh-plugin:dsh')).toEqual(bobSample);
+    expect(persisted.get('dsh-plugin:dsh\0\0v:1.0.0\u001f')?.value).toEqual(sample);
+    await loginPluginHarnessAccount('dsh-plugin:dsh', undefined, 'secret', 'tok');
+    expect(persisted.size).toBe(0);
   });
 });
