@@ -22,6 +22,13 @@ export interface ChatBook {
 
 export const emptyBook = (): ChatBook => ({ chats: {}, notes: [] });
 
+export function setChatArchived(book: ChatBook, id: string, archived: boolean, now = Date.now()): ChatBook {
+  return {
+    ...book,
+    chats: { ...book.chats, [id]: { ...book.chats[id], archived, restoredAt: archived ? undefined : now } },
+  };
+}
+
 export function applyArchiveSchedule(book: ChatBook, rows: readonly {
   id: string; updatedAt: number; independentChat?: boolean; canArchiveChat?: boolean; status?: string;
 }[], current: string, now: number): ChatBook {

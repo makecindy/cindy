@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyArchiveSchedule, collectChatChanges, emptyBook, notebookKey } from '../botChatNotebook';
+import { applyArchiveSchedule, collectChatChanges, emptyBook, notebookKey, setChatArchived } from '../botChatNotebook';
 import { buddyChatRouteKey, parseBotDmThreadRouteKey } from '../../../../shared/botDmThread';
 
 const row = (id: string, content: unknown, role = 'assistant') => ({ id, clientId: id + '-client', sessionId: 's', role, content });
@@ -18,6 +18,18 @@ describe('private buddy conversations', () => {
     expect(result.chats).toEqual({ ...book.chats, old: { archived: true } });
     expect(applyArchiveSchedule(result, rows, 'active', now)).toEqual(result);
   });
+  it('archives and restores chats locally and keeps restored chats from idle re-archiving', () => {
+    const now = new Date(2026, 10, 10, 9, 0).getTime();
+    const rows = [{ id: 'chat', status: 'active', updatedAt: now - 86400000 * 3, independentChat: true, canArchiveChat: true }];
+    const archived = setChatArchived(emptyBook(), 'chat', true, now);
+    expect(archived.chats.chat).toEqual({ archived: true });
+    const restored = setChatArchived(archived, 'chat', false, now);
+    expect(restored.chats.chat).toEqual({ archived: false, restoredAt: now });
+    const enabled = { ...restored, schedule: { days: 1, time: '09:00' } };
+    expect(applyArchiveSchedule(enabled, rows, 'main', now + 86400000 - 1).chats.chat).toEqual({ archived: false, restoredAt: now });
+    expect(applyArchiveSchedule(enabled, rows, 'main', now + 86400000).chats.chat).toMatchObject({ archived: true });
+  });
+
   it('uses a retryable independent key with no synthetic topic root', () => {
     const request = '12345678-1111-4111-8111-123456789012';
     expect(buddyChatRouteKey(request)).toBe(buddyChatRouteKey(request));

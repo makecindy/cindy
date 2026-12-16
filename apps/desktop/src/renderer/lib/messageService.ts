@@ -19,7 +19,7 @@ function wrap<T>(p: Promise<T>): Promise<T> {
 
 export async function list(
   sessionId: string,
-  opts?: { limit?: number; before?: string; beforeTs?: number },
+  opts?: { limit?: number; before?: string; beforeTs?: number; after?: string },
 ): Promise<Message[]> {
   return wrap(window.electronAPI.localDb.messages.list(sessionId, opts));
 }

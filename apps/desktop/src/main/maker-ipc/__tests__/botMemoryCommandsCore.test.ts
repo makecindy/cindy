@@ -8,6 +8,7 @@ import { createBotMemoryService } from '../botMemoryService.js';
 import { createBotMemoryCommands } from '../botMemoryCommandsCore.js';
 import { botProfileDir } from '../botProfileFolder.js';
 import { provisionDecoupledWorkspace } from '../../workspace-migration/service.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 let root: string;
@@ -250,4 +251,20 @@ it('keeps memory inside a moved companion workspace usable and refuses an unveri
     await expect(api.read('x', name)).rejects.toThrow('workspace is unavailable');
     expect(await fs.readFile(path.join(copy, 'memory', name), 'utf8')).toContain('Kept');
   } finally { moved.dispose(); }
+});
+
+it('saves a confirmed lesson only from an allowed source message and deduplicates repeats', async () => {
+  const api = commands();
+  const client = (allowed: boolean) => ({
+    query: vi.fn(async () => allowed ? [{ ok: 1 }] : []),
+  }) as unknown as DbClient;
+  const input = { botId: 'x', sessionId: 's', messageId: 'm', body: 'Keep the test focused.' };
+  await expect(api.lesson(input, () => client(false))).rejects.toThrow();
+  expect((await api.list('x')).some(row => row.type === 'reference')).toBe(false);
+  await api.lesson(input, () => client(true));
+  const first = (await api.list('x')).find(row => row.type === 'reference');
+  expect(first).toBeDefined();
+  expect((await api.read('x', first!.filename)).body).toBe(input.body);
+  await api.lesson(input, () => client(true));
+  expect((await api.list('x')).filter(row => row.type === 'reference')).toHaveLength(1);
 });

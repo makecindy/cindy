@@ -17,7 +17,7 @@ import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 import { canonicalBotSession, refreshBotProfiles, type BotSessionProjection } from './botStore';
-import { applyArchiveSchedule, collectChatChanges, emptyBook, notebookKey, updateBook, type ChatBook, type ChatNote } from './botChatNotebook';
+import { applyArchiveSchedule, collectChatChanges, emptyBook, notebookKey, setChatArchived, updateBook, type ChatBook, type ChatNote } from './botChatNotebook';
 
 const icon = 'shrink-0 rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]';
 const rowStyle = 'flex min-w-0 items-center gap-1 border-b border-[var(--border-default)] py-2 last:border-0';
@@ -235,7 +235,7 @@ export function BotChatLibrary({ botId, sessionId }: { botId: string; sessionId:
     const next = await updateBook(key, latest => {
       if (!current() || JSON.stringify(latest) !== JSON.stringify(preview.base)) throw new Error('Stale preview');
       if (!preview.archive) return book;
-      return { ...book, chats: { ...book.chats, [sessionId]: { ...book.chats[sessionId], archived: true } } };
+      return setChatArchived(book, sessionId, true);
     });
     if (!current() || !life.current) return;
     setBook(next);
@@ -268,9 +268,7 @@ export function BotChatLibrary({ botId, sessionId }: { botId: string; sessionId:
         </button>
         {canChange && <>
           <button type="button" className={icon} aria-label={t('bots.library.rename')} onClick={() => setEditing({ id: item.id, text: item.title })}><Pencil size={14} /></button>
-          <button type="button" disabled={!key || busy} className={icon} aria-label={label} title={label} onClick={() => void run(() => save(latest => ({
-            ...latest, chats: { ...latest.chats, [item.id]: { ...latest.chats[item.id], archived: !hidden, restoredAt: hidden ? Date.now() : undefined } },
-          })))}>{hidden ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>
+          <button type="button" disabled={!key || busy} className={icon} aria-label={label} title={label} onClick={() => void run(() => save(latest => setChatArchived(latest, item.id, !hidden)))}>{hidden ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>
         </>}
       </>}
     </div>;
