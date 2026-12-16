@@ -1133,6 +1133,11 @@ it('renders aligned per-group controls for an online remote companion, persists 
   expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
   expect(screen.getByText(bc('scopeCaptionRemote'))).toBeTruthy();
   expect(mocks.groupBotSettingsGet).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith(
+    'win-b',
+    REMOTE_RESOURCE_INVOKE_CHANNEL,
+    [expect.objectContaining({ input: expect.objectContaining({ op: 'groupSettings.list' }) })],
+  );
 
   const resumeBtn = await screen.findByRole('button', { name: bc('idleLimit.resume') }) as HTMLButtonElement;
   await waitFor(() => expect(resumeBtn.disabled).toBe(false));

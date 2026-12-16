@@ -142,6 +142,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     }
   }, [transferLeaveOpen, mustTransferToLeave, transferCandidates, transferTargetId]);
   const [botSettingsMap, setBotSettingsMap] = useState<Record<string, GroupBotSettingsEntry>>({});
+  const showOwnBotsOverview = pageKey === 'home' && tab === 'settings' && !dissolved && !group.archived && ownBots.length > 0;
+  useEffect(() => { setBotSettingsMap({}); }, [group.id]);
   const onlineRemoteDeviceIdsKey = useMemo(() => {
     const ids = new Set<string>();
     for (const member of ownBots) {
@@ -153,13 +155,15 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     return [...ids].sort().join('\0');
   }, [ownBots, remoteDeviceIdForMember, remoteDeviceMeta]);
   useEffect(() => {
+    if (!showOwnBotsOverview) return;
     const ownerGen = getDataOwnerGeneration();
     let cancelled = false;
+    const isActive = () => !cancelled && mounted.current && isDataOwnerGenerationCurrent(ownerGen);
     const readAll = window.electronAPI.maker?.groupBotSettingsList;
     if (typeof readAll === 'function') {
       void readAll(group.id)
         .then((map) => {
-          if (cancelled || !mounted.current || !isDataOwnerGenerationCurrent(ownerGen)) return;
+          if (!isActive()) return;
           setBotSettingsMap((current) => {
             const next = { ...current };
             for (const key of Object.keys(next)) {
@@ -177,16 +181,16 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     if (remoteDeviceIds.length > 0 && typeof window.electronAPI.deviceLink?.invoke === 'function') {
       for (const deviceId of remoteDeviceIds) {
         void (async () => {
-          if (!(await hostDeclaresBotSettings(deviceId))) return;
+          if (!(await hostDeclaresBotSettings(deviceId)) || !isActive()) return;
           const caps = await readBotSettingsCaps(deviceId);
-          if (!caps.ops.includes('groupSettings.list')) return;
+          if (!isActive() || !caps.ops.includes('groupSettings.list')) return;
           const map = await invokeBotSettings<Record<string, GroupBotSettingsEntry>>(
             deviceId,
             'groupSettings.list',
             null,
             { groupId: group.id },
           );
-          if (cancelled || !mounted.current || !isDataOwnerGenerationCurrent(ownerGen)) return;
+          if (!isActive()) return;
           setBotSettingsMap((current) => {
             const next = { ...current };
             const prefix = `remote:${deviceId}:`;
@@ -202,7 +206,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       }
     }
     return () => { cancelled = true; };
-  }, [group.id, pageKey, onlineRemoteDeviceIdsKey]);
+  }, [group.id, showOwnBotsOverview, onlineRemoteDeviceIdsKey]);
   const groupValues = { name: group.name, topic: group.topic ?? '', description: group.description ?? '',
     replyMode: group.replyMode, speakingMode: group.speakingMode, expectedRevision: group.revision! };
   const [draft, setDraft] = useState<(typeof groupValues & { saved?: boolean }) | null>(null);
