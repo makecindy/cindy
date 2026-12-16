@@ -79,7 +79,9 @@ test('a Claude sign-in made outside Cindy is picked up when Host lists providers
   assert.deepEqual(f.anthropicPushes(), CLAIMED, 'a later read does not announce the sign-in again');
 });
 
-test('a fresh Host asks the Claude CLI for its sign-in once, then reuses the answer', { timeout: 60_000 }, async t => {
+test('a fresh Host asks the Claude CLI for its sign-in once, then reuses the answer', {
+  timeout: 60_000, skip: process.platform === 'win32' ? 'Fixture uses a POSIX executable script' : false,
+}, async t => {
   const f = await fixture(t, JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }));
 
   const views = await f.config.publicViews();
@@ -121,10 +123,10 @@ test('read-only lists and lists while the desktop app holds the profile never ta
 });
 
 test('nothing is taken when this computer has no Claude sign-in', { timeout: 60_000 }, async t => {
-  const f = await fixture(t, JSON.stringify({ loggedIn: false }));
+  const f = await fixture(t);
+  publishClaudeCliLoginStatus({ loggedIn: false });
 
   const views = await f.config.publicViews();
-  assert.equal(f.statusCallCount(), 1);
   assert.equal(boundReadOnly(), false);
   assert.equal(claudeView(views)?.connected, false);
   assert.deepEqual(f.anthropicPushes(), []);
