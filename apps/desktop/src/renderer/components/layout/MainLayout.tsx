@@ -77,6 +77,7 @@ import { useAgentIslandRemoteSessionsSync } from '@/features/device-link/agentIs
 import { pluginScheduleNavigationState } from '@/features/scheduler/lib/pluginScheduleCreateIntent';
 import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/ScheduleSessionIndexOwner';
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
+import { OwnedSharedTasksProvider } from '@/features/device-link/OwnedSharedTasksProvider';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import {
@@ -460,6 +461,10 @@ function DeviceLinkRemoteProjectsOwner({
 }
 
 export function MainLayout() {
+  return <OwnedSharedTasksProvider><MainLayoutContent /></OwnedSharedTasksProvider>;
+}
+
+function MainLayoutContent() {
   useRememberMainEntry();
   useActiveCompanionWallpaper();
   const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
