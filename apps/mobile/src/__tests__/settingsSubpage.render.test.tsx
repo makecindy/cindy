@@ -13,22 +13,32 @@ vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   return {
     Platform: { get OS() { return h.os; }, select: (p: any) => p.android ?? p.default },
-    Pressable: ({ children, testID }: any) => el('button', { 'data-testid': testID }, children),
-    StyleSheet: { create: (styles: unknown) => styles },
+    Pressable: ({ children, testID, accessibilityLabel, accessibilityRole, disabled, onPress, style }: any) => {
+      const { minWidth, minHeight, width } = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat());
+      return el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, role: accessibilityRole, disabled, onClick: onPress, style: { minWidth, minHeight, width } }, children);
+    },
+    useWindowDimensions: () => ({ width: 640, height: 900 }),
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     View: ({ children, testID, style, ...events }: any) => {
       if (testID === 'settings.wallpaper.visibility') h.slider = events as SliderEvents;
-      return el('div', { 'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat()).backgroundColor }, children);
+      const { backgroundColor, flexWrap, gap } = Object.assign({}, ...[style].flat());
+      return el('div', { 'data-testid': testID, 'data-fill': backgroundColor, style: { flexWrap, gap } }, children);
     },
     ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   };
 });
 vi.mock('react-native-safe-area-context', async () => {
   const { createElement: el } = await import('react');
-  return { SafeAreaView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children) };
+  return { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }), SafeAreaView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children) };
 });
 vi.mock('@/components/AppText', async () => {
   const { createElement: el } = await import('react');
-  return { Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) };
+  return {
+    Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children),
+    TextInput: ({ testID, value, onChangeText, style }: { testID: string; value: string; onChangeText: (v: string) => void; style: React.CSSProperties }) =>
+      <input data-testid={testID} value={value} onInput={e => onChangeText(e.currentTarget.value)}
+        style={{ flexBasis: style.flexBasis, flexGrow: style.flexGrow, flexShrink: style.flexShrink, maxWidth: style.maxWidth }} />,
+  };
 });
 vi.mock('@/platform/chrome', async () => {
   const chrome = await import('@/platform/chrome/SimpleStackHeader');
@@ -46,7 +56,15 @@ vi.mock('@/platform/chrome/NativeChromeBackButton', async () => {
 });
 vi.mock('@/session/SettingsGroupRows', () => ({ SettingsCardFill: { Provider: ({ children }: any) => children }, SettingsGroup: ({ children }: { children: React.ReactNode }) =>
   h.showAdjustment && React.Children.toArray(children).some(child =>
-    React.isValidElement<{ id?: string }>(child) && child.props.id === 'visibility') ? children : null, ActionInfoRow: () => null, useSettingsRowStyles: () => ({}) }));
+    React.isValidElement<{ id?: string }>(child) && child.props.id === 'visibility') ? children : null, ActionInfoRow: ({ testID, onPress }: { testID: string; onPress: () => void }) =>
+      <button data-testid={testID} onClick={onPress} />, useSettingsRowStyles: () => ({}) }));
+const saveBubble = vi.hoisted(() => vi.fn(async (_value: string) => {}));
+vi.mock('@/theme/userBubblePreference', () => ({
+  useUserBubbleAppearance: () => ({ preference: '#123456', mode: h.mode, setPreference: saveBubble }),
+  resolveMobileUserBubbleColors: () => null,
+}));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: React.PropsWithChildren<{ visible: boolean }>) => visible ? children : null }));
+vi.mock('@/session/SheetSurface', () => ({ SheetSurface: ({ children }: React.PropsWithChildren) => children }));
 vi.mock('@/session/SessionHeaderNativeControls', async () => {
   const { createElement: el } = await import('react');
   return { SessionHeaderNativeBlur: ({ height }: { height: number }) => el('div', { 'data-testid': 'settings.headerBlur', 'data-height': height }) };
@@ -102,6 +120,52 @@ const page = (
     <p data-testid="body" />
   </SettingsSubpage>
 );
+
+async function openCustomBubbleColors() {
+  const { UserBubbleSettings } = await import('@/settings/UserBubbleSettings');
+  act(() => root.render(<UserBubbleSettings />));
+  act(() => (byTestID('settings.userBubble.open') as HTMLButtonElement).click());
+  const input = byTestID('settings.userBubble.hex') as HTMLInputElement;
+  const apply = input.parentElement!.querySelector('button')!;
+  const hues = host.querySelectorAll<HTMLButtonElement>('button[aria-label*=" #"]');
+  return { input, apply, hues };
+}
+
+it('leaves room for Android bubble colors and a complete hex draft in narrow sheets', async () => {
+  const { input, apply, hues } = await openCustomBubbleColors();
+  expect(hues).toHaveLength(12);
+  const presets = host.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  expect(presets.length).toBeGreaterThan(0);
+  const narrowest = (buttons: NodeListOf<HTMLButtonElement>, available: number) =>
+    Math.min(...Array.from(buttons, ({ style }) => Math.max(parseFloat(style.minWidth) || 0, available * parseFloat(style.width) / 100)));
+  expect.soft(narrowest(hues, 168)).toBeGreaterThanOrEqual(44);
+  expect.soft(narrowest(presets, 120)).toBeGreaterThanOrEqual(44);
+  expect.soft(presets[0]!.parentElement!.style.flexWrap).toBe('wrap');
+  expect.soft(hues[0]!.parentElement!.style.flexWrap).toBe('wrap');
+  expect.soft(input.parentElement!.style.flexWrap).toBe('wrap');
+  const basis = parseFloat(input.style.flexBasis) || 0;
+  expect.soft(basis).toBeGreaterThanOrEqual(128);
+  expect.soft(input.style.flexGrow).toBe('1');
+  expect.soft(Number(input.style.flexShrink)).toBe(0);
+  expect.soft(input.style.maxWidth).toBe('100%');
+  expect.soft(basis + parseFloat(input.parentElement!.style.gap) + parseFloat(apply.style.minWidth)).toBeLessThanOrEqual(248);
+});
+
+it('applies the selected hue and only saves complete typed colors', async () => {
+  const { input, apply, hues } = await openCustomBubbleColors();
+  act(() => hues[11]!.click());
+  expect(input.value).toBe(hues[11]!.getAttribute('aria-label')!.slice(-7));
+  expect(saveBubble).toHaveBeenLastCalledWith(input.value);
+  const type = (value: string) => act(() => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  type('#abc');
+  expect(apply.disabled).toBe(true);
+  type('#AbC123');
+  act(() => apply.click());
+  expect(saveBubble).toHaveBeenLastCalledWith('#abc123');
+});
 
 describe('SettingsSubpage', () => {
   it.each(['dark', 'light'] as const)('keeps Android settings navigation readable in %s mode', async mode => {
