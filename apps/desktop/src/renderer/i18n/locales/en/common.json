@@ -18954,7 +18954,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Latest generation interval. Excludes tools and waits.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Uncached input plus all output this turn. Cache reads and writes are excluded."
     },
     "shareImage": {
       "entry": "Share as Image",

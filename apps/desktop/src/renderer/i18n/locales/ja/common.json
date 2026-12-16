@@ -18855,7 +18855,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "直近の生成区間の速度。ツール実行と待機は除きます。",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "このターンのキャッシュされていない入力とすべての出力の合計です。キャッシュの読み書きは含みません。"
     },
     "shareImage": {
       "entry": "画像として共有",

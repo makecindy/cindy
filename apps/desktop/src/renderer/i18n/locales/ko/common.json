@@ -18855,7 +18855,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "최근 생성 구간의 속도. 도구 실행과 대기는 제외합니다.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "이번 턴의 캐시되지 않은 입력과 모든 출력의 합입니다. 캐시 읽기와 쓰기는 포함되지 않습니다."
     },
     "shareImage": {
       "entry": "이미지로 공유",

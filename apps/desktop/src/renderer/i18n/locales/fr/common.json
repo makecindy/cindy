@@ -19105,7 +19105,8 @@
       "tokenRate": "{{rate}} tok/s",
       "tokenRateUnit": "tok/s",
       "tokenRateDescription": "Dernier intervalle de génération. Hors outils et attentes.",
-      "tokenCount": "{{tokens}} tok"
+      "tokenCount": "{{tokens}} tok",
+      "claudeTokenCountHint": "Entrées non mises en cache, plus toutes les sorties de ce tour. Les lectures et écritures du cache sont exclues."
     },
     "shareImage": {
       "entry": "Partager en image",
