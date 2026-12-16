@@ -152,6 +152,23 @@ describe('categorize', () => {
     expect(categorize('voyage/voyage-4')).toBe('embedding');
   });
 
+  it('第三方目录未标明能力时，向量模型不能进入聊天选择器或新路由', () => {
+    for (const id of ['bge-m3', 'BAAI/BGE-M3', 'qwen3.7-text-embedding', 'qwen3.7-text-embedding-flash']) {
+      expect(categorize(id)).toBe('embedding');
+      expect(isAgentSelectableModel({ id, group: 'custom:relay' }, { userProvider: true })).toBe(false);
+      expect(isModelSelectableForNewRoute({ id, group: 'custom:relay' }, { userProvider: true })).toBe(false);
+    }
+    expect(isAgentSelectableModel({ id: 'relay-new-chat-model', group: 'custom:relay' }, { userProvider: true })).toBe(true);
+  });
+
+  it('明确声明的聊天能力优先于第三方模型名称', () => {
+    for (const mode of ['chat', 'responses']) {
+      const model = { id: 'relay/bge-m3', group: 'custom:relay', mode };
+      expect(isAgentSelectableModel(model, { userProvider: true })).toBe(true);
+      expect(isModelSelectableForNewRoute(model, { userProvider: true })).toBe(true);
+    }
+  });
+
   it('embed-*(Cohere,id 里没有 "embedding" 字样)同样归 embedding、不可聊天(2026-07 review 第 17 轮)', () => {
     expect(categorize('embed-english-v3.0')).toBe('embedding');
     expect(categorize('embed-multilingual-v3.0')).toBe('embedding');
