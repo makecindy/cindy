@@ -1204,14 +1204,17 @@ export function MainLayout() {
     }
     const revealTarget = userReveal.target();
     if (revealTarget && revealTarget !== rightSidebarSessionId) userReveal.cancel();
-    if (!rsbWindow.loaded || rsbDetached) return;
+  }, [location.pathname, location.search, rightSidebarSessionId, userReveal]);
+
+  useLayoutEffect(() => {
+    if (!rightSidebarSessionId || !rsbWindow.loaded || rsbDetached) return;
     const declared =
       latestRightSidebarDeclarationRef.current?.sessionId === rightSidebarSessionId
         ? latestRightSidebarDeclarationRef.current.opts
         : {};
     applyDeclaredRightSidebarState(rightSidebarSessionId, declared);
     setRightTabsRestored(true);
-  }, [applyDeclaredRightSidebarState, location.pathname, location.search, rightSidebarSessionId, rsbDetached, rsbWindow.loaded, userReveal]);
+  }, [applyDeclaredRightSidebarState, rightSidebarSessionId, rsbDetached, rsbWindow.loaded]);
 
   useEffect(() => {
     return onRequestRightSidebarVisibility((visibility, opts) => {

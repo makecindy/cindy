@@ -123,6 +123,7 @@ const desktopGuardInclude = [
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
+  'src/renderer/layout/__tests__/sidebarPresentation.guard.test.ts',
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
   'src/main/maker-orchestration/__tests__/orchestrationNodeLoadable.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
