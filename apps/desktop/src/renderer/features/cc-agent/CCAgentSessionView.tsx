@@ -356,6 +356,7 @@ import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
+import { TaskActionBar } from './TaskActionBar';
 import {
   commandsForHelpCard,
   findSelectedWindowCollision,
@@ -662,6 +663,11 @@ function parseOrcaWorkersRevealState(state: unknown): OrcaWorkersRevealState | n
         ? focusWorkerSessionId
         : null,
   };
+}
+
+interface PluginEngineSwitchOptions {
+  alreadyLocked?: boolean;
+  onFailure?: (reason: string) => void;
 }
 
 interface CCAgentSessionViewProps {
@@ -1196,6 +1202,7 @@ function CCAgentSessionContent({
         navigationMode !== 'sidebar-embedded' &&
         navigationMode !== 'split-pane'));
   const isMac = window.electronAPI?.platform === 'darwin';
+  const showTaskActionBar = !isMac && ownsRoute && !botChatIdentity && !compactToolbar && !inCompanionSplitPane;
   const {
     containerRef,
     messageWidth,
@@ -2795,7 +2802,7 @@ function CCAgentSessionContent({
   });
   const sessionModelPickRef = useRef<SessionModelPick | null>(null);
   const pluginEngineSwitchSelectRef = useRef<
-    ((selection: PluginEngineSelection, options?: { alreadyLocked?: boolean }) => Promise<boolean>) | null
+    ((selection: PluginEngineSelection, options?: PluginEngineSwitchOptions) => Promise<boolean>) | null
   >(null);
   const [errorTailBannerHiddenFor, setErrorTailBannerHiddenFor] = useState<string | null>(null);
   const errorTailBannerHidden =
@@ -3116,7 +3123,10 @@ function CCAgentSessionContent({
     context?: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): Promise<boolean> => {
     if (!sessionId) return false;
-    if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
+    if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) {
+      toast.warning(t('newChat.chatInput.credentialSwitchFailed'));
+      return false;
+    }
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
       const navigationVersion = sessionNavigationVersionRef.current;
@@ -3169,12 +3179,25 @@ function CCAgentSessionContent({
           toast.warning(t('newChat.chatInput.switchFailed'));
           return false;
         }
+        let failureReason: string | undefined;
         applied = await switchPlugin({
           providerId: result.route.providerId,
           modelId: result.route.model,
           ...(result.route.agentDeviceId ? { deviceId: result.route.agentDeviceId } : {}),
           ...(isPluginEngineEffort(result.route.effort) ? { effort: result.route.effort } : {}),
-        }, { alreadyLocked: true });
+        }, {
+          alreadyLocked: true,
+          onFailure: reason => { failureReason = reason; },
+        }).catch((err: unknown) => {
+          failureReason = t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }));
+          return false;
+        });
+        if (!applied && current()) {
+          toast.warning(t('modelGroups.picker.switchFailedWhy', {
+            name: result.groupName || fallbackName,
+            reason: failureReason ?? t('ipcError.PRECONDITION_FAILED'),
+          }));
+        }
       } else {
         const pick = sessionModelPickRef.current;
         if (!pick) {
@@ -3977,7 +4000,7 @@ function CCAgentSessionContent({
       modelId: string,
       effort?: string,
       expectedRevision?: number,
-      options?: { taskChoice?: true; alreadyLocked?: boolean },
+      options?: PluginEngineSwitchOptions & { taskChoice?: true },
     ): Promise<boolean> => {
       if (!sessionId || !session?.providerId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
       if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -4001,7 +4024,11 @@ function CCAgentSessionContent({
         return true;
       } catch (err) {
         log.warn('plugin engine set-model failed', err);
-        toast.error(t('newChat.pluginEngines.modelChangeFailed'));
+        if (options?.onFailure) {
+          options.onFailure(t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.pluginEngines.modelChangeFailed' })));
+        } else {
+          toast.error(t('newChat.pluginEngines.modelChangeFailed'));
+        }
         return false;
       } finally {
         finish?.();
@@ -4077,9 +4104,13 @@ function CCAgentSessionContent({
 
   const handlePluginEngineSwitchSelect = useCallback(async (
     selection: PluginEngineSelection,
-    options?: { alreadyLocked?: boolean },
+    options?: PluginEngineSwitchOptions,
   ): Promise<boolean> => {
-    if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) return false;
+    if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) {
+      if (session?.status === 'archived') options?.onFailure?.(t('modelGroups.picker.taskGone'));
+      else if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
+      return false;
+    }
     if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
     const finishSwitch = options?.alreadyLocked ? null : beginAgentSwitchOperation(sessionId);
     const targetEngine = switchablePluginEngines.find((item) => isSamePluginEngineChoice(item, selection));
@@ -4089,12 +4120,14 @@ function CCAgentSessionContent({
       runningSessionPluginEngineChoice,
       activeSessionPluginEngineChoice,
     );
-    const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
-    const switchTo = () => api.switchSessionAgent(
-      sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', false,
-      pluginEngineDeviceId && !selection.deviceId && !pluginEngineAgentDeviceId
-        ? undefined : { agentDeviceId: selection.deviceId ?? null },
-    );
+    const switchTo = () => {
+      const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
+      return api.switchSessionAgent(
+        sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', false,
+        pluginEngineDeviceId && !selection.deviceId && !pluginEngineAgentDeviceId
+          ? undefined : { agentDeviceId: selection.deviceId ?? null },
+      );
+    };
     try {
       if (pluginEngineTask && selection.providerId === session.providerId
         && (selection.deviceId ?? null) === (pluginEngineAgentDeviceId ?? null)) {
@@ -4105,7 +4138,7 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { alreadyLocked: true });
+        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, alreadyLocked: true });
       }
       if ((await switchTo()).sameEngineSuperseded) return false;
       noteSafetyRefusalModelSwitched(selection.modelId);
@@ -4118,9 +4151,10 @@ function CCAgentSessionContent({
       }
       return true;
     } catch (err) {
-      toast.error(extractIpcError(err)
+      const reason = options?.onFailure || extractIpcError(err)
         ? t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }))
-        : err instanceof Error && err.message ? err.message : t('newChat.chatInput.agentSwitch.failed'));
+        : err instanceof Error && err.message ? err.message : t('newChat.chatInput.agentSwitch.failed');
+      (options?.onFailure ?? toast.error)(reason);
       return false;
     } finally {
       finishSwitch?.();
@@ -7052,6 +7086,7 @@ function CCAgentSessionContent({
             />
           )
         ) : null}
+        {showTaskActionBar && <TaskActionBar syncing={remoteLoading === 'inline-syncing'} />}
         {ownsRoute && session?.sideChatPromoted && (
           <LinkedSideChatOrigin
             key={JSON.stringify([session.id, session.parentSessionId, originDeviceId, originAccessAvailable])}
@@ -7123,7 +7158,7 @@ function CCAgentSessionContent({
         {sessionId && !remoteDeviceId && !botChatIdentity && !firstMessagePreview && !historyLoaded && !messages.length && !pendingQueue.length && (
           <LocalHistoryLoading key={sessionId} sessionId={sessionId} />
         )}
-        {remoteLoading === 'inline-syncing' && (
+        {!showTaskActionBar && remoteLoading === 'inline-syncing' && (
           <RemoteSessionLoading
             compact
             reserveCornerActions={ownsRoute && !compactToolbar && !inCompanionSplitPane}
@@ -7190,6 +7225,7 @@ function CCAgentSessionContent({
                 <SessionRunningStatusBar
                   key={sessionId}
                   liveSessionId={confirmedSessionId}
+                  agentKind={session?.agentKind}
                   waitingRemoteStart={waitingRemoteStart}
                   sessionKey={sessionId ?? null}
                   clockDeviceId={turnActiveDeviceId}
@@ -8102,6 +8138,7 @@ export function RunningStatusBar({
   preparing = false,
   queuedWaiting = false,
   reconnectStatus = null,
+  agentKind,
   tokenUsage,
   outputTokens = 0,
   generationDurationMs = 0,
@@ -8135,6 +8172,7 @@ export function RunningStatusBar({
   preparing?: boolean;
   queuedWaiting?: boolean;
   reconnectStatus?: string | null;
+  agentKind?: string | null;
   tokenUsage: number;
   outputTokens?: number;
   generationDurationMs?: number;
@@ -8278,6 +8316,9 @@ export function RunningStatusBar({
   const tokenCountText = t('chat.runningStatus.tokenCount', {
     tokens: formatRunningTokenCount(displayTokens),
   });
+  const tokenCountHint = agentKind === 'cc' && tokenUsage > 0
+    ? t('chat.runningStatus.claudeTokenCountHint')
+    : undefined;
   const rateHistory = useRunningTokenRateHistory({
     sessionKey,
     startedAt,
@@ -8425,6 +8466,7 @@ export function RunningStatusBar({
                   (usageMeta.kind === 'rate' && (rateText === null || elapsedText === null) && displayTokens > 0)
                 }
                 tokenUsage={displayTokens}
+                tokenCountHint={tokenCountHint}
                 averageRate={averageRate}
                 outputTokens={tokenSpeed?.totalOutputTokens ?? rateOutputTokens}
                 history={rateHistory}
@@ -8459,9 +8501,15 @@ export function RunningStatusBar({
                   <>
                     {elapsedText && <span className="text-13 font-medium text-[var(--status-bar-meta)]">&middot;</span>}
                     <ArrowDown size={13} className="shrink-0 text-[var(--status-bar-meta)]" />
-                    <span className="text-13 font-medium text-[var(--status-bar-meta)]">
-                      <RunningTokenCount tokenUsage={tokenUsage} />
-                    </span>
+                    <Tip text={tokenCountHint} contentClassName="max-w-72 break-normal">
+                      <span
+                        className="text-13 font-medium text-[var(--status-bar-meta)]"
+                        aria-description={tokenCountHint}
+                        tabIndex={tokenCountHint ? 0 : undefined}
+                      >
+                        <RunningTokenCount tokenUsage={tokenUsage} />
+                      </span>
+                    </Tip>
                   </>
                 )}
               </>

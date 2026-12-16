@@ -1,4 +1,5 @@
 import { createContext, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { RightTabsWidthScope } from './rightTabsWidthPrefs';
 
 export interface SidebarPresentation {
   collapsed: boolean;
@@ -91,6 +92,7 @@ export function useSidebarPresentation(
   retractOnUnready = true,
   tasklessRoute = false,
   skipNextNativeCollapseRef?: { current: boolean },
+  expansionScope: RightTabsWidthScope = 'default',
 ): SidebarPresentation {
   const [presentation, setPresentation] = useState<SidebarPresentation>({ collapsed, instant: false });
   const expansion = useRef(expansionWidth);
@@ -99,6 +101,9 @@ export function useSidebarPresentation(
   userResize.current = userToggle;
   const passive = useRef(passiveReveal);
   passive.current = passiveReveal;
+  const scopeRef = useRef(expansionScope);
+  scopeRef.current = expansionScope;
+  const lastSyncedScope = useRef(expansionScope);
   const previous = useRef<boolean | null>(null);
   const previousUserToggle = useRef(userToggle);
   const everReady = useRef(false);
@@ -126,6 +131,7 @@ export function useSidebarPresentation(
     }
     const userReopened = ready && !collapsed && turnedUser && !ownsWidth.current;
     if (ready && wasCollapsed === collapsed && !userReopened) return;
+    lastSyncedScope.current = scopeRef.current;
     const id = ++generation.current;
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
@@ -137,6 +143,10 @@ export function useSidebarPresentation(
       setPresentation({ collapsed: true, instant: false });
       return;
     }
+    const callResize = (fn: NonNullable<typeof resize>, value: number) =>
+      scopeRef.current !== 'default'
+        ? fn(value, undefined, undefined, scopeRef.current)
+        : fn(value);
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     const gap = beforeGap.current;
     const relanded = openingFromMount && !userResize.current
@@ -151,7 +161,7 @@ export function useSidebarPresentation(
       const autoSettled = !ready && wasCollapsed === false && !retractOnUnready;
       if (!ready && wasCollapsed === false && resize && retractOnUnready) {
         preExpandViewport.current = null;
-        void resize(0).catch(() => undefined);
+        void callResize(resize, 0).catch(() => undefined);
       } else if (autoSettled) {
         preExpandViewport.current = null;
       }
@@ -222,7 +232,7 @@ export function useSidebarPresentation(
     };
     window.addEventListener('resize', tryViewport, { signal: listener.signal });
     pollFrame = requestAnimationFrame(poll);
-    void resize(requested).then((delta) => {
+    void callResize(resize, requested).then((delta) => {
       if (!active) return;
       if (id !== generation.current) {
         stopWaiting();
@@ -242,6 +252,18 @@ export function useSidebarPresentation(
       setPresentation({ collapsed, instant: false });
     });
   }, [collapsed, ready, root, sessionKey, userToggle, retractOnUnready, tasklessRoute]);
+
+  useLayoutEffect(() => {
+    if (!ready || collapsed) {
+      lastSyncedScope.current = expansionScope;
+      return;
+    }
+    if (lastSyncedScope.current === expansionScope) return;
+    lastSyncedScope.current = expansionScope;
+    const resize = window.electronAPI.windowSidebarExpansion;
+    if (!resize) return;
+    void Promise.resolve(resize(0, undefined, undefined, expansionScope, true)).catch(() => undefined);
+  }, [collapsed, expansionScope, ready]);
 
   useLayoutEffect(() => () => {
     previous.current = null;

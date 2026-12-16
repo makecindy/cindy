@@ -502,8 +502,11 @@ export function groupSessions(
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(s));
     const noPhysicalMessages = (s._count?.messages ?? 0) === 0;
     const isOrcaLead = isOrcaLeadSession(s);
-    const isAutoPlacedSession =
-      !!s.companion?.taskProjectDir || s.source === 'scheduler' || s.source === 'plugin' || s.id === options.provisionalDraftTaskId;
+    const isAutoPlacedSession = !!s.companion?.taskProjectDir
+      || (s.workspaceKind === 'project' && !!s.createdBySession?.sessionId)
+      || s.source === 'scheduler'
+      || s.source === 'plugin'
+      || s.id === options.provisionalDraftTaskId;
     if (
       dir == null ||
       (!options.includeDraftsInProjects &&
