@@ -394,7 +394,7 @@ describe('Pi device-hosted guest sessions', () => {
       expect(env.CINDY_PI_KEY_BYOM_B).toBe('key-b');
       expect(env.CINDY_PI_BYOM_B_HEADER_authorization).toBe('header-b');
       expect(env.CINDY_PI_UNREFERENCED).toBe('stray');
-      expect(Object.keys(readSubagentRoutes(env)).sort()).toEqual(['denied-model', 'm', 'model-a', 'model-b']);
+      expect(env.CINDY_PI_SUBAGENT_RUNTIME_FILE).toBeUndefined();
       expect(new Set(registered)).toEqual(new Set(['byom-a', 'byom-b', null]));
       expect(JSON.parse(env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS!)).toEqual([
         { id: 'byom-a', name: 'byom-a', provider: 'byom-a', keyEnv: 'CINDY_PI_KEY_BYOM_A', remoteProviderId: 'byom-a' },
