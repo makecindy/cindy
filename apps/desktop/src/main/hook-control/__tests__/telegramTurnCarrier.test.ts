@@ -180,6 +180,43 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     expect(texts).not.toContain('第 3 帧');
   });
 
+  it('25s 429 退避期间 15 次连续进度更新绝不齐射重复 edit，仅在退避完成后尾沿补发 1 次最新帧', async () => {
+    const h = harness();
+    h.carrier.update('第 0 帧');
+    await advance(THROTTLE_MS);
+    h.reply({ ok: true, messageId: '1' });
+    await flushMicrotasks();
+
+    h.carrier.update('第 1 帧');
+    await advance(THROTTLE_MS);
+    expect(h.sent).toHaveLength(2);
+    h.reply({ ok: false, channelErrorCode: 429, retryAfterMs: 25_000, error: 'Too Many Requests' });
+    await flushMicrotasks();
+
+    for (let i = 2; i <= 16; i += 1) {
+      h.carrier.update(`第 ${i} 帧`);
+      await advance(THROTTLE_MS);
+    }
+    expect(h.sent).toHaveLength(2);
+
+    await advance(2_500);
+    expect(h.sent).toHaveLength(3);
+    expect(h.last().payload.action).toMatchObject({ kind: 'edit', messageId: '1', text: '第 1 帧' });
+
+    h.reply({ ok: true });
+    await flushMicrotasks();
+    expect(h.sent).toHaveLength(3);
+
+    await advance(THROTTLE_MS);
+    expect(h.sent).toHaveLength(4);
+    expect(h.last().payload.action).toMatchObject({ kind: 'edit', messageId: '1', text: '第 16 帧' });
+    h.reply({ ok: true });
+    await flushMicrotasks();
+
+    await advance(THROTTLE_MS * 3);
+    expect(h.sent).toHaveLength(4);
+  });
+
   it('回执未知(超时)时首帧 send 原样重发(同 opId 同正文), 对账成功后补 edit 到最新帧', async () => {
     const h = harness({ resultTimeoutMs: 5_000 });
     h.carrier.update('A');

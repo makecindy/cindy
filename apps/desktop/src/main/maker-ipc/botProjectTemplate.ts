@@ -7,7 +7,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 11;
+export const TEAMMATE_TEMPLATE_VERSION = 14;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
@@ -74,14 +74,19 @@ function mergedHeader(next: string, current: string, previousStandard: string | 
   return next.replace(/^(---\n[\s\S]*?)\n---\n/, (_all, head: string) => `${head}\n${added.join('\n')}\n---\n`);
 }
 
+const START_TASK_STEP = '3. Otherwise create one with `send_to_session` and no `target_session_id`: a short `title`, the `project_path`, and the brief as the message.';
+const handoffBody = (standard: string) => body(standard).replace(
+  START_TASK_STEP + ' Keep the engine and model unless the user asked for others.', START_TASK_STEP,
+);
+
 function layeredContent(rawCurrent: string, rawPrevious: string | null, next: string): string {
   const current = lf(rawCurrent);
   const previousStandard = rawPrevious === null ? null : lf(rawPrevious);
   const { standard, own } = standardPart(current);
-  const mine = body(standard);
+  const mine = handoffBody(standard);
   const carried: string[] = [];
   if (previousStandard !== null) {
-    const before = body(standardPart(previousStandard).standard);
+    const before = handoffBody(standardPart(previousStandard).standard);
     if (before !== mine) {
       const lines = createTwoFilesPatch('earlier standard', 'your version', `${before}\n`, `${mine}\n`, '', '', { context: 10_000 }).split('\n');
       const first = lines.findIndex(line => line.startsWith('@@'));
@@ -195,7 +200,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '1. Choose the project. Work on a repository or folder belongs to that project: find it with `list_projects` (in `cindy_helper`) and pass its path as `project_path`. Without it the task stays in this buddy\'s own project, which is right only for work about this buddy or work with no project. If the work belongs to no registered project, ask the user rather than guessing.',
       '2. Reuse before creating. If the work continues an existing task (the same pull request, issue or feature), find it with `list_sessions` and send to it with `target_session_id`.',
-      '3. Otherwise create one with `send_to_session` and no `target_session_id`: a short `title`, the `project_path`, and the brief as the message. Keep the engine and model unless the user asked for others.',
+      START_TASK_STEP,
       '4. Write the brief so the task can work alone: what is wanted, the decisions and constraints the user gave so far, how to tell it is done, and the report-back request below. The task can read this conversation with `get_chat_history` (your session id comes with the message); point to it for background instead of copying everything.',
       '5. Tell the user in a line or two which task you started, in which project, and what it will do. Then stop: do not do the same work here as well.',
       '',
@@ -206,6 +211,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`>. Send back right away instead of waiting when you are blocked, need the user\'s decision or approval, or fail."',
       '- Ask for this shape: the outcome in one line; what changed (files, pull request links); how it was checked; what is left or risky; what the user has to decide.',
       '- When a report comes back, read it against what was asked. If something is missing or wrong, ask that task to fix it; do not redo the work yourself. Then tell the user in a few lines, with the links.',
+      '- Once a one-off task has delivered its result and needs no ongoing follow-up, archive it cleanly with `archive_sessions` (`only_if_safe: true`); leave tasks active if they are still waiting on a pull request, CI, or an external reply, still need follow-up, have a worktree, or were taken over by the user.',
       '- For long or important work, also create a one-time schedule that reads the task\'s `get_task_digest` later, in case the task never reports.',
       '',
       '## Scheduled work',
@@ -220,6 +226,10 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '## While it runs',
       '',
       '- When asked how things are going, read `get_task_digest` for each task; open the full history only when needed. Do not wait in a loop.',
+      '- When sending a message to an existing task with `send_to_session`, inspect first when unsure what it is currently executing or what is already waiting in its queue: read `get_task_digest` (`phase`, `current_action_summary`, `last_user_ask`, `queued_count`), and call `list_session_queue` if `queued_count > 0` or prior queued messages might conflict. Then decide between `delivery: "queue"` (default) and `delivery: "steer"` based on intent:',
+      '  - Use `delivery: "steer"` when correcting direction, stopping wrong work, or supplying urgent constraints/decisions the active turn depends on. If the task is already idle it starts normally; if steering is unavailable it falls back to queueing safely (check `steered` and `steer_fallback_reason` in the receipt).',
+      '  - Keep `delivery: "queue"` (default) for independent follow-up work, next steps that can wait for the current turn to finish, or non-urgent additions.',
+      '  - When a `queued` receipt reports `queue_position` / `other_queued_messages`, use `update_session_queued_message` / `cancel_session_queued_message` / `steer_session_queued_message` / `move_session_queued_message` to revise, withdraw, or promote conflicting items instead of stacking "ignore earlier message". Use `stop_session_turn` before sending only when the current turn must be abandoned and replaced completely.',
       '',
       OWN_RULES_HEADING,
       '',

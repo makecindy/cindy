@@ -34,6 +34,7 @@ import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
 import { useStructuredDiagnosticsStatus } from '@/hooks/useStructuredDiagnosticsStatus';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
+import type { AutoUpdateWindow } from '@cindy/device-link';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
@@ -117,18 +118,22 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       .then(
         (latest) => {
           if (!mounted.current) return;
-          const failed = latest.latestCheckFailed;
-          setState((prev) => ({
-            ...prev,
-            loading: false,
-            version: latest.version,
-            error: latest.error,
-            latestVersion: failed ? prev.latestVersion : latest.latestVersion,
-            updateAvailable: failed ? false : latest.updateAvailable,
-            checkFailed: failed,
-            checkedAt: failed ? prev.checkedAt : Date.now(),
-            checking: false,
-          }));
+          const probeFailed = !latest.version && latest.error !== 'binary_not_ready';
+          const failed = latest.latestCheckFailed || probeFailed;
+          setState((prev) => {
+            const keepPreviousVersion = probeFailed && Boolean(prev.version);
+            return {
+              ...prev,
+              loading: false,
+              version: keepPreviousVersion ? prev.version : latest.version,
+              error: keepPreviousVersion ? prev.error : latest.error,
+              latestVersion: failed ? prev.latestVersion : latest.latestVersion,
+              updateAvailable: failed ? false : latest.updateAvailable,
+              checkFailed: failed,
+              checkedAt: failed ? prev.checkedAt : Date.now(),
+              checking: false,
+            };
+          });
         },
         () => {
           if (mounted.current) {
@@ -284,14 +289,20 @@ function AgentVersionRow({
     if (!targetVersion) return;
     preparingRef.current = true;
     setPreparing(true);
+    let appliedWithoutRelaunch = false;
     try {
-      await window.electronAPI.prepareHarnessUpdate(kind, targetVersion);
+      const prepared = await window.electronAPI.prepareHarnessUpdate(kind, targetVersion);
+      appliedWithoutRelaunch = prepared?.applied === true;
     } catch {
       toast.error(t('settings.about.harnessUpdateFailed'));
       return;
     } finally {
       preparingRef.current = false;
       if (active.current) setPreparing(false);
+    }
+    if (appliedWithoutRelaunch) {
+      if (active.current) onCheck();
+      return;
     }
     if (!canUpdate() || stateRef.current.latestVersion !== targetVersion) return;
     const confirmed = await confirm({
@@ -830,30 +841,65 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
   };
 
   const disabled = state.loading || saving;
-  const windowOptions = buildAutoUpdateWindowOptions(t, state.autoUpdateWindow);
 
+  return (
+    <>
+      <AutoUpdatePolicyRowsView
+        enabled={state.autoRelaunchOnIdle}
+        autoUpdateWindow={state.autoUpdateWindow}
+        timeZone={state.timeZone}
+        disabled={disabled}
+        onToggle={(next) => void handleToggle(next)}
+        onWindowChange={(value) => void handleWindowChange(value)}
+        reset={{ customized: state.isCustomized, disabled, onReset: () => void handleReset() }}
+      />
+      {showScheduledRelaunch && (
+        <ScheduledRelaunchRows
+          setting={state.scheduledRelaunch ?? null}
+          timeZone={state.timeZone}
+          disabled={disabled}
+          onSave={saveScheduledRelaunch}
+        />
+      )}
+    </>
+  );
+}
+
+export function AutoUpdatePolicyRowsView({
+  enabled,
+  autoUpdateWindow,
+  timeZone,
+  disabled,
+  onToggle,
+  onWindowChange,
+  reset,
+}: {
+  enabled: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  timeZone?: string | null;
+  disabled: boolean;
+  onToggle(next: boolean): void;
+  onWindowChange(value: string): void;
+  reset?: DefaultOverrideReset;
+}) {
+  const { t } = useTranslation();
+  const windowOptions = buildAutoUpdateWindowOptions(t, autoUpdateWindow);
   return (
     <>
       <SettingsRow
         title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
         hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
-        trailing={
-          <div className="flex shrink-0 items-center gap-2">
-            <DefaultOverrideControls
-              isCustomized={state.isCustomized}
-              disabled={disabled}
-              onReset={handleReset}
-            />
-            <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
-              checked={state.autoRelaunchOnIdle}
-              disabled={disabled}
-              onCheckedChange={handleToggle}
-              aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
-            />
-          </div>
-        }
+        trailing={withDefaultOverride(
+          <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={onToggle}
+            aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
+          />,
+          reset,
+        )}
       />
-      {state.autoRelaunchOnIdle && (
+      {enabled && (
         <SettingsRow
           title={
             <span id={aboutSettings.autoUpdateWindowLabel.targetId}>
@@ -861,30 +907,22 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
             </span>
           }
           hint={
-            state.timeZone
-              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone: state.timeZone })
+            timeZone
+              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone })
               : t(aboutSettings.autoUpdateWindowLabel.descriptionKey)
           }
           trailing={
             <Select
               data-setting-id={aboutSettings.autoUpdateWindowLabel.id}
               label={t(aboutSettings.autoUpdateWindowLabel.titleKey)}
-              value={serializeAutoUpdateWindow(state.autoUpdateWindow)}
+              value={serializeAutoUpdateWindow(autoUpdateWindow)}
               options={windowOptions}
-              onValueChange={handleWindowChange}
+              onValueChange={onWindowChange}
               disabled={disabled}
               size="compact"
               width="sm"
             />
           }
-        />
-      )}
-      {showScheduledRelaunch && (
-        <ScheduledRelaunchRows
-          setting={state.scheduledRelaunch ?? null}
-          timeZone={state.timeZone}
-          disabled={disabled}
-          onSave={saveScheduledRelaunch}
         />
       )}
     </>

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { actualSourceIdForModel, isCodexGatewayWireModel, type ProviderView } from '@cindy/model-providers';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 
 import {
@@ -158,6 +159,7 @@ export function SessionSubscriptionAccountProvider({
   const pool =
     isSubscriptionProvider(providerId) && (sessionId || nativeSessionId) ? providerId : null;
   const remoteDeviceId = deviceId || null;
+  const sharedTaskGuest = isSharedTaskPeer(remoteDeviceId);
   const implicitCodex = pool === 'openai' && routeProviderId === null;
   const route = implicitCodex ? null : routeProviderId || pool;
   const ownerGeneration = useOptionalDataOwnerGeneration();
@@ -194,7 +196,7 @@ export function SessionSubscriptionAccountProvider({
       const request = ++latest;
       let view: ReadResult | null = null;
       const unsupportedKey = remoteDeviceId ? unsupportedQueryKey(remoteDeviceId, reconnectEpoch) : '';
-      if (!remoteDeviceId || !sessionQueryKnownUnsupported(unsupportedKey)) {
+      if (!sharedTaskGuest && (!remoteDeviceId || !sessionQueryKnownUnsupported(unsupportedKey))) {
         try {
           const raw = remoteDeviceId
             ? await window.electronAPI.deviceLink.invoke(
@@ -211,7 +213,7 @@ export function SessionSubscriptionAccountProvider({
             rememberUnsupportedSessionQuery(unsupportedKey);
         }
       }
-      if (!view && route === pool && remoteDeviceId && nativeSessionId)
+      if (!view && !sharedTaskGuest && route === pool && remoteDeviceId && nativeSessionId)
         view = await readOlderHostTaskUsage(remoteDeviceId, pool, nativeSessionId).catch(() => null);
       if (!view) {
         const previous = lastKnown.get(key);
@@ -224,6 +226,11 @@ export function SessionSubscriptionAccountProvider({
       remember(view);
     };
     void refresh();
+    if (sharedTaskGuest) {
+      return () => {
+        disposed = true;
+      };
+    }
     const timer = foreground
       ? window.setInterval(() => {
           if (lastKnown.get(key)?.view.state !== 'legacy') void refresh();
@@ -242,7 +249,7 @@ export function SessionSubscriptionAccountProvider({
       offChanged?.();
       window.removeEventListener('focus', onFocus);
     };
-  }, [pool, route, key, remoteDeviceId, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicitCodex]);
+  }, [pool, route, key, remoteDeviceId, sharedTaskGuest, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicitCodex]);
 
   const loading = useMemo<SessionSubscriptionAccountState | null>(
     () => (pool ? { providerId: pool, state: 'loading' } : null),

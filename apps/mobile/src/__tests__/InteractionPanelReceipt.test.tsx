@@ -9,12 +9,14 @@ import {
   classifyAskUserCard,
 } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
+import { OwnedSharedTasksContext } from '@/session/ownedSharedTasks';
+import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
-import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft } from '@/session/interactionDraftStore';
+import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft, readPluginPublishDraft, savePluginPublishDraft } from '@/session/interactionDraftStore';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/chatFilePathContext';
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
@@ -32,6 +34,12 @@ vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: s
 
 const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
+const publishDirectory = vi.hoisted(() => vi.fn());
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ apiFetch: publishDirectory }) }));
+vi.mock('@/session/SheetModal', () => ({
+  SheetModal: ({ visible, children, keyboardAvoidingBehavior }: { visible: boolean; children: ReactNode; keyboardAvoidingBehavior?: string }) =>
+    visible ? <div data-keyboard-behavior={keyboardAvoidingBehavior}>{children}</div> : null,
+}));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
 const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
@@ -72,7 +80,7 @@ vi.mock('react-native', async () => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
-  return { View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+  return { Platform: { OS: 'ios' }, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
     Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
@@ -1323,7 +1331,7 @@ it('opens only the target computer desktop without resolving or authorizing the 
   await click('interaction.pluginSetup.remoteDesktop');
   await click('interaction.pluginSetup.remoteDesktop');
   expect(push).toHaveBeenCalledTimes(1);
-  expect(push).toHaveBeenLastCalledWith({ pathname: '/devices/desktop/[deviceId]', params: { deviceId: 'd1', deviceName: 'another computer' } });
+  expect(push).toHaveBeenLastCalledWith({ pathname: '/devices/desktop/[deviceId]', params: { deviceId: 'd1', deviceName: 'Unnamed computer' } });
   expect(resolveInteraction).not.toHaveBeenCalled(); expect(invoke).not.toHaveBeenCalled();
   expect(host.querySelector('input')).toBeNull();
   forwardNavigationLock.reset();
@@ -1829,6 +1837,44 @@ it('renders compact step badges for unlabeled questions and inlines follow-up to
   expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
 });
 
+it('shows the saved answer without a host badge in a personal session', async () => {
+  const classification = classifyAskUserCard({
+    status: 'answered', questions: [{ id: 'q', question: 'Continue?' }],
+    answers: { q: 'Yes' }, answeredBy: { kind: 'owner' },
+  });
+  await act(async () => root.render(<AskUserHistoryCard sessionId="s1" deviceId="desktop" classification={classification} />));
+  expect(host.textContent).toContain('Yes');
+  expect(host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')).toBeNull();
+});
+
+it('tracks the specific shared task on the host and guest while retaining collaborator names', async () => {
+  const task = { sessionId: 's1', hostDeviceId: 'desktop', ownerAccountId: 'me',
+    sharedTaskId: 'share', title: 'Hosted', revision: 1 };
+  const renderCard = async (deviceId: string, tasks: typeof task[], member = false) => {
+    await act(async () => root.render(
+      <OwnedSharedTasksContext.Provider value={{ tasks, sessions: indexOwnedSharedHomeSessions(tasks) }}>
+        <AskUserHistoryCard
+          sessionId="s1"
+          deviceId={deviceId}
+          classification={classifyAskUserCard({
+            status: 'answered', questions: [{ id: 'q', question: 'Continue?' }], answers: { q: 'Yes' },
+            answeredBy: member ? { kind: 'shared_member', displayName: 'Fico' } : { kind: 'owner' },
+          })}
+        />
+      </OwnedSharedTasksContext.Provider>,
+    ));
+    expect(host.textContent).toContain('Yes');
+    return host.querySelector('[data-testid="message.askUserCard.collaboratorBadge"]')?.textContent;
+  };
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [task])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('other', [task])).toBeUndefined();
+  expect(await renderCard('desktop', [{ ...task, sessionId: 'other' }])).toBeUndefined();
+  expect(await renderCard(sharedTaskHostPeer('share', 'desktop'), [])).toBe('interaction.panel.answeredByOwner');
+  expect(await renderCard('desktop', [])).toBeUndefined();
+  expect(await renderCard('desktop', [], true)).toContain('interaction.panel.answeredByCollaboratorNamed');
+});
+
 it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {
   const trustRequest = {
     request: {
@@ -1885,4 +1931,52 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
   });
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).toBeNull();
+});
+
+
+it('restores the chosen publish scope when the phone panel remounts and clears it after confirmation', async () => {
+  publishDirectory.mockResolvedValue({ departments: [
+    { id: 'art', name: 'Art', parentId: null }, { id: 'design', name: 'Design', parentId: 'art' },
+  ] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-keyboard-behavior="padding"]')).not.toBeNull();
+  const specify = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'interaction.pluginPublish.specified');
+  await act(async () => specify!.click());
+  const confirm = host.querySelector<HTMLButtonElement>('[data-testid="interaction.publish.confirm"]')!;
+  expect(confirm.disabled).toBe(true);
+  const child = () => Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Design · Art')!;
+  await act(async () => child().click());
+  const department = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Art');
+  expect(department).toBeDefined();
+  await act(async () => department!.click());
+  expect(child().disabled).toBe(true);
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness />));
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true, visibilityAudience: { type: 'matchAny', departmentIds: ['art'] },
+  });
+  expect(readPluginPublishDraft('s1', requestId)).toBeUndefined();
+});
+
+it('clears only the matching publish draft on desktop dismissal or an authoritative pending snapshot', () => {
+  const draft = { mode: 'matchAny' as const, departmentIds: [], members: [], emails: ['dev@example.test'], roles: [] };
+  savePluginPublishDraft('s1', 'settled', draft);
+  savePluginPublishDraft('s1', 'still-pending', draft);
+  savePluginPublishDraft('s2', 'other-task', draft);
+  remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'plugin_publish_confirm', requestId: 'still-pending' } }]);
+  expect(readPluginPublishDraft('s1', 'settled')).toBeUndefined();
+  expect(readPluginPublishDraft('s1', 'still-pending')).toEqual(draft);
+  remoteSessionStore.setPendingInteractions('s1', [], { changedDuringRead: key => key === 'request:still-pending' });
+  expect(readPluginPublishDraft('s1', 'still-pending')).toEqual(draft);
+  remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'still-pending', reason: 'resolved' });
+  expect(readPluginPublishDraft('s1', 'still-pending')).toBeUndefined();
+  expect(readPluginPublishDraft('s2', 'other-task')).toEqual(draft);
 });

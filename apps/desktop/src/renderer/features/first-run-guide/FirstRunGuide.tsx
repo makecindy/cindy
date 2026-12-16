@@ -51,6 +51,7 @@ import { startChecklistWalkthrough } from '@/features/setup-migration/SetupMigra
 import { useProviderOnboarding, type ProviderOnboardingRow } from '@/hooks/useProviderOnboarding';
 import { useProviders } from '@/hooks/useProviders';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
+import { useSessionImportJob } from '@/hooks/useSessionImportJob';
 import { providerMonogram } from '@/lib/providerModels';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -59,6 +60,7 @@ import { themeService } from '@/themes/theme-service';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localCliDisplayName } from '../../../shared/localCliDetect';
 import {
+  canQuickImport,
   IMPORT_CONFIRM_BYTES,
   IMPORT_CONFIRM_COUNT,
   type ImportCandidate,
@@ -103,7 +105,7 @@ interface SourceTasks {
 function tasksBySource(scan: ImportScanResult | null): SourceTasks[] {
   const groups = new Map<ImportSourceId, SourceTasks>();
   for (const candidate of scan?.candidates ?? []) {
-    if (candidate.hidden || candidate.unsupportedVersion || candidate.missingDir) continue;
+    if (!canQuickImport(candidate)) continue;
     const group = groups.get(candidate.source) ?? { source: candidate.source, keys: [], bytes: 0 };
     group.keys.push(candidate.key);
     group.bytes += candidate.sizeBytes;
@@ -114,7 +116,7 @@ function tasksBySource(scan: ImportScanResult | null): SourceTasks[] {
 
 function recentTasksOf(scan: ImportScanResult | null): ImportCandidate[] {
   return (scan?.candidates ?? [])
-    .filter((candidate) => !candidate.hidden && !candidate.unsupportedVersion && !candidate.missingDir)
+    .filter(canQuickImport)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, RECENT_TASKS_LIMIT);
 }
@@ -183,10 +185,11 @@ function FirstRunGuideBody({
   const [importTab, setImportTab] = useState<'recent' | 'source'>('recent');
   const [selectedRecentKeys, setSelectedRecentKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [checkedSources, setCheckedSources] = useState<ReadonlySet<ImportSourceId>>(() => new Set());
-  const [importState, setImportState] = useState<'idle' | 'starting' | 'started' | 'failed'>('idle');
-  const [activeJob, setActiveJob] = useState<ImportJobView | null>(null);
+  const [startState, setStartState] = useState<'idle' | 'starting' | 'failed'>('idle');
   const openedAtRef = useRef(Date.now());
-  const startedJobIdRef = useRef<string | null>(null);
+  const acceptImportJob = useCallback((view: ImportJobView) => view.startedAt >= openedAtRef.current, []);
+  const { job: activeJob, load: loadImportJob } = useSessionImportJob(acceptImportJob);
+  const importState = activeJob ? 'started' : startState;
   const wasParkedRef = useRef(parked);
   const [balance, setBalance] = useState<ModelAccessBalance | null | undefined>(undefined);
   const parkedLocationRef = useRef<string | null>(null);
@@ -204,40 +207,22 @@ function FirstRunGuideBody({
   }, [step]);
 
   useEffect(() => {
-    const off = window.electronAPI?.localDb?.sessionImport?.onProgress?.((view) => {
-      if (startedJobIdRef.current && view.requestId !== startedJobIdRef.current) return;
-      if (!startedJobIdRef.current && view.startedAt < openedAtRef.current) return;
-      startedJobIdRef.current = view.requestId;
-      setActiveJob(view);
-      setImportState('started');
-    });
-    return () => { off?.(); };
-  }, []);
-
-  useEffect(() => {
     const resumed = wasParkedRef.current && !parked;
     wasParkedRef.current = parked;
     if (!resumed || stepRef.current !== 'import') return;
-    let cancelled = false;
+    const controller = new AbortController();
     const sessionImportApi = window.electronAPI?.localDb?.sessionImport;
-    void sessionImportApi?.status?.().then((view) => {
-      if (cancelled || !view) return;
-      if (startedJobIdRef.current === view.requestId || view.startedAt >= openedAtRef.current) {
-        startedJobIdRef.current = view.requestId;
-        setActiveJob(view);
-        setImportState('started');
-      }
-    }).catch(() => undefined);
+    void loadImportJob({ signal: controller.signal }).catch(() => undefined);
     void sessionImportApi?.scan?.({ force: true }).then((result) => {
-      if (cancelled || !result) return;
+      if (controller.signal.aborted || !result) return;
       setScan(result);
       const validKeys = new Set(recentTasksOf(result).map((item) => item.key));
       setSelectedRecentKeys((current) => new Set([...current].filter((key) => validKeys.has(key))));
       const validSources = new Set(tasksBySource(result).map((group) => group.source));
       setCheckedSources((current) => new Set([...current].filter((source) => validSources.has(source))));
     }).catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [parked]);
+    return () => controller.abort();
+  }, [loadImportJob, parked]);
 
   useEffect(() => {
     let cancelled = false;
@@ -361,16 +346,12 @@ function FirstRunGuideBody({
       });
       if (!accepted) return;
     }
-    setImportState('starting');
+    setStartState('starting');
     try {
-      const view = await window.electronAPI.localDb.sessionImport.start(selectedKeys);
-      if (view?.requestId) {
-        startedJobIdRef.current = view.requestId;
-        setActiveJob(view);
-      }
-      setImportState('started');
+      await loadImportJob({ keys: selectedKeys });
+      setStartState('idle');
     } catch {
-      setImportState('failed');
+      setStartState('failed');
     }
   };
 

@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { promises as fs } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { gitMarkers, inspectDirectory } from '../importDirectoryProcess';
 import { invalidateImportScan, scanImportSources } from '../scan';
 import type { SourceSession } from '../types';
+import { installImportRuntime } from '../sessionImportOwnership';
+import * as desktopRuntime from '../sessionImportRuntime.desktop';
+
+installImportRuntime(desktopRuntime);
 
 const fixtures = vi.hoisted(() => ({ sessions: [] as SourceSession[] }));
 vi.mock('../sources/index.js', () => ({
@@ -44,6 +49,8 @@ it('distinguishes missing directories, ordinary repositories and linked worktree
     await writeFile(path.join(linked, '.git'), 'gitdir: ../ordinary/.git/worktrees/linked\n');
     expect(await inspectDirectory(ordinary)).toEqual({ exists: true, worktreeRoot: null });
     expect(await inspectDirectory(dir)).toEqual({ exists: true, worktreeRoot: null });
+    vi.spyOn(fs, 'stat').mockRejectedValueOnce(Object.assign(new Error('Access denied'), { code: 'EACCES' }));
+    expect((await inspectDirectory(dir)).exists).toBeNull();
     expect(await inspectDirectory(path.join(dir, 'gone'))).toEqual({ exists: false, worktreeRoot: null });
     expect(await inspectDirectory(path.join(linked, 'removed'))).toEqual({
       exists: false, worktreeRoot: ordinary.replace(/\\/g, '/'),
@@ -96,19 +103,59 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const initial = scanImportSources();
-  const same = scanImportSources(true);
+  const same = scanImportSources();
   await vi.advanceTimersByTimeAsync(1);
   expect(sent).toEqual(offline.slice(0, 2));
   expect((await readFile(new URL('../../../../package.json', import.meta.url))).length).toBeGreaterThan(0);
   await vi.runAllTimersAsync();
   const result = await initial;
   expect(await same).toBe(result);
-  expect(result.candidates.filter(c => c.missingDir).map(c => c.id)).toEqual(['0', '1', '2', 'copy', 'crash', 'send']);
+  expect(result.candidates.filter(c => c.missingDir === null).map(c => c.id)).toEqual(['0', '1', '2', 'copy', 'crash', 'send']);
   expect(result.candidates.find(c => c.id === 'online')?.groupKey).toEqual(result.candidates.find(c => c.id === 'local')?.groupKey);
   expect(result.candidates.find(c => c.id === 'dialogue')?.dialogue).toBe(true);
   expect(result.hiddenCounts.imported).toBe(1);
   expect(sent).toEqual([...offline, 'failed-helper', 'failed-send', online, local]);
   expect(children.every(child => child.kill.mock.calls.length === 1)).toBe(true);
   recover = true;
-  expect((await scanImportSources(true)).candidates.every(c => !c.missingDir)).toBe(true);
+  expect((await scanImportSources(true)).candidates.every(c => c.missingDir === false)).toBe(true);
+});
+
+it('retains confirmed existence when Git lookup stalls and gives an unresolved forced probe a bounded second deadline', async () => {
+  vi.useFakeTimers();
+  const roots = ['slow', 'git-stalled', 'offline', 'gone'];
+  fixtures.sessions = roots.map(cwd => ({
+    source: 'codex', sourceSessionId: cwd, cwd, title: cwd, createdAt: 0, updatedAt: 0,
+    archived: false, sizeBytes: 0, locator: '',
+  }));
+  const lifetimes: Array<[string, number]> = [];
+  class Child extends EventEmitter {
+    lastRequest = '';
+    started = 0;
+    kill() {
+      lifetimes.push([this.lastRequest, Date.now() - this.started]);
+      return true;
+    }
+    postMessage(cwd: string) {
+      this.started = Date.now();
+      this.lastRequest = cwd;
+      if (cwd === 'git-stalled') this.emit('message', { partial: { exists: true, worktreeRoot: null } });
+      if (cwd === 'gone') this.emit('message', { exists: false, worktreeRoot: null });
+      if (cwd === 'slow') setTimeout(() => this.emit('message', { exists: true, worktreeRoot: 'slow-root' }), 3000);
+    }
+  }
+  vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
+  const initial = scanImportSources();
+  const forced = scanImportSources(true);
+  const secondForced = scanImportSources(true);
+  await vi.runAllTimersAsync();
+  const status = (scan: Awaited<typeof initial>) => scan.candidates.map(c => [c.id, c.missingDir, c.groupKey]);
+  expect(status(await initial)).toEqual([
+    ['slow', null, 'slow'], ['git-stalled', false, 'git-stalled'], ['offline', null, 'offline'], ['gone', true, 'gone'],
+  ]);
+  expect(status(await forced)).toEqual([
+    ['slow', false, 'slow-root'], ['git-stalled', false, 'git-stalled'], ['offline', null, 'offline'], ['gone', true, 'gone'],
+  ]);
+  expect(await secondForced).toBe(await forced);
+  expect(lifetimes.filter(([cwd]) => cwd === 'git-stalled')).toEqual([['git-stalled', 2000], ['git-stalled', 2000]]);
+  expect(lifetimes.filter(([cwd]) => cwd === 'offline')).toEqual([['offline', 2000], ['offline', 5000]]);
 });

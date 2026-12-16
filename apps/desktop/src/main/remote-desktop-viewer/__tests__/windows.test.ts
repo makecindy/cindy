@@ -11,6 +11,11 @@ const fixture = vi.hoisted(() => ({
   canUseDeviceLink: true,
   persistedMode: 'cloud',
   lockOnExit: false,
+  peerLinks: { links: [], relayRttMs: null } as {
+    links: { deviceId: string; path: 'direct' | 'relay'; open: boolean }[];
+    agentNetRoutes?: { deviceId: string; path: 'direct' | 'relay' | 'connecting' }[];
+    relayRttMs: null;
+  },
 }));
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => null },
@@ -52,6 +57,7 @@ vi.mock('../../device-link/index', () => ({
   getSelfDeviceId: () => 'local',
   getDeviceLinkStatus: () => 'online',
   getUnresponsiveDeviceIds: () => ['a'],
+  getDeviceLinkPeerLinks: () => fixture.peerLinks,
   remoteInvoke: vi.fn(async (...args: any[]) => {
     args[3]?.preSend?.();
     fixture.calls.push(args);
@@ -142,6 +148,24 @@ afterEach(() => {
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
 const call = (channel: string, win: any, ...args: unknown[]) =>
   fixture.handlers.get(channel)!(event(win), ...args);
+it('distinguishes encrypted transport refusal from an unsupported desktop channel', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'computer' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Encrypted transport required' },
+  });
+  await expect(
+    call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'capabilities' }),
+  ).rejects.toThrow('DESKTOP_ENCRYPTION_REQUIRED');
+});
+
 it.each([
   ['DESKTOP_LEASE_EXPIRED', 'DESKTOP_LEASE_EXPIRED', 'DESKTOP_LEASE_EXPIRED'],
   ['DESKTOP_VIDEO_TIMEOUT', 'DESKTOP_VIDEO_TIMEOUT', 'DESKTOP_VIDEO_TIMEOUT'],
@@ -790,6 +814,27 @@ it('registers direct media attempts via REMOTE_VIEWER.ICE without loading TURN c
       '2',
     ),
   ).resolves.toBeDefined();
+});
+
+it('tells the viewer whether the device link to its computer is direct right now', async () => {
+  const sender: any = { id: 101 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'Studio' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  fixture.peerLinks = {
+    links: [{ deviceId: 'b', path: 'direct', open: true }],
+    agentNetRoutes: [{ deviceId: 'a', path: 'direct' }],
+    relayRttMs: null,
+  };
+  expect(call(REMOTE_VIEWER.LINK, win, generation)).toBe(true);
+  expect(call(REMOTE_VIEWER.LINK, win, generation + 1)).toBe(false);
+  fixture.peerLinks = { links: [{ deviceId: 'a', path: 'relay', open: true }], relayRttMs: null };
+  expect(call(REMOTE_VIEWER.LINK, win, generation)).toBe(false);
+  fixture.peerLinks = { links: [], relayRttMs: null };
 });
 
 it('keeps powerMonitor listeners deduplicated across register() calls, preserved across reset(), and detached on dispose()', () => {

@@ -16,6 +16,7 @@ const authState = vi.hoisted(() => ({
   ownerBoundaryPending: false,
 }));
 const officialFeishuVisible = vi.hoisted(() => ({ value: true }));
+const officialWecomVisible = vi.hoisted(() => ({ value: false }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
@@ -56,7 +57,8 @@ vi.mock('../HookConnectionsSection', () => ({
     useEffect(() => {
       const visible = { visible: true, enabled: false, linked: false, tone: 'attention', label: 'off' };
       const feishu = { ...visible, visible: officialFeishuVisible.value };
-      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, x: visible });
+      const wecom = { ...visible, visible: officialWecomVisible.value };
+      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, x: visible });
     }, [onSummary]);
     return show && show !== 'list' ? <div data-testid={`official-${show}`} /> : null;
   },
@@ -126,6 +128,7 @@ describe('ImBotSection', () => {
     authState.isInitializing = false;
     authState.ownerBoundaryPending = false;
     officialFeishuVisible.value = true;
+    officialWecomVisible.value = false;
     officialShows.length = 0;
     telegramState.configured = true;
     wechatState.configured = false;
@@ -230,6 +233,33 @@ describe('ImBotSection', () => {
 
     expect(screen.getByRole('heading', { name: 'settings.imBot.list.projects' })).toBeTruthy();
     expect(screen.getByTestId('official-projects')).toBeTruthy();
+  });
+
+  it('keeps the WeCom page to the personal bot while the organization bot endpoint is not published', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wecom"]')!);
+
+    expect(screen.queryByText('settings.imBot.ways.official')).toBeNull();
+    expect(screen.getByText('settings.imBot.ways.personalSetupTitle')).toBeTruthy();
+    expect(screen.queryByTestId('official-wecom')).toBeNull();
+  });
+
+  it('offers the official WeCom (organization) bot beside the personal bot once published', () => {
+    officialWecomVisible.value = true;
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wecom"]')!);
+
+    expect(screen.getByText('settings.imBot.ways.personalSetupTitle')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.imBot.ways.official'));
+    expect(screen.getByTestId('official-wecom')).toBeTruthy();
+    expect(officialShows).toContain('wecom');
+  });
+
+  it('opens the official WeCom (organization) page from its search result', () => {
+    officialWecomVisible.value = true;
+    renderWithSearch('imBot.cindy.wecom');
+
+    expect(screen.getByTestId('official-wecom')).toBeTruthy();
   });
 
   it('opens the deeper page a search result points at', () => {
@@ -396,5 +426,46 @@ describe('ImBotSection', () => {
     );
     await act(async () => {});
     expect(screen.queryByTestId('official-feishu')).toBeNull();
+  });
+
+  it('auto-opens the companion connection dialog in Settings when targeted by imConn, preserving Telegram groups and removal', async () => {
+    const remove = vi.fn(async () => ({ connections: [], archivedSessionIds: [] }));
+    const listGroups = vi.fn(async () => ({
+      connectionId: 'tg-1',
+      groups: [{ chatId: '-1001', chatName: 'Release Room', activation: 'mention' }],
+    }));
+    Object.assign(window, {
+      electronAPI: {
+        botImConnection: {
+          list: vi.fn(async () => ({
+            connections: [
+              {
+                id: 'tg-1',
+                botId: 'bot-1',
+                channel: 'telegram',
+                createdAt: 1,
+                botContextId: '111',
+                status: { kind: 'connected', appId: '111' },
+                identity: { username: 'mia_bot', ownerUserId: '42' },
+              },
+            ],
+          })),
+          listGroups,
+          setGroupActivation: vi.fn(async () => ({ connectionId: 'tg-1', groups: [] })),
+          remove,
+          onChanged: () => () => undefined,
+        },
+      },
+    });
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup={null} targetApp="telegram" targetConnectionId="tg-1" />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('@mia_bot');
+    expect(await screen.findByText('Release Room')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.channels.removeAria' })).toBeTruthy();
   });
 });

@@ -75,7 +75,7 @@ interface AppDef {
 const APPS: readonly AppDef[] = [
   { id: 'wechat', icon: MessageCircle, personal: true },
   { id: 'feishu', icon: Feather, official: 'feishu', personal: true },
-  { id: 'wecom', icon: Briefcase, personal: true },
+  { id: 'wecom', icon: Briefcase, official: 'wecom', personal: true },
   { id: 'dingtalk', icon: Zap, personal: true },
   { id: 'telegram', icon: Send, official: 'telegram', personal: true },
   { id: 'slack', icon: Hash, official: 'slack', personal: false },
@@ -135,10 +135,12 @@ function AppIcon({ icon: Icon }: { icon: LucideIcon }) {
 export function ImBotSection({
   targetGroup,
   targetApp = null,
+  targetConnectionId = null,
   onConsumeTarget,
 }: {
   targetGroup: ImBotSettingsGroup | null;
   targetApp?: ImBotSettingsApp | null;
+  targetConnectionId?: string | null;
   onConsumeTarget?: () => void;
 }) {
   const { mode, dataOwnerId, isInitializing, ownerBoundaryPending } = useAuth();
@@ -148,6 +150,7 @@ export function ImBotSection({
       cindyGroupAvailable={showCindyGroup({ mode })}
       targetGroup={targetGroup}
       targetApp={targetApp}
+      targetConnectionId={targetConnectionId}
       onConsumeTarget={onConsumeTarget}
       isInitializing={isInitializing}
       ownerBoundaryPending={ownerBoundaryPending}
@@ -159,6 +162,7 @@ function ImBotPages({
   cindyGroupAvailable,
   targetGroup,
   targetApp,
+  targetConnectionId,
   onConsumeTarget,
   isInitializing,
   ownerBoundaryPending,
@@ -166,6 +170,7 @@ function ImBotPages({
   cindyGroupAvailable: boolean;
   targetGroup: ImBotSettingsGroup | null;
   targetApp: ImBotSettingsApp | null;
+  targetConnectionId: string | null;
   onConsumeTarget?: () => void;
   isInitializing: boolean;
   ownerBoundaryPending: boolean;
@@ -176,6 +181,7 @@ function ImBotPages({
   const bots = useBotProfiles();
   const [official, setOfficial] = useState<OfficialImSummary>({});
   const [companionConnections, setCompanionConnections] = useState<BotImConnectionView[]>([]);
+  const [pendingConnectionId, setPendingConnectionId] = useState<string | null>(targetConnectionId);
   const [nav, setNav] = useState<Nav>(
     () => navForTarget(entry?.targetId) ?? navForTarget(entry?.fallbackTargetId) ?? navForDeepLink(targetApp, targetGroup, cindyGroupAvailable),
   );
@@ -240,8 +246,9 @@ function ImBotPages({
     const target = navForDeepLink(targetApp, targetGroup, cindyGroupAvailable);
     if (!target) return;
     setNav(target);
+    if (targetConnectionId) setPendingConnectionId(targetConnectionId);
     if (onConsumeTarget) queueMicrotask(onConsumeTarget);
-  }, [targetApp, targetGroup, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
+  }, [targetApp, targetGroup, targetConnectionId, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
 
   useEffect(() => {
     if (!nav || nav.app === 'projects' || nav.page !== 'official') return;
@@ -261,10 +268,13 @@ function ImBotPages({
     rootRef.current?.scrollIntoView({ block: 'start' });
   }, [navKey]);
 
-  const openApp = (app: ImBotApp | 'projects') =>
+  const openApp = (app: ImBotApp | 'projects') => {
+    setPendingConnectionId(null);
     setNav(app === 'projects' ? { app: 'projects', page: null } : { app, page: null });
+  };
   const appName = useCallback((id: ImBotApp) => t(`settings.imBot.apps.${id}`), [t]);
   const stepBack = useCallback(() => {
+    setPendingConnectionId(null);
     setNav((current) => {
       if (!current) return null;
       if (current.app === 'projects') {
@@ -289,8 +299,11 @@ function ImBotPages({
       back: stepBack,
       appName: def ? appName(def.id) : undefined,
       companionConnections,
+      initialConnectionId: pendingConnectionId,
+      consumeConnectionId: () => setPendingConnectionId(null),
+      applyCompanionConnections: (next) => setCompanionConnections(next.connections ?? []),
     };
-  }, [nav, officialVisible, stepBack, appName, companionConnections]);
+  }, [nav, officialVisible, stepBack, appName, companionConnections, pendingConnectionId]);
 
   const companionName = (id: string | null | undefined) =>
     id ? bots.find((bot) => bot.id === id)?.name ?? t('settings.imBot.replyTarget.missingCompanion') : null;

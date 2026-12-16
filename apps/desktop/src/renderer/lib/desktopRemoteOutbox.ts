@@ -1,3 +1,4 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type {
   DesktopRemoteOutboxAttachment,
   DesktopRemoteOutboxCreationRecord,
@@ -228,7 +229,7 @@ export function getPendingRemoteCreation(
   return pendingCreations.get(sessionId);
 }
 
-export function recordPendingRemoteCreation(input: {
+export async function recordPendingRemoteCreation(input: {
   deviceId: string;
   deviceName: string;
   sessionId: string;
@@ -239,7 +240,7 @@ export function recordPendingRemoteCreation(input: {
   worktree?: DesktopRemoteOutboxCreationRecord['worktree'];
   collabOptions?: Record<string, unknown>;
   hostCreateStarted?: boolean;
-}): DesktopRemoteOutboxCreationRecord {
+}): Promise<DesktopRemoteOutboxCreationRecord> {
   const now = Date.now();
   const existing = pendingCreations.get(input.sessionId);
   const record: DesktopRemoteOutboxCreationRecord = {
@@ -260,7 +261,6 @@ export function recordPendingRemoteCreation(input: {
     ...(input.collabOptions ? { collabOptions: input.collabOptions } : {}),
     ...(input.hostCreateStarted || existing?.hostCreateStarted ? { hostCreateStarted: true } : {}),
   };
-  pendingCreations.set(input.sessionId, record);
   const normalizedSessionId = normalizeDesktopRemoteOutboxId(
     input.sessionId,
     DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
@@ -271,15 +271,16 @@ export function recordPendingRemoteCreation(input: {
       pendingSession.retryRequested = false;
     }
   }
-  if (
-    isRemoteOutboxPersistenceAvailable() &&
-    isValidDesktopRemoteOutboxSessionId(input.sessionId) &&
-    isValidDesktopRemoteOutboxClientId(input.clientId)
-  ) {
-    void window.electronAPI!.remoteOutbox!.upsert(record).catch((err) => {
-      log.warn('remote outbox upsert creation failed', err);
-    });
+  if (!isRemoteOutboxPersistenceAvailable() ||
+      !isValidDesktopRemoteOutboxSessionId(input.sessionId) ||
+      !isValidDesktopRemoteOutboxClientId(input.clientId)) {
+    throw new Error('Remote outbox persistence unavailable');
   }
+  const epoch = hydrationEpoch;
+  const owner = getDataOwnerGeneration();
+  await window.electronAPI!.remoteOutbox!.upsert(record);
+  if (epoch !== hydrationEpoch || !isDataOwnerGenerationCurrent(owner)) throw new Error('Remote outbox owner changed');
+  pendingCreations.set(input.sessionId, record);
   return record;
 }
 
@@ -485,15 +486,15 @@ export function waitForRemoteCreationReconnect(
   });
 }
 
-export function persistRemoteOutboxMessage(input: {
+export async function persistRemoteOutboxMessage(input: {
   deviceId: string;
   sessionId: string;
   clientId: string;
   deliveryMode: DesktopRemoteOutboxDeliveryMode;
   queued: DesktopRemoteOutboxMessagePayload;
   expectedClearBoundaryMs?: number | null;
-}): void {
-  if (!isRemoteOutboxPersistenceAvailable()) return;
+}): Promise<boolean> {
+  if (!isRemoteOutboxPersistenceAvailable()) return false;
   const deviceId = normalizeDesktopRemoteOutboxId(
     input.deviceId,
     DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
@@ -506,10 +507,13 @@ export function persistRemoteOutboxMessage(input: {
     input.clientId,
     DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
   );
-  if (!deviceId || !sessionId || !clientId) return;
+  if (!deviceId || !sessionId || !clientId) return false;
   const now = Date.now();
   const key = messageRecordKey(sessionId, clientId);
   const existing = persistedMessagesByKey.get(key);
+  const creation = pendingCreations.get(sessionId);
+  const firstMessageSeq = creation?.deviceId === deviceId && creation.clientId === clientId
+    ? creation.localSeq : undefined;
   const record: DesktopRemoteOutboxMessageRecord = {
     kind: 'message',
     id: existing?.id ?? messageRecordId(clientId),
@@ -518,7 +522,7 @@ export function persistRemoteOutboxMessage(input: {
     clientId,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
-    localSeq: existing?.localSeq ?? allocSeq(),
+    localSeq: existing?.localSeq ?? firstMessageSeq ?? allocSeq(),
     deliveryMode: input.deliveryMode,
     state: 'queued',
     queued: input.queued,
@@ -533,9 +537,18 @@ export function persistRemoteOutboxMessage(input: {
     pendingSession.removedMessageKeys.delete(key);
   }
   persistedMessagesByKey.set(key, record);
-  void window.electronAPI!.remoteOutbox!.upsert(record).catch((err) => {
+  const epoch = hydrationEpoch;
+  try {
+    await window.electronAPI!.remoteOutbox!.upsert(record);
+    return epoch === hydrationEpoch && persistedMessagesByKey.get(key) === record;
+  } catch (err) {
+    if (epoch === hydrationEpoch && persistedMessagesByKey.get(key) === record) {
+      if (existing) persistedMessagesByKey.set(key, existing);
+      else persistedMessagesByKey.delete(key);
+    }
     log.warn('remote outbox upsert message failed', err);
-  });
+    return false;
+  }
 }
 
 export function updateRemoteOutboxMessageAttachments(

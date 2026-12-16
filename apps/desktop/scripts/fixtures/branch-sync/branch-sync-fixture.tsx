@@ -4,10 +4,15 @@ import {
   BranchWorktreeChip,
   type SelectedExistingWorktree,
 } from '../../../src/renderer/components/new-chat/WorktreeChipsRow';
-import { mountPage, type UiPageContext } from '../../ui-page/harness';
+import { forbid, mountPage, type UiPageContext } from '../../ui-page/harness';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../src/shared/worktreeBranchSync';
 import type { LinkedWorktreeInfo } from '../../../src/shared/worktreeCheckout';
 import type { WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
+
+if (!crypto.randomUUID) {
+  let sequence = 0;
+  crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
+}
 
 const branches = ['main', 'feature/search', 'origin/main'];
 
@@ -23,6 +28,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
   const [branch, setBranch] = useState(
     ctx.case === 'existing-worktree' || ctx.case === 'oneoff-worktree' ? 'feat/pay' : 'main',
   );
+  const [onDemand, setOnDemand] = useState(true);
   const [checked, setChecked] = useState(
     ctx.case !== 'unchecked' &&
       ctx.case !== 'existing-worktree' &&
@@ -75,6 +81,9 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
           branchesFailed={false}
           onRetryBranches={() => {}}
           checked={checked}
+          onDemand={onDemand}
+          onIsolationChange={ctx.case === 'on-demand' ? setOnDemand : undefined}
+          recommendOnDemand={ctx.case === 'on-demand'}
           isOneOff={isOneOff}
           existingWorktree={existingWorktree}
           linkedWorktrees={
@@ -108,7 +117,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
               : undefined
           }
           onOrganizeWorkspace={
-            ctx.case === 'cleanup-urgent'
+            ctx.case.startsWith('cleanup-')
               ? (info) =>
                   setCleanupInfo(
                     `${info.baseRepo}:${info.protectedWorktreePaths.length}:${info.scopes.merged}`,
@@ -146,7 +155,7 @@ mountPage({
       behind:
         ctx.case === 'ahead' ||
         ctx.case === 'guide' ||
-        ctx.case === 'cleanup-urgent' ||
+        ctx.case.startsWith('cleanup-') ||
         ctx.case === 'existing-worktree' ||
         ctx.case === 'oneoff-worktree'
           ? 0
@@ -157,7 +166,7 @@ mountPage({
         ctx.case === 'diverged-rebase' ||
         ctx.case === 'diverged-conflict' ||
         ctx.case === 'guide' ||
-        ctx.case === 'cleanup-urgent'
+        ctx.case.startsWith('cleanup-')
           ? 0
           : ctx.case === 'diverged'
             ? 2
@@ -179,7 +188,7 @@ mountPage({
     });
 
     const clutterSummary: WorkspaceClutterSummary =
-      ctx.case === 'cleanup-urgent'
+      ctx.case === 'cleanup-urgent' || ctx.case === 'cleanup-retry'
         ? {
             localBranchCount: 24,
             cindyBranchCount: 16,
@@ -190,16 +199,27 @@ mountPage({
             protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
             tier: 'urgent',
           }
-        : {
-            localBranchCount: 4,
-            cindyBranchCount: 1,
-            worktreeCount: 1,
-            idleWorktreeCount: 0,
-            activeWorktreeCount: 1,
-            failedCleanupCount: 0,
-            protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
-            tier: 'healthy',
-          };
+        : ctx.case === 'cleanup-branches'
+          ? {
+              localBranchCount: 20,
+              cindyBranchCount: 0,
+              worktreeCount: 0,
+              idleWorktreeCount: 0,
+              activeWorktreeCount: 0,
+              failedCleanupCount: 0,
+              protectedWorktreePaths: [],
+              tier: 'urgent',
+            }
+          : {
+              localBranchCount: 4,
+              cindyBranchCount: 1,
+              worktreeCount: 1,
+              idleWorktreeCount: 0,
+              activeWorktreeCount: 1,
+              failedCleanupCount: 0,
+              protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
+              tier: 'healthy',
+            };
 
     return {
       deviceLink: {
@@ -218,7 +238,24 @@ mountPage({
         updated: ctx.case === 'ahead' ? 0 : ctx.case === 'worker' ? 1 : 3,
         ...(req.strategy === 'rebase' ? { syncedMode: 'rebase' as const } : {}),
       }),
-      worktreeWorkspaceClutterSummary: async () => clutterSummary,
+      worktreeWorkspaceClutterSummaryV3: async () => clutterSummary,
+      ...(ctx.case === 'cleanup-retry' && {
+        worktreeCleanupCandidates: forbid('worktreeCleanupCandidates'),
+        worktreeCleanupCandidatesV3: async ({ forceRefresh, cacheOnly }: { forceRefresh?: boolean; cacheOnly?: boolean }) => {
+          if (!forceRefresh && !cacheOnly) throw new Error('Worktree scan cooling down after Git timeout');
+          return {
+            baseRepo: '/projects/cindy', items: [], measuredCount: 0, candidateCount: 0,
+            totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false,
+          };
+        },
+        worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
+      ...(ctx.case === 'cleanup-branches' && {
+        worktreeCleanupCandidates: async () => ({
+          baseRepo: '/projects/cindy', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: true,
+        }),
+        worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
     };
   },
   render: (ctx) => <Fixture ctx={ctx} />,

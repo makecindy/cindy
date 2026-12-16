@@ -8,10 +8,13 @@ import {
   isExecutionPausedLocks,
   isHiddenPendingQueueClientId,
   isOrcaQueueItem,
+  isQueueMoveAnchorStaleError,
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
   queueItemVisibleText,
+  queueMoveAnchor,
   queueMoveTargetIndex,
+  readQueueMoveAnchor,
   stopOptionsForProjection,
 } from '../queue.js';
 import {
@@ -209,6 +212,23 @@ describe('shared queue presentation model', () => {
     expect(busyOrca.actions.remove.disabledReason).toBe('队列操作同步中，完成后再继续操作。');
   });
 
+  it.each(['busy', 'read-only', 'steering', 'interaction'] as const)(
+    'keeps cancellation blocked by %s even when the message is edit-locked', (block) => {
+      const row = buildQueueRowPresentation({
+        busy: block === 'busy',
+        readOnlyReason: block === 'read-only' ? 'read-only' : null,
+        item: queued('q-1'), originalIndex: 0, queueLength: 2,
+        projection: {
+          queueEditLocks: ['q-1'],
+          steeringQueueClientIds: block === 'steering' ? ['q-1'] : [],
+          queueInteractionLocks: block === 'interaction' ? ['drag'] : [],
+        },
+      });
+      expect(row.actions.remove.disabled).toBe(true);
+      expect(row.actions.remove.disabledReason).not.toBe('这条队列消息正在编辑中，完成后再操作。');
+    },
+  );
+
   it('explains steering, edit-lock, interaction-lock, and Orca row states', () => {
     const steering = buildQueueRowPresentation({
       item: queued('q-1'),
@@ -235,7 +255,9 @@ describe('shared queue presentation model', () => {
       queueLength: 2,
     });
     expect(editLocked.hint).toBe('这条消息正在编辑中，桌面端会暂停自动发送。');
-    expect(editLocked.actions.remove.disabledReason).toBe('这条队列消息正在编辑中，完成后再操作。');
+    expect(editLocked.actions.edit.disabled).toBe(true);
+    expect(editLocked.actions.steer.disabled).toBe(true);
+    expect(editLocked.actions.remove).toEqual({ disabled: false, disabledReason: null });
 
     const interactionLocked = buildQueueRowPresentation({
       item: queued('q-1'),
@@ -470,6 +492,49 @@ describe('queueItemVisibleText', () => {
     expect(queueItemVisibleText({ text: '{"text":"x"}', persistedContent: '{"text":"x"}', origin })).toBe('{"text":"x"}');
   });
 
+  it('unwraps queued plugin ghostAgent envelopes without leaking metadata JSON', () => {
+    const sourcePlugin = { pluginId: 'example-plugin', name: 'Example Plugin' };
+    const ghostEnvelope = JSON.stringify({
+      text: 'Approve plan and proceed',
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: 'Approve plan and proceed',
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    expect(queueItemVisibleText({
+      text: 'Approve plan and proceed',
+      persistedContent: ghostEnvelope,
+      sourcePlugin,
+    })).toBe('Approve plan and proceed');
+    expect(queueItemVisibleText({
+      text: 'edited text',
+      persistedContent: JSON.stringify({ text: 'edited text', images: [], files: [], slashCommandRanges: [] }),
+      files: [],
+      sourcePlugin,
+    })).toBe('edited text');
+    expect(queueItemVisibleText({
+      text: '{"text":"literal JSON"}',
+      persistedContent: '{"text":"literal JSON"}',
+      sourcePlugin,
+    })).toBe('{"text":"literal JSON"}');
+    expect(queueItemVisibleText({
+      text: ghostEnvelope,
+      persistedContent: ghostEnvelope,
+      origin: { kind: 'session', senderSessionId: 'caller' },
+    })).toBe(ghostEnvelope);
+    expect(queueItemVisibleText({
+      text: '{"text":',
+      persistedContent: '{"text":',
+      sourcePlugin,
+    })).toBe('{"text":');
+  });
+
   it('keeps the agent text for composer and Orca items', () => {
     expect(queueItemVisibleText({ text: 'hello', persistedContent: 'other' })).toBe('hello');
     expect(queueItemVisibleText({ text: 'wire', persistedContent: '{}', origin: { kind: 'orca', senderLabel: 'Lead' } })).toBe('wire');
@@ -518,6 +583,41 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(applyVisibleMove(full, 'c', 0)).toEqual(['c', 'a', 'b']);
     expect(applyVisibleMove(full, 'c', 1)).toEqual(['a', 'c', 'b']);
     expect(applyVisibleMoveRaw([a, b, h3], 'a', 2)).toEqual(['b', 'a', h3.clientId]);
+  });
+
+  it('names the row a move jumps over so the host can place it against its current queue', () => {
+    const full = ['a', 'b', 'c', 'd'].map(queued);
+
+    expect(queueMoveAnchor(full, 'c', 1)).toEqual({ beforeClientId: 'b' });
+    expect(queueMoveAnchor(full, 'c', -3)).toEqual({ beforeClientId: 'a' });
+    expect(queueMoveAnchor(full, 'a', 2)).toEqual({ afterClientId: 'b' });
+    expect(queueMoveAnchor(full, 'a', 99)).toEqual({ afterClientId: 'd' });
+    expect(queueMoveAnchor(full, 'b', 1)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'b', 2)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'gone', 0)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'a', Number.NaN)).toBeUndefined();
+    expect(queueMoveAnchor(['legacy item', 'b'].map(queued), 'b', 0)).toBeUndefined();
+    expect(queueMoveAnchor(['a', 'x'.repeat(257)].map(queued), 'a', 2)).toBeUndefined();
+  });
+
+  it('reads a move anchor from options and flags malformed ones', () => {
+    expect(readQueueMoveAnchor(undefined)).toBeUndefined();
+    expect(readQueueMoveAnchor({ expectedClearBoundaryMs: 1 })).toBeUndefined();
+    expect(readQueueMoveAnchor({ beforeClientId: 'b', expectedClearBoundaryMs: 1 })).toEqual({ beforeClientId: 'b' });
+    expect(readQueueMoveAnchor({ afterClientId: 'b' })).toEqual({ afterClientId: 'b' });
+    expect(readQueueMoveAnchor({ beforeClientId: 'a', afterClientId: 'b' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: '' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: ' b' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: 'x'.repeat(257) })).toBe('invalid');
+    expect(readQueueMoveAnchor(Object.create({ beforeClientId: 'b' }))).toBeUndefined();
+    expect(readQueueMoveAnchor({ beforeClientId: undefined })).toBeUndefined();
+    expect(readQueueMoveAnchor({ afterClientId: 3 })).toBe('invalid');
+  });
+
+  it('recognises the host rejection for a vanished move anchor through Device Link error text', () => {
+    expect(isQueueMoveAnchorStaleError(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: b is no longer queued'))).toBe(true);
+    expect(isQueueMoveAnchorStaleError('[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_CLEARED')).toBe(false);
+    expect(isQueueMoveAnchorStaleError(null)).toBe(false);
   });
 
   it('excludes hidden entries from buildQueuePanelSummary counts', () => {

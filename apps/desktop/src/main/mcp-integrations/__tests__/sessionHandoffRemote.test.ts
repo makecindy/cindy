@@ -238,6 +238,36 @@ describe('cross-device send_to_session sender', () => {
     },
   );
 
+  it.each([
+    ['timeout returned by the probe', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'timed out' } }, 'REMOTE_UNAVAILABLE'],
+    ['in-flight timeout thrown by the probe', Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), { inFlight: true }), 'REMOTE_UNAVAILABLE'],
+    ['timeout thrown by the probe', new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), 'REMOTE_UNAVAILABLE'],
+    ['host error thrown by the probe', new Error('Error: [PRECONDITION_FAILED] Task visibility is not ready'), 'REMOTE_UNAVAILABLE'],
+    ['offline probe', { ok: false, error: { code: 'DEVICE_OFFLINE', message: '' } }, 'REMOTE_DEVICE_OFFLINE'],
+    ['probe on an older computer', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'no'), 'REMOTE_UNSUPPORTED'],
+  ] as const)('reports an existing-task message as not sent when only the capability probe failed (%s)', async (_name, probe, errorCode) => {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action !== 'task-action-capability') throw new Error('message must not be sent');
+      if (probe instanceof Error) throw probe;
+      return probe as InvokeResultPayload;
+    });
+    const result = await createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} })(
+      { deviceId: 'mbp', sessionId: 's9' }, { message: 'hi', sender: async () => ({ sessionId: 'me' }) });
+    expect(result).toMatchObject({ ok: false, errorCode });
+    expect(result.ok === false && result.message).toContain('没有发出');
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls[0]![2][0]).toEqual({ action: 'task-action-capability', sessionId: 's9' });
+  });
+
+  it('keeps an existing-task message uncertain when the timeout comes after the probe succeeded', async () => {
+    const s = setup(Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), { inFlight: true }));
+    expect(await s.send()).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    expect(s.invoke).toHaveBeenCalledTimes(2);
+    expect(await validateRemoteTaskActionReceipt('mbp', {
+      receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 's9', message: 'hi',
+    })).toBe(true);
+  });
+
   it('preserves an explicit budget-model creation rejection', async () => {
     const rejection = { ok: false as const, errorCode: 'BUDGET_MODEL_REQUIRES_API_MODE', message: 'Connect Cindy AI to use this model' };
     const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
@@ -693,5 +723,74 @@ describe('cross-device send_to_session sender', () => {
       create: async () => ({ permissionMode: 'ask', modelGroup: 'expert' }),
     })).toMatchObject({ ok: true, wakeKind: 'created', modelGroup: 'expert' });
     expect(newInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards delivery="steer" when steerDelivery=1 is advertised and degrades safely to queue on older peers', async () => {
+    const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; delivery?: string; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, steerDelivery: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      expect(req.delivery).toBe('steer');
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          agentKind: 'codex',
+          wakeKind: 'steered',
+          queuedMessageId: `remote-task-action:${req.taskActionReceipt}`,
+          targetTitle: 'Remote Active',
+          targetLastUserSendAt: null,
+        },
+      };
+    });
+    const sendNew = createRemoteSessionHandoff({ invoke: newInvoke, captureAccess: () => () => {} });
+    const steered = await sendNew(
+      { deviceId: 'mbp', sessionId: 's-active' },
+      { message: 'correct direction', delivery: 'steer', sender: async () => ({ sessionId: 'me' }) },
+    );
+    expect(steered).toMatchObject({
+      ok: true,
+      agentKind: 'codex',
+      wakeKind: 'steered',
+      targetTitle: 'Remote Active',
+    });
+    expect(steered.ok && steered.queuedMessageId).toMatch(/^remote-task-action:/);
+
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; delivery?: string; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      expect(req.delivery).toBeUndefined();
+      return { ok: true, result: accepted };
+    });
+    const sendOld = createRemoteSessionHandoff({ invoke: oldInvoke, captureAccess: () => () => {} });
+    const degraded = await sendOld(
+      { deviceId: 'old-mbp', sessionId: 's-old' },
+      { message: 'correct direction', delivery: 'steer', sender: async () => ({ sessionId: 'me' }) },
+    );
+    expect(degraded).toEqual({
+      ...accepted,
+      steerFallbackReason: 'STEER_UNSUPPORTED',
+    });
+
+    const oldIdleInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      return { ok: true, result: { ...accepted, wakeKind: 'already-active' } };
+    });
+    const sendOldIdle = createRemoteSessionHandoff({ invoke: oldIdleInvoke, captureAccess: () => () => {} });
+    const idleResult = await sendOldIdle(
+      { deviceId: 'old-mbp', sessionId: 's-old-idle' },
+      { message: 'correct direction', delivery: 'steer', sender: async () => ({ sessionId: 'me' }) },
+    );
+    expect(idleResult).toEqual({ ...accepted, wakeKind: 'already-active' });
+    expect(idleResult).not.toHaveProperty('steerFallbackReason');
   });
 });

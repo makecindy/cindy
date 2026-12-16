@@ -79,6 +79,7 @@ it.each(['reconcile-first', 'toggle-first', 'disable-cleanup'] as const)('serial
     const paused = new Promise<void>(resolve => { entered = resolve; });
     const resume = new Promise<void>(resolve => { finish = resolve; });
     const started = vi.fn(() => { expect(gate.admit(id)).toBeNull(); });
+    const clearCandidates = vi.fn();
     let changes = 0;
     const { setGhostEnabledForUser } = createGhostProductionCallbacks<{
       setGhostEnabledForUser(id: string, enabled: boolean): Promise<unknown>;
@@ -86,10 +87,11 @@ it.each(['reconcile-first', 'toggle-first', 'disable-cleanup'] as const)('serial
       getGhostManager: () => manager, findGhostForPhysicalStoragePart: (key: string) => manager.findInstalledInstance(key),
       requireGhostAvailableForActiveSession() {}, throwIpcError: (code: string) => { throw Error(code); },
       beginGhostMutation: () => () => {}, captureGhostMutationOwner() {}, pluginDeviceSync: { beginMutation: () => () => {} },
-      pluginRetirement: gate, modelPickerSingleton: null, getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
+      pluginRetirement: gate, pluginDownloads: { revokeConfirmations() {} }, modelPickerSingleton: null, getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
       getGhostNodeRuntimeBroker: () => ({ stop() {} }), getGhostSubscriptionGateway: () => ({ dropGhost() {} }),
       getGhostAgentSlot: () => ({ clearGhost() {} }), getGhostErrandSlot: () => ({ clearGhost() {} }),
       getGhostLibrarySlot: () => ({ disposeGhost: async () => {} }), suspendGhostUnreadProjection() {}, resumeGhostUnreadProjection() {},
+      clearPluginImPairingCandidates: clearCandidates,
       spawnIfResident: started, refreshMivoLibraryExtraDirGrant: async () => {
         if (++changes === 1 && order !== 'reconcile-first') { entered(); await resume; }
       }, log: { warn() {} },
@@ -107,6 +109,7 @@ it.each(['reconcile-first', 'toggle-first', 'disable-cleanup'] as const)('serial
     expect(started).not.toHaveBeenCalled();
     finish();
     await settled;
+    expect(clearCandidates).toHaveBeenCalledExactlyOnceWith(id);
     expect(manager.findInstalledInstance(id)?.enabled).toBe(order === 'disable-cleanup');
     if (order === 'disable-cleanup') expect(started).toHaveBeenCalledOnce();
     await manager.runExclusiveMutation(async () => {});

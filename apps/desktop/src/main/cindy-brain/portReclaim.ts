@@ -38,13 +38,17 @@ function pickBestRankPids(candidates: Array<{ rank: number; pid: number }>): num
   return [...new Set(candidates.filter((c) => c.rank === best).map((c) => c.pid))];
 }
 
-export async function findPortOwnerPids(port: number): Promise<number[]> {
+export async function findPortOwnerPids(
+  port: number,
+  options?: { includeAllLoopbackListeners?: boolean; timeoutMs?: number },
+): Promise<number[]> {
   try {
     const candidates: Array<{ rank: number; pid: number }> = [];
     if (process.platform === 'win32') {
       const { stdout } = await execFileAsync('netstat', ['-ano'], {
         windowsHide: true,
         maxBuffer: OUTPUT_MAX_BYTES,
+        timeout: options?.timeoutMs,
       });
       for (const line of stdout.split(/\r?\n/)) {
         const m = /^\s*TCP\s+(\S+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i.exec(line);
@@ -70,7 +74,9 @@ export async function findPortOwnerPids(port: number): Promise<number[]> {
         }
       }
     }
-    return pickBestRankPids(candidates);
+    return options?.includeAllLoopbackListeners
+      ? [...new Set(candidates.map(({ pid }) => pid))]
+      : pickBestRankPids(candidates);
   } catch {
     return [];
   }

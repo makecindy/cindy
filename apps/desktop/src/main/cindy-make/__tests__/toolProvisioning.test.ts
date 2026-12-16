@@ -33,6 +33,7 @@ describe('pinned platform tool catalog', () => {
   });
   it.each([
     ['win32', 'x64', 5],
+    ['win32', 'arm64', 5],
     ['darwin', 'x64', 4],
     ['darwin', 'arm64', 4],
     ['linux', 'x64', 4],
@@ -49,8 +50,17 @@ describe('pinned platform tool catalog', () => {
       expect(artifact.executable).not.toMatch(/\\|\.\./);
     }
   });
+  it('selects native ARM64 Windows artifacts for win32/arm64', () => {
+    const byId = Object.fromEntries(makeToolCatalog('win32', 'arm64').map((a) => [a.id, a]));
+    expect(byId.git.url).toContain('MinGit-2.55.0.5-arm64.zip');
+    expect(byId.node.url).toContain('node-v22.23.2-win-arm64.zip');
+    expect(byId.node.executable).toBe('node-v22.23.2-win-arm64/node.exe');
+    expect(byId.pnpm.url).toContain('pnpm-win32-arm64.zip');
+    expect(byId.python.url).toContain('aarch64-pc-windows-msvc-install_only_stripped.tar.gz');
+    expect(byId.gitLfs.url).toContain('git-lfs-windows-arm64-v3.8.0.zip');
+  });
   it.each([
-    ['win32', 'arm64'],
+    ['win32', 'ia32'],
     ['freebsd', 'x64'],
     ['linux', 'ia32'],
   ])('has no guessed fallback for %s/%s', (platform, arch) => {

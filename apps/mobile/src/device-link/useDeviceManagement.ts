@@ -11,11 +11,16 @@ import {
   isMobileAuthOwnerCurrent,
 } from '@/auth/authOwnerGeneration';
 import {
+  getCachedDeviceDirectory,
+  putCachedDeviceDirectory,
+  removeCachedDeviceDirectoryEntry,
+  renameCachedDeviceDirectoryEntry,
+} from './deviceDirectoryCache';
+import {
   hydrateDeviceIdentityCache,
-  normalizeDeviceDisplayName,
   reconcileDeviceIdentities,
 } from './deviceIdentityStore';
-import { MAX_DEVICE_NAME_LENGTH } from './deviceName';
+import { MAX_DEVICE_NAME_LENGTH, normalizeDeviceDisplayName } from './deviceName';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
 import {
@@ -48,10 +53,16 @@ async function fetchMockManagement<T>(path: string, options: ApiFetchOptions): P
 }
 
 export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, view: 'directory' | 'management' = 'directory') {
-  const apiFetch = view === 'management' && MOBILE_VISUAL_MOCK_ENABLED ? fetchMockManagement : accountFetch;
-  const [devices, setDevices] = useState<DeviceView[]>([]);
+  const isVisualMock = view === 'management' && MOBILE_VISUAL_MOCK_ENABLED;
+  const apiFetch = isVisualMock ? fetchMockManagement : accountFetch;
+  const initialCachedDevices = useRef<DeviceView[] | null>(null);
+  if (initialCachedDevices.current === null) {
+    const cached = isVisualMock ? null : getCachedDeviceDirectory();
+    initialCachedDevices.current = cached ? reconcileListedDevices([...cached], []) : [];
+  }
+  const [devices, setDevices] = useState<DeviceView[]>(initialCachedDevices.current);
   const [loading, setLoading] = useState(true);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(initialCachedDevices.current.length > 0);
   const [error, setError] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceView | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -101,6 +112,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       return Promise.resolve(null);
     }
     const seq = ++requestSeqRef.current;
+    const relayGeneration = getSelfHostedRelayRouteGeneration();
     const isCurrent = () =>
       lifetime.active &&
       focusedRef.current &&
@@ -119,6 +131,9 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           const next = reconcileListedDevices(result.devices, devicesRef.current);
           devicesRef.current = next;
           recordMobileDeviceIconMetadata(next);
+          if (!isVisualMock && getSelfHostedRelayRouteGeneration() === relayGeneration) {
+            putCachedDeviceDirectory(owner, relayGeneration, next);
+          }
           setDevices(next);
           setLoaded(true);
           setLoading(false);
@@ -174,6 +189,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       const name = (draft ?? renameDraft).trim();
       const lifetime = lifetimeRef.current;
       const owner = lifetime.owner;
+      const relayGeneration = getSelfHostedRelayRouteGeneration();
       const isCurrent = () =>
         lifetime.active && isMobileAuthOwnerCurrent(owner);
       if (!isCurrent() || !target || !name || savingRef.current) return;
@@ -213,6 +229,9 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
               : device,
           ),
         );
+        if (!isVisualMock) {
+          renameCachedDeviceDirectoryEntry(owner, relayGeneration, target.deviceId, result.name);
+        }
         remoteSessionStore.renameDevice(target.deviceId, result.name);
         remoteSessionStore.setDeviceIdentity(
           remoteSessionStore
@@ -276,6 +295,9 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       setDevices((current) =>
         current.filter((device) => device.deviceId !== target.deviceId),
       );
+      if (!isVisualMock) {
+        removeCachedDeviceDirectoryEntry(owner, route, target.deviceId);
+      }
       remoteSessionStore.removeDevice(target.deviceId);
       if (accountDirectory && getSelfHostedRelayRouteGeneration() === route
         && getMobileAgentNetPreferences().generation === agentNetGeneration) {

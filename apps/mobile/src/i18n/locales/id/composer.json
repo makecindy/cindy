@@ -15,7 +15,6 @@
     "removeFailed": "Hapus lampiran yang gagal {{name}}",
     "cancelUpload": "Batalkan unggah {{name}}",
     "uploadFailed": "{{name}} · Gagal mengunggah",
-    "uploadInProgressHint": "Mengunggah. Meninggalkan percakapan ini, berpindah aplikasi, atau mengunci layar akan menghentikan unggahan.",
     "collapsedBadge": "{{count}} lampiran, ketuk untuk membuka",
     "imageNotAnnotatable": "Gambar ini belum mendukung anotasi atau penerusan.",
     "downloadOriginalFailed": "Gagal mengunduh gambar asli. Coba lagi nanti (HTTP {{status}}).",

@@ -24,7 +24,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 
-import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema } from 'cindy-tools';
+import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
 
 import type {
   CindyForgeInstallResult,
@@ -127,11 +127,15 @@ import { getGhostSetupCoordinator as desktopSetupCoordinator } from '../cindy-br
 import { createGhostVisibility } from '../cindy-brain/ghostVisibility.js';
 import { registerStartupGhostToolTarget, STARTUP_GHOST_TOOLS_OWNER_KEY, startupGhostToolName } from '../cindy-brain/startupGhostTool.js';
 
-import { readInstalledGhostManual } from '../cindy-brain/ghostManual.js';
+import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-brain/ghostManualLookup.js';
 
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
-import { FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, scaffoldGhostDir } from '../cindy-brain/forge.js';
+import {
+  FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, prepareForgePackage, scaffoldGhostDir,
+  type ForgePackOptions, type ForgePackResult, type ForgePreparedResult,
+} from '../cindy-brain/forge.js';
+import { describeForgeAuthoring } from '../cindy-brain/forgeAuthoringReview.js';
 import { readForgeSimulationInstall, simulateForgePlugin } from '../cindy-brain/forgeSimulation.js';
 
 import {
@@ -199,6 +203,7 @@ export interface CindyGhostsHostDeps {
 
 }
 export interface GhostGatewayPorts {
+  readRosterOptions?(): GhostRosterOptions | undefined;
   callEvaluate: typeof import('../cindy-evaluate/service.js').callEvaluate;
   readEvaluationImageFile: typeof import('../cindy-evaluate/service.js').readEvaluationImageFile;
   resolveEvaluationImage: (url: string) => { absPath: string };
@@ -536,7 +541,10 @@ async function authorizeDesktopSessionPath(
 }
 
 
-async function packForgeSource(
+type ForgeSourceSuccess = Extract<ForgePackResult | ForgePreparedResult, { ok: true }>;
+
+async function packForgeSource<Result extends ForgeSourceSuccess>(
+  build: (dir: string, options: ForgePackOptions) => Promise<Result | Extract<ForgePackResult, { ok: false }>>,
   dir: string,
   sessionWorkdir: string,
   iconSource?: string,
@@ -547,7 +555,6 @@ async function packForgeSource(
   } = {},
 ) {
   let iconPng: Buffer | undefined;
-  let iconNote = '';
   if (iconSource !== undefined) {
     try {
       const resolved = blobStore.resolveSafe(iconSource);
@@ -559,9 +566,7 @@ async function packForgeSource(
         throw new Error(`icon_source 体积必须在 1–${MAX_FORGE_ICON_SOURCE_BYTES} 字节之间`);
       }
       iconPng = await convertForgeIconToPng(resolved.absPath);
-      iconNote = 'AI 图标已嵌入安装包。';
     } catch (err) {
-      iconNote = 'AI 图标处理失败，已保留默认图标。';
       log.warn('ghost forge icon fallback', {
         dir,
         error: err instanceof Error ? err.message : String(err),
@@ -585,18 +590,18 @@ async function packForgeSource(
       : {}),
     ...(packFlags.isCurrent ? { isCurrent: packFlags.isCurrent } : {}),
   };
-  let packed = await packGhostDir(dir, iconPng ? { ...packOptions, iconPng } : packOptions);
+  let packed = await build(dir, iconPng ? { ...packOptions, iconPng } : packOptions);
   if (!packed.ok && iconPng) {
-    const fallbackPacked = await packGhostDir(dir, packOptions);
-    if (fallbackPacked.ok) {
-      packed = fallbackPacked;
-      iconNote = 'AI 图标处理失败，已保留默认图标。';
-    } else {
-      return { ok: false as const, result: fallbackPacked };
-    }
+    iconPng = undefined;
+    packed = await build(dir, packOptions);
   }
   if (!packed.ok) return { ok: false as const, result: packed };
-  return { ok: true as const, packed, iconNote };
+  let iconNote = '';
+  if (iconSource !== undefined) {
+    iconNote = iconPng ? 'AI 图标已嵌入包内。'
+      : packed.manifest.icon ? 'AI 图标处理失败，包内保留源码原图标。' : 'AI 图标处理失败，使用默认符号。';
+  }
+  return { ok: true as const, packed, iconNote, authoring: describeForgeAuthoring(packed.manifest, iconPng !== undefined) };
 }
 
 
@@ -1638,6 +1643,17 @@ function pageControlHidden(ghost: InstalledGhost): { tools: Set<string>; manual:
   return { tools: new Set(replaces.tools), manual: new Set(replaces.manual ?? []) };
 }
 
+function isAgentPluginToolAvailableByInstance(instanceId: string, tool: string, workingDir: string): boolean {
+  const target = findInstalledGhostByInstanceId(getGhostManager().list(), instanceId);
+  if (!target || installedGhostStoragePart(target) !== instanceId) return false;
+  const visibility = classifyInstalledGhostVisibility(target, workingDir, ghostVisibilityDeps);
+  if (!visibility.ok || visibility.ghost.approval.state !== 'approved') return false;
+  if (getGhostSetupAssessment(instanceId).state !== 'ready') return false;
+  return !pageControlHidden(visibility.ghost)?.tools.has(tool) &&
+    (visibility.ghost.manifest.tools ?? []).some(candidate =>
+      candidate.name === tool && pluginToolVisible(visibility.ghost.manifest, candidate.name, 'model'));
+}
+
 function resolveAgentPluginTool(input: {
   ghostId: string;
   namespace?: string | null;
@@ -1685,25 +1701,29 @@ function ghostRecall(ghost: InstalledGhost): string | undefined {
   return ghost.manifest.whenToUse ?? ghost.manifest.description;
 }
 
+function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
+  const recall = ghostRecall(ghost);
+  return {
+    instanceKey: installedGhostStoragePart(ghost),
+    id: ghost.manifest.id,
+    ...(ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(ghost)),
+    name,
+    ...(ghost.manifest.command ? { command: ghost.manifest.command } : {}),
+    ...(recall ? { recall } : {}),
+  };
+}
 
 function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
   if (!workingDir) return '';
-  const items = visibleChipGhosts(workingDir).map((ghost) => {
-    const recall = ghostRecall(ghost);
-    return {
-      id: ghost.manifest.id,
-      ...(ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(ghost)),
-      name: ghost.namespace === 'local'
-        ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
-        : typeof ghost.namespace === 'string'
-          ? `${ghost.manifest.name} (${ghost.namespace})`
-          : ghost.publishingSource?.kind === 'public-market'
-            ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
-      ...(ghost.manifest.command ? { command: ghost.manifest.command } : {}),
-      ...(recall ? { recall } : {}),
-    };
-  });
-  return buildGhostRosterPrompt(items);
+  const items = visibleChipGhosts(workingDir).map(ghost => ghostRosterItem(ghost,
+    ghost.namespace === 'local'
+      ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
+      : typeof ghost.namespace === 'string'
+        ? `${ghost.manifest.name} (${ghost.namespace})`
+        : ghost.publishingSource?.kind === 'public-market'
+          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
+  ));
+  return buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined);
 }
 
 
@@ -1999,7 +2019,7 @@ function getCindyGhostsMcpDeps(
     ['cindy-orca', 'Built-in MCP server `cindy_orca` is a Cindy host toolset, not an installed plugin. Call `cindy_orca` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-docs', 'Built-in MCP server `cindy_docs` is a Cindy host toolset, not an installed plugin. Call `cindy_docs` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-wechat', 'Built-in MCP server `cindy_wechat` is a Cindy host toolset, not an installed plugin. Call `cindy_wechat` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
-    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a Cindy host toolset, not an installed plugin. Call `cindy_slack` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a legacy IM-bot-coupled host toolset, not an installed plugin ID. For standalone Slack workspace access, check installed plugin `slack` (or ghost_market_search with query "slack"); if `cindy_slack` is mounted in this session, call its tools directly.'],
     ['cindy-discord', 'Built-in MCP server `cindy_discord` is a Cindy host toolset, not an installed plugin. Call `cindy_discord` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-im', 'Built-in MCP server `cindy_im` is a Cindy host toolset, not an installed plugin. Call `cindy_im` tools (`list_targets`, `send_message`, `send_file`) directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-feishu-bot', 'Built-in MCP server `cindy_feishu_bot` is a Cindy host toolset, not an installed plugin. Call `cindy_feishu_bot` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2378,6 +2398,7 @@ function getCindyGhostsMcpDeps(
       }
       return result;
     },
+    getRosterOptions: () => ports.readRosterOptions?.(),
     getRosterItems() {
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
@@ -2386,17 +2407,7 @@ function getCindyGhostsMcpDeps(
         context.sessionInstanceId === startupContext.instance && workdir === startupContext.workdir
         ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
       visibleAtStartup = undefined;
-      return visible
-        .map((g) => {
-          const recall = ghostRecall(g);
-          return {
-            id: g.manifest.id,
-            ...(g.namespaceState === 'pending' ? {} : deliveryNamespaceFields(g)),
-            name: g.manifest.name,
-            ...(g.manifest.command ? { command: g.manifest.command } : {}),
-            ...(recall ? { recall } : {}),
-          };
-        });
+      return visible.map(ghost => ghostRosterItem(ghost));
     },
     ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
     async listAwakeGhosts(): Promise<CindyGhostInfo[]> {
@@ -2422,9 +2433,50 @@ function getCindyGhostsMcpDeps(
         message: GHOST_NO_AGENT_SURFACE_MESSAGE,
       };
     },
-    async readGhostManual({ ghostId, namespace, path: manualPath }) {
+    async readGhostManual(request) {
+      const { ghostId, namespace, path: manualPath, query, section, toc, offset, limit } = request;
+      if ((offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
+          (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) {
+        return invalidManualArgument('offset 须为非负整数，limit 须为正整数。');
+      }
+      if ((!ghostId && (query === undefined || manualPath !== undefined || namespace !== undefined)) ||
+          (query !== undefined && (section !== undefined || toc)) || (toc && (section !== undefined || offset !== undefined || limit !== undefined))) {
+        return invalidManualArgument('跨插件只传 query 和可选分页参数；读目录、章节或指定 path 请传 ghost_id，query、toc 和 section 不能混用。');
+      }
       const workdir = resolveSessionContext()?.workingDir ?? null;
+      if (query !== undefined && (!workdir || pageCall)) {
+        return { ok: true, content: '', manual: [], hits: [], message: '当前上下文没有可供检索的任务手册。' };
+      }
       const installed = await listInstalledGhostsAsync();
+      const visibleManual = (ghost: InstalledGhost): InstalledGhost => {
+        const hidden = pageControlHidden(ghost)?.manual;
+        return hidden?.size && ghost.manifest.manual ? { ...ghost, manifest: { ...ghost.manifest,
+          manual: { ...ghost.manifest.manual, items: ghost.manifest.manual.items.filter(item => !hidden.has(item.name)) },
+        } } : ghost;
+      };
+      if (query !== undefined) {
+        let targets: InstalledGhost[];
+        if (ghostId) {
+          const found = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
+          const target = found.ok && found.ghost.approval.state === 'approved' && isGhostDiscoverable(found.ghost)
+            ? visibleManual(found.ghost) : undefined;
+          if (!target || !ghostHasManual(target) || (manualPath !== undefined && pageControlHidden(target)?.manual.has(manualPath.split('/')[0]!))) {
+            return { ok: false, content: '', manual: [], errorCode: 'GHOST_NOT_FOUND', message: t('newChat.pluginSetup.targetNotFound') };
+          }
+          targets = [target];
+        } else {
+          targets = visibleChipGhosts(workdir, installed).filter(ghost => ghost.approval.state === 'approved')
+            .map(visibleManual).filter(ghostHasManual);
+        }
+        const result = await searchManuals(targets, request);
+        if ((resolveSessionContext()?.workingDir ?? null) !== workdir || targets.some(target => {
+          const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+          return !current.ok || current.ghost.approval.state !== 'approved' ||
+            JSON.stringify(visibleManual(current.ghost).manifest.manual) !== JSON.stringify(target.manifest.manual);
+        })) return { ok: true, content: '', manual: [], hits: [], message: '会话可用手册已变化，请重新查询。' };
+        return result;
+      }
+      if (!ghostId) return invalidManualArgument('请传 ghost_id 或 query。');
       const visibility = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
       if (!visibility.ok) {
         return {
@@ -2446,7 +2498,7 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return readInstalledGhostManual(visibility.ghost, manualPath);
+      return lookupManual(visibleManual(visibility.ghost), request);
     },
     async callGhostTool({
       ghostId,
@@ -2903,6 +2955,7 @@ function getCindyGhostsMcpDeps(
       try {
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
+          agentCall: !pageCall && !settingsCall,
           tool,
           args: mergedArgs,
           callId,
@@ -3038,17 +3091,31 @@ function getCindyGhostsMcpDeps(
           sessionWorkdir: gate.workingDir,
           sessionContext,
           toolName: 'ghost_forge_pack',
-          operation: 'write',
+          operation: intent === 'check' ? 'read' : 'write',
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!access.ok) return access;
         const currentAccess = assertForgeGrantCurrent(access);
         if (!currentAccess.ok) return currentAccess;
-        const attempt = await packForgeSource(dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess));
+        const build = intent === 'check' ? prepareForgePackage : packGhostDir;
+        const attempt = await packForgeSource<ForgeSourceSuccess>(
+          build, dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess),
+        );
         if (!attempt.ok) return attempt.result;
         const stillGranted = assertForgeGrantCurrent(currentAccess);
         if (!stillGranted.ok) return stillGranted;
-        const { packed, iconNote } = attempt;
+        const { packed, iconNote, authoring } = attempt;
+        if (!('cindyPath' in packed)) {
+          return {
+            ok: true,
+            checked: true,
+            id: packed.manifest.id,
+            name: packed.manifest.name,
+            version: packed.manifest.version,
+            authoring,
+            note: `已预检当前源码。未生成交付产物或安装插件。${iconNote}`,
+          };
+        }
         if (intent === 'publish') {
           const alreadyInstalled = getGhostManager()
             .list()
@@ -3079,6 +3146,7 @@ function getCindyGhostsMcpDeps(
             publishToken: staged.ticket,
             publishTargets: forgePublishTargets(),
             ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
+            authoring,
             note: `${iconNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
           };
         }
@@ -3091,6 +3159,7 @@ function getCindyGhostsMcpDeps(
           version: packed.manifest.version,
           publishTargets: forgePublishTargets(),
           ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
+          authoring,
           note: `${iconNote}已完成校验和打包；本工具不会安装或更新插件。`,
         };
       });
@@ -3111,7 +3180,7 @@ function getCindyGhostsMcpDeps(
         if (!access.ok) return access;
         const currentAccess = assertForgeGrantCurrent(access);
         if (!currentAccess.ok) return currentAccess;
-        const attempt = await packForgeSource(dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess));
+        const attempt = await packForgeSource(packGhostDir, dir, gate.workingDir, iconSource, forgeOutsidePackFlags(currentAccess));
         if (!attempt.ok) return attempt.result;
         const stillGranted = assertForgeGrantCurrent(currentAccess);
         if (!stillGranted.ok) return stillGranted;
@@ -3119,6 +3188,7 @@ function getCindyGhostsMcpDeps(
           ok: true as const,
           packed: attempt.packed,
           iconNote: attempt.iconNote,
+          authoring: attempt.authoring,
           mutationOwner,
           ...(stillGranted.isCurrent
             ? { isCurrent: stillGranted.isCurrent }
@@ -3156,6 +3226,7 @@ function getCindyGhostsMcpDeps(
           instanceId: installedGhostStoragePart(installed.ghost),
           namespace: installed.ghost.namespace ?? null,
           publishTargets: forgePublishTargets(),
+          authoring: packedAttempt.authoring,
           note:
             installed.action === 'installed'
               ? `${packedAttempt.iconNote}插件已完成校验、打包和安装，并已启用。`
@@ -3246,11 +3317,17 @@ function getCindyGhostsMcpDeps(
             };
       }
       try {
+        const context = resolveSessionContext();
+        const sessionId = context?.sessionId;
+        const instanceId = context?.sessionInstanceId;
+        const task = sessionId && instanceId && hostDeps.getLiveSessionGrantState && !context?.remoteHostId && !context?.hostCaller
+          ? { sessionId, isCurrent: () => requireLiveSessionInstance(sessionId, instanceId, hostDeps.getLiveSessionGrantState).ok }
+          : undefined;
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
-        }, audienceHint);
+        }, audienceHint, task);
         return {
           ok: true,
           transferId: started.transferId,
@@ -3292,5 +3369,5 @@ function getCindyGhostsMcpDeps(
   } satisfies CindyGhostsMcpDeps;
   return mcpDeps;
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool };
+return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
 }

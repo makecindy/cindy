@@ -13,7 +13,7 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
-import { playVoiceDisconnectCue, playVoiceInputStartCue } from '@/voice-input/startCue';
+import { playVoiceCallConnectCue, playVoiceDisconnectCue } from '@/voice-input/startCue';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
 import type { VoiceCallBot } from '@/../shared/voiceConversation';
 import { SectionCollapse } from '../../cc-agent/sidebar/SectionCollapse';
@@ -59,6 +59,7 @@ type Props = {
   surface?: HTMLElement | null;
   controlsRef?: RefObject<VoiceCallControls | null>;
   onPresentation?(presentation: VoicePresentation): void;
+  onLevel?(level: number): void;
   onSend(text: string, onCreated: (id: string) => void, isCurrent: () => boolean): Promise<boolean>;
 };
 
@@ -122,7 +123,7 @@ export function CompanionVoicePanel(props: Props) {
             playVoiceDisconnectCue();
             return true;
           }
-          return playVoiceInputStartCue().then(() => true);
+          return playVoiceCallConnectCue().then(() => true);
         },
       }),
     [effectiveBotId, props.sessionId, remoteDeviceId],
@@ -221,8 +222,21 @@ export function CompanionVoicePanel(props: Props) {
   const presentation = useRef(liveFrame);
   if (props.open) presentation.current = liveFrame;
   const frame = presentation.current;
-  const { onPresentation } = props;
+  const levelSource = useMemo(
+    () => ({
+      getLevel: controller.getLevel,
+      subscribe: controller.subscribeLevel,
+    }),
+    [controller],
+  );
+  const { onPresentation, onLevel } = props;
   useEffect(() => onPresentation?.(frame), [onPresentation, frame]);
+  useEffect(() => {
+    if (!props.open || !onLevel) return undefined;
+    const unsubscribe = controller.subscribeLevel(() => onLevel(controller.getLevel()));
+    onLevel(controller.getLevel());
+    return unsubscribe;
+  }, [controller, props.open, onLevel]);
   const actions = {
     resume: () => void start(),
     mute: () => void controller.toggleMute(),
@@ -250,6 +264,7 @@ export function CompanionVoicePanel(props: Props) {
         callOpen={props.open}
         bot={props.bot}
         {...frame}
+        levelSource={levelSource}
         questionElsewhere={props.questionElsewhere}
         titleRef={titleRef}
         onResume={actions.resume}

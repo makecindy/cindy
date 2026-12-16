@@ -66,6 +66,8 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
   private var poolSize = CGSize.zero
   private let presentationCropper = RemoteDesktopPresentationCropper()
   private var backgroundGeneration = 0
+  private var retriesExhausted = false
+  private var lastAttemptHadTurn = true
   private var backgroundObserver: NSObjectProtocol?
   private var foregroundObserver: NSObjectProtocol?
   private var inactiveObserver: NSObjectProtocol?
@@ -146,6 +148,8 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       stop()
       configuration = message
       retries = 0
+      retriesExhausted = false
+      lastAttemptHadTurn = Self.serversIncludeTurn(message["iceServers"] as? [[String: Any]])
       connect()
       return
     }
@@ -171,6 +175,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     case "videoSettings":
       configuration?.merge(message) { _, new in new }
       retries = 0
+      retriesExhausted = false
       connect()
     case "displayGeometry":
       receiver?.resetStats()
@@ -198,8 +203,11 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       }
     case "resume":
       if let latestFrame { render(latestFrame) }
-      if receiver == nil { connect() }
+      if receiver == nil && !retriesExhausted { connect() }
       receiver?.post("presentation", ["active": presenting])
+    case "iceConfig":
+      lastAttemptHadTurn = Self.serversIncludeTurn(message["iceServers"] as? [[String: Any]])
+      receiver?.receive(message)
     default: receiver?.receive(message)
     }
   }
@@ -233,6 +241,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       guard let self, let current, self.receiver === current else { return }
       self.emit(event)
       if event["type"] as? String == "streaming", self.stableTimer == nil {
+        self.retriesExhausted = false
         let stableMs = (config["net"] as? [String: Any])?["stableMs"] as? Double ?? 30_000
         self.stableTimer = Timer.scheduledTimer(withTimeInterval: stableMs / 1000, repeats: false) { [weak self, weak current] _ in
           guard let self, let current, self.receiver === current else { return }
@@ -254,14 +263,30 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
         self.pip?.stopPictureInPicture()
         self.receiver = nil
         let delays = (config["net"] as? [String: Any])?["retryMs"] as? [Double] ?? [1000, 3000, 8000]
-        if event["retry"] as? Bool != false, self.retries < delays.count {
+        let reason = event["reason"] as? String
+        let maxRetries = (reason == "connect-timeout" && !self.lastAttemptHadTurn) ? min(1, delays.count) : delays.count
+        if event["retry"] as? Bool != false, self.retries < maxRetries {
           let delay = delays[self.retries] / 1000
           self.retries += 1
           self.retryTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in self?.connect() }
+        } else if reason != "background" {
+          self.retriesExhausted = true
         }
       }
     }
     current.begin(fallbackServers: config["iceServers"] as? [[String: Any]] ?? [])
+  }
+  private static func serversIncludeTurn(_ servers: [[String: Any]]?) -> Bool {
+    guard let servers else { return false }
+    return servers.contains { entry in
+      if let url = entry["urls"] as? String {
+        return url.hasPrefix("turn:") || url.hasPrefix("turns:")
+      }
+      if let urls = entry["urls"] as? [String] {
+        return urls.contains { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") }
+      }
+      return false
+    }
   }
   func sendInput(_ message: [String: Any]) -> Bool {
     guard !presenting, message["epoch"] as? String == configuration?["epoch"] as? String else { return false }

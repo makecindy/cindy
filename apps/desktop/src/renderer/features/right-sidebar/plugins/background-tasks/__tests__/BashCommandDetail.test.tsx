@@ -113,6 +113,28 @@ describe('BashCommandDetail', () => {
     await flush();
   });
 
+  it('explains a historical command without a readable record and never requests its output', async () => {
+    const item: SessionTaskItem = {
+      key: 'history', kind: 'bash', title: 'Historical command', status: 'completed', provider: 'claude-code', orderIndex: 0,
+    };
+    render(<BashCommandDetail item={item} sessionId="s1" messages={[]} remote={false} visible onBack={() => {}} />);
+    expect(screen.getByText('rightSidebar.backgroundTasks.outputMissingRecord')).toBeTruthy();
+    await flush(10_000);
+    expect(h.readTail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ ok: true, text: '', size: 0, ageMs: 0, truncated: false }, 'chat.agentTask.noOutputYet'],
+    [{ ok: false, reason: 'read_failed' }, 'chat.backgroundCommands.outputUnavailableRemote'],
+  ] as const)('shows loading until the first output response, then displays %s', async (response, expected) => {
+    h.readTail.mockResolvedValue(response);
+    render(<BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote visible onBack={() => {}} />);
+    expect(screen.getByRole('status').textContent).toBe('ccAgent.common.loading');
+    await flush();
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(screen.queryByText('ccAgent.common.loading')).toBeNull();
+  });
+
   function serviceItem(): SessionTaskItem {
     return {
       key: 'site', taskId: 'site', kind: 'bash', title: '启动官网预览', status: 'running',

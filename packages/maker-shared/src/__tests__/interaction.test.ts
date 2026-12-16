@@ -5,6 +5,7 @@ import {
   answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
+  codexImportUserContentForDisplay,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
   placeAnsweredAsyncQuestionsAtReplies,
@@ -230,6 +231,24 @@ describe('interaction shared model', () => {
       .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: true });
     expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([plain], {}, { late: true, hasAttachments: true })))
       .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
+  });
+
+  it('projects only native reply envelopes in Codex import history and retains authored JSON and attachments', () => {
+    const questions = ['Format?', 'Delimiter?'].map((question, i) => ({
+      id: JSON.stringify(['request_user_input_async', 'item', i]), question,
+    }));
+    const answers = { [questions[0].id]: 'CSV', [questions[1].id]: '[";", ","]' };
+    const wire = formatAsyncQuestionSupplement(questions, answers, { late: true });
+    const imageOnly = { text: formatAsyncQuestionSupplement(questions, {}, { hasAttachments: true }), images: ['image'] };
+    for (const id of ['import:imp-codex-session:3', 'codex-import:thread:3']) {
+      expect(codexImportUserContentForDisplay(id, wire)).toEqual({ text: '> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]' });
+      expect(codexImportUserContentForDisplay(id, imageOnly)).toEqual({ text: '> Format?\n\n> Delimiter?', images: imageOnly.images });
+      for (const text of ['{"text":"literal"}', '["one", "two"]', wire.replace('"question":', '"other":'), '```\n' + wire + '\n```']) {
+        expect(codexImportUserContentForDisplay(id, text)).toEqual({ text });
+      }
+    }
+    expect(codexImportUserContentForDisplay('import:imp-claude-session:3', wire)).toBe(wire);
+    expect(codexImportUserContentForDisplay('ordinary', wire)).toBe(wire);
   });
 
   it('never supplements an accepted native answer', async () => {
@@ -1277,14 +1296,14 @@ describe('interaction shared model', () => {
         answers: { q1: 'A' },
         answeredBy: { kind: 'owner', displayName: 'Spoof' },
       },
-      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' } },
     );
     expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
     expect(stamped.dismissed).toBeUndefined();
 
     const emptyClose = normalizeAndStampAskUserDecision(
       { kind: 'ask_user_question', answers: {} },
-      { isSharedTaskActive: true },
+      { isVerifiedOwner: true },
     );
     expect(emptyClose.dismissed).toBe(true);
     expect(emptyClose.answeredBy).toBeUndefined();

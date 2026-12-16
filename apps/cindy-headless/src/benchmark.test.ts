@@ -49,6 +49,24 @@ describe('benchmark plan', () => {
     expect(shouldStop([{ ...results('a') }], configured)).toMatchObject({ stop: true, reason: 'cost-unknown' });
     expect(shouldStop([{ ...results('a'), costUsd: 1 }], configured)).toMatchObject({ stop: true, reason: 'cost-limit' });
   });
+  it('does not freeze repeated historical tasks as independent tasks', () => {
+    const first = { taskId: 'a', solveRate: 0.1 };
+    expect(() => freezeHard30(Array.from({ length: 30 }, () => first))).toThrow(/duplicate/i);
+    const history = [first, { taskId: 'b', solveRate: 0.8 }, { taskId: 'a', solveRate: 0.2 }];
+    expect(() => freezeHard30(history, 2)).toThrow(/duplicate/i);
+    expect(() => freezeHard30([first, { taskId: ' ', solveRate: 0.2 }], 2)).toThrow(/task id/i);
+  });
+
+  it('keeps the hardest independent tasks and their digest stable when the input is reordered', () => {
+    const history = [
+      { taskId: 'c', solveRate: 0.2 }, { taskId: 'b', solveRate: 0.1 }, { taskId: 'a', solveRate: 0.1 },
+    ];
+    const frozen = freezeHard30(history, 2);
+    expect(frozen.taskIds).toEqual(['a', 'b']);
+    expect(freezeHard30([...history].reverse(), 2)).toEqual(frozen);
+    expect(history.map((entry) => entry.taskId)).toEqual(['c', 'b', 'a']);
+  });
+
   it('creates an auditable report and freezes hard-30 only from independent history', () => {
     const report = createEvaluationReport(validateManifest(manifest), [{ ...results('a'), reward: 1, resultClass: 'PASSED', benchmark: 'tb' }]);
     expect(report.trialCount).toBe(1);
@@ -93,6 +111,42 @@ describe('benchmark report input validation', () => {
     const report = createEvaluationReport(multi, multi.variants.map((v) => ({ ...results('a'), variantId: v.id })));
     expect(report.trialCount).toBe(3);
     expect(report.paired).toMatchObject({ pairCount: 0, completePairCount: 0 });
+  });
+  it('uses known arm indices across pairs even when individual rows omit them', () => {
+    const rows = [
+      results('a'),
+      { ...results('a'), variantId: 'cindy', reward: 1, armIndex: 1 },
+      { ...results('b'), variantId: 'cindy', reward: 1 },
+      results('b'),
+    ];
+    for (const input of [rows, [...rows].reverse()]) {
+      expect(summarizePairedResults(input)).toMatchObject({
+        completePairCount: 2, firstArmOnlyPass: 0, secondArmOnlyPass: 2,
+      });
+    }
+    expect(rows[0]).not.toHaveProperty('armIndex');
+  });
+  it('uses the first arm from another task and keeps name order without any indices', () => {
+    const pair = [results('a'), { ...results('a'), variantId: 'cindy', reward: 1 }];
+    expect(summarizePairedResults(pair)).toMatchObject({ firstArmOnlyPass: 1, secondArmOnlyPass: 0 });
+    expect(summarizePairedResults([...pair, { ...results('b'), armIndex: 0 }])).toMatchObject({
+      incompletePairCount: 1, firstArmOnlyPass: 0, secondArmOnlyPass: 1,
+    });
+  });
+  it('reports unsupported cells even when variant and model IDs contain colons', () => {
+    const product = validateManifest({
+      ...manifest,
+      board: 'default-model-product',
+      modelIds: ['qwen:7b', '7b'],
+      variants: [
+        { id: 'local', supportedModelIds: ['qwen:7b'] },
+        { id: 'local:qwen', supportedModelIds: ['qwen:7b'] },
+      ],
+    });
+    expect(createEvaluationReport(product, []).unsupported).toEqual([
+      expect.objectContaining({ variantId: 'local', modelId: '7b' }),
+      expect.objectContaining({ variantId: 'local:qwen', modelId: '7b' }),
+    ]);
   });
   it('keeps colon-containing pair keys distinct', () => {
     const rows = [{ ...results('a:b'), modelId: 'c' }, { ...results('a'), modelId: 'b:c' }];

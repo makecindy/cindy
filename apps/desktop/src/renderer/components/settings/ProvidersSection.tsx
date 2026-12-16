@@ -6,6 +6,10 @@ import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { hasSmartRoutes } from '@/features/model-groups/modelGroupsClient';
+import { useProviderAccountPools } from '@/features/model-groups/providerAccountPools';
+import { modelGroupSourceKey } from '../../../shared/modelGroups';
+import { formatPluginEngineAccountLabel, formatProviderAccountLabel, remoteProviderSourceDisplay, subscriptionAccountDisplayName } from '../../../shared/subscriptionProviderName';
+import { providerSharePickerState } from '@cindy/device-link';
 import { providersSettings } from './ProvidersSection.settings-search';
 import {
   BorrowedProviderModels,
@@ -60,7 +64,11 @@ import {
   findWithdrawnCustomProviderModels,
   providerViewToCustomProviderConfig,
 } from '@/lib/customProviders';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnModelsDialog';
 import { createLogger } from '@/lib/logger';
 import { providerDisplayName } from '@/lib/providerDisplayName';
@@ -146,10 +154,10 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { providerShareIdOfAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
-import { getCachedDeviceProviders } from '@/hooks/useDeviceProviders';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { ProviderSharePasteButton } from '@/features/provider-share/ProviderSharePasteDialog';
+import { useProviderShareDisplayNames } from '@/features/provider-share/providerShareNames';
 import {
   ProviderShareReceivedCatalogRetry,
   ProviderShareReceivedDetail,
@@ -193,6 +201,7 @@ function preloadProviderDialogs(): void {
 function providerHasModels(provider: ProviderView): boolean {
   return (
     provider.agents.some((a) => (provider.models[a]?.length ?? 0) > 0) ||
+    (provider.source === 'organization' && !!provider.byokPluginEngine && Boolean(provider.byokPluginModels?.length)) ||
     (provider.imageModels?.length ?? 0) > 0 ||
     (provider.videoModels?.length ?? 0) > 0 ||
     (provider.audioModels?.length ?? 0) > 0 ||
@@ -635,7 +644,7 @@ function ManagedProviderHeader({
   );
 }
 
-const ProviderTaskCatalogContext = createContext<{ usage: ProviderTaskUsage; catalog: readonly ProviderView[] } | null>(null);
+const ProviderTaskUsageContext = createContext<ProviderTaskUsage | null>(null);
 
 function DetailHeader({
   children,
@@ -674,8 +683,8 @@ function DetailHeader({
   const { t } = useTranslation();
   const loginPrompt = pageHooks.useProviderLoginPrompt(provider?.id);
   const shownDetail = loginPrompt ?? detail;
-  const taskContext = useContext(ProviderTaskCatalogContext);
-  const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
+  const taskUsage = useContext(ProviderTaskUsageContext);
+  const taskHeader = useProviderTaskHeader(provider ? taskUsage ?? undefined : undefined, { providerName: provider ? providerDisplayName(provider, t) : title });
   const management = useProviderManagement(provider);
   const borrowing = pageHooks.useProviderBorrow(provider).borrowed !== null;
   const canRename = can('rename') && !!provider && provider.id !== 'xd' && !isOrganizationManagedProvider(provider);
@@ -2503,6 +2512,22 @@ const PROVIDER_PAGE_TARGET_PARAMS = [
   PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route', 'buddyDevice',
 ] as const;
 
+const ownerSubscriptionPoolViews = new WeakMap<DataOwnerGeneration, Map<string, Map<string, SubscriptionPoolView>>>();
+
+function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: string): Map<string, SubscriptionPoolView> {
+  let byScope = ownerSubscriptionPoolViews.get(owner);
+  if (!byScope) {
+    byScope = new Map();
+    ownerSubscriptionPoolViews.set(owner, byScope);
+  }
+  let map = byScope.get(scopeKey);
+  if (!map) {
+    map = new Map<string, SubscriptionPoolView>();
+    byScope.set(scopeKey, map);
+  }
+  return map;
+}
+
 export function ProvidersSection({ routing = false, onRoutingChange }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
@@ -2538,7 +2563,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const onOpenaiPoolConnectionChange = useCallback((connected: boolean | null) => {
     setOpenaiPoolState(connected === null ? null : { dataOwnerId, connected });
   }, [dataOwnerId]);
-  const subscriptionPoolViews = useMemo(() => new Map<string, SubscriptionPoolView>(), [dataOwnerId]);
+  const poolViewsScope = target.kind === 'remote' ? target.deviceId : 'local';
+  const currentOwner = getDataOwnerGeneration();
+  const subscriptionPoolViews = useMemo(
+    () => getOwnerSubscriptionPoolViews(currentOwner, poolViewsScope),
+    [currentOwner, poolViewsScope, dataOwnerId, ownerGeneration],
+  );
   const remoteControlEnabled = pageHooks.useRemoteControlEnabled();
   const pendingShareRequests = pageHooks.useProviderSharePendingRequests();
   const pendingReshares = pageHooks.useProviderSharePendingReshares();
@@ -2824,14 +2854,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const observedProviderIds = observedProviderIdsRef.current.ids;
     const visibleIds = listProviders.map((provider) => provider.id);
     const persistedIds = new Set(providerOrder);
-    const unrecordedIds = visibleIds.filter(
-      (id) => !observedProviderIds.has(id) && !persistedIds.has(id),
-    );
-    visibleIds.forEach((id) => observedProviderIds.add(id));
+    const unrecordedIds = listProviders
+      .filter((provider) => !isOrganizationManagedProvider(provider))
+      .map((provider) => provider.id)
+      .filter((providerId) => !observedProviderIds.has(providerId) && !persistedIds.has(providerId));
+    visibleIds.forEach((providerId) => observedProviderIds.add(providerId));
     if (unrecordedIds.length === 0 || ownerGeneration === null || !can('order') || target.kind !== 'local') return;
     void Promise.all(
-      unrecordedIds.map((id) =>
-        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [id]),
+      unrecordedIds.map((providerId) =>
+        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [providerId]),
       ),
     ).catch(() => toast.error(t('settings.providers.order.saveFailed')));
   }, [dataOwnerId, listProviders, ownerGeneration, providerOrder, t]);
@@ -2940,6 +2971,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const autoOpenRouting = openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
   const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
   const effectiveRouting = smartRouting && (routing || autoOpenRouting);
+  const [hideAccounts, setHideAccounts] = useState(false);
+  const privateRouting = effectiveRouting && hideAccounts;
   const hideProviderSelection = effectiveRouting || awaitingOpenRouting;
   const [routingVisited, setRoutingVisited] = useState(effectiveRouting);
   if (effectiveRouting && !routingVisited) setRoutingVisited(true);
@@ -3577,7 +3610,55 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [railGroupOpen, setRailGroupOpen] = useState<{ hidden: boolean; suspended: boolean }>(
     { hidden: false, suspended: false },
   );
+  const { taskShareProviderCatalogues, taskEngineShareCatalogues } = pageHooks.useSharedTaskCatalogues(receivedShares);
+  const taskShareNames = useProviderShareDisplayNames(receivedShares, t,
+    can('shareReceived') && receivedShares.length > 0 && !hideProviderSelection);
+  const taskDeviceNames = useMemo(() => new Map(controllableDevices.map(device => [device.deviceId, device.name] as const)), [controllableDevices]);
+
   const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
+  const taskAccountProviderIds = useMemo(() => [
+    ...currentProviders.filter(provider => !provider.removed && !provider.subscriptionPoolAlias &&
+      (provider.subscriptionPool || provider.subscriptionAccountPool || (provider.subscriptionAccountKeys?.length ?? 0) >= 2))
+      .map(provider => provider.id),
+    ...pluginEngines.filter(engine => !engine.suspended && engine.accounts?.methods.length).map(engine => engine.providerId),
+  ], [currentProviders, pluginEngines]);
+  const taskAccountSource = useMemo(() => ({ api: pageApi.subscriptionAccounts }), [pageApi, dataOwnerId, ownerGeneration]);
+  const readTaskAccounts = !hideProviderSelection && can('subscriptionAccounts');
+  const taskAccountPools = useProviderAccountPools(taskAccountProviderIds, null, readTaskAccounts, taskAccountSource);
+  const taskSourceLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const { deviceId, deviceName, provider } of offeredRemoteProviders) {
+      labels.set(modelGroupSourceKey({ providerId: provider.id, agentDeviceId: deviceId }), remoteProviderSourceDisplay(provider, deviceName).label);
+    }
+    for (const { deviceId, deviceName, engine } of offeredRemotePluginEngines) {
+      labels.set(modelGroupSourceKey({ providerId: engine.providerId, agentDeviceId: deviceId }), deviceName ? `${engine.name} · ${deviceName}` : engine.name);
+    }
+    for (const share of receivedShares) {
+      const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
+      const name = taskShareNames.get(share.shareId) ?? share.providerLabel;
+      const shareName = providerSharePickerState(share) === 'offline' ? t('providerShare.picker.offline', { name }) : name;
+      const engine = taskEngineShareCatalogues.get(deviceId)?.find(item => item.providerId === share.providerId);
+      const label = pluginEngineKeyFromProviderId(share.providerId)
+        ? `${engine?.name ?? (share.providerLabel || share.providerId)} · ${shareName}` : shareName;
+      labels.set(modelGroupSourceKey({ providerId: share.providerId, agentDeviceId: deviceId }), label);
+    }
+    if (!readTaskAccounts) return labels;
+    for (const [providerId, pool] of taskAccountPools) {
+      const provider = currentProviders.find(item => item.id === providerId);
+      const engine = pluginEngines.find(item => item.providerId === providerId);
+      if (!provider && !engine) continue;
+      const identities = pool.accounts.map(account => account.identity);
+      const accounts = [...pool.accounts.filter(account => !account.paused), ...pool.accounts.filter(account => account.paused)];
+      accounts.forEach((account, index) => {
+        const name = subscriptionAccountDisplayName(account, t('providerGroup.member.accountFallback', { index: index + 1 }));
+        const label = provider ? formatProviderAccountLabel(provider, name, identities)
+          : formatPluginEngineAccountLabel(engine!, name, identities);
+        labels.set(modelGroupSourceKey({ providerId, accountId: account.id }), label);
+      });
+    }
+    return labels;
+  }, [readTaskAccounts, taskAccountPools, currentProviders, pluginEngines, offeredRemoteProviders, offeredRemotePluginEngines,
+    receivedShares, taskShareNames, taskEngineShareCatalogues, t]);
   const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
     const visible = new Set<string>();
     for (const provider of [...ordinaryLocalProviders, ...sharedLocalProviders]) visible.add(providerTaskKey(null, provider.id));
@@ -3587,23 +3668,29 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       ...remotePluginEngines.map(entry => ({ deviceId: entry.deviceId, engine: entry.engine })),
     ];
     for (const entry of engines) visible.add(providerTaskKey(entry.deviceId, entry.engine.providerId));
+    const engineIdentities = [
+      ...allPluginEngines.map(engine => ({ deviceId: null, engine })),
+      ...offeredRemotePluginEngines.map(entry => ({ deviceId: entry.deviceId, engine: entry.engine })),
+      ...Array.from(taskEngineShareCatalogues).flatMap(([deviceId, catalog]) => (catalog ?? []).map(engine => ({ deviceId, engine }))),
+    ];
     const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
     for (const share of receivedShares) {
       const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
       if (!groupedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
-      const cached = getCachedDeviceProviders(deviceId);
+      const cached = taskShareProviderCatalogues.get(deviceId);
       if (cached) remote.set(deviceId, cached);
     }
-    return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares,
-      engines, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
+    return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares, deviceNames: taskDeviceNames,
+      engines, engineIdentities, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf, sourceLabels: taskSourceLabels };
   }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
-    remotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId, currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
+    remotePluginEngines, allPluginEngines, offeredRemotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId,
+    currentProviders, remoteTaskCatalogs, listedFolds, taskGroups, taskShareProviderCatalogues, taskEngineShareCatalogues, taskSourceLabels, taskDeviceNames]);
   const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
     : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
     : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
     : selectedRemoteEngine ? providerTaskKey(selectedRemoteEngine.deviceId, selectedRemoteEngine.engine.providerId)
     : effectiveSelected ? providerTaskKey(null, localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id) : '';
-  const selectedTaskUsage = pageHooks.useProviderTasksInUse(selectedTaskKey, currentProviders, taskRouteIndex);
+  const selectedTaskUsage = pageHooks.useProviderTasksInUse(hideProviderSelection ? '' : selectedTaskKey, currentProviders, taskRouteIndex);
   const selectedLocalId = !otherDeviceSelected && !cindySigninActive ? effectiveSelected?.id ?? null : null;
   const selectedEngineRailGroup = selectedEngine && !sharedEngines.some(engine => engine.key === selectedEngine.key)
     ? pluginEngineRailGroup(selectedEngine)
@@ -3740,8 +3827,17 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       <div className="shrink-0">
         <SettingsPageHeader
           title={t('settings.providers.title')}
-          description={t('settings.providers.subtitle')}
-          action={can('shareJoin') ? <ProviderSharePasteButton /> : undefined}
+          description={privateRouting ? t('modelGroups.hiddenAccountsHint') : t('settings.providers.subtitle')}
+          action={effectiveRouting ? (
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <label className="flex min-h-8 cursor-pointer items-center gap-2 text-13 text-[var(--text-primary)]">
+                {t('modelGroups.hideAccounts')}
+                <Switch data-testid="routing-privacy" data-settings-search-action="Hide account information in smart routing"
+                  checked={hideAccounts} onCheckedChange={setHideAccounts} />
+              </label>
+              {!privateRouting && can('shareJoin') && <ProviderSharePasteButton />}
+            </div>
+          ) : can('shareJoin') ? <ProviderSharePasteButton /> : undefined}
         />
       </div>
 
@@ -3750,6 +3846,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         <div
           className="flex min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] [@container(max-width:520px)]:flex-col"
         >
+          {!privateRouting && <>
           <button
             type="button"
             data-settings-search-action="Expand or collapse the provider list in narrow settings panels"
@@ -3891,12 +3988,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             </div>
           </div>
 
+          </>}
           <OpenSmartRoutingContext.Provider value={onRoutingChange && smartRouting ? openSmartRouting : null}>
           {routingVisited && (
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
+                  <ModelGroupsSection hideAccounts={hideAccounts} scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
                     focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
                 </Suspense>
               </div>
@@ -4022,7 +4120,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 />
               </div>
             ) : effectiveSelected ? (
-              <ProviderTaskCatalogContext.Provider value={{ usage: selectedTaskUsage, catalog: currentProviders }}>
+              <ProviderTaskUsageContext.Provider value={selectedTaskUsage}>
               {renderDetailHeader(
                 effectiveSelected,
                 <>
@@ -4319,7 +4417,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   )}
                 </>,
               )}
-              </ProviderTaskCatalogContext.Provider>
+              </ProviderTaskUsageContext.Provider>
             ) : (
               <div
                 className="flex flex-1 items-center justify-center px-8 text-center text-13"

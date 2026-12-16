@@ -23,17 +23,20 @@ describe('NewMakerDraftRoute local first-message send', () => {
     'if (!sendWorkingDir) {',
     source.indexOf('const handOffDraftToSession = () => {'),
   );
+  const sendMessage = source.indexOf('const sendFirstMessage = () => makerChatStore.sendMessage(', localFence);
+  const startSend = source.indexOf(
+    'const sendPromise = newTaskTeam ? deliverRecoverableHandoff(newSession.id, sendFirstMessage) : sendFirstMessage();',
+    sendMessage,
+  );
 
-  it('sends the local first message from the draft route before navigating', () => {
-    const sendMessage = source.indexOf(
-      'const sendPromise = makerChatStore.sendMessage(',
-      localFence,
-    );
-    const navigate = source.indexOf('navigateToSession();', sendMessage);
+  it('starts the ordinary local first send before navigating from the draft route', () => {
+    const navigate = source.indexOf('navigateToSession();', startSend);
 
     expect(localFence).toBeGreaterThan(-1);
     expect(sendMessage).toBeGreaterThan(localFence);
-    expect(navigate).toBeGreaterThan(sendMessage);
+    expect(startSend).toBeGreaterThan(sendMessage);
+    expect(navigate).toBeGreaterThan(startSend);
+    expect(source.slice(startSend, navigate)).toContain('if (!navigatedWithTeam)');
   });
 
   it('seeds remoteHostId into chat store before the draft-route first send', () => {
@@ -49,14 +52,13 @@ describe('NewMakerDraftRoute local first-message send', () => {
   });
 
   it('does not register a memory-only pending payload for ordinary local text', () => {
-    const localSend = source.indexOf('const sendPromise = makerChatStore.sendMessage(', localFence);
     const slashHandoff = source.indexOf('if (needsSlashHandoff) {', localFence);
     const pendingBeforeSend = source.indexOf('setPending(newSession.id', localFence);
-    const pendingAfterSend = source.indexOf('setPending(newSession.id', localSend);
+    const pendingAfterSend = source.indexOf('setPending(newSession.id', sendMessage);
     expect(source).toContain('setPending(remoteSessionId, {');
     expect(slashHandoff).toBeGreaterThan(localFence);
     expect(pendingBeforeSend).toBeGreaterThan(slashHandoff);
-    expect(pendingBeforeSend).toBeLessThan(localSend);
+    expect(pendingBeforeSend).toBeLessThan(sendMessage);
     expect(pendingSource).toContain('export function setPending(');
     expect(pendingSource).toContain('export function consumePending(');
     expect(pendingAfterSend).toBe(-1);
@@ -109,10 +111,6 @@ describe('NewMakerDraftRoute local first-message send', () => {
     const handoffEnd = source.indexOf('\n            }', handoffBranch);
     const pendingHandoff = source.indexOf('setPending(newSession.id, {', handoffBranch);
     const navigate = source.indexOf('navigateToSession();', pendingHandoff);
-    const sendPromise = source.indexOf(
-      'const sendPromise = makerChatStore.sendMessage(',
-      localFence,
-    );
     const reviewStart = source.indexOf('window.electronAPI.maker.startReview({', classification);
 
     expect(classification).toBeGreaterThan(-1);
@@ -123,7 +121,7 @@ describe('NewMakerDraftRoute local first-message send', () => {
     expect(pendingHandoff).toBeGreaterThan(handoffBranch);
     expect(navigate).toBeGreaterThan(pendingHandoff);
     expect(navigate).toBeLessThan(handoffEnd);
-    expect(handoffEnd).toBeLessThan(sendPromise);
+    expect(handoffEnd).toBeLessThan(sendMessage);
     expect(reviewStart).toBe(-1);
     const classificationSource = source.slice(classification, optimisticBranch);
     expect(classificationSource).toContain('.test(message)');

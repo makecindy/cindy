@@ -17,7 +17,7 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
+vi.mock('lucide-react-native', () => ({ Clock3: () => null, Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
 vi.mock('@/session/NoticeExplainSheet', () => ({
   NoticeExplainSheet: () => null,
   NoticeExplainButton: () => null,
@@ -150,6 +150,24 @@ it('wires queue controls to the session availability gate', () => {
   expect(source).not.toContain('errorRecoveryReadOnlyReason');
 });
 
+it('uses a host switch offer ahead of the picker and keeps network waits independent', async () => {
+  const change = vi.fn(), switchModel = vi.fn(), cancel = vi.fn();
+  const props = { onChangeModel: change, onCancelUsageLimitWait: cancel };
+  await show({ ...props, modelGroupSwitchOffer: { label: 'Switch to B', onPress: switchModel },
+    projection: { ...projection, usageLimitWait: { resumeAt: Date.now() + 3600_000 } } });
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('modelGroupSwitch').click());
+  expect(switchModel).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
+  await show({ ...props, projection: { ...projection, error: 'network error',
+    networkRecoveryWait: { expiresAt: Date.now() + 60000, reason: 'remote-device' } } });
+  expect(host.textContent).toContain('message.queue.networkRecoveryRemoteDeviceAutoContinue');
+  expect(button('changeModel')).toBeNull();
+  await act(async () => button('cancelNetworkRecoveryWait').click());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it('counts down the executing host’s Gemini retry and offers cancellation', async () => {
   vi.useFakeTimers();
   try {
@@ -161,6 +179,16 @@ it('counts down the executing host’s Gemini retry and offers cancellation', as
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 57');
     await act(async () => vi.advanceTimersByTime(1000));
     expect(host.textContent).toContain('chat.geminiRateLimit.retryIn 56');
+    await act(async () => vi.advanceTimersByTime(55_599));
+    expect(host.textContent).not.toContain('chat.geminiRateLimit.retryIn 0');
+    expect(host.textContent).toContain('session.recovery.checking');
+    const card = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(card.textContent).toContain('session.recovery.followingPaused');
+    expect(card.textContent).not.toContain('message.queue.paused');
+    await act(async () => button('resume').click());
+    expect(resume).toHaveBeenCalledOnce();
+    expect(props.onCancelUsageLimitWait).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
     await act(async () => button('cancelUsageLimitWait').click());
     expect(props.onCancelUsageLimitWait).toHaveBeenCalledOnce();
     await show({ ...props, projection: { ...props.projection, usageLimitWait: null, errorReason: 'gemini-input-retry-exhausted' } });

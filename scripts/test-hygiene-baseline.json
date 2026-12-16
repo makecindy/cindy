@@ -512,9 +512,6 @@
     "apps/desktop/src/main/mcp-integrations/browser-real-profile/__tests__/snapshot.test.ts": {
       "sourceReads": 1
     },
-    "apps/desktop/src/main/plugin-market/__tests__/install-manifest-read.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/plugin-market/__tests__/service-custom-sources.test.ts": {
       "shortRealWaits": 1,
       "sourceReads": 1

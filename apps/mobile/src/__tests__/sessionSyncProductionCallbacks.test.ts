@@ -5,17 +5,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteSyncCoordinator, waitForCachedSubscription } from '@/device-link/remoteSyncTask';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
-import { runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSnapshotSingleFlight, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { PendingInteraction } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
+import { createLatestWriteGuard } from '@/session/swipeRowRegistry';
+import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
 import {
   bridgeLatestMessagePage,
   hasOlderMessagesAfterReopen,
   shouldKeepOlderMessagesAffordance,
 } from '@/session/messagePaging';
-import { HistoryViewController, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { sessionOpenFor } from '@/debug/sessionOpen';
+import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -95,13 +100,13 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     getSessions: () => reopen ? [session] : [],
     captureActiveSessionSnapshotEpoch: () => 0,
     captureInputProjectionAuthorityEpoch: () => 0,
-    getPendingInteractions: () => [],
+    syncPendingInteractions: remoteSessionStore.syncPendingInteractions.bind(remoteSessionStore),
     isSessionMessageWindowSynced: vi.fn(() => false),
     setMessages: vi.fn((_id, rows) => { state.rows = rows; }),
     setLatestMessageWindow: vi.fn((_id, rows) => { state.rows = rows; }),
     latestMessageWindowNeedsBridge: vi.fn(() => false),
     markSessionMessagesSynced: vi.fn(),
-    setPendingInteractions: vi.fn(), setInputProjectionIfCurrent: vi.fn(),
+    setInputProjectionIfCurrent: vi.fn(),
     setActiveSessionSnapshots: vi.fn(),
     mergeEarlierMessages: vi.fn((_id, rows) => { state.rows = [...rows, ...state.rows]; return true; }),
   };
@@ -109,7 +114,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     getSession: vi.fn(async () => session),
     listMessages: vi.fn(async () => page),
     input: { getProjection: vi.fn(async () => ({})) },
-    getPendingInteractions: vi.fn(async () => []),
+    getPendingInteractions: vi.fn(async (): Promise<PendingInteraction[]> => []),
     listActiveSessions: vi.fn(async () => []),
   };
   const leavingMissingSession = { current: false };
@@ -118,11 +123,11 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     leavingMissingSession, isExplicitRemoteNotFoundError, isRestoringSession, confirmRestoredSession: vi.fn(),
     returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
-    mobileDebugLog: vi.fn(),
+    mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs,
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
-    historyView: { snapshot: { ready: false }, view: { refresh: async (): Promise<void> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
-    remoteSessionStore: store, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
+    historyView: { snapshot: { ready: false }, view: { refreshLatest: async (): Promise<unknown> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
+    remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
@@ -133,7 +138,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     retryRemoteSyncRead: (_run: unknown, read: () => unknown) => read(),
     runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads, syncSessionMessageWindow,
     runSessionProjectionSnapshotSingleFlight: (_scope: unknown, _epoch: unknown, read: () => unknown) => read(),
-    runSessionPendingInteractionsSnapshotSingleFlight: (_scope: unknown, _pending: unknown, read: () => unknown) => read(),
+    runSessionPendingInteractionsSnapshotSingleFlight,
     runSessionMessagesSnapshotSingleFlight: (_scope: unknown, _limit: unknown, _fence: unknown, read: () => unknown) => read(),
     listMessagesWithPayloadRetry: (read: (limit: number) => unknown) => read(20),
     withTransientRemoteRetry: (read: () => unknown) => read(),
@@ -170,6 +175,35 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
 }
 
 describe('production session recovery callbacks', () => {
+  it('keeps a pushed question when detail and recovery share an older empty list', async () => {
+    remoteSessionStore.clear();
+    const f = fixture();
+    const started = deferred<void>();
+    const result = deferred<PendingInteraction[]>();
+    f.maker.getPendingInteractions.mockImplementationOnce(() => {
+      started.resolve();
+      return result.promise;
+    });
+    const detail = f.sync();
+    await started.promise;
+    const duplicate = vi.fn(async () => []);
+    const recovery = remoteSessionStore.syncPendingInteractions('s1', 'd1', version =>
+      runSessionPendingInteractionsSnapshotSingleFlight(
+        { deviceId: 'd1', sessionId: 's1', connectionEpoch: 1 }, version, duplicate,
+      ), () => true, { finalizeStreaming: true });
+    result.resolve([]);
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-request', {
+      sessionId: 's1', request: { kind: 'ask_user_question', requestId: 'q' },
+    });
+    await Promise.all([detail, recovery]);
+    expect(f.state.syncError).toBeNull();
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toMatchObject([{ request: { requestId: 'q' } }]);
+    await f.sync();
+    expect(f.maker.getPendingInteractions).toHaveBeenCalledTimes(2);
+    expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toEqual([]);
+  });
+
   it.each([null, 'create-failed', 'enqueue-failed'] as const)(
     'loads existing host history after running creation transitions to %s', async status => {
       const f = fixture();
@@ -214,6 +248,39 @@ describe('production session recovery callbacks', () => {
     await Promise.all(reads);
     expect(f.maker.getSession).toHaveBeenCalledTimes(1);
     expect(f.state.rows).toEqual(page.messages);
+  });
+
+  it.each([true, false])('shows a newer turn while waiting for ACK and only verifies after ACK (ack=%s)', async (ack) => {
+    vi.useFakeTimers();
+    const f = fixture(true);
+    const start = Date.parse(session.updatedAt) + 5000;
+    f.store.getSessions = () => [{ ...session, activeTurnStartedAt: start }];
+    const read = vi.fn(async () => ({ version: 1 as const, items: projectHistoryView([
+      { id: 'new', clientId: 'new', role: 'user', content: 'new', createdAt: new Date(start).toISOString() },
+    ], false), hasMore: false, nextCursor: null }));
+    const view = new HistoryViewController({ page: read, refreshOnResume: false,
+      details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+    await view.restoreCachedView(async () => ({
+      ...view.getSnapshot(), ready: true, items: projectHistoryView([
+        { id: 'old', clientId: 'old', role: 'user', content: 'old', createdAt: session.updatedAt },
+      ], false),
+    }));
+    f.bindings.historyView.view = view;
+    let identity: number | null = null;
+    f.bindings.waitForCachedSubscription = waitForCachedSubscription;
+    f.bindings.getSubscriptionIdentity = () => identity;
+    const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
+    coordinator.setContext('d1:s1:open');
+    const refresh = coordinator.request({ reason: 'passive-refresh' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(historyViewEndMs(view.getSnapshot())).toBe(start);
+    expect(f.maker.getSession).not.toHaveBeenCalled();
+    expect(f.state.readAck).toBeNull();
+    if (ack) identity = 12;
+    await vi.advanceTimersByTimeAsync(2000);
+    await refresh;
+    expect(read).toHaveBeenCalledTimes(ack ? 2 : 1);
+    expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
   });
 
   it('waits for current detail ACK before the cached reconnect read', async () => {
@@ -390,16 +457,74 @@ describe('production session recovery callbacks', () => {
     expect(f.state.syncError).not.toBeNull();
   });
 
-  it('accepts a history view without certifying sparse rows as a complete raw window', async () => {
+  it('does not accept a ready history snapshot until a new tail page is committed', async () => {
     const f = fixture();
     f.bindings.historyView.view.getSnapshot = () => ({ ready: true, error: null });
     await f.sync();
-    expect(f.maker.listMessages).not.toHaveBeenCalled();
+    expect(f.maker.listMessages).toHaveBeenCalledOnce();
     expect(f.store.setMessages).not.toHaveBeenCalled();
-    expect(f.store.setLatestMessageWindow).not.toHaveBeenCalled();
-    expect(f.store.markSessionMessagesSynced).not.toHaveBeenCalled();
+    expect(f.store.setLatestMessageWindow).toHaveBeenCalledOnce();
+    expect(f.store.markSessionMessagesSynced).toHaveBeenCalledOnce();
     expect(f.state.synced).not.toBeNull();
   });
+
+  it.each(['raw', 'outline'] as const)('confirms %s after replacing a ready cache with an old latest request pending', async (source) => {
+    const { bindings, coordinator, maker, store } = fixture(true);
+    const tailPage = { version: 1 as const, items: [], hasMore: false, nextCursor: null };
+    const oldPage = deferred<typeof tailPage>();
+    const currentPage = deferred<typeof tailPage>();
+    const currentStarted = deferred<void>();
+    const reset = deferred<void>();
+    const read = vi.fn(() => { currentStarted.resolve(); return currentPage.promise; })
+      .mockImplementationOnce(() => oldPage.promise);
+    const view = new HistoryViewController({ page: read,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const cached = { ...view.getSnapshot(), ready: true, readReceipt: { run: 'previous-run', order: 4 } };
+    await view.restoreCachedView(async () => cached);
+    const oldRead = view.refresh();
+    bindings.historyView.view = view;
+    const unsubscribe = view.subscribe(() => { if (!view.getSnapshot().ready) reset.resolve(); });
+    const sync = coordinator.request({ reason: 'manual', replaceMessages: true });
+    await reset.promise;
+    unsubscribe();
+    expect(view.getSnapshot().readReceipt).toBeUndefined();
+    await view.restoreCachedView(async () => ({ ...cached, readReceipt: { run: 'other-cache-run', order: 9 } }));
+    if (source === 'raw') view.setNetworkAvailable(false);
+    oldPage.resolve(tailPage);
+    await oldRead;
+    expect(view.getSnapshot().readReceipt).toEqual({ run: 'other-cache-run', order: 9 });
+    if (source === 'outline') {
+      await currentStarted.promise;
+      expect(bindings.setMessageHistoryRead).not.toHaveBeenCalled();
+      currentPage.resolve(tailPage);
+    }
+    await sync;
+    expect(bindings.setMessageHistoryRead).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source, synced: true }));
+    expect(read).toHaveBeenCalledTimes(source === 'raw' ? 1 : 2);
+    expect(maker.listMessages).toHaveBeenCalledTimes(source === 'raw' ? 1 : 0);
+    expect(store.setMessages).toHaveBeenCalledTimes(source === 'raw' ? 1 : 0);
+  });
+
+  it('discards a latest page reset after continuous history resolves but before publish', async () => {
+    const tailPage = { version: 1 as const, items: [], hasMore: false, nextCursor: null };
+    const oldPage = deferred<typeof tailPage>();
+    const newPage = deferred<typeof tailPage>();
+    const view = new HistoryViewController({ page: vi.fn(() => newPage.promise).mockImplementationOnce(() => oldPage.promise),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+    const oldRead = view.refreshLatest();
+    const reset = oldPage.promise.then(() => view.reset());
+    oldPage.resolve(tailPage);
+    await reset;
+    expect(await oldRead).toBeUndefined();
+    expect(view.getSnapshot().readReceipt).toBeUndefined();
+    const currentRead = view.refreshLatest();
+    newPage.resolve(tailPage);
+    expect(await currentRead).toBe(view.getSnapshot().readReceipt);
+    expect(view.getSnapshot().ready).toBe(true);
+  });
+
 
   it('routes the visible history retry to pagination rather than full sync', () => {
     const values = new Map<string, ts.Expression>();
@@ -480,6 +605,22 @@ describe('production session recovery callbacks', () => {
     expect(f.state.rows).toEqual(page.messages);
     expect(f.state.older).toBe(true);
     expect(f.store.markSessionMessagesSynced).not.toHaveBeenCalled();
+  });
+
+  it('publishes an unverified cached window replacement without waiting for metadata', async () => {
+    vi.useFakeTimers();
+    const f = fixture(true);
+    const metadata = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(metadata.promise);
+    const refresh = f.sync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.state.rows).toEqual(page.messages);
+    expect(f.state.readAck).toBeNull();
+    expect(f.store.markSessionMessagesSynced).not.toHaveBeenCalled();
+    metadata.resolve(session);
+    await refresh;
+    expect(f.maker.listMessages).toHaveBeenCalledOnce();
+    expect(f.store.markSessionMessagesSynced).toHaveBeenCalledOnce();
   });
 
   it('restores pagination on unchanged reopen without waiting for a failed projection', async () => {
@@ -592,6 +733,39 @@ describe('production session recovery callbacks', () => {
     await newer;
     expect(f.state.historyLoading).toBe(false);
     expect(f.store.mergeEarlierMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences stale in-flight getSession metadata against model writes started before or during metadata loading', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.begin('s1', ['model', 'providerId', 'modelGroupBinding']);
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
+    );
+
+    f.store.upsertDeviceSession.mockClear();
+    const writeGuard = f.bindings.sessionMetaWriteGuard.begin('s1', ['model', 'providerId', 'modelGroupBinding']);
+    const overlappingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(overlappingMeta.promise);
+    const overlappingRun = f.sync();
+    await tick();
+    writeGuard.markSettled();
+    overlappingMeta.resolve(session);
+    await overlappingRun;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
+    );
   });
 });
 

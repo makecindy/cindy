@@ -595,6 +595,24 @@ function activity(sessionId: string): AgentIslandSessionSnapshot {
   };
 }
 
+it('defers running previews while closed and refreshes them when the panel opens', async () => {
+  const service = new MenubarService({ openNewTask() {}, overview });
+  const running = { ...activity('stream'), phase: 'running' as const, attention: false };
+  mocks.activities = [running];
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  service.init();
+  await vi.advanceTimersByTimeAsync(0);
+  mocks.publish.mockClear();
+  mocks.activities = [{ ...running, lastActivityAt: 20, messagePreview: { id: 'next', kind: 'assistant', text: 'Fresh' } }];
+  for (const listener of mocks.attentionListeners) listener();
+  expect(mocks.publish).not.toHaveBeenCalled();
+  mocks.onHelperMessage?.({ type: 'panel', open: true });
+  expect(mocks.publish).toHaveBeenCalledWith(expect.objectContaining({
+    activities: [expect.objectContaining({ sessionId: 'stream', preview: 'Fresh' })],
+  }));
+  service.stop();
+});
+
 it('updates same-count unread content immediately and opens through the island handoff', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   mocks.activities = [activity('remote-companion')];
@@ -1054,6 +1072,34 @@ it('collects, refreshes and launches plugin engine quota sources through the ove
   expect(overview.latest()?.view.sources).toEqual([]);
   service.stop();
   expect(mocks.pluginEngineListeners.size).toBe(0);
+});
+
+it('does not publish an already-read Bailian quota after local authorization changes', async () => {
+  const now = Date.now();
+  const first = Promise.withResolvers<ReturnType<typeof emptyMenubarInputs>>();
+  const collected = emptyMenubarInputs(now, 'Fixture');
+  const oldSource = {
+    kind: 'subscription' as const, id: 'personal-a', providerId: 'personal-a', family: 'bailian-personal' as const,
+    logoSvg: '', brand: 'Bailian Token Plan', account: null, plan: null, credits: null, creditsUnlimited: false,
+    prepaidUsd: null, updatedAtMs: now,
+    windows: [{ kind: 'period' as const, label: 'monthly', usedPercent: 20, resetsAtMs: now + 60_000, windowMinutes: 0 }],
+  };
+  const other = { ...oldSource, id: 'personal-b', providerId: 'personal-b' };
+  mocks.collect.mockReturnValueOnce(first.promise).mockResolvedValue({ ...collected, sources: [other] });
+  const seen: string[][] = [];
+  const off = overview.subscribe(build => { seen.push(build.view.sources.map(source => source.id)); });
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    overview.rebuildLocalQuotaView();
+    first.resolve({ ...collected, sources: [oldSource, other] });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(seen).toEqual([['personal-b']]);
+  } finally {
+    off();
+    release();
+  }
 });
 
 it('rebuilds menu bar and widget labels immediately when a subscription provider is renamed or reset', async () => {

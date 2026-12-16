@@ -1,4 +1,4 @@
-import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem } from '@cindy/device-link';
+import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem, providerShareHostPeer, REMOTE_AGENT_GROUP_SWITCH_STATE_KEY, type DeviceLinkClient } from '@cindy/device-link';
 import { AsyncResource } from 'node:async_hooks';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { commitSessionPermissionModeWith, createSetSessionPlanMode } from '../../maker-ipc/sessionPermissionSettings';
@@ -43,7 +43,10 @@ import { subscriptionRouteAllowsModel } from '../../subscription-accounts/legacy
 import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession } from '../../appSessionState';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath';
 import { setRemoteProviderInvocationEnabled } from '../../maker-host/remote-provider-access-store';
-import { createProviderGroupGuestSwitch } from '../../provider-group/guestSwitch';
+import { createProviderGroupGuestSwitch, PROVIDER_GROUP_SWITCH_OFFER_TTL_MS } from '../../provider-group/guestSwitch';
+import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
+import { createLinkedShareUpgradeController, LINKED_UPGRADE_STABILITY_LADDER_MS } from '../../device-link/linkedShareUpgrade';
+import { RELAY_SWITCH_LOG_EVENT } from '../relaySwitchLogging';
 import { createProviderGroupExternalLoad } from '../../provider-group/externalLoad';
 import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
 import { createProviderGroupDirectory } from '../../provider-group/directory';
@@ -78,7 +81,8 @@ import { captureRelaySubscriptionIpc, createRelayColdHarness } from './relayCold
 import { remoteAgentEventMapper } from '../controller/eventMap';
 import { cancelPendingRemoteStart, startRemoteAgentSession } from '../controller/startRemote';
 import { RemoteAgentPoller } from '../controller/runClient';
-import { createRemoteAgentHost, type RemoteAgentGroupRelayDeps } from '../host/runHost';
+import { resolveExecutorShell } from '../executor/shell';
+import { createRemoteAgentHost, GROUP_SWITCH_TOKEN_TTL_MS, type RemoteAgentGroupRelayDeps } from '../host/runHost';
 import { hostedStartOptions } from '../host/service';
 import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner';
 import { terminalErrorText } from '../../im/shared/turnRetryNotice.js';
@@ -90,6 +94,7 @@ import { sendToSessionLocks, hasSendToSessionLock, isSendToSessionLockHeldByCurr
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget';
 import type { Maker } from '@cindy/maker-core';
 import { exerciseConnectionPool, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool, writeSharedAccountBoundary } from './poolHarness';
+import { isSessionRunningError } from '../../maker-ipc/sessionRequest';
 import type { MessageWriteBody, MessageWriteOptions } from '../../localDb/messageWrite';
 import { getActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog';
 import { createModelRoutingTransform, setClaudeProxyGatewayKeyReader, setClaudeProxySessionIdResolver } from '../../maker-host/anthropic-compat-proxy-host';
@@ -233,6 +238,19 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     };
   }
 
+  function prepareProject(mode: 'bypassPermissions' | 'default', ...outputs: string[]) {
+    const project = path.join(root, `project-${mode}`);
+    fs.mkdirSync(project, { recursive: true });
+    expect(fs.realpathSync(project)).toBe(project);
+    expect(path.dirname(project)).toBe(root);
+    for (const name of outputs) {
+      const file = path.join(project, name);
+      expect(path.dirname(file)).toBe(project);
+      expect(fs.lstatSync(file, { throwIfNoEntry: false })).toBeUndefined();
+    }
+    return project;
+  }
+
   async function run(
     permissionMode: 'bypassPermissions' | 'default',
     resolve?: (request: InteractionRequest) => boolean,
@@ -319,16 +337,17 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     return { project, hostRoot, events, asked, captured };
   }
 
-  it.skipIf(process.platform === 'win32')('replaces the built-in file and shell tools and runs every step on the controller', { timeout: 120_000 }, async () => {
-    const projectPath = path.join(root, 'project-bypassPermissions');
+  it('replaces the built-in file and shell tools and runs every step on the controller', { timeout: 120_000 }, async () => {
+    const projectPath = prepareProject('bypassPermissions', 'made.txt');
+    const list = resolveExecutorShell().dialect === 'cmd' ? 'cd & dir /b' : 'pwd; ls';
     steps = [
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'pwd; ls', description: 'Show location' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: list, description: 'Show location' } },
       { name: 'mcp__cindy_exec__Write', input: { file_path: path.join(projectPath, 'made.txt'), content: 'one\n' } },
       { name: 'mcp__cindy_exec__Read', input: { file_path: 'hello.txt' } },
       { name: 'mcp__cindy_exec__Edit', input: { file_path: path.join(projectPath, 'made.txt'), old_string: 'one', new_string: 'two' } },
     ];
     requests.length = 0;
-    const { project, hostRoot, events, captured, asked } = await run('bypassPermissions');
+    const { project, hostRoot, events, captured, asked } = await run('bypassPermissions', () => false);
     expect(requests.length, 'Claude did not send a request with the controller tools').toBeGreaterThan(0);
     expect(asked).toEqual([]);
     const first = requests[0];
@@ -407,35 +426,45 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32')('honors switching an existing hosted session to Full access without a confirmation', { timeout: 120_000 }, async () => {
-    steps = [{ name: 'mcp__cindy_exec__Bash', input: { command: 'printf switched > switched.txt' } }];
+  it('honors switching an existing hosted session to Full access without a confirmation', { timeout: 120_000 }, async () => {
+    const dir = prepareProject('bypassPermissions', 'switched.txt');
+    const cmd = resolveExecutorShell().dialect === 'cmd';
+    if (cmd) fs.writeFileSync(path.join(dir, 'switch-input.txt'), 'switched', { flag: 'wx' });
+    const command = cmd ? 'type switch-input.txt > switched.txt' : 'printf switched > switched.txt';
+    steps = [{ name: 'mcp__cindy_exec__Bash', input: { command } }];
     requests.length = 0;
-    const { project, asked } = await run('bypassPermissions', undefined, undefined, 'default');
+    const { project, asked } = await run('bypassPermissions', () => false, undefined, 'default');
     expect(asked).toEqual([]);
     expect(fs.readFileSync(path.join(project, 'switched.txt'), 'utf8')).toBe('switched');
   });
 
-  it.skipIf(process.platform === 'win32')('asks on this computer for commands that change things, but not for reads and read-only commands', { timeout: 120_000 }, async () => {
-    const projectPath = path.join(root, 'project-default');
+  it('asks on this computer for commands that change things, but not for reads and read-only commands', { timeout: 120_000 }, async () => {
+    prepareProject('default', 'approved.txt', 'denied.txt');
+    const cmd = resolveExecutorShell().dialect === 'cmd';
+    const readOnly = cmd ? 'type hello.txt' : 'ls';
+    const approve = cmd ? 'type nul > approved.txt' : 'touch approved.txt';
+    const deny = cmd ? 'type nul > denied.txt' : 'touch denied.txt';
     steps = [
       { name: 'mcp__cindy_exec__Read', input: { file_path: 'hello.txt' } },
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'ls', description: 'List files' } },
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'touch approved.txt', description: 'Create file' } },
-      { name: 'mcp__cindy_exec__Bash', input: { command: 'touch denied.txt', description: 'Create file' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: readOnly, description: 'Check project files' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: approve, description: 'Create file' } },
+      { name: 'mcp__cindy_exec__Bash', input: { command: deny, description: 'Create file' } },
     ];
     requests.length = 0;
     const { project, asked } = await run('default', (request) =>
-      !(request.kind === 'permission' && String(request.input.command ?? '').includes('denied')));
+      request.kind === 'permission' && request.toolName === 'Bash' && request.input.command === approve);
     const permissionAsks = asked.filter((request): request is Extract<InteractionRequest, { kind: 'permission' }> => request.kind === 'permission');
     expect(permissionAsks.map((request) => [request.toolName, request.input.command])).toEqual([
-      ['Bash', 'touch approved.txt'],
-      ['Bash', 'touch denied.txt'],
+      ['Bash', approve],
+      ['Bash', deny],
     ]);
     expect(fs.existsSync(path.join(project, 'approved.txt'))).toBe(true);
     expect(fs.existsSync(path.join(project, 'denied.txt'))).toBe(false);
     const last = requests.at(-1)!;
     expect(last.results[0].isError).toBe(false);
     expect(last.results[1].isError).toBe(false);
+    expect(last.results[1].text).toContain(cmd ? 'hello from the controller' : 'hello.txt');
+    expect(last.results[2].isError).toBe(false);
     expect(last.results[3].isError).toBe(true);
   });
 
@@ -466,11 +495,14 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
 
   it('releases an idle task under slot pressure and resumes the same conversation, keeping background commands here', { timeout: 300_000 }, async () => {
     const agent = new ClaudeCodeAgent(claudeDeps());
+    const command = resolveExecutorShell().dialect === 'cmd'
+      ? 'echo bg-started & echo bg-done'
+      : 'echo bg-started; sleep 0.3; echo bg-done';
     let backgroundId = '';
     let afterStart = 0;
     script = ({ results, lastUser }) => {
       if (lastUser.includes('codeword PINEAPPLE') && results.length === afterStart) {
-        return { name: 'mcp__cindy_exec__Bash', input: { command: 'echo bg-started; sleep 0.3; echo bg-done', run_in_background: true } };
+        return { name: 'mcp__cindy_exec__Bash', input: { command, run_in_background: true } };
       }
       if (lastUser.includes('What was the codeword') && results.length === afterStart + 1) {
         return { name: 'mcp__cindy_exec__BashOutput', input: { bash_id: backgroundId } };
@@ -494,7 +526,8 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
         afterResumedTurn: () => {
           const output = requests.at(-1)!.results.at(-1)!;
           expect(output.isError).toBe(false);
-          expect(output.text).toContain('bg-done');
+          expect(output.text).toContain('<exit_code>0</exit_code>');
+          expect(output.text.split(/\r?\n/)).toContain('bg-done');
         },
       });
     } finally {
@@ -588,6 +621,48 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
   });
 });
 
+function queuedShareUpgrade(peer: string) {
+  let switching = false;
+  let time = 0;
+  let onSession = false;
+  const openLink = vi.fn(async () => { onSession = true; });
+  const isDrained = vi.fn(() => !switching);
+  const upgrade = createLinkedShareUpgradeController({
+    isEligiblePeer: () => true, isOnSession: () => onSession, isSessionAvailable: () => true,
+    hasOldDeviceLink: () => true, isOldDeviceLinkDrained: isDrained, getCloseEpoch: () => 0,
+    prepareSession: async () => {}, openLink, now: () => time,
+  });
+  return {
+    retain() {
+      switching = true;
+      return () => {
+        switching = false;
+        upgrade.notePeerDrained(peer);
+      };
+    },
+    isSwitching: () => switching,
+    async runTimerDuringRecovery() {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        upgrade.noteSocketReady(peer);
+        time += LINKED_UPGRADE_STABILITY_LADDER_MS[0];
+        await vi.advanceTimersByTimeAsync(LINKED_UPGRADE_STABILITY_LADDER_MS[0]);
+        expect(isDrained).toHaveLastReturnedWith(false);
+        expect(openLink).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    async expectUpgrade() {
+      expect(switching).toBe(false);
+      await vi.waitFor(() => expect(openLink).toHaveBeenCalledExactlyOnceWith(peer));
+    },
+    dispose() {
+      upgrade.dispose();
+    },
+  };
+}
+
 describe.skipIf(!available || process.platform === 'win32')('shared account handoff with a real Claude CLI', () => {
   let root = '';
   let priorData = '';
@@ -621,7 +696,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect' | 'relay-cold',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
-      quotaInvalidation, relayQuota = false, relayCold, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false }: {
+      quotaInvalidation, relayQuota = false, relayCold, relayAccountFailure = 'quota', namedPoolAccount, fallbackComputer = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false, relayLiveFailure, relayLiveCancel, reopenQuotaInput }: {
+        reopenQuotaInput?: 'ui' | 'report' | 'report-race' | 'no-replacement' | 'paused' | 'revoked' | 'unknown-send' | 'ordinary'
+          | 'daemon' | 'agent-net' | 'report-race-agent-net' | 'daemon-before-write' | 'stop-before-write' | 'replacement-unknown'
+          | 'input-during-replacement-open' | 'inputs-before-replacement-write' | 'input-with-lost-replacement-receipt'
+          | 'orca-during-replacement-open' | 'ui-during-orca-replacement-open'
+          | 'input-after-credential-capture' | 'orca-after-credential-capture' | 'input-before-credential-reply'
+          | 'stop-during-replacement-open' | 'input-without-replacement-done'
+          | 'offer-near-expiry' | 'offer-expires-after-write' | 'expired-in-flight' | 'expired-in-flight-no-account'
+          | 'upgrade-send' | 'upgrade-stop' | 'upgrade-error' | 'upgrade-without-result';
+        relayLiveFailure?: 'paused' | 'removed' | 'login' | 'member';
+        relayLiveCancel?: 'stop' | 'new-input';
         pausedOriginal?: boolean;
         reviewNew?: 'direct-fifo' | 'mcp-unconfirmed' | 'mcp-transport-error' | 'direct-no-offer' | 'initial-transport-error' | 'clear-inflight' | 'admission-pause' | 'prepare-failed';
         reviewSetting?: 'permission' | 'plan';
@@ -637,9 +722,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         quotaInputStage?: 'prepare' | 'upload' | 'call';
         quotaInvalidation?: typeof quotaInvalidations[number];
         liveQuotaInput?: 'session' | 'scheduler' | 'plugin' | 'report';
-        liveQuotaBoundary?: 'single' | 'replacement-start' | 'stop' | 'stop-after-offer' | 'quota-reset' | 'runtime-quota' | 'non-limited';
+        liveQuotaBoundary?: 'single' | 'replacement-start' | 'stop' | 'stop-after-offer' | 'quota-reset' | 'runtime-quota' | 'login-no-replacement';
         relayQuota?: boolean;
-        relayCold?: 'same-device' | 'other-device' | 'no-replacement' | 'revoked' | 'removed' | 'round-expiry' | 'replacement-limited';
+        relayAccountFailure?: 'quota' | 'paused' | 'removed' | 'auth';
+        namedPoolAccount?: 'owner' | 'member';
+        fallbackComputer?: boolean;
+        relayCold?: 'same-device' | 'other-device' | 'no-replacement' | 'revoked' | 'removed' | 'round-expiry' | 'replacement-limited' | 'original-member-removed';
         rejectIpcSelection?: boolean;
         stopRecoveryAt?: 'close-busy' | 'close-stopped' | 'close-throws' | 'startup' | 'send-throws' | 'send-rejected'
           | 'replacement-closed' | 'replacement-runtime-closed' | 'replacement-accepted-then-closed'
@@ -649,6 +737,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       } = {}) {
     const reconnect = failure.endsWith('reconnect');
     const liveQuota = failure === 'live-quota-reconnect';
+    const blocksGuardedWrite = reopenQuotaInput === 'agent-net' || reopenQuotaInput === 'report-race-agent-net';
+    const reclaimAfterCapture = reopenQuotaInput === 'report-race' || reopenQuotaInput === 'report-race-agent-net';
     const orcaRole = orcaInput ? (orcaInput === 'report' || orcaInput.endsWith('-lead') ? 'lead' : 'worker')
       : liveQuotaInput === 'report' || inputBeforeQuotaReply ? 'lead' : null;
     const switchViaIpc = stopRecoveryAt === 'route-changed' || stopRecoveryAt === 'engine-changed';
@@ -658,7 +748,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const oldRequestsWithContinuation = () => observations.filter(request =>
       request.nativeId === oldNative && request.body.includes(continuation)).length;
     commitVolatileAppSession('local', undefined, true);
-    poolCli.reportWeeklyQuota = relayCold !== undefined;
+    poolCli.reportWeeklyQuota = relayCold !== undefined || reopenQuotaInput !== undefined;
     poolCli.limited.clear();
     poolCli.weeklyLimited.clear();
     poolCli.signedOut.clear();
@@ -672,18 +762,25 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const remaining = path.join(project, 'remaining-step.txt');
     const task = randomUUID();
     const shareRoute = `share:${randomUUID()}`;
+    const sharePeer = providerShareHostPeer(shareRoute.slice('share:'.length), 'fixture-host');
     const guest = `share-guest-${randomUUID()}`;
     const accounts = Object.fromEntries((relayCold ? ['a', 'b', 'c'] : ['a', 'b']).map(id => [id, `cindy-${accountOwnerPrefix()}-${randomUUID()}`]));
     const replacement = relayCold === 'other-device' ? 'c' : original === 'a' ? 'b' : 'a';
     await updatePool('anthropic', () => ({ strategy: 'order', accounts: Object.values(accounts).map(id => ({ id, paused: false, limit: 4, weight: 1 })) }));
     const providerId = () => randomUUID().replaceAll('-', '').slice(0, 8);
     const published = await createSubscriptionProvider('anthropic', accounts[relayCold ? 'c' : original], 'Fixture host', providerId);
-    const donor = await createSubscriptionProvider('anthropic', accounts[relayCold ? 'a' : replacement], 'Fixture executor', providerId);
+    const namedPoolOwner = namedPoolAccount === 'member' ? replacement : original;
+    const removedNamedPoolOwner = namedPoolAccount === 'owner' && relayAccountFailure === 'removed';
+    const donor = relayCold && relayAccountFailure === 'removed' && relayCold !== 'other-device' && !namedPoolAccount
+      ? 'anthropic'
+      : await createSubscriptionProvider('anthropic', accounts[relayCold ? namedPoolOwner : replacement], 'Fixture executor', providerId);
     await setRemoteProviderInvocationEnabled(published, true);
     if (orcaInput || relayQuota || relayCold) await setRemoteProviderInvocationEnabled(donor, true);
-    if (relayCold) {
-      const spare = await createSubscriptionProvider('anthropic', accounts.b, 'Fixture executor spare', providerId);
+    if (relayCold && donor !== 'anthropic') {
+      const member = namedPoolOwner === 'a' ? 'b' : 'a';
+      const spare = await createSubscriptionProvider('anthropic', accounts[member], 'Fixture executor member', providerId);
       await runSubscriptionAccountCommand({ action: 'merge', providerId: spare, target: donor });
+      if (namedPoolAccount === 'member') poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts[namedPoolOwner]));
     }
     const row: AgentSwitchSessionRow & { clearedAt: number | null } = { id: task, status: 'active', agentKind: 'cc', model: MODEL,
       providerId: published, agentDeviceId: shareRoute, remoteHostId: null, orcaRole, sdkSessionId: null, clearedAt: null, workingDir: project };
@@ -711,6 +808,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     } as unknown as MessagePersistencePorts);
     persistence.noteSessionAgentKind(task, 'cc');
     const observations: Array<{ nativeId: string; body: string }> = [];
+    const lastUserContent = ({ body }: (typeof observations)[number]) => {
+      const request = JSON.parse(body) as { messages?: Array<{ role: string; content: unknown }> };
+      const tail = request.messages?.at(-1);
+      return tail?.role === 'user' ? tail.content : '';
+    };
+    const continuationInputRequests = () => observations.filter(request => JSON.stringify(lastUserContent(request))?.includes(continuation));
     let oldNative = '';
     let failOriginal = false;
     const reportText = 'Review the completed implementation and continue the handoff.';
@@ -727,6 +830,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       return deliver?.();
     };
     const checkQueuedTails = Boolean(relayCold) || liveQuotaInput === 'report' || (!!inputBeforeQuotaReply && inputBeforeQuotaReply !== 'stop');
+    const inputDuringOpen = reopenQuotaInput === 'input-during-replacement-open'
+      || reopenQuotaInput === 'orca-during-replacement-open' || reopenQuotaInput === 'ui-during-orca-replacement-open';
+    const orcaInputAfterOffer = reopenQuotaInput === 'orca-after-credential-capture';
+    const inputAfterOffer = reopenQuotaInput === 'input-after-credential-capture' || orcaInputAfterOffer;
+    const inputBeforeOffer = reopenQuotaInput === 'input-before-credential-reply';
+    const stopDuringOpen = reopenQuotaInput === 'stop-during-replacement-open';
+    const hideReplacementDone = reopenQuotaInput === 'input-without-replacement-done';
+    const losesReplacementReceipt = reopenQuotaInput === 'input-with-lost-replacement-receipt' || hideReplacementDone;
+    const queuesDuringReopen = inputDuringOpen || inputAfterOffer || inputBeforeOffer || stopDuringOpen
+      || reopenQuotaInput === 'inputs-before-replacement-write' || losesReplacementReceipt;
     const rosterWorkerId = 'worker-added-during-quota-recovery';
     let rosterWorkerLabel = 'Worker before probe';
     const roster = moveDuringQuotaRecovery ? createOrcaTeamRosterNotes({
@@ -765,7 +878,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             .end(toolUse(1, 'mcp__cindy_orca__send_to_worker', {}));
           return;
         }
-        if ((rejectIpcSelection || stopRecoveryAt === 'replacement-send-rejected' || checkQueuedTails) && body.includes(followUp)) {
+        if ((rejectIpcSelection || stopRecoveryAt === 'replacement-send-rejected' || checkQueuedTails || queuesDuringReopen)
+          && body.includes(followUp)) {
           res.writeHead(200, { 'content-type': 'text/event-stream' }).end(text(followUpReply));
           return;
         }
@@ -824,6 +938,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       return handle;
     } } as unknown as BaseAgent);
     const guestSwitch = createProviderGroupGuestSwitch();
+    const publishGuestOffer = inputBeforeOffer ? vi.spyOn(guestSwitch, 'offer') : undefined;
+    const pendingUpgrade = reopenQuotaInput === 'report-race' || reopenQuotaInput?.startsWith('upgrade-')
+      ? queuedShareUpgrade(sharePeer)
+      : undefined;
+    const guardedRoute = reclaimAfterCapture || blocksGuardedWrite ? routeSessionPeers({
+      onPresenceChanged: () => {}, isLinkReady: () => true, needsLinkRecovery: () => false,
+    } as unknown as DeviceLinkClient, {
+      ownsOutbound: () => blocksGuardedWrite, available: () => true, isLinkReady: () => true,
+    } as unknown as AgentNetSessionLinks, undefined, {
+      isHandoffBlocked: peer => peer === sharePeer && pendingUpgrade?.isSwitching() === true,
+    }) : undefined;
     const order: string[] = [];
     const otherDevice = 'fixture-second-computer';
     const fixtureGroup: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [
@@ -847,8 +972,66 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
     let hostNow = Date.now();
     const relayOwner = 'fixture-group-owner';
+    const switchRows: Record<string, unknown>[] = [];
+    const executorOpenIds: string[] = [];
+    const captureSwitchLog = (event: string, fields: Record<string, unknown>) => {
+      if (event === RELAY_SWITCH_LOG_EVENT) switchRows.push(fields);
+    };
+    const assertSafeSwitchLogs = () => {
+      for (const row of switchRows) {
+        expect(Object.keys(row).every(key =>
+          ['role', 'stage', 'reason', 'outcome', 'target', 'elapsedMs', 'runRef', 'previousRunRef', 'downstreamRunRef'].includes(key),
+        )).toBe(true);
+        expect(row.role).toMatch(/^(visitor|host)$/);
+        expect(row.runRef).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}$/);
+        for (const ref of [row.previousRunRef, row.downstreamRunRef]) {
+          if (ref !== undefined) expect(ref).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}$/);
+        }
+      }
+      const serialized = JSON.stringify(switchRows);
+      for (const value of [task, project, guest, relayOwner, marker, continuation, ...Object.values(accounts),
+        ...opens.flatMap(open => open.groupSwitchToken ? [open.groupSwitchToken] : [])]) {
+        expect(serialized.includes(value)).toBe(false);
+      }
+    };
+    const assertJoinedSwitch = () => {
+      expect(switchRows).toContainEqual(expect.objectContaining({
+        role: 'host', stage: 'terminal', outcome: 'completed',
+      }));
+      const handoff = switchRows.find(row => row.role === 'visitor' && row.stage === 'handoff' && row.outcome === 'attempted');
+      expect(handoff).toBeDefined();
+      const hostRows = switchRows.filter(row => row.role === 'host' && row.runRef === handoff!.runRef);
+      expect(hostRows.map(row => row.stage)).toEqual(['redemption', 'handoff', 'startup', 'terminal']);
+      expect(hostRows.every(row => row.previousRunRef === handoff!.previousRunRef)).toBe(true);
+      expect(hostRows[2]).toMatchObject({ outcome: 'started', downstreamRunRef: hostRows[1].downstreamRunRef });
+      const downstreamRef = hostRows[1].downstreamRunRef;
+      expect(downstreamRef).toBeTypeOf('string');
+      expect(executorOpenIds.filter(id => id.startsWith(String(downstreamRef)))).toHaveLength(1);
+      const originalRows = switchRows.filter(row => row.runRef === handoff!.previousRunRef);
+      expect(originalRows).toContainEqual(expect.objectContaining({ role: 'host', stage: 'credential', outcome: 'issued' }));
+      expect(originalRows).not.toContainEqual(expect.objectContaining({
+        role: 'visitor', stage: 'handoff', outcome: 'abandoned',
+      }));
+      const replacementRows = switchRows.filter(row => row.runRef === handoff!.runRef);
+      expect(replacementRows).toContainEqual(expect.objectContaining({
+        role: 'visitor', stage: 'startup', outcome: 'started', previousRunRef: handoff!.previousRunRef,
+      }));
+      const timeline = [...originalRows, ...replacementRows];
+      expect(new Set(timeline.map(row => [row.runRef, row.role, row.stage].join(':'))).size, JSON.stringify(timeline))
+        .toBe(timeline.length);
+      assertSafeSwitchLogs();
+      if (process.env.CINDY_TEST_RELAY_SWITCH_TIMELINE === '1') {
+        process.stdout.write(JSON.stringify({ timeline, executor: { event: 'remote agent run opened', runRef: downstreamRef } }) + '\n');
+      }
+    };
     const makeHost = (provider: string, relay?: RemoteAgentGroupRelayDeps, label = provider, authorize?: (controller: string) => boolean) =>
       createRemoteAgentHost({ runsRoot: path.join(caseRoot, `host-${label}`),
+      relaySwitchLog: captureSwitchLog,
+      log: { info(message, fields) {
+        if (label !== provider && message === 'remote agent run opened' && typeof fields?.runId === 'string') {
+          executorOpenIds.push(fields.runId);
+        }
+      }, warn() {} },
       ...(reconnect || relayCold ? { now: () => hostNow } : {}),
       ...(reconnect ? { readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: 1 }) } : {}),
       isAgentAvailable: kind => kind === 'claude-code', startHosted: input => nativeAgent.startSession(hostedStartOptions(input)),
@@ -863,11 +1046,13 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     });
     const otherHost = orcaInput || relayQuota || relayCold ? makeHost(donor, undefined, 'executor') : undefined;
     const fallbackDevice = 'fixture-fallback-computer';
-    const fallbackHost = relayCold === 'removed' ? makeHost(published, undefined, 'fallback') : undefined;
+    const fallbackHost = relayCold === 'removed' || fallbackComputer
+      ? makeHost(published, undefined, 'fallback') : undefined;
     let relayHarness: ReturnType<typeof createRelayColdHarness> | undefined;
     relayHarness = relayCold ? createRelayColdHarness({
       published, executorProvider: donor, model: MODEL, owner: relayOwner, guest, executor: otherDevice,
-      scope: activeOwnerScopeKey(), allowLocal: relayCold !== 'same-device' && relayCold !== 'round-expiry' && relayCold !== 'removed',
+      scope: activeOwnerScopeKey(),
+      allowLocal: !namedPoolAccount && relayCold !== 'same-device' && relayCold !== 'round-expiry' && relayCold !== 'removed',
       accountIpc: relayAccountIpc ??= captureRelaySubscriptionIpc(), executorHost: otherHost!,
       ...(fallbackHost ? { fallback: { deviceId: fallbackDevice, providerId: published, host: fallbackHost } } : {}),
       beforeExecutorOpen: async deviceId => {
@@ -902,6 +1087,14 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     let releaseReplacementClose: (() => void) | undefined;
     const opens: Array<{ groupSwitchToken?: string; options: StartSessionOptions }> = [];
     let replacementShareRunId: string | undefined;
+    let beforeOfferDelivery: (() => void) | undefined;
+    let withheldReplacementCallId: string | undefined;
+    let withheldDoneRunId: string | undefined;
+    let enqueueReopenTails: ((includeReport?: true) => void) | undefined;
+    const recoverySendInputs: string[] = [];
+    let switchHeldAfterStop: boolean | undefined;
+    const replacementResultWithheld = vi.fn();
+    const replacementInvokeAcknowledged = vi.fn();
     let sends = 0;
     let reclaimed = false;
     const unrelatedSenderContext = new AsyncResource('independent MCP invocation');
@@ -911,13 +1104,35 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     let reviewDirectPermit: string | undefined;
     const reviewRequestDirectSwitch = vi.fn(async () => reviewDirectPermit);
     const reviewDisposeDirect = vi.fn();
+    let onRelayLiveOffer: (() => void) | undefined;
     const open = async (resume?: string) => {
       try {
         const executingHost = row.agentDeviceId === otherDevice ? otherHost! : host;
+        const switchToken = guestSwitch.takeForOpen(task);
         active = await startRemoteAgentSession('claude-code', { sessionId: task, workingDir: project, model: MODEL,
           providerId: row.providerId, permissionMode: 'bypassPermissions', ...(resume ? { resumeSessionId: resume } : {}) }, {
           invoke: async (args, invokeOptions) => {
             const request = JSON.parse(JSON.stringify(args[0]));
+            const quotaReplacementOpen = request.op === 'open' && opens.length === 2 && !!reopenQuotaInput;
+            const checkBeforeWrite = () => {
+              invokeOptions?.preSend?.();
+              if (request.op === 'open') invokeOptions?.beforeDispatch?.();
+            };
+            const arrivalTime = Date.now() + PROVIDER_GROUP_SWITCH_OFFER_TTL_MS;
+            if (quotaReplacementOpen && (reopenQuotaInput === 'offer-near-expiry' || reopenQuotaInput === 'offer-expires-after-write')) {
+              const remaining = reopenQuotaInput === 'offer-near-expiry' ? 5_000 : 15_500;
+              const clock = vi.spyOn(Date, 'now').mockReturnValue(arrivalTime - remaining);
+              try { checkBeforeWrite(); } finally { clock.mockRestore(); }
+            } else checkBeforeWrite();
+            if (request.op === 'open') invokeOptions?.onRequestWritten?.();
+            if (quotaReplacementOpen && (reopenQuotaInput === 'expired-in-flight' || reopenQuotaInput === 'expired-in-flight-no-account')) {
+              expect(executingHost).toBe(host);
+              expect(request.payload.json.groupSwitchToken).toBeTruthy();
+              hostNow += GROUP_SWITCH_TOKEN_TTL_MS + 1;
+              if (reopenQuotaInput === 'expired-in-flight-no-account') {
+                await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: true })) }));
+              }
+            }
             if (request.op === 'open') {
               opens.push(request.payload.json);
               if (opens.length === 3 && (relayCold === 'revoked' || relayCold === 'removed')) {
@@ -932,7 +1147,29 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                 rosterWorkerLabel = 'Worker after probe';
               }
             }
-            invokeOptions?.beforeDispatch?.();
+            const quotaReplacementSend = request.op === 'call' && request.method === 'send' && opens.length === 3 && !!reopenQuotaInput;
+            const writesRecoveryInput = quotaReplacementSend && JSON.stringify(request.payload).includes(continuation);
+            if (writesRecoveryInput && reopenQuotaInput === 'inputs-before-replacement-write') {
+              expect(invokeOptions?.beforeDispatch).toBeTypeOf('function');
+              expect(continuationInputRequests()).toHaveLength(0);
+              enqueueReopenTails!(true);
+            }
+            if (quotaReplacementSend && pendingUpgrade) {
+              await pendingUpgrade.runTimerDuringRecovery();
+              if (reopenQuotaInput === 'upgrade-error') throw new Error('fixture link failed before the first write');
+            }
+            if (quotaReplacementSend && (reopenQuotaInput === 'stop-before-write' || reopenQuotaInput === 'upgrade-stop')) {
+              orcaCoordinator!.stop(task);
+              switchHeldAfterStop = pendingUpgrade?.isSwitching();
+            }
+            if (quotaReplacementSend && reopenQuotaInput === 'daemon-before-write') {
+              if (invokeOptions?.cancelBeforeWrite) throw new Error('fixture cannot use a guarded invoke through the independent daemon');
+            } else if (request.op !== 'open') invokeOptions?.beforeDispatch?.();
+            if (quotaReplacementSend) {
+              invokeOptions?.onRequestWritten?.();
+              if (reopenQuotaInput === 'upgrade-without-result') withheldReplacementCallId = request.callId;
+            }
+            if (queuesDuringReopen && writesRecoveryInput) recoverySendInputs.push(request.callId);
             if (quotaInputStage === 'upload' && request.op === 'upload' && sends === 1) {
               quotaUploadChunks++;
               deliverBeforeQuotaReply();
@@ -960,8 +1197,66 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               if (reviewNew === 'mcp-transport-error') throw new Error('fixture connection dropped after Host accepted');
               throw new TurnDispatchUnconfirmedError('fixture ACK lost after Host accepted');
             }
+            if (reopenQuotaInput === 'unknown-send' && request.op === 'call' && request.method === 'send' && sends === 2) {
+              await executingHost.handle(guest, request);
+              await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBe(1));
+              throw new Error('fixture ACK lost after Host accepted');
+            }
+            if (writesRecoveryInput && losesReplacementReceipt) {
+              withheldReplacementCallId = request.callId;
+              if (hideReplacementDone) withheldDoneRunId = request.runId;
+              await executingHost.handle(guest, request);
+              await vi.waitFor(() => expect(fs.existsSync(remaining)).toBe(true), { timeout: 15_000 });
+              if (!hideReplacementDone) {
+                await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(2), { timeout: 15_000 });
+              }
+              enqueueReopenTails!();
+              throw new Error('fixture ACK lost after replacement executed');
+            }
+            if (quotaReplacementSend && reopenQuotaInput === 'replacement-unknown') {
+              await executingHost.handle(guest, request);
+              await vi.waitFor(() => expect(continuationInputRequests().filter(r => r.nativeId !== oldNative)).toHaveLength(1));
+              throw new Error('fixture ACK lost after replacement accepted');
+            }
             const reply = await executingHost.handle(guest, request);
+            if (request.op === 'poll' && opens.length === 2 && beforeOfferDelivery
+              && parseRemoteAgentPollResult(reply).runs.some(run => run.data
+                && Buffer.from(run.data, 'base64').toString('utf8').includes(`"${REMOTE_AGENT_GROUP_SWITCH_STATE_KEY}"`))) {
+              expect(switchRows).toContainEqual(expect.objectContaining({ role: 'host', stage: 'credential', outcome: 'issued' }));
+              expect(switchRows).not.toContainEqual(expect.objectContaining({ role: 'visitor', stage: 'credential', outcome: 'received' }));
+              expect(guestSwitch.hasOffer(task)).toBe(false);
+              beforeOfferDelivery();
+              beforeOfferDelivery = undefined;
+            }
+            if (quotaReplacementOpen && inputDuringOpen) enqueueReopenTails!();
+            if (quotaReplacementOpen && stopDuringOpen) orcaCoordinator!.stop(task);
+            if (request.op === 'call' && request.callId === withheldReplacementCallId) {
+              replacementInvokeAcknowledged();
+            }
+            if (quotaReplacementOpen && reopenQuotaInput === 'offer-expires-after-write') {
+              const clock = vi.spyOn(Date, 'now').mockReturnValue(arrivalTime + 1);
+              try {
+                invokeOptions?.beforeDispatch?.();
+                invokeOptions?.preSend?.();
+              } finally { clock.mockRestore(); }
+            }
             if (request.op === 'poll') relayHarness?.recordGuestPoll(request.runs, reply);
+            if (request.op === 'poll' && withheldReplacementCallId) {
+              const callId = withheldReplacementCallId;
+              const polled = parseRemoteAgentPollResult(reply);
+              for (const run of polled.runs) {
+                if (!run.data) continue;
+                const lines = Buffer.from(run.data, 'base64').toString('utf8').split('\n');
+                for (const [index, line] of lines.entries()) {
+                  if (line.startsWith('{"t":"result",') && line.includes(callId)) replacementResultWithheld();
+                  else if (run.runId !== withheldDoneRunId || !line.startsWith('{"t":"event",')
+                    || JSON.parse(line).event?.type !== 'done') continue;
+                  lines[index] = '{}'.padEnd(Buffer.byteLength(line));
+                }
+                run.data = Buffer.from(lines.join('\n')).toString('base64');
+              }
+              return polled;
+            }
             return JSON.parse(JSON.stringify(reply ?? null));
           },
           ...(reviewNew === 'direct-no-offer' && opens.length < 2 ? { groupAssigned: true } : {}),
@@ -970,10 +1265,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           rgPath: RG, prepareMcp: async () => ({ servers: new Map(orcaInput
             ? [['cindy_orca', { url: endpoint + '/orca-mcp', headers: {} }]] : []), dispose() {} }), collectProjectFiles: async () => [],
           isGitRepo: async () => false, mapEvent: remoteAgentEventMapper, newId: randomUUID,
-          groupSwitch: { token: guestSwitch.takeForOpen(task), offer: token => {
+          relaySwitchLog: captureSwitchLog,
+          groupSwitch: { token: switchToken, trace: switchToken ? guestSwitch.traceForOpen(task, switchToken) : undefined, offer: (token, trace) => {
             order.push('token');
             if (reviewEdge?.startsWith('direct-permit')) reviewDirectPermit = token;
-            else guestSwitch.offer(task, token);
+            else guestSwitch.offer(task, token, trace);
+            onRelayLiveOffer?.();
             if (liveQuotaBoundary === 'stop-after-offer') {
               orcaCoordinator?.stop(task);
               service.noteUserAction(task);
@@ -1057,7 +1354,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       readSessionRow: async () => ({ ...row, agentDeviceId: row.agentDeviceId ?? null, agentKind: 'claude-code' }), resolveImplicitProvider: async () => published,
       persistRoute: async () => {}, hasAssistantHistory: async () => true, isFailoverEligible: async () => true,
       leaseRecovery: (id, token) => orcaCoordinator ? orcaCoordinator.leaseUsageLimitRecovery(id, token) : {},
-      isLeaseCurrent: (id, lease) => orcaCoordinator?.isUsageLimitRecoveryLeaseCurrent(id, lease) ?? true,
+      isLeaseCurrent: (id, lease) => orcaCoordinator?.isRecoveryLeaseCurrent(id, lease) ?? true,
       rearmContinue: (id, lease, at) => orcaCoordinator ? orcaCoordinator.rearmUsageLimitWait(id, lease, at) : 2,
       cancelContinue: (id, token) => { orcaCoordinator?.cancelUsageLimitWait(id, token); },
       commitExternalAutomaticRecovery: id => { budget.commitExternalAutomaticRecovery(id); },
@@ -1110,15 +1407,30 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       const originalDir = accountDirectory('anthropic', accounts[original]);
       const hostTask = hostSessionIdFor(guest, task);
       expect(readAccountBinding(`native:${oldNative}`, 'anthropic')?.accountId).toBe(accounts[original]);
-      if (relayCold) {
+      if (relayCold && !relayLiveFailure) {
+        const publishHandoff = vi.spyOn(pending, 'set');
         await live?.close();
         live = undefined;
-        poolCli.weeklyLimited.add(originalDir);
-        if (relayCold === 'other-device' || relayCold === 'no-replacement' || relayCold === 'removed') {
+        if (namedPoolAccount === 'member') poolCli.weeklyLimited.delete(accountDirectory('anthropic', accounts[namedPoolOwner]));
+        if (relayAccountFailure === 'paused' || relayAccountFailure === 'removed') {
+          await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.flatMap(account =>
+            account.id !== accounts[original] ? [account] : relayAccountFailure === 'paused' ? [{ ...account, paused: true }] : []) }));
+        } else if (relayAccountFailure === 'auth') {
+          poolCli.signedOut.add(originalDir);
+          if (relayCold === 'no-replacement') {
+            await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account =>
+              account.id === accounts[original] ? { ...account, reloginIdentity: 'previous@example.invalid' } : account) }));
+          }
+        } else {
+          poolCli.weeklyLimited.add(originalDir);
+        }
+        if (!removedNamedPoolOwner && (relayCold === 'other-device' || relayCold === 'no-replacement' || relayCold === 'removed')) {
           poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.b));
         }
+        if (removedNamedPoolOwner) expect(accountProviderId('anthropic', accounts.b)).toBe(donor);
         await refreshSubscriptionPool(donor, true);
-        if (relayCold === 'no-replacement') {
+        if (relayCold === 'original-member-removed') relayHarness!.removeMember(otherDevice);
+        if (relayCold === 'no-replacement' || relayCold === 'original-member-removed') {
           poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.c));
           await refreshSubscriptionPool(published, true);
         }
@@ -1154,6 +1466,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
         });
         const coordinator = orcaCoordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, message, opts, sendOpts) =>
             (await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, opts, sendOpts))).outcome,
           steerToAgent: async () => {}, abortSession: async () => {},
@@ -1170,6 +1483,25 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               permissionMode: 'bypassPermissions', planMode: false },
             chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt: new Date().toISOString() },
           });
+        }
+        if (relayCold === 'original-member-removed') {
+          await vi.waitFor(() => expect(coordinator.getProjection(task).error).toContain(
+            '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available',
+          ), { timeout: 20_000 });
+          expect(opens.map(open => open.options.resumeSessionId)).toEqual([undefined, oldNative]);
+          expect(opens.every(open => !open.groupSwitchToken)).toBe(true);
+          expect(order).not.toContain('token');
+          expect(relayHarness!.opens).toHaveLength(1);
+          expect(relayHarness!.accountReads).toHaveLength(0);
+          expect(switchRows).toContainEqual(expect.objectContaining({
+            role: 'host', stage: 'rejection', reason: 'member-unavailable', outcome: 'ignored',
+          }));
+          expect(switchRows).not.toContainEqual(expect.objectContaining({ stage: 'handoff', outcome: 'attempted' }));
+          assertSafeSwitchLogs();
+          expect(publishHandoff).not.toHaveBeenCalled();
+          expect(await pending.peek(task)).toBeNull();
+          expect(row.sdkSessionId).toBe(oldNative);
+          return;
         }
         if (relayCold === 'no-replacement' || relayCold === 'revoked' || relayCold === 'removed' || relayCold === 'replacement-limited') {
           await vi.waitFor(() => expect(coordinator.getProjection(task).error).toBeTruthy(), { timeout: 20_000 });
@@ -1209,8 +1541,25 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             expect(result.runs).toEqual([expect.objectContaining({ runId: rejectedOpen.runId, missing: true })]);
           }
           if (relayCold === 'no-replacement') {
-            expect(coordinator.getProjection(task).error).toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+            expect(switchRows).toContainEqual(expect.objectContaining({
+              role: 'host', stage: 'credential', reason: 'no-candidate', outcome: 'abandoned',
+            }));
+            expect(switchRows).not.toContainEqual(expect.objectContaining({ stage: 'handoff', outcome: 'attempted' }));
+            assertSafeSwitchLogs();
+            const originalError = removedNamedPoolOwner ? 'Subscription account was removed'
+              : relayAccountFailure === 'auth' ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'
+                : 'SUBSCRIPTION_ACCOUNT_LIMITED';
+            expect(coordinator.getProjection(task).error).toContain(originalError);
+            expect(opens.every(open => !open.groupSwitchToken)).toBe(true);
+            expect(publishHandoff).not.toHaveBeenCalled();
+            expect(await pending.peek(task)).toBeNull();
             expect(row.sdkSessionId).toBe(oldNative);
+            if (removedNamedPoolOwner) {
+              expect(relayHarness!.accountReads).toHaveLength(0);
+              expect(relayHarness!.openWriteChecks.map(({ deviceId }) => deviceId)).toEqual([otherDevice, otherDevice]);
+              expect(readAccountBinding(`native:${oldNative}`, 'anthropic')?.accountId).toBe(accounts[original]);
+              return;
+            }
             expect(relayHarness!.accountReads).toContainEqual(expect.objectContaining({
               state: 'bound', routeProviderId: donor, account: expect.objectContaining({ blocked: true, switchAvailable: false }),
             }));
@@ -1238,11 +1587,24 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(order.filter(event => event === 'token')).toHaveLength(relayCold === 'round-expiry' ? 2 : 1);
         expect(opens.at(-2)?.options.resumeSessionId).toBe(oldNative);
         expect(opens.at(-1)).toMatchObject({ groupSwitchToken: expect.any(String) });
-        expect(relayHarness!.accountReads).toContainEqual(expect.objectContaining({
-          state: 'bound', routeProviderId: donor,
-          account: expect.objectContaining({ blocked: true, switchAvailable: relayCold !== 'other-device' }),
-        }));
-        const finalHost = relayCold === 'other-device' ? host : otherHost;
+        if (removedNamedPoolOwner) {
+          expect(relayHarness!.accountReads).toHaveLength(0);
+          expect(relayHarness!.openWriteChecks.map(({ deviceId }) => deviceId)).toEqual([otherDevice, otherDevice, fallbackDevice]);
+          expect(otherHost?.limitUsage().total).toBe(0);
+        } else {
+          const accountView = relayAccountFailure === 'removed'
+            ? { state: 'unavailable', replacementProviderId: donor }
+            : { state: 'bound', account: expect.objectContaining({
+                ...(relayAccountFailure === 'paused' ? { paused: true } : { blocked: true }),
+                switchAvailable: relayCold !== 'other-device',
+              }) };
+          expect(relayHarness!.accountReads).toContainEqual(expect.objectContaining({ routeProviderId: donor, ...accountView }));
+          if (fallbackComputer) {
+            expect(relayHarness!.openWriteChecks.map(({ deviceId }) => deviceId)).toEqual([otherDevice, otherDevice, otherDevice]);
+            expect(fallbackHost?.limitUsage().total).toBe(0);
+          }
+        }
+        const finalHost = removedNamedPoolOwner ? fallbackHost : relayCold === 'other-device' ? host : otherHost;
         expect(finalHost?.limitUsage().total).toBe(1);
         expect(host.limitUsage().total).toBe(1);
         const freshNative = active.id;
@@ -1252,6 +1614,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(readAccountBinding(`task:${starts.at(-1)?.sessionId}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
         expect(starts.at(-1)?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe(accountDirectory('anthropic', accounts[replacement]));
         expect(oldRequestsWithContinuation()).toBe(0);
+        if (finalHost !== host) assertJoinedSwitch();
+        else assertSafeSwitchLogs();
         const replacementRequests = observations.filter(request => request.nativeId === freshNative);
         expect(replacementRequests[0]?.body).toContain(marker);
         expect(replacementRequests[0]?.body).toContain('Remaining step two:');
@@ -1284,6 +1648,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (id, message, opts, sendOpts) =>
           (await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, opts, sendOpts))).outcome);
         const coordinator = orcaCoordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
           isTurnRunning: () => live?.isTurnRunning() === true,
           getTurnGeneration: () => live?.getTurnGeneration() ?? null, getTurnSessionIdentity: () => live ?? null,
@@ -1396,28 +1761,46 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         if (liveQuota) {
           expect(host.limitUsage().total).toBe(1);
           expect(live?.isTurnRunning()).toBe(false);
-        } else {
+        } else if (!reclaimAfterCapture && reopenQuotaInput !== 'unknown-send') {
           hostNow += 61_000;
           await vi.waitFor(() => expect(reclaimed).toBe(true), { timeout: 12_000, interval: 30 });
           expect(host.limitUsage().total).toBe(0);
         }
         expect(live?.getStatus()).toBe('active');
-        hostNow += 13 * 60 * 60_000;
+        if (!reclaimAfterCapture && reopenQuotaInput !== 'unknown-send') hostNow += 13 * 60 * 60_000;
         if (liveQuotaBoundary === 'runtime-quota') {
           failOriginal = true;
-        } else if (liveQuotaBoundary === 'non-limited') {
+        } else if (liveQuotaBoundary === 'login-no-replacement' || relayLiveFailure === 'login') {
+          if (liveQuotaBoundary === 'login-no-replacement') {
+            poolCli.limited.add(accountDirectory('anthropic', accounts[replacement]));
+          }
           poolCli.signedOut.add(originalDir);
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, reloginIdentity: 'previous@example.invalid' } : account) }));
-        } else if (pausedOriginal) {
+        } else if (relayLiveFailure === 'removed') {
+          await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id !== accounts[original]) }));
+        } else if (relayLiveFailure === 'member') {
+          relayHarness!.removeMember(otherDevice);
+        } else if (pausedOriginal || relayLiveFailure === 'paused') {
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, paused: true } : account) }));
         } else {
-          if (!ordinarySend) poolCli.limited.add(originalDir);
+          if (reopenQuotaInput && reopenQuotaInput !== 'unknown-send' && reopenQuotaInput !== 'ordinary') {
+            poolCli.weeklyLimited.add(originalDir);
+            if (reopenQuotaInput === 'no-replacement') {
+              await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === accounts[original]) }));
+            }
+          } else if (!ordinarySend && !reopenQuotaInput) poolCli.limited.add(originalDir);
         }
-        await refreshSubscriptionPool(published, true);
+        await refreshSubscriptionPool(relayLiveFailure ? donor : published, true);
         const clientId = randomUUID();
         const originalSession = live;
+        if (inputBeforeOffer) originalSession?.onStatusChange(status => {
+          if (status === 'closed' && live === originalSession) {
+            live = undefined;
+            coordinator.onSessionClosed(task, { wakeQueuedInput: true });
+          }
+        });
         const makerListeners = new Set<Parameters<Maker['on']>[0]>();
         const failureListeners = new Set<(error?: string, stopped?: true) => void>();
         const schedule = { id: 'fixture-schedule', runId: 'fixture-run' };
@@ -1484,7 +1867,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             },
             settled: published => { boundaryPublished = published; },
           }));
+        const retainGuardedProviderShareInvoke = vi.fn((shareId: string) => {
+          expect(shareRoute).toBe('share:' + shareId);
+          if (guardedRoute) {
+            expect(guardedRoute.isLinkReady(sharePeer)).toBe(true);
+            if (!guardedRoute.canCancelInvokeBeforeWrite?.(sharePeer)) return undefined;
+          }
+          if (reopenQuotaInput === 'daemon') return undefined;
+          return pendingUpgrade?.retain() ?? (() => {});
+        });
         const wiring = sharedAccountRegisterWiring({
+          retainGuardedProviderShareInvoke,
           maker: {
             getSession: () => live,
             getSessionMeta: async () => ({ ...row, agentKind: 'claude-code', workDir: project }),
@@ -1517,17 +1910,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                 poolCli.limited.delete(originalDir);
                 await refreshSubscriptionPool(published, true);
               }
-              if (stopRecoveryAt === 'stale') shareIsActive = false;
-              if (stopRecoveryAt === 'new-input') {
-                coordinator.setInteractionLock(task, 'fixture-delay-new-input', true);
-                coordinator.enqueue(task, {
-                  ...input,
-                  clientId: 'new-input',
-                  text: 'Use the new instructions.',
-                  persistedContent: 'Use the new instructions.',
-                  chatMessage: { ...input.chatMessage, clientId: 'new-input', content: 'Use the new instructions.' },
-                }, { manualUiSend: true });
-              }
+              if (stopRecoveryAt === 'stale' || reopenQuotaInput === 'paused' || reopenQuotaInput === 'revoked') shareIsActive = false;
               if (stopRecoveryAt === 'model-changed') service.noteUserAction(task);
               if (switchViaIpc) {
                 oldSessionClosed.resolve();
@@ -1537,7 +1920,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             },
           },
           getSessionRuntimeControlSnapshot,
-          findReceivedShare: () => ({ status: shareIsActive ? 'active' : 'unknown' }),
+          findReceivedShare: () => shareIsActive ? { status: 'active' }
+            : reopenQuotaInput === 'revoked' ? undefined : { status: reopenQuotaInput === 'paused' ? 'paused' : 'unknown' },
           inputCoordinator: {
             getInputAbortSignal: (id: string) => coordinator.getInputAbortSignal(id),
             runLiveQuotaRetry: (...args: Parameters<AgentInputCoordinator['runLiveQuotaRetry']>) => coordinator.runLiveQuotaRetry(...args),
@@ -1637,6 +2021,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         });
         const { sendToAgentAccepted } = sharedAccountSendTransaction({
           ...wiring,
+          ...(inputBeforeOffer ? { isSessionRunningError } : {}),
           ...(roster ? { planOrcaRosterNote: roster.plan } : {}),
           captureSharedReconnectRecovery: process.env.CINDY_TEST_DISABLE_SHARED_RECONNECT === '1'
             ? undefined : wiring.captureSharedReconnectRecovery,
@@ -1673,11 +2058,36 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (...args) => {
           const [id, message, createOpts, options] = args;
           const reconnectRecovery = options.reconnectRecovery;
-          const sendOpts = stopRecoveryAt === 'cancelled' && reconnectRecovery ? {
-            ...options,
-            reconnectRecovery: { ...reconnectRecovery, signal: AbortSignal.any([reconnectRecovery.signal, cancelledInput.signal]) },
-          } : options;
+          const sendOpts = { ...options };
+          if (stopRecoveryAt === 'cancelled' && reconnectRecovery) {
+            sendOpts.reconnectRecovery = { ...reconnectRecovery, signal: AbortSignal.any([reconnectRecovery.signal, cancelledInput.signal]) };
+          }
+          if (inputAfterOffer && reconnectRecovery) {
+            sendOpts.reconnectRecovery = { ...reconnectRecovery,
+              setReopenQuotaOfferCaptured: captured => {
+                reconnectRecovery.setReopenQuotaOfferCaptured?.(captured);
+                if (captured && enqueueReopenTails) {
+                  expect(coordinator.isSharedReconnectPending(task)).toBe(false);
+                  expect(live).toBe(originalSession);
+                  expect(originalSession?.hasStartedClosing()).toBe(false);
+                  enqueueReopenTails();
+                  if (orcaInputAfterOffer) {
+                    expect(onAutomaticEnqueue).toHaveBeenCalledWith(task,
+                      expect.objectContaining({ clientId: 'B', origin: expect.objectContaining({ kind: 'orca' }) }), true);
+                  }
+                  enqueueReopenTails = undefined;
+                }
+              },
+            };
+          }
           try {
+            if (reclaimAfterCapture && !reclaimed) {
+              expect(reconnectRecovery?.liveQuota?.session).toBe(live);
+              hostNow += 61_000;
+              await vi.waitFor(() => expect(reclaimed).toBe(true), { timeout: 12_000, interval: 30 });
+              expect(live?.hasReclaimedSharedRun()).toBe(true);
+              hostNow += 13 * 60 * 60_000;
+            }
             const { outcome } = await withSendToSessionLock(id, () => sendToAgentAccepted(id, message, createOpts, sendOpts));
             await accepted.settle(id, options, outcome);
             return outcome;
@@ -1687,11 +2097,15 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           }
         });
         const attemptAutomaticResume = vi.fn(() => null);
+        const visibleErrors: string[] = [];
         const persistTerminalSendError = vi.fn();
+        const onUndispatchedUserTurn = vi.fn();
         const onAutomaticEnqueue = vi.fn(wiring.onAutomaticEnqueue);
         coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           persistTerminalSendError,
-          onAutomaticEnqueue: inputBeforeQuotaReply ? onAutomaticEnqueue : undefined,
+          onUndispatchedUserTurn,
+          onAutomaticEnqueue: inputBeforeQuotaReply || queuesDuringReopen ? onAutomaticEnqueue : undefined,
           beforeDispatchUserTurn: async () => {
             if (stopRecoveryAt === 'snapshot-deadline' && live !== originalSession) {
               throw new SnapshotOperationDeadlineError();
@@ -1715,9 +2129,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           isTurnRunning: () => live?.isTurnRunning() ?? false, hasPendingInteraction: () => false,
           getAgentKind: () => 'claude-code', getSdkSessionId: async () => live?.sdkSessionId,
           getTurnGeneration: () => live?.getTurnGeneration() ?? null, getTurnSessionIdentity: () => live ?? null,
-          emitProjection: () => {},
+          emitProjection: projection => {
+            if (relayLiveFailure && projection.error && !projection.autoResumePending) visibleErrors.push(projection.error);
+          },
         }, () => {
-          if (!liveQuota || !live || live.hasReclaimedSharedRun() || !live.sdkSessionId) return undefined;
+          if ((!liveQuota && !reclaimAfterCapture && reopenQuotaInput !== 'unknown-send')
+            || !live || live.hasReclaimedSharedRun() || !live.sdkSessionId) return undefined;
           const recovery = wiring.captureSharedReconnectRecovery?.(live);
           return recovery ? { session: live, nativeId: live.sdkSessionId, recovery } : undefined;
         });
@@ -1730,7 +2147,106 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             permissionMode: 'bypassPermissions' as const, planMode: false },
           chatMessage: { clientId, role: 'user' as const, content: continuation, isStreaming: false, createdAt: new Date().toISOString() },
         };
-        if (liveQuota) orcaCoordinator = coordinator;
+        if (liveQuota || reopenQuotaInput === 'stop-before-write' || reopenQuotaInput === 'upgrade-stop' || queuesDuringReopen) orcaCoordinator = coordinator;
+        if (queuesDuringReopen) enqueueReopenTails = includeReport => {
+          for (const id of includeReport ? ['B', 'C'] : ['B']) {
+            const text = `${followUp} ${id}`;
+            const report = id === 'C' || reopenQuotaInput === 'orca-during-replacement-open' || orcaInputAfterOffer;
+            coordinator.enqueue(task, {
+              ...input, clientId: id, text, persistedContent: text,
+              ...(report ? { origin: { kind: 'orca' as const, senderLabel: 'Worker', senderSessionId: 'fixture-worker' },
+                orcaReportDelivery: { workerId: 'fixture-worker' } } : {}),
+              chatMessage: { ...input.chatMessage, clientId: id, content: text },
+            }, { manualUiSend: !report });
+          }
+          expect(coordinator.getProjection(task).pendingQueue.map(item => item.clientId)).toEqual(includeReport ? ['B', 'C'] : ['B']);
+        };
+        if (inputBeforeOffer) beforeOfferDelivery = () => enqueueReopenTails!();
+        if (stopRecoveryAt === 'new-input') beforeOfferDelivery = () => {
+          coordinator.setInteractionLock(task, 'fixture-delay-new-input', true);
+          coordinator.enqueue(task, {
+            ...input,
+            clientId: 'new-input',
+            text: 'Use the new instructions.',
+            persistedContent: 'Use the new instructions.',
+            chatMessage: { ...input.chatMessage, clientId: 'new-input', content: 'Use the new instructions.' },
+          }, { manualUiSend: true });
+        };
+        if (relayLiveFailure) {
+          expect(opens).toHaveLength(1);
+          expect(relayHarness!.opens).toHaveLength(1);
+          if (relayLiveCancel) onRelayLiveOffer = () => {
+            onRelayLiveOffer = undefined;
+            if (relayLiveCancel === 'stop') coordinator.stop(task);
+            else {
+              coordinator.setInteractionLock(task, 'hold-user-input', true);
+              coordinator.enqueue(task, { ...input, clientId: 'new-input', text: followUp,
+                persistedContent: followUp, chatMessage: { ...input.chatMessage, clientId: 'new-input', content: followUp },
+              }, { manualUiSend: true });
+            }
+          };
+          coordinator.enqueue(task, input, { manualUiSend: true });
+          if (!relayLiveCancel) {
+            for (const label of ['first', 'second']) {
+              const id = `queue-${label}`;
+              const text = `${followUp} ${label}`;
+              coordinator.enqueue(task, { ...input, clientId: id, text, persistedContent: text,
+                origin: label === 'first' ? { kind: 'session', senderSessionId: 'fixture-source', displayText: text }
+                  : { kind: 'scheduler', scheduleId: 'fixture-tail', scheduleName: 'Fixture tail' },
+                chatMessage: { ...input.chatMessage, clientId: id, content: text },
+              });
+            }
+          }
+          await vi.waitFor(() => expect(send).toHaveBeenCalled());
+          const sent = send.mock.results[0].value;
+          if (relayLiveCancel) {
+            await sent.catch(() => undefined);
+            expect(onRelayLiveOffer).toBeUndefined();
+            expect(opens).toHaveLength(1);
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(switchRows).not.toContainEqual(expect.objectContaining({ stage: 'handoff', outcome: 'attempted' }));
+            assertSafeSwitchLogs();
+            return;
+          }
+          await expect(sent).resolves.toMatchObject({ dispatched: true });
+          await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(4));
+          const latestUserText = observations.map(({ body }) => {
+            const users = (JSON.parse(body).messages as Array<{ role: string; content: unknown }>).filter(m => m.role === 'user');
+            return contentText(users.at(-1)?.content);
+          });
+          expect(latestUserText.filter(text => text.trimEnd().endsWith(continuation))).toHaveLength(1);
+          expect(latestUserText.flatMap(text => Array.from(
+            text.matchAll(/Check that I can send a new message\. (first|second)/g), match => match[1],
+          ))).toEqual(['first', 'second']);
+          expect(oldRequestsWithContinuation()).toBe(0);
+          expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+          expect(opens).toHaveLength(2);
+          expect(opens[1]?.options.resumeSessionId).toBeUndefined();
+          expect(relayHarness!.opens).toHaveLength(1);
+          expect(readAccountBinding(`native:${active.id}`, 'anthropic')?.accountId).toBe(accounts.c);
+          expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] });
+          expect(events.filter(event => event.type === 'error')).toEqual([]);
+          expect(visibleErrors).toEqual([]);
+          const refusal = switchRows.find(log => log.role === 'host' && log.stage === 'rejection');
+          expect(refusal).toBeDefined();
+          expect(switchRows).toContainEqual(expect.objectContaining({
+            role: 'visitor', stage: 'rejection', runRef: refusal!.runRef, reason: refusal!.reason,
+          }));
+          const startup = switchRows.find(log => log.role === 'host' && log.stage === 'startup');
+          expect(startup).toMatchObject({
+            outcome: 'started', target: 'host-local', previousRunRef: refusal!.runRef, reason: refusal!.reason,
+          });
+          expect(startup).not.toHaveProperty('downstreamRunRef');
+          expect(switchRows).toContainEqual(expect.objectContaining({
+            role: 'visitor', stage: 'startup', outcome: 'started', runRef: startup!.runRef, reason: refusal!.reason,
+          }));
+          expect(switchRows).toContainEqual(expect.objectContaining({
+            role: 'host', stage: 'terminal', outcome: 'completed', runRef: startup!.runRef,
+          }));
+          assertSafeSwitchLogs();
+          return;
+        }
         if (roster) rememberOrcaSessionRole(task, 'lead');
         if (reviewEdge === 'upload-cancel') {
           const ipc = new IpcHarness();
@@ -1817,7 +2333,197 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             });
           }
         };
-        if (failure === 'scheduled-reconnect' || liveQuotaInput === 'scheduler') {
+        if (reopenQuotaInput) {
+          const report = reopenQuotaInput === 'report' || reopenQuotaInput === 'ui-during-orca-replacement-open'
+            || inputBeforeOffer || reclaimAfterCapture;
+          coordinator.enqueue(task, report ? { ...input,
+            origin: { kind: 'orca', senderLabel: 'Orca fixture' },
+            orcaReportDelivery: { workerId: 'fixture-worker' },
+          } : input, { manualUiSend: !report });
+          if (queuesDuringReopen) {
+            const originalSendIndex = () => send.mock.calls.findIndex(([, , , options]) => options.persistUserMessage?.clientId === clientId);
+            await vi.waitFor(() => expect(originalSendIndex()).toBeGreaterThanOrEqual(0));
+            const first = send.mock.results[originalSendIndex()].value;
+            if (inputBeforeOffer) {
+              await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+              await vi.waitFor(() => expect(onUndispatchedUserTurn).toHaveBeenCalledWith(
+                task, expect.objectContaining({ clientId }), 'cancelled'));
+              await vi.waitFor(() => {
+                const projection = coordinator.getProjection(task);
+                expect(projection.recovery?.kind).toBe('queue-head');
+                expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['B']);
+                expect(projection.error).toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+              });
+              expect(beforeOfferDelivery).toBeUndefined();
+              expect(switchRows.filter(row => row.stage === 'credential' && row.outcome === 'issued')).toHaveLength(1);
+              expect(switchRows.filter(row => row.stage === 'credential' && row.outcome === 'received')).toHaveLength(1);
+              expect(publishGuestOffer).not.toHaveBeenCalled();
+              expect(guestSwitch.hasOffer(task)).toBe(false);
+              expect(opens.map(o => [o.options.resumeSessionId === oldNative, Boolean(o.groupSwitchToken)]))
+                .toEqual([[false, false], [true, false], [true, false]]);
+              expect(sends).toBe(1);
+              expect(continuationInputRequests()).toHaveLength(0);
+              expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+              return;
+            }
+            if (stopDuringOpen) {
+              await expect(first).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+              expect(onUndispatchedUserTurn).toHaveBeenCalledWith(task, expect.objectContaining({ clientId }), 'cancelled');
+              expect(opens).toHaveLength(3);
+              expect(sends).toBe(1);
+              expect(continuationInputRequests()).toHaveLength(0);
+              expect(coordinator.getProjection(task).pendingQueue).toEqual([]);
+              return;
+            }
+            if (losesReplacementReceipt) {
+              await expect(first).rejects.toMatchObject({ name: 'TurnDispatchUnconfirmedError' });
+              if (hideReplacementDone) await vi.waitFor(() => expect(coordinator.getProjection(task).recovery).toMatchObject({ kind: 'active-turn' }));
+              const projection = coordinator.getProjection(task);
+              if (hideReplacementDone) {
+                expect(events.filter(event => event.type === 'done')).toHaveLength(1);
+                expect(projection.error).toBe('The remote computer may have received this message.');
+                expect(projection.queuePaused).toBe(false);
+                expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['B']);
+                expect(send).toHaveBeenCalledOnce();
+                expect(recoverySendInputs).toHaveLength(1);
+                expect(continuationInputRequests()).toHaveLength(1);
+                expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+                return;
+              }
+              expect(events.filter(event => event.type === 'done').length).toBeGreaterThanOrEqual(2);
+            } else {
+              await expect(first).resolves.toMatchObject({ dispatched: true });
+              if (reopenQuotaInput === 'inputs-before-replacement-write') {
+                expect(onAutomaticEnqueue).toHaveBeenCalledWith(task, expect.objectContaining({ clientId: 'C' }), true);
+              }
+            }
+            const executionOrder = reopenQuotaInput === 'inputs-before-replacement-write' ? ['A', 'B', 'C'] : ['A', 'B'];
+            await vi.waitFor(() => {
+              const inputs = observations.map(request => contentText(lastUserContent(request))).flatMap(text => {
+                if (text.includes(continuation)) return ['A'];
+                return ['B', 'C'].filter(id => text.includes(`${followUp} ${id}`));
+              });
+              expect(inputs).toEqual(executionOrder);
+              expect(coordinator.getProjection(task).pendingQueue).toEqual([]);
+              expect(live?.isTurnRunning()).toBe(false);
+            }, { timeout: 20_000 });
+            if (losesReplacementReceipt) {
+              expect(send.mock.calls.filter(([, , , options]) => options.persistUserMessage?.clientId === clientId)).toHaveLength(1);
+            } else {
+              expect(send).toHaveBeenCalledTimes(executionOrder.includes('C') ? 3 : 2);
+            }
+            expect(recoverySendInputs).toHaveLength(1);
+            if (inputAfterOffer) {
+              expect(enqueueReopenTails).toBeUndefined();
+              expect(opens.map(o => [o.options.resumeSessionId === oldNative, Boolean(o.groupSwitchToken)]))
+                .toEqual([[false, false], [true, false], [false, true]]);
+            }
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(starts.at(-1)?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe(accountDirectory('anthropic', accounts[replacement]));
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(history.filter(message => ['B', 'C'].includes(message.clientId)).map(message => message.clientId))
+              .toEqual(executionOrder.filter(id => id !== 'A'));
+            return;
+          }
+          await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+          if (blocksGuardedWrite || ['no-replacement', 'paused', 'revoked', 'daemon', 'offer-near-expiry'].includes(reopenQuotaInput)) {
+            await expect(send.mock.results[0].value).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+            expect(opens).toHaveLength(2);
+            expect(opens.at(-1)?.options.resumeSessionId).toBe(oldNative);
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(sends).toBe(1);
+            if (reopenQuotaInput === 'daemon' || blocksGuardedWrite) {
+              expect(live).toBe(originalSession);
+              expect(retainGuardedProviderShareInvoke).toHaveBeenCalledExactlyOnceWith(shareRoute.slice('share:'.length));
+            }
+            return;
+          }
+          if (reopenQuotaInput === 'daemon-before-write' || reopenQuotaInput === 'stop-before-write'
+            || reopenQuotaInput === 'expired-in-flight-no-account' || reopenQuotaInput === 'upgrade-stop'
+            || reopenQuotaInput === 'upgrade-error') {
+            await expect(send.mock.results[0].value).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+            expect(opens).toHaveLength(3);
+            expect(observations.filter(request => request.body.includes(continuation))).toHaveLength(0);
+            expect(sends).toBe(1);
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(row.agentDeviceId).toBe(shareRoute);
+            expect(send).toHaveBeenCalledOnce();
+            if (reopenQuotaInput === 'upgrade-stop') expect(switchHeldAfterStop).toBe(false);
+            await pendingUpgrade?.expectUpgrade();
+            return;
+          }
+          if (reopenQuotaInput === 'upgrade-without-result') {
+            const settled = vi.fn();
+            void send.mock.results[0].value.then(settled, settled);
+            await vi.waitFor(() => {
+              expect(replacementInvokeAcknowledged).toHaveBeenCalledOnce();
+              expect(replacementResultWithheld).toHaveBeenCalled();
+            });
+            await pendingUpgrade!.expectUpgrade();
+            await vi.waitFor(() => expect(continuationInputRequests()).toHaveLength(1));
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(sends).toBe(2);
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(settled).not.toHaveBeenCalled();
+            return;
+          }
+          if (reopenQuotaInput === 'replacement-unknown' || reopenQuotaInput === 'expired-in-flight'
+            || reopenQuotaInput === 'offer-expires-after-write' || reopenQuotaInput === 'upgrade-send') {
+            if (reopenQuotaInput === 'replacement-unknown') {
+              await expect(send.mock.results[0].value).rejects.toMatchObject({ name: 'TurnDispatchUnconfirmedError' });
+            } else {
+              await expect(send.mock.results[0].value).resolves.toMatchObject({ dispatched: true });
+              await vi.waitFor(() => expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] }));
+              if (reopenQuotaInput === 'expired-in-flight') {
+                expect(switchRows).not.toContainEqual(expect.objectContaining({ role: 'host', stage: 'redemption', outcome: 'accepted' }));
+              }
+            }
+            expect(opens).toHaveLength(3);
+            expect(opens.at(-1)?.options.resumeSessionId).toBeUndefined();
+            await vi.waitFor(() => expect(continuationInputRequests()).toHaveLength(1));
+            expect(oldRequestsWithContinuation()).toBe(0);
+            expect(sends).toBe(2);
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(row.agentDeviceId).toBe(shareRoute);
+            await pendingUpgrade?.expectUpgrade();
+            if (reopenQuotaInput === 'offer-expires-after-write') {
+              expect(host.limitUsage().total).toBe(1);
+              expect(live?.sdkSessionId).toBeTruthy();
+              await live?.close();
+              await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
+            }
+            return;
+          }
+          if (reopenQuotaInput === 'unknown-send') {
+            await expect(send.mock.results[0].value).rejects.toMatchObject({ name: 'TurnDispatchUnconfirmedError' });
+            expect(opens).toHaveLength(1);
+            expect(oldRequestsWithContinuation()).toBe(1);
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(sends).toBe(2);
+            return;
+          }
+          await expect(send.mock.results[0].value).resolves.toMatchObject({ dispatched: true });
+          await vi.waitFor(() => expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] }));
+          expect(send.mock.calls[0][3].reconnectRecovery?.reopenQuota).toBe(true);
+          if (reclaimAfterCapture) {
+            expect(retainGuardedProviderShareInvoke).toHaveBeenCalledExactlyOnceWith(shareRoute.slice('share:'.length));
+            await pendingUpgrade!.expectUpgrade();
+            await vi.waitFor(() => expect(continuationInputRequests()).toHaveLength(1));
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+          }
+          if (reopenQuotaInput === 'ordinary') {
+            await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBeGreaterThan(0));
+            expect(opens).toHaveLength(2);
+            expect(opens.at(-1)?.options.resumeSessionId).toBe(oldNative);
+            expect(opens.at(-1)?.groupSwitchToken).toBeUndefined();
+            expect(writeHandoff).not.toHaveBeenCalled();
+            expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
+            expect(sends).toBe(2);
+            return;
+          }
+        } else if (failure === 'scheduled-reconnect' || liveQuotaInput === 'scheduler') {
           const modes = { permissionMode: 'bypassPermissions' as const, planModeEnabled: false };
           const getSessionRowSnapshot: SchedulerRunnerRuntime['getSessionRowSnapshot'] = async () => ({
             ...modes, status: 'active', agentKind: row.agentKind, model: row.model, sdkSessionId: row.sdkSessionId,
@@ -2313,15 +3019,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
                 .toHaveLength(inputBeforeQuotaReply === 'stop' && quotaInputStage === 'prepare' ? 0 : 1);
               return;
             }
-            if (liveQuotaBoundary === 'runtime-quota' || liveQuotaBoundary === 'non-limited') {
+            if (liveQuotaBoundary === 'runtime-quota' || liveQuotaBoundary === 'login-no-replacement') {
               if (liveQuotaBoundary === 'runtime-quota') {
                 await expect(sent).resolves.toMatchObject({ dispatched: true });
                 await vi.waitFor(() => expect(oldRequestsWithContinuation()).toBeGreaterThan(0), { timeout: 15_000 });
+                await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
               } else {
                 await expect(sent).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
                 expect(oldRequestsWithContinuation()).toBe(0);
+                await vi.waitFor(() => expect(coordinator.getProjection(task).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'));
               }
-              await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
               expect(opens).toHaveLength(1);
               expect(sends).toBe(2);
               expect(writeHandoff).not.toHaveBeenCalled();
@@ -2363,7 +3070,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               expect(earlier.signal.aborted).toBe(true);
             }
             if (automaticOrigin || stopRecoveryAt) {
-              expect(originalSession?.getStatus()).toBe(automaticOrigin ? 'active' : 'closed');
+              expect(originalSession?.getStatus()).toBe(automaticOrigin || stopRecoveryAt === 'new-input' ? 'active' : 'closed');
               expect(opens).toHaveLength(2);
               expect(opens[1].options.resumeSessionId).toBe(oldNative);
               expect(opens[1].groupSwitchToken).toBeUndefined();
@@ -2455,7 +3162,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       expect(readAccountBinding(`native:${freshNative}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
       const replacementTask = relayQuota ? starts.at(-1)?.sessionId : hostTask;
       expect(readAccountBinding(`task:${replacementTask}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
-      if (relayQuota) expect(otherHost?.limitUsage().total).toBe(1);
+      if (relayQuota) {
+        expect(otherHost?.limitUsage().total).toBe(1);
+        if (!reviewNew && !stopRecoveryAt) assertJoinedSwitch();
+      }
       expect(starts.at(-1)?.resumeSessionId).toBeUndefined();
       const originalFiles = fs.readdirSync(originalDir, { recursive: true }).map(String);
       const replacementFiles = fs.readdirSync(accountDirectory('anthropic', accounts[replacement]), { recursive: true }).map(String);
@@ -2483,6 +3193,19 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(firstUser).not.toContain('guest-private-files');
       }
       expect(freshRequests[0].body.match(/Continue the remaining work\./g)).toHaveLength(1);
+      if (reopenQuotaInput) {
+        const started = switchRows.find(event => event.role === 'visitor' && event.stage === 'startup' && event.outcome === 'started');
+        const rejection = switchRows.find(event => event.role === 'visitor' && event.stage === 'rejection'
+          && event.runRef === started?.previousRunRef && event.reason === 'quota');
+        expect(started).toBeDefined();
+        expect(rejection).toBeDefined();
+        const recoveryMs = Number(started?.elapsedMs) - Number(rejection?.elapsedMs);
+        expect(recoveryMs).toBeGreaterThanOrEqual(0);
+        assertSafeSwitchLogs();
+        if (process.env.CINDY_TEST_RELAY_SWITCH_TIMELINE === '1') {
+          process.stdout.write(JSON.stringify({ scenario: reopenQuotaInput, rejectionToStartedMs: recoveryMs }) + '\n');
+        }
+      }
       if (roster) {
         expect(freshRequests[0].body).toContain(rosterWorkerLabel);
         expect(freshRequests[0].body).not.toContain('Worker before probe');
@@ -2512,6 +3235,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(sends).toBe(5);
       }
     } finally {
+      pendingUpgrade?.dispose();
       reviewReplyRelease.resolve();
       if (roster) clearOrcaMcpHydrated(task);
       clearSessionRuntimeControlState(task);
@@ -2532,6 +3256,23 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   it.each(['same-device', 'other-device', 'no-replacement', 'revoked', 'removed', 'round-expiry', 'replacement-limited'] as const)(
     'recovers a quota-limited cold relay with the real Claude CLI (%s)', { timeout: 90_000 },
     async relayCold => exercise('a', 'relay-cold', { relayCold }));
+  it.each(['paused', 'removed', 'auth'] as const)('replaces the %s account of a cold relay on the same device',
+    { timeout: 90_000 }, async relayAccountFailure =>
+      exercise('a', 'relay-cold', { relayCold: 'same-device', relayAccountFailure }));
+  it.each([
+    ['removed', false], ['removed', true], ['paused', true],
+  ] as const)('reopens on the same named pool when a regular account is %s (another computer available: %s)',
+    { timeout: 90_000 }, async (relayAccountFailure, fallbackComputer) =>
+      exercise('a', 'relay-cold', { relayCold: 'same-device', relayAccountFailure, namedPoolAccount: 'member', fallbackComputer }));
+  it.each([
+    ['other-device', true], ['no-replacement', false],
+  ] as const)('keeps the baseline cold-open behavior when the named pool owner is removed (%s)',
+    { timeout: 90_000 }, async (relayCold, fallbackComputer) =>
+      exercise('a', 'relay-cold', { relayCold, relayAccountFailure: 'removed', namedPoolAccount: 'owner', fallbackComputer }));
+  it('keeps the original cold resume error if the account needs login and has no replacement', { timeout: 90_000 },
+    async () => exercise('a', 'relay-cold', { relayCold: 'no-replacement', relayAccountFailure: 'auth' }));
+  it('keeps the original cold resume error when the executor is removed from the group', { timeout: 90_000 },
+    async () => exercise('a', 'relay-cold', { relayCold: 'original-member-removed' }));
   it.each(['a', 'b'].flatMap(original => ['cold', 'run'].map(failure => ({ original, failure }))))(
     'continues the same shared task from account $original after $failure exhaustion', { timeout: 90_000 },
     async ({ original, failure }) => exercise(original as 'a' | 'b', failure as 'cold' | 'run'));
@@ -2599,6 +3340,14 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     async () => exercise('a', 'live-quota-reconnect', { inputBeforeQuotaReply: 'stop', quotaInputStage: 'upload' }));
   it('keeps the queue head when a later plugin arrives during live message preparation', { timeout: 90_000 },
     async () => exercise('a', 'live-quota-reconnect', { inputBeforeQuotaReply: 'plugin', quotaInputStage: 'prepare' }));
+  it.each(['paused', 'removed', 'login', 'member'] as const)(
+    'switches a live Claude relay after a pre-dispatch %s refusal', { timeout: 90_000 },
+    async relayLiveFailure => exercise('a', 'live-quota-reconnect', { relayCold: 'other-device', relayLiveFailure }),
+  );
+  it.each(['stop', 'new-input'] as const)(
+    'does not redeem a live Claude relay offer cancelled by %s before the result', { timeout: 90_000 },
+    async relayLiveCancel => exercise('a', 'live-quota-reconnect', { relayCold: 'other-device', relayLiveFailure: 'paused', relayLiveCancel }),
+  );
   it('recovers live shared quota by relaying to a second Host', { timeout: 90_000 },
     async () => exercise('a', 'live-quota-reconnect', { relayQuota: true }));
   it.each(['single', 'replacement-start', 'stop', 'stop-after-offer', 'quota-reset'] as const)(
@@ -2608,12 +3357,24 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     async () => exercise('a', 'live-quota-reconnect', { pausedOriginal: true }));
   it('switches automatically when the bound shared account is paused after idle reclaim', { timeout: 90_000 },
     async () => exercise('a', 'reconnect', { pausedOriginal: true }));
-  it.each(['runtime-quota', 'non-limited'] as const)(
+  it.each(['runtime-quota', 'login-no-replacement'] as const)(
     'leaves the existing error path in place for %s', { timeout: 90_000 },
     async liveQuotaBoundary => exercise('a', 'live-quota-reconnect', { liveQuotaBoundary }));
   it('continues the original input once after an idle shared run is reclaimed', { timeout: 90_000 }, async () => {
     await exercise('a', 'reconnect');
   });
+  it.each(['ui', 'report', 'report-race', 'no-replacement', 'paused', 'revoked', 'unknown-send', 'ordinary',
+    'daemon', 'agent-net', 'report-race-agent-net', 'daemon-before-write', 'stop-before-write', 'replacement-unknown', 'offer-near-expiry',
+    'offer-expires-after-write', 'expired-in-flight', 'expired-in-flight-no-account',
+    'upgrade-send', 'upgrade-stop', 'upgrade-error', 'upgrade-without-result'] as const)(
+    'settles a quota rejection while reopening an idle shared Claude run (%s)', { timeout: 90_000 },
+    async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
+  it.each(['input-during-replacement-open', 'orca-during-replacement-open', 'ui-during-orca-replacement-open',
+    'input-after-credential-capture', 'orca-after-credential-capture', 'input-before-credential-reply',
+    'stop-during-replacement-open', 'inputs-before-replacement-write',
+    'input-with-lost-replacement-receipt', 'input-without-replacement-done'] as const)(
+    'keeps shared Claude queue ownership across an idle quota reopen (%s)', { timeout: 90_000 },
+    async reopenQuotaInput => exercise('a', 'reconnect', { reopenQuotaInput }));
   it.each(['new-input', 'stopped-before-open', 'model-changed'] as const)(
     'abandons a manual shared reconnect on %s', { timeout: 90_000 },
     async stopRecoveryAt => exercise('a', 'reconnect', { stopRecoveryAt }),

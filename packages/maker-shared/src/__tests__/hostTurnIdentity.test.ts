@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createHostTurnTracker, readHostTurn } from '../hostTurnIdentity';
+import { createHostTurnTracker, MAX_RETIRED_HOST_TURN_RUNTIMES, readHostTurn } from '../hostTurnIdentity';
 
 const running = (runtime: string, seq: number) => ({ type: 'status', data: { isRunning: true }, hostTurn: { runtime, seq } });
 const done = (runtime: string, seq: number) => ({ type: 'done', data: {}, hostTurn: { runtime, seq } });
@@ -56,11 +56,16 @@ describe('createHostTurnTracker', () => {
     expect(tracker.observe('s1', running('r', 1))).toBe('current');
   });
 
-  it('remembers every retired runtime for the session', () => {
+  it('remembers retired runtimes per session up to the cap and evicts the oldest', () => {
     const tracker = createHostTurnTracker();
-    for (let restart = 0; restart <= 6; restart += 1) tracker.observe('s1', running(`rt${restart}`, 1));
+    for (let restart = 0; restart <= MAX_RETIRED_HOST_TURN_RUNTIMES; restart += 1) {
+      tracker.observe('s1', running(`rt${restart}`, 1));
+    }
     expect(tracker.observe('s1', done('rt0', 1))).toBe('stale');
     expect(tracker.observe('s1', running('rt0', 2))).toBe('stale');
+    tracker.observe('s1', running(`rt${MAX_RETIRED_HOST_TURN_RUNTIMES + 1}`, 1));
+    expect(tracker.observe('s1', done('rt0', 1))).toBe('unordered');
+    expect(tracker.observe('s1', done('rt1', 1))).toBe('stale');
   });
 
   it('forgets a session and clears everything', () => {

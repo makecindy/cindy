@@ -11,7 +11,7 @@ import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCal
 import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
-import type { RemoteAgentKind } from '@cindy/device-link';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, type RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
@@ -47,7 +47,10 @@ import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRuntimeControl.js';
 import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflowRollover.js';
 import { RemoteConnectionPool } from '../controller/connectionPool';
-import { runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
+import { getDeviceLinkInvokeContext, runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
+import { admitMobileBoundByokSelection } from '../../maker-ipc/mobileBoundByok';
+import { remoteRunResume } from '../controller/readRecovery';
+import { RemoteAgentRemoteError } from '../controller/runClient';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
@@ -102,7 +105,7 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
   | 'consumePendingHandoff' | 'createDbMessage' | 'reconcileCreateOptsWithDb' | 'readScheduledPermissions'>
   & Partial<Pick<MakerSendTransactionDeps, 'readAutoReviewHistory' | 'onSharedReconnectClaimed'
     | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'
-    | 'prepareSendUserMessage'>>) {
+    | 'prepareSendUserMessage' | 'isSessionRunningError'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
     planOrcaRosterNote: async () => null,
@@ -173,7 +176,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const bindings = {
     getDbClient: () => ({ drizzle: { select: () => query } }),
     botSessionLinks: {}, eq: noop, isShadowedCompanionSession: () => false, isCompanionShadowed: noop,
-    assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false,
+    assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
@@ -261,6 +264,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
     applyPersistedCindyMakeMarker: noop,
@@ -323,12 +327,14 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     isAppSessionBoundaryPending: () => false,
     providerShareAccessEpoch: () => 0,
     findReceivedShare: () => ({ status: 'active' }),
+    retainGuardedProviderShareInvoke: () => () => {},
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
-    watchSessionPermissionChanges, liveSharedClaudeNativeId, liveSharedNativeId, isSubscriptionAccountUnavailableError,
+    getDeviceLinkInvokeContext, CREATE_SESSION_AND_ENQUEUE_CHANNEL, admitMobileBoundByokSelection,
+    watchSessionPermissionChanges, liveSharedClaudeNativeId, liveSharedNativeId, isSubscriptionAccountUnavailableError, RemoteAgentRemoteError,
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
     probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,

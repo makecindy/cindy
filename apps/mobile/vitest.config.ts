@@ -1,3 +1,4 @@
+import { vitestWorkBudget } from '../../scripts/shared/vitest-work-budget.mjs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
@@ -13,6 +14,7 @@ export default defineConfig({
     __DEV__: false,
   },
   plugins: [
+    vitestWorkBudget(),
     {
       name: 'strip-hashbang',
       enforce: 'pre' as const,

@@ -7,6 +7,7 @@ export interface ManagedSkillOverlay {
 
 export type ManagedSkillOverlayRequest =
   | { method: 'fs/getMetadata' | 'fs/canonicalize'; uri: string; path: string; linkTarget?: string }
+  | { method: 'fs/getMetadataBatch'; indices: number[] }
   | { method: 'fs/walk'; uri: string; path: string; options: WalkOptions; overlays: ManagedSkillOverlay[] };
 
 interface WalkOptions {
@@ -16,6 +17,7 @@ interface WalkOptions {
 }
 
 const NOT_FOUND = -32004;
+const VIRTUAL_DIRECTORY_METADATA = { isDirectory: true, isFile: false, isSymlink: false, size: 0, createdAtMs: 0, modifiedAtMs: 0 } as const;
 
 function toUriPath(agentPath: string): string {
   const slashed = agentPath.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -47,21 +49,37 @@ function nonNegativeInteger(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback;
 }
 
+function overlaysDirectlyUnder(target: string, overlays: readonly ManagedSkillOverlay[]): ManagedSkillOverlay[] {
+  return overlays.filter((overlay) => {
+    const dir = toUriPath(overlay.agentDir);
+    return dir.slice(0, dir.lastIndexOf('/')) === target;
+  });
+}
+
 export function managedSkillOverlayRequest(
   method: unknown,
   params: unknown,
   overlays: readonly ManagedSkillOverlay[],
 ): ManagedSkillOverlayRequest | null {
-  if (!overlays.length || (method !== 'fs/getMetadata' && method !== 'fs/canonicalize' && method !== 'fs/walk')) return null;
+  if (!overlays.length) return null;
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
+  if (method === 'fs/getMetadataBatch') {
+    if (!Array.isArray(record.paths)) return null;
+    const indices: number[] = [];
+    for (let index = 0; index < record.paths.length; index += 1) {
+      const uri = record.paths[index];
+      if (typeof uri !== 'string') continue;
+      const target = uriPath(uri);
+      if (target && overlaysDirectlyUnder(target, overlays).length > 0) indices.push(index);
+    }
+    return indices.length > 0 ? { method, indices } : null;
+  }
+  if (method !== 'fs/getMetadata' && method !== 'fs/canonicalize' && method !== 'fs/walk') return null;
   const uri = record.path;
   if (typeof uri !== 'string') return null;
   const target = uriPath(uri);
   if (!target) return null;
-  const below = overlays.filter((overlay) => {
-    const dir = toUriPath(overlay.agentDir);
-    return dir.slice(0, dir.lastIndexOf('/')) === target;
-  });
+  const below = overlaysDirectlyUnder(target, overlays);
   if (!below.length) return null;
   if (method !== 'fs/walk') {
     const suffix = '/.agents/skills';
@@ -115,6 +133,24 @@ async function overlayWalkEntries(request: Extract<ManagedSkillOverlayRequest, {
 
 export async function applyManagedSkillOverlay(request: ManagedSkillOverlayRequest, reply: Record<string, unknown>): Promise<Record<string, unknown>> {
   const error = reply.error && typeof reply.error === 'object' ? reply.error as Record<string, unknown> : null;
+  if (request.method === 'fs/getMetadataBatch') {
+    if (error) return reply;
+    const result = reply.result && typeof reply.result === 'object' ? reply.result as Record<string, unknown> : null;
+    if (!result || !Array.isArray(result.results)) return reply;
+    const results = [...result.results];
+    let changed = false;
+    for (const index of request.indices) {
+      const entry = results[index];
+      const err = entry && typeof entry === 'object' && !Array.isArray(entry)
+        ? (entry as { Err?: unknown }).Err
+        : undefined;
+      if (err && typeof err === 'object' && (err as { code?: unknown }).code === NOT_FOUND) {
+        results[index] = { Ok: { ...VIRTUAL_DIRECTORY_METADATA } };
+        changed = true;
+      }
+    }
+    return changed ? { ...reply, result: { ...result, results } } : reply;
+  }
   if (error && error.code !== NOT_FOUND) return reply;
   const rest = { ...reply };
   delete rest.error;
@@ -128,7 +164,7 @@ export async function applyManagedSkillOverlay(request: ManagedSkillOverlayReque
     return {
       ...rest,
       result: request.method === 'fs/getMetadata'
-        ? { isDirectory: true, isFile: false, isSymlink: false, size: 0, createdAtMs: 0, modifiedAtMs: 0 }
+        ? { ...VIRTUAL_DIRECTORY_METADATA }
         : { path: request.uri },
     };
   }
