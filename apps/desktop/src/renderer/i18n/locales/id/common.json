@@ -12254,6 +12254,7 @@
       "cancellingAction": "Membatalkan pembersihan…",
       "finalizingAction": "Menyelesaikan, tunggu sebentar…",
       "cancelHint": "Bisa dibatalkan kapan saja; jika dibatalkan, basis data asli dipertahankan dan Cindy tetap lanjut dimulai.",
+      "recoveryHint": "Basis data sedang dipulihkan. Saat ini proses tidak bisa dibatalkan.",
       "cancellingHint": "Menghentikan pembersihan; basis data asli tidak akan diubah.",
       "finalizingHint": "Mengganti basis data dengan aman, jangan tutup Cindy."
     },
@@ -17739,6 +17740,7 @@
       "label": "Branch",
       "loading": "Memuat branch…",
       "loadFailed": "Gagal memuat daftar branch. Klik untuk mencoba lagi",
+      "empty": "Tidak ada branch yang tersedia. Klik untuk memuat ulang",
       "currentTooltip": "Branch saat ini",
       "sourceTooltip": "Branch sumber worktree",
       "searchPlaceholder": "Cari branch",

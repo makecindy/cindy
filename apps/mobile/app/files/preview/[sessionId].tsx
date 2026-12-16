@@ -740,6 +740,7 @@ function RemoteFilePreviewContent() {
             <FilePreviewPage
               deviceId={deviceId}
               absolutePathOf={absolutePathOf}
+              retainPlayer={index === pageIndex}
               active={screenFocused && Math.abs(index - pageIndex) <= 1}
               visible={screenFocused && index === pageIndex}
               onHtmlPanChange={reportHtmlPan}
@@ -823,6 +824,7 @@ function RemoteFilePreviewContent() {
 }
 
 function FilePreviewPage({
+  retainPlayer,
   deviceId,
   absolutePathOf,
   active,
@@ -852,6 +854,7 @@ function FilePreviewPage({
   deviceId: string;
   absolutePathOf(relPath: string): string;
   active: boolean;
+  retainPlayer: boolean;
   exportToMedia: ExportToMedia;
   exportToUrl: ExportToUrl;
   prepareHtmlPreview: PrepareMobileHtmlPreview;
@@ -906,6 +909,7 @@ function FilePreviewPage({
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
+    if (!active && !retainPlayer) return null;
     content = (
       <AvPreviewPage active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
