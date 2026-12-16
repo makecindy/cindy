@@ -3276,7 +3276,7 @@ export function MessageStream({
 
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
   const { enabled: navRailPreference } = useMessageNavRailPreference();
-  const navRailEnabled = navRailPreference && displayDensity === 'detailed';
+  const navRailEnabled = navRailPreference && displayDensity !== 'minimal';
 
   const visibleMessages = useMemo(
     () => (navRailEnabled ? visibleMessagesProjection(displayMessages) : EMPTY_CHAT_MESSAGES),
