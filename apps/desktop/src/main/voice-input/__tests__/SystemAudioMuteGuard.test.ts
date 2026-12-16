@@ -1,17 +1,19 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 
 const audio = vi.hoisted(() => ({
+  warn: vi.fn(),
   getSystemOutputMuted: vi.fn(),
   setSystemOutputMuted: vi.fn(),
   muteSystemOutputAndReadPrevious: vi.fn(),
 }));
 vi.mock('../../windowsTaskbarNative.js', () => audio);
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: audio.warn }) }));
 
 beforeEach(() => {
   vi.resetModules();
   vi.doMock('../../windowsTaskbarNative.js', () => audio);
   vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+  audio.warn.mockReset();
   audio.getSystemOutputMuted.mockReset().mockResolvedValue(false);
   audio.setSystemOutputMuted.mockReset().mockResolvedValue(undefined);
   audio.muteSystemOutputAndReadPrevious.mockReset().mockResolvedValue(false);
@@ -137,22 +139,49 @@ it('keeps the legacy backend for missing helpers but never bypasses arbitration 
   expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false]]);
 });
 
-it('uses the packaged input helper for the production guard and never falls back after a failed release', async () => {
-  vi.doMock('../../remote-desktop/inputHost.js', () => ({
-    resolveDesktopInputBinary: async () => 'input.exe',
+it('binds the production resolver once and resolves lazily without starting remote control', async () => {
+  const { WindowsHostMute } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const set = vi.spyOn(WindowsHostMute.prototype, 'set')
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error('private native path', { cause: 'private endpoint' }));
+  const { systemAudioMuteGuard: guard, bindWindowsMuteHelper } = await import('../SystemAudioMuteGuard');
+  const resolve = vi.fn(async () => 'input.exe');
+  const replacement = vi.fn(async () => 'other.exe');
+  bindWindowsMuteHelper(resolve);
+  bindWindowsMuteHelper(replacement);
+  expect(resolve).not.toHaveBeenCalled();
+  await guard.mute(4);
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(replacement).not.toHaveBeenCalled();
+  await expect(guard.restoreAll()).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  expect(set.mock.calls).toEqual([[true], [false]]);
+  expect(audio.setSystemOutputMuted).not.toHaveBeenCalled();
+  expect(audio.muteSystemOutputAndReadPrevious).not.toHaveBeenCalled();
+  expect(audio.warn.mock.calls).toEqual([
+    ['system audio mute job failed', { error: 'DESKTOP_HOST_MUTE_UNAVAILABLE' }],
+  ]);
+});
+
+it('keeps dictation available before binding and when resolving the helper fails', async () => {
+  const { systemAudioMuteGuard: guard, bindWindowsMuteHelper } = await import('../SystemAudioMuteGuard');
+  await guard.mute(1);
+  await guard.restoreAll();
+  bindWindowsMuteHelper(async () => { throw new Error('private path'); });
+  await guard.mute(2);
+  await guard.restoreAll();
+  expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledTimes(2);
+  expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false], [false]]);
+  expect(audio.warn).not.toHaveBeenCalled();
+});
+
+it('redacts unexpected helper errors for callers and the guard logger', async () => {
+  const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
+  const guard = new SystemAudioMuteGuard(async () => ({
+    set: async () => { throw new Error('private native path', { cause: 'private endpoint' }); },
   }));
-  try {
-    const { WindowsHostMute } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
-    const set = vi.spyOn(WindowsHostMute.prototype, 'set')
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('DESKTOP_HOST_MUTE_UNAVAILABLE'));
-    const { systemAudioMuteGuard: guard } = await import('../SystemAudioMuteGuard');
-    await guard.mute(4);
-    await expect(guard.restoreAll()).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
-    expect(set.mock.calls).toEqual([[true], [false]]);
-    expect(audio.setSystemOutputMuted).not.toHaveBeenCalled();
-    expect(audio.muteSystemOutputAndReadPrevious).not.toHaveBeenCalled();
-  } finally {
-    vi.doUnmock('../../remote-desktop/inputHost.js');
-  }
+  await expect(guard.mute(5)).rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  expect(audio.warn.mock.calls).toEqual([
+    ['system audio mute job failed', { error: 'DESKTOP_HOST_MUTE_UNAVAILABLE' }],
+  ]);
+  expect(audio.muteSystemOutputAndReadPrevious).not.toHaveBeenCalled();
 });

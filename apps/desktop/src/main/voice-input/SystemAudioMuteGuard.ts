@@ -53,7 +53,7 @@ export class SystemAudioMuteGuard {
             this.owners.add(ownerId);
             return;
           } catch (error) {
-            if (!(error instanceof WindowsMuteHelperMissing)) throw error;
+            if (!(error instanceof WindowsMuteHelperMissing)) throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
           }
         }
         if (this.snapshot !== null && this.owners.size === 0) await this.dropRemovedOutput();
@@ -64,7 +64,6 @@ export class SystemAudioMuteGuard {
             this.snapshot = snapshot;
           });
           log.info('muted for voice input', {
-            ownerId,
             wasMuted: (recorded as AudioSnapshot | null)?.outputMuted,
           });
         } else if (this.owners.size === 0) {
@@ -100,6 +99,8 @@ export class SystemAudioMuteGuard {
       const shared = this.shared;
       try {
         await shared.set(false);
+      } catch {
+        throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
       } finally {
         this.shared = undefined;
       }
@@ -123,21 +124,24 @@ export class SystemAudioMuteGuard {
   private enqueue(job: () => Promise<void>): Promise<void> {
     const next = this.tail.then(job, job);
     this.tail = next.catch((error) => {
-      const cause = error instanceof Error ? error.cause : undefined;
-      log.warn('system audio mute job failed', {
-        error: error instanceof Error ? error.message : String(error),
-        ...(cause !== undefined
-          ? { cause: cause instanceof Error ? cause.message : String(cause) }
-          : {}),
-      });
+      const code = error instanceof Error && error.message === 'DESKTOP_HOST_MUTE_UNAVAILABLE'
+        ? 'DESKTOP_HOST_MUTE_UNAVAILABLE'
+        : 'SYSTEM_AUDIO_UNAVAILABLE';
+      log.warn('system audio mute job failed', { error: code });
     });
     return next;
   }
 }
 
+let resolveWindowsInput: (() => Promise<string>) | undefined;
+
+export function bindWindowsMuteHelper(resolveBinary: () => Promise<string>): void {
+  resolveWindowsInput ??= resolveBinary;
+}
+
 export const systemAudioMuteGuard = new SystemAudioMuteGuard(async () => {
-  const { resolveDesktopInputBinary } = await import('../remote-desktop/inputHost.js');
-  const binary = await resolveDesktopInputBinary().catch(() => {
+  if (!resolveWindowsInput) throw new WindowsMuteHelperMissing();
+  const binary = await resolveWindowsInput().catch(() => {
     throw new WindowsMuteHelperMissing();
   });
   return new WindowsHostMute(() => binary);
