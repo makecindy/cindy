@@ -294,6 +294,36 @@ describe('ghosts:library-pick-location attached managed roots and lifecycle guar
     }
   });
 
+  it('keeps standalone selection working when userData is a symlink or junction to the real profile', async () => {
+    const root = makeTempRoot('cindy-pick-standalone-link-');
+    const realProfile = path.join(root, 'real-profile');
+    const linkedProfile = path.join(root, 'linked-profile');
+    const externalDir = path.join(root, 'legal-external');
+    fs.mkdirSync(realProfile, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(externalDir, { recursive: true, mode: 0o700 });
+    fs.symlinkSync(realProfile, linkedProfile, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(getActiveAttachedClientData()).toBeNull();
+
+    const allowed = createPickHarness({
+      initialUserData: linkedProfile,
+      showOpenDialog: async () => ({ canceled: false, filePaths: [externalDir] }),
+    });
+    expect(await allowed.pickLocation(allowed.event, 'mivo-canvas')).toEqual({ ok: true, candidate: externalDir, warnings: [] });
+
+    for (const forbidden of [realProfile, path.join(realProfile, 'nested'), path.join(linkedProfile, 'nested')]) {
+      const blocked = createPickHarness({
+        initialUserData: linkedProfile,
+        showOpenDialog: async () => ({ canceled: false, filePaths: [forbidden] }),
+      });
+      expect(await blocked.pickLocation(blocked.event, 'mivo-canvas')).toEqual({
+        ok: false,
+        cancelled: false,
+        message: '所选目录位于 Cindy 管理的数据区内;请选择其它位置',
+      });
+    }
+    expect(fs.readdirSync(realProfile)).toEqual([]);
+  });
+
   it('handles cancellation, invalid plugin id, and untrusted renderer without touching disk', async () => {
     const root = makeTempRoot('cindy-pick-cancel-');
     const { businessDir, externalDir, layout } = setupAttachedFixture(root);

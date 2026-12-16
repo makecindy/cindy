@@ -1,6 +1,6 @@
 import { isCurrentPluginInteraction, runImmediatePluginInteraction } from './pluginInteractionCommandsCore.js';
 import { isDeepStrictEqual } from 'node:util';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   getActiveAttachedClientData,
@@ -18,6 +18,17 @@ export function libraryDirectoryStamp(dir: string): string {
     const stat = lstatSync(dir, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink() || stat.ino === 0n)
       throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
+    return JSON.stringify([realpathSync.native(dir), String(stat.dev), String(stat.ino)]);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return JSON.stringify([dir, null]);
+    throw error;
+  }
+}
+
+function physicalDirectoryStamp(dir: string): string {
+  try {
+    const stat = statSync(dir, { bigint: true });
+    if (!stat.isDirectory() || stat.ino === 0n) throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
     return JSON.stringify([realpathSync.native(dir), String(stat.dev), String(stat.ino)]);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return JSON.stringify([dir, null]);
@@ -63,13 +74,14 @@ export function captureLibraryPickManagedRoots(readUserDataDir: () => string): {
     return { layout, roots };
   };
   const initial = resolveRoots();
-  const initialStamps = initial.roots.map(root => libraryDirectoryStamp(root));
+  const stampRoot = initial.layout ? libraryDirectoryStamp : physicalDirectoryStamp;
+  const initialStamps = initial.roots.map(stampRoot);
   const assertCurrent = () => {
     const current = resolveRoots();
     if (
       current.layout !== initial.layout
       || !isDeepStrictEqual(current.roots, initial.roots)
-      || !isDeepStrictEqual(current.roots.map(root => libraryDirectoryStamp(root)), initialStamps)
+      || !isDeepStrictEqual(current.roots.map(stampRoot), initialStamps)
     ) {
       throwIpcError('PRECONDITION_FAILED', 'Library directory changed');
     }
