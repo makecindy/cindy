@@ -50,7 +50,9 @@ export function createTaskManagementStore(options: {
         enabled:
           typeof value?.enabled === 'boolean'
             ? value.enabled
-            : DEFAULT_TASK_ARCHIVE_SETTINGS.enabled,
+            : value?.enabled === undefined
+              ? DEFAULT_TASK_ARCHIVE_SETTINGS.enabled
+              : false,
         days: validArchiveDays(value?.days) ? value.days : DEFAULT_TASK_ARCHIVE_SETTINGS.days,
         restoredAt: Object.fromEntries(
           Object.entries(

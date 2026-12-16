@@ -61,7 +61,7 @@ describe('task archive preferences and restore retention', () => {
     ).toMatchObject({ enabled: false, days: 7 });
   });
 
-  it('fails closed on malformed settings and does not overwrite the unreadable file', async () => {
+  it('fails closed on malformed settings and non-boolean enabled values without overwriting unreadable files', async () => {
     const f = fixture();
     const file = f.options.filePath('task-management.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -69,5 +69,12 @@ describe('task archive preferences and restore retention', () => {
     expect(f.store.read().enabled).toBe(false);
     await expect(f.store.update({ enabled: true })).rejects.toThrow();
     expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+
+    fs.writeFileSync(file, JSON.stringify({ enabled: 'false', days: 14 }));
+    expect(createTaskManagementStore(f.options).read()).toEqual({ enabled: false, days: 14 });
+    fs.writeFileSync(file, JSON.stringify({ enabled: null, days: 14 }));
+    expect(createTaskManagementStore(f.options).read()).toEqual({ enabled: false, days: 14 });
+    fs.writeFileSync(file, JSON.stringify({ days: 14 }));
+    expect(createTaskManagementStore(f.options).read()).toEqual({ enabled: true, days: 14 });
   });
 });
