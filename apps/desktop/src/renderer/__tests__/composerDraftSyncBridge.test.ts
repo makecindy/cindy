@@ -1598,7 +1598,7 @@ describe('composerDraftSyncBridge', () => {
     expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
   });
 
-  it.each(['listed', 'missing', 'older', 'wrong-owner', 'composing', 'list-newer'] as const)('handles a Host clear before fallback hydration: %s', async mode => {
+  it.each(['listed', 'missing', 'older', 'older-listed', 'wrong-owner', 'composing', 'list-newer'] as const)('handles a Host clear before fallback hydration: %s', async mode => {
     const sessionKey = 'local-early-clear';
     const text = await seedMissingHandlerDraft(sessionKey);
     const list = Promise.withResolvers<unknown>();
@@ -1606,18 +1606,43 @@ describe('composerDraftSyncBridge', () => {
     const bridge = createBridge();
     const hydration = bridge.hydrateOwner(ownerId, ownerPrefix);
     if (mode === 'composing') bridge.setImeComposing(true, sessionKey);
-    const clearedAt = mode === 'older' || mode === 'list-newer' ? 1 : Date.now() + 1;
+    const clearedAt = mode.startsWith('older') || mode === 'list-newer' ? 1 : Date.now() + 1;
     localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 7, updatedAt: clearedAt, clearedAt },
       { dataOwnerId: mode === 'wrong-owner' ? 'other' : ownerId, ownerGeneration: 1 });
-    if (mode === 'listed' || mode === 'list-newer') {
-      list.resolve({ drafts: [], revision: 8, clearedBySessionKey: { [sessionKey]: mode === 'listed' ? clearedAt : Date.now() + 1 } });
+    if (mode === 'listed' || mode === 'older-listed' || mode === 'list-newer') {
+      list.resolve({ drafts: [], revision: 8, clearedBySessionKey: { [sessionKey]: mode === 'list-newer' ? Date.now() + 1 : clearedAt } });
     } else list.reject(new Error('No handler registered'));
     await hydration;
+    const expected = mode.startsWith('older') || mode === 'wrong-owner' ? text : undefined;
+    expect(activeText.get(sessionKey)).toEqual(expected);
     bridge.resetForTest();
     activeText.clear();
     localList.mockRejectedValueOnce(new Error('No handler registered'));
     await createBridge().hydrateOwner(ownerId, ownerPrefix);
-    expect(activeText.get(sessionKey)).toEqual(mode === 'older' || mode === 'wrong-owner' ? text : undefined);
+    expect(activeText.get(sessionKey)).toEqual(expected);
+  });
+
+  it.each(['older', 'equal', 'manual'] as const)('reconciles a failed legacy import after an early clear: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    const sessionKey = 'legacy-early-clear';
+    const text = plainTextToComposerDocument('offline');
+    const updatedAt = Date.now();
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text, updatedAt)).toBe(true);
+    const pending = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(pending.promise);
+    localList.mockRejectedValue(new Error('No handler registered'));
+    const { bridge, connect, reconnect } = connectableHostBridge({ isKnownLocalSession: () => true });
+    const hydration = bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    const clearedAt = mode === 'equal' ? updatedAt : updatedAt - 1;
+    localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 7, updatedAt: clearedAt, clearedAt },
+      { dataOwnerId: ownerId, ownerGeneration: 1 });
+    if (mode === 'manual') await bridge.pushClear(sessionKey);
+    pending.reject(new Error('No handler registered'));
+    await hydration;
+    expect(activeText.get(sessionKey)).toEqual(mode === 'older' ? text : undefined);
+    await reconnect(2);
+    expect(appliedCalls).toHaveLength(mode === 'older' ? 1 : 0);
   });
 
   it('keeps a deferred draft on clear from a different Host projection', async () => {
