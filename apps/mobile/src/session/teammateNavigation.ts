@@ -1,4 +1,5 @@
 import { resolveRemoteText } from '@cindy/device-link';
+import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { LastTeammateIdentity } from './homeViewPreferenceStore';
 import type { RemoteSession } from './types';
@@ -52,6 +53,25 @@ export function cloudCompanionRoute(hosted: HostedRemoteCollectionItem, actorId:
       title: resolveRemoteText(hosted.item.display.title, locale),
     },
   };
+}
+
+export function shouldOpenCloudCompanionRoute(
+  row: HostedRemoteCollectionItem,
+  options: {
+    cloudSupported: boolean;
+    hasCloudActor: boolean;
+    online: boolean;
+    pending?: boolean;
+  },
+): boolean {
+  if (!options.cloudSupported || !options.hasCloudActor) return false;
+  if (row.item.revision === CLOUD_ROW_REVISION) return true;
+  if (options.online) return false;
+  const hasConversation = row.item.links.some(
+    link => link.rel === 'conversation' && link.target.kind === 'session' && Boolean(link.target.sessionId),
+  );
+  if (!hasConversation) return true;
+  return options.pending !== true;
 }
 
 export function staleCompanionChatCount(routes: readonly { name: string; params?: unknown }[], botId: string, deviceId: string): number {

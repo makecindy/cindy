@@ -225,10 +225,20 @@ export function useTeammateRoster(enabled = true) {
   const ready = discovery.binding === binding && discovery.ready;
   const list = useRemoteResourceList(TEAMMATE_COLLECTION_ID, ready ? discovery.targets : NO_TARGETS, enabled && ready);
   const refresh = useCallback(async () => { await requestDiscover({ reason: 'visible' }); await list.refresh(); }, [requestDiscover, list.refresh]);
+  const isHostPending = useCallback((host: RemoteResourceHostTarget) => {
+    if (revoked.has(host.deviceId)) return false;
+    if (ready && list.isOnline(host)) return false;
+    if (list.connectionState(host) === false) return false;
+    if (status !== 'online' && status !== 'connecting' && status !== 'stopped') return false;
+    if (!ready || !discovery.settled || discovery.loading) return true;
+    if ((status === 'connecting' || status === 'stopped') && !discovery.error) return true;
+    return list.isHostPending(host);
+  }, [discovery.error, discovery.loading, discovery.settled, list, ready, revoked, status]);
   const items = list.items.filter(row => row.item.ref.kind === 'bot' && !revoked.has(row.host.deviceId)
     && (!ready || discovery.targets.some(host => host.deviceId === row.host.deviceId)));
   return { ...list, items,
     isOnline: (host: RemoteResourceHostTarget) => ready && !revoked.has(host.deviceId) && list.isOnline(host),
+    isHostPending,
     targets: ready ? discovery.targets : NO_TARGETS,
     groupTargets: ready ? discovery.groupTargets : NO_TARGETS,
     createTargets: ready && status === 'online' ? discovery.createTargets.filter((host) => !revoked.has(host.deviceId) && list.isOnline(host)) : NO_TARGETS,

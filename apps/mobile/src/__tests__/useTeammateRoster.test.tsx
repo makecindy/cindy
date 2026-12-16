@@ -7,7 +7,16 @@ const h = vi.hoisted(() => ({
   snapshot: vi.fn(),
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
   link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, availabilityVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
-  list: { items: [] as import('@/device-link/remoteResources').HostedRemoteCollectionItem[], loading: false, refreshing: false, error: null, isOnline: vi.fn(() => true), refresh: vi.fn() },
+  list: {
+    items: [] as import('@/device-link/remoteResources').HostedRemoteCollectionItem[],
+    loading: false,
+    refreshing: false,
+    error: null,
+    isOnline: vi.fn(() => true),
+    isHostPending: vi.fn(() => false),
+    connectionState: vi.fn(() => null as boolean | null),
+    refresh: vi.fn(),
+  },
 }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useFocusEffect: (effect: any) => useEffect(effect, [effect]) }; });
@@ -30,6 +39,8 @@ async function render(enabled = true) { root ??= createRoot(document.createEleme
 beforeEach(() => {
   vi.clearAllMocks(); h.list.items = []; h.revoked.clear(); h.link.openLink.mockResolvedValue(undefined); h.link.status = 'online'; h.link.connectionEpoch = 1; h.link.presenceVersion = 1; h.link.availabilityVersion = 1; h.auth.accountGeneration = 1;
   h.list.isOnline.mockReturnValue(true);
+  h.list.isHostPending.mockReturnValue(false);
+  h.list.connectionState.mockReturnValue(null);
   h.snapshot.mockResolvedValue({ home: [], items: {}, read: {} });
   h.link.readDeviceList.mockResolvedValue({ devices: ['old', 'new'].map(deviceId => ({ device: { deviceId, name: deviceId }, canOpen: true, state: 'online' })) });
   h.link.invoke.mockImplementation(async (deviceId) => ({ protocolVersion: 1, collections: [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', ...(deviceId === 'new' ? { actions: [{ id: 'open-create', label: 'Create' }] } : {}) }] }));
@@ -391,4 +402,36 @@ it('re-queries only the device whose presence epoch changed when per-device pres
   } finally {
     delete linkWithEpochs.getDevicePresenceEpoch;
   }
+});
+
+it('reports hosts as pending during discovery unless explicitly offline or already online', async () => {
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  let finishReadDevices!: (value: unknown) => void;
+  h.list.isOnline.mockReturnValue(false);
+  h.list.connectionState.mockReturnValue(null);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockImplementation(() => new Promise(resolve => { finishReadDevices = resolve; }));
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  h.list.connectionState.mockReturnValue(false);
+  await render();
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.list.connectionState.mockReturnValue(true);
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  await act(async () => finishReadDevices({
+    devices: [{ device: { deviceId: 'old', name: 'Old' }, canOpen: true, state: 'online' }],
+  }));
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.list.isHostPending.mockReturnValue(true);
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  h.list.isOnline.mockReturnValue(true);
+  await render();
+  expect(result.isHostPending(host)).toBe(false);
 });

@@ -18,6 +18,7 @@ vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: h.get, setItem: h.set } }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => h.sessions, getSessionDeviceId: (id: string) => h.sessionDevices.get(id), upsertDeviceSession: h.upsert, rebindCompanionSessionDevice: h.rebind } }));
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
+import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 import { homeNavigationOwner, useHomeMode, useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { readHomeNavigationPreferences, saveHomeNavigationPreferences } from '@/session/homeViewPreferenceStore';
 import { teammateIdentity } from '@/session/teammateNavigation';
@@ -368,4 +369,39 @@ it('rebinds a stale bot session from an old computer when opening the teammate o
     sessionId: 'moved-chat', deviceId: 'new-mini', deviceName: 'New Mini', resourceCollectionId: 'teammates', resourceId: 'writer', resourceKind: 'bot',
   } });
   h.sessionDevices.clear();
+});
+
+it('runs teammate replace handoffs without slide animation, falls back when busy, and fences account switches', async () => {
+  vi.useFakeTimers();
+  let transition!: ReturnType<typeof useTaskListTransition>;
+  function WrappedProbe() {
+    transition = useTaskListTransition();
+    return createElement(TaskListTransitionContext.Provider, { value: transition.run }, createElement(Probe));
+  }
+  root ??= createRoot(document.createElement('div'));
+  await act(async () => root!.render(createElement(WrappedProbe)));
+
+  const opened = vi.fn();
+  await act(async () => result.openTeammate(teammate, { replace: true, onOpened: opened }));
+  expect(transition.instant).toBe(true);
+  expect(h.replace).not.toHaveBeenCalled();
+
+  await act(async () => { vi.advanceTimersByTime(20); });
+  expect(h.replace).toHaveBeenCalledTimes(1);
+  expect(opened).toHaveBeenCalledTimes(1);
+
+  h.replace.mockClear();
+  await act(async () => result.openTeammate(teammate, { replace: true }));
+  expect(h.replace).toHaveBeenCalledTimes(1);
+
+  act(() => transition.finish('state'));
+  expect(transition.instant).toBe(false);
+
+  h.replace.mockClear();
+  await act(async () => result.openTeammate(teammate, { replace: true }));
+  expect(transition.instant).toBe(true);
+  h.accountGeneration += 1;
+  await act(async () => root!.render(createElement(WrappedProbe)));
+  await act(async () => { vi.advanceTimersByTime(20); });
+  expect(h.replace).not.toHaveBeenCalled();
 });
