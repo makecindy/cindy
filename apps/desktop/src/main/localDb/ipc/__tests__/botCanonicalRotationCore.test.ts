@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../client/DbClient.js';
+import { currentDbRpcAdmissionClass } from '../../client/rpcAdmission.js';
 import type { DbTxName } from '../../client/tx/types.js';
 import { tx } from '../../worker/opHandlers/tx.js';
 import { configureBotCanonicalReplacementCoordinator } from '../../../maker-ipc/botCanonicalReplacementCoordinator.js';
@@ -1248,6 +1249,79 @@ describe('restoreRotatedBotCanonicalSessions', () => {
 });
 
 describe('startBotCanonicalRotationMaintenance', () => {
+  function createRestoreMaintenanceHarness(options: {
+    count: number;
+    historyDelayMs?: number;
+    failHistoryAttempts?: number;
+  }) {
+    const historyDelayMs = options.historyDelayMs ?? 10_000;
+    let activeHistory = 0;
+    let peakHistory = 0;
+    let historyAttempts = 0;
+    const historyStarted: string[] = [];
+    const restoreCandidateCalls: number[] = [];
+    const rotateCandidateCalls: number[] = [];
+    const admissions: string[] = [];
+    const client = {
+      query: async <T,>(sqlText: string, params: unknown[] = []) => {
+        admissions.push(currentDbRpcAdmissionClass());
+        if (sqlText.includes("event_type = 'canonical-rotated'") && sqlText.includes('WHERE bot_id = ?')) {
+          const botId = String(params[0] ?? '');
+          historyAttempts += 1;
+          historyStarted.push(botId);
+          activeHistory += 1;
+          peakHistory = Math.max(peakHistory, activeHistory);
+          try {
+            await new Promise<void>((resolve) => setTimeout(resolve, historyDelayMs));
+            if (historyAttempts <= (options.failHistoryAttempts ?? 0)) {
+              throw new Error('transient history query failure');
+            }
+            return [] as T[];
+          } finally {
+            activeHistory -= 1;
+          }
+        }
+        if (sqlText.includes('bp.canonical_session_id AS currentSessionId')) {
+          restoreCandidateCalls.push(Date.now());
+          return Array.from({ length: options.count }, (_, index) => ({
+            botId: `bot-${index}`,
+            currentSessionId: `sess-new-${index}`,
+            payloadJson: JSON.stringify({ previousCanonicalSessionId: `sess-old-${index}` }),
+          })) as T[];
+        }
+        if (sqlText === BOT_CANONICAL_ROTATION_CANDIDATES_SQL) {
+          rotateCandidateCalls.push(Date.now());
+          return [] as T[];
+        }
+        if (sqlText.includes("event_type = 'canonical-rotation-reverted'")) {
+          return [] as T[];
+        }
+        throw new Error(`Unexpected maintenance query: ${sqlText}`);
+      },
+      drizzle: {},
+      tx: async () => {
+        throw new Error('Unexpected maintenance transaction');
+      },
+    } as unknown as DbClient;
+    const read = vi.fn(() => ({
+      ...idleRestorePorts(),
+      client,
+      assertCurrent: () => {},
+      closeSession: vi.fn(async () => {}),
+      hasDraft: async () => true,
+    }));
+    return {
+      read,
+      historyStarted,
+      restoreCandidateCalls,
+      rotateCandidateCalls,
+      admissions,
+      get peakHistory() {
+        return peakHistory;
+      },
+    };
+  }
+
   it('runs quick restore, periodic scans, and stops cleanly when disposed', async () => {
     vi.useFakeTimers();
     const { sqlite, client } = createFixtureDb();
@@ -1276,6 +1350,191 @@ describe('startBotCanonicalRotationMaintenance', () => {
       stop();
       await vi.advanceTimersByTimeAsync(500);
       expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('restores a legacy rotation at startup and still rotates oversized bots on the scheduled scan', async () => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, {
+        botId: 'bot-restore',
+        sessionId: 'sess-restore-new',
+        createdAt: 1_000,
+        lastActivityAt: 2_000,
+        messageCount: 1,
+      });
+      sqlite.exec(`
+        INSERT INTO sessions (id, title, status, source, created_at, updated_at, last_activity_at)
+        VALUES ('sess-restore-old', 'bot-restore', 'archived', 'bot', 500, 900, 900);
+        INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at)
+        VALUES ('bot-restore:sess-restore-old', 'bot-restore', 'sess-restore-old', 1, 'history', 500, 900);
+        INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+        VALUES ('ev-restore', 'bot-restore', 'sess-restore-new', 'canonical-rotated',
+                '{"previousCanonicalSessionId":"sess-restore-old"}', 1_500);
+      `);
+      seedCompanion(sqlite, {
+        botId: 'bot-rotate',
+        sessionId: 'sess-rotate',
+        createdAt: 40_000,
+        lastActivityAt: 48_000,
+        messageCount: 2,
+      });
+      const policy: BotCanonicalRotationPolicy = {
+        softMessages: BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+        hardMessages: 2,
+        softBytes: BOT_CANONICAL_ROTATE_SOFT_BYTES,
+        hardBytes: BOT_CANONICAL_ROTATE_HARD_BYTES,
+        maxAgeMs: BOT_CANONICAL_ROTATE_MAX_AGE_MS,
+        ageMinMessages: BOT_CANONICAL_ROTATE_AGE_MIN_MESSAGES,
+        idleMs: BOT_CANONICAL_ROTATE_IDLE_MS,
+      };
+      const read = vi.fn(() => ({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: async () => false,
+        now: () => 50_000,
+        policy,
+      }));
+      const stop = startBotCanonicalRotationMaintenance(read, {
+        restoreInitialDelayMs: 5,
+        initialDelayMs: 50,
+        intervalMs: 1_000,
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(5);
+        expect(sqlite.prepare("SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-restore'").pluck().get())
+          .toBe('sess-restore-old');
+        expect(sqlite.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'sess-rotate'").pluck().get())
+          .toBe('sdk-sess-rotate');
+
+        await vi.advanceTimersByTimeAsync(45);
+        expect(sqlite.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'sess-rotate'").pluck().get()).toBeNull();
+        expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-rotate' AND role = 'context_rebuild'").pluck().get())
+          .toBe(1);
+      } finally {
+        stop();
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each([8, 9, 12])(
+    'keeps restore work single-flight across startup and first scan for %i short history RPCs',
+    async (count) => {
+      vi.useFakeTimers();
+      const harness = createRestoreMaintenanceHarness({ count });
+      const stop = startBotCanonicalRotationMaintenance(harness.read);
+      try {
+        await vi.advanceTimersByTimeAsync(90_001);
+
+        expect(harness.peakHistory).toBe(1);
+        expect(harness.historyStarted).toHaveLength(9);
+        expect(harness.rotateCandidateCalls).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(count * 10_000 + 1_000);
+        expect(harness.peakHistory).toBe(1);
+        expect(harness.historyStarted).toHaveLength(count === 8 ? 16 : count);
+        expect(harness.rotateCandidateCalls).toHaveLength(1);
+        expect(harness.admissions.every((admission) => admission === 'background')).toBe(true);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it('retries restore after the startup failure and keeps periodic rotation scheduled', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 2, failHistoryAttempts: 1 });
+    const stop = startBotCanonicalRotationMaintenance(harness.read);
+    try {
+      expect(harness.historyStarted).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(harness.restoreCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(harness.historyStarted).toHaveLength(3);
+      expect(harness.peakHistory).toBe(1);
+      expect(harness.rotateCandidateCalls).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      expect(harness.restoreCandidateCalls).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      expect(harness.historyStarted).toHaveLength(5);
+    } finally {
+      stop();
+    }
+  });
+
+  it('stops mid-restore without starting rotation or additional candidate queries', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 3 });
+    const stop = startBotCanonicalRotationMaintenance(harness.read);
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(harness.historyStarted).toEqual(['bot-0']);
+      stop();
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(harness.historyStarted).toEqual(['bot-0']);
+      expect(harness.rotateCandidateCalls).toHaveLength(0);
+      expect(harness.read).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('yields between restore candidates before querying the next companion', async () => {
+    const events: string[] = [];
+    const { sqlite, client } = createFixtureDb();
+    try {
+      const wrappedClient = {
+        ...client,
+        query: async <T,>(sqlText: string, params: unknown[] = []) => {
+          if (sqlText.includes('bp.canonical_session_id AS currentSessionId')) {
+            return [
+              {
+                botId: 'bot-a',
+                currentSessionId: 'sess-a',
+                payloadJson: JSON.stringify({ previousCanonicalSessionId: 'sess-a-old' }),
+              },
+              {
+                botId: 'bot-b',
+                currentSessionId: 'sess-b',
+                payloadJson: JSON.stringify({ previousCanonicalSessionId: 'sess-b-old' }),
+              },
+            ] as T[];
+          }
+          if (sqlText.includes('WHERE bot_id = ?')) {
+            const botId = String(params[0] ?? '');
+            events.push(`history:${botId}`);
+            if (botId === 'bot-a') {
+              setImmediate(() => events.push('interleaved-macrotask'));
+            }
+            return [] as T[];
+          }
+          return client.query<T>(sqlText, params);
+        },
+      } as unknown as DbClient;
+      const restored = await restoreRotatedBotCanonicalSessions({
+        ...idleRestorePorts(),
+        client: wrappedClient,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: async () => true,
+      });
+      expect(restored).toEqual([]);
+      expect(events).toEqual([
+        'history:bot-a',
+        'interleaved-macrotask',
+        'history:bot-b',
+      ]);
     } finally {
       sqlite.close();
     }
