@@ -2669,6 +2669,93 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(store.getSnapshot()[0]?.state).toBe('host-owned');
   });
 
+  it('retries an atomic worktree refusal only on request and keeps first-send identity', async () => {
+    const { store, deps } = await setup();
+    await store.add({
+      ...message('worktree-input', 'worktree-session'),
+      creation: {
+        needsHostCreation: true,
+        deviceName: 'Mac',
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello',
+        },
+        worktree: { workingDir: '/repo', recoveryKey: 'worktree-recovery', worktreeAccountId: 'acct-1' },
+      },
+    });
+    const calls: Array<[string, string, string | undefined]> = [];
+    const handlers = createMobileOutboxCreationHandlers({
+      ownerAccountKey: 'alice',
+      isCurrent: () => true,
+      canRun: () => true,
+      hidden: () => false,
+      getRecords: () => store.getSnapshot(),
+      connectionEpochFor: () => 1,
+      forgetPrecreatedWorktree: vi.fn(async () => undefined),
+      sessionStore: {
+        getSessions: () => [],
+        getDeviceIdentity: () => [],
+        applySessionPatch: vi.fn(),
+        upsertDeviceSession: vi.fn(),
+      },
+      maker: () => ({
+        createSessionAndEnqueue: async (request: {
+          id: string;
+          firstMessage: { clientId: string };
+          worktree?: { recoveryKey?: string };
+        }) => {
+          calls.push([request.id, request.firstMessage.clientId, request.worktree?.recoveryKey]);
+          if (calls.length === 1) {
+            throw new DeviceLinkError('IPC_ERROR', '[WORKTREE_UNAVAILABLE] Worktree provisioning failed');
+          }
+          return {
+            status: 'accepted',
+            sessionId: request.id,
+            projection: { ...projection(request.firstMessage.clientId, 'accepted'), inputDeliveryVersion: 1, accepted: true },
+          };
+        },
+      }) as never,
+    });
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      session: async () => null,
+      retryable: isAutoRecoveringRemoteError,
+      describe: formatRemoteError,
+      classifyCreationFailure: classifyOutboxCreationFailure,
+      createSessionAndEnqueue: handlers.createSessionAndEnqueue,
+    });
+
+    await delivery.run();
+    const failed = store.getSnapshot()[0]!;
+    expect(failed.state).toBe('failed');
+    expect(failed.creation?.failureKind).toBe('worktree');
+    expect(failed.creation?.hostCreateStarted).toBe(true);
+    delivery.wake();
+    await delivery.run();
+    expect(calls).toHaveLength(1);
+
+    const retry = retryCreationPatch(failed);
+    expect(retry).not.toBeNull();
+    await store.update(failed, retry!);
+    delivery.wake();
+    await delivery.run();
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    expect(calls).toEqual([
+      ['worktree-session', 'worktree-input', 'worktree-recovery'],
+      ['worktree-session', 'worktree-input', 'worktree-recovery'],
+    ]);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+
   it('keeps retryable upload failures queued without marking failedUploadSlot', async () => {
     const { store, deps } = await setup();
     const record: DurableOutboxRecord = {
