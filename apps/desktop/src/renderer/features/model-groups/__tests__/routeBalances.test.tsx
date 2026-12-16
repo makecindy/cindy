@@ -1801,6 +1801,343 @@ it('uses tightest aggregation for multi-model scoped share routes while keeping 
   });
 });
 
+it('defaults Antigravity local, remote, and shared account nodes to Gemini weekly even when Claude and GPT weekly is higher', () => {
+  const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const shareBareId = 'share-agy-gemini-default';
+  const shareDeviceId = `share:${shareBareId}`;
+  const now = Date.now();
+  const geminiReset = now + 46 * HOUR * 1000;
+  const claudeReset = now + 63 * HOUR * 1000;
+  const shortReset = now + 3 * HOUR * 1000;
+
+  const makeAgyAccount = (
+    id: string,
+    identity: string,
+    geminiWeekly: number,
+    claudeWeekly: number,
+    capacity?: SubscriptionAccountView['capacity'],
+  ): SubscriptionAccountView => ({
+    id,
+    identity,
+    accountKey: `plugin:agy:${id}`,
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: id,
+    status: 'ready',
+    running: 0,
+    ...(capacity ? { capacity } : {}),
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: geminiWeekly, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+          { label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: claudeWeekly, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+          { label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+        ],
+      },
+    },
+  });
+
+  const makeReadyEstimate = (poolKey: string, fullTokens: number, fullUsd: number, windowMinutes = 10_080) => ({
+    poolKey,
+    windowMinutes,
+    status: 'ready' as const,
+    fullUsd,
+    fullTokens,
+    remainingUsd: null,
+    remainingTokens: null,
+    remainingPercent: null,
+    currentWindowUsd: 0,
+    currentWindowTokens: 0,
+    cacheReadRatio: null,
+    sampleCount: 4,
+    observedDeltaPercent: 40,
+    requiredDeltaPercent: 10,
+    updatedAtMs: now - 1_000,
+  });
+
+  const localExpiredGeminiWithUnlabeled: SubscriptionAccountView = {
+    id: 'local-expired-gemini',
+    identity: 'expired-gemini@example.com',
+    accountKey: 'plugin:agy:local-expired-gemini',
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: 'local-expired-gemini',
+    status: 'ready',
+    running: 0,
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: '5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300 },
+          { label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: now - 60_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    },
+  };
+
+  const localMultiSubmodel: SubscriptionAccountView = {
+    id: 'local-multi-submodel',
+    identity: 'multi-submodel@example.com',
+    accountKey: 'plugin:agy:local-multi-submodel',
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: 'local-multi-submodel',
+    status: 'ready',
+    running: 0,
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+          { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+          { label: 'Gemini Models · weekly', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+        ],
+      },
+    },
+  };
+
+  const sharedAccount0 = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+    ],
+  };
+  const sharedAccount1 = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+      { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon', 'gemini-3.1-pro-high'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+      { kind: 'session' as const, label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking', 'gpt-oss-120b'] },
+    ],
+  };
+  const sharedMultiSubmodel = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+      { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 8, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+    ],
+  };
+  const sharedExpiredGemini = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: now - 60_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+    ],
+  };
+  const sharedClaudeOnlyWithUnlabeled = {
+    state: 'ready' as const,
+    updatedAt: now - 1_000,
+    balance: null,
+    windows: [
+      { kind: 'session' as const, label: 'Account · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300 },
+      { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: now - 60_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 72, resetsAt: claudeReset, windowMinutes: 10_080 },
+    ],
+  };
+
+  const anthropicRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId, sameModelsOnly: true },
+      { providerId: agyProviderId, agentDeviceId: 'mini', sameModelsOnly: true },
+      { providerId: agyProviderId, agentDeviceId: shareDeviceId, sameModelsOnly: true },
+    ],
+  };
+  const anthropicOpusChild: ModelGroupRoute = {
+    id: 'auto:anthropic:opus',
+    name: 'Claude Opus 4.6',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-6-thinking' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-4-6-thinking' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'mini', model: 'claude-opus-4-6-thinking' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: shareDeviceId, model: 'claude-opus-4-6-thinking' },
+    ],
+  };
+  const geminiRoute: ModelGroupSourceRoute = {
+    id: 'auto:antigravity',
+    name: 'Google Gemini',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId },
+      { providerId: agyProviderId, agentDeviceId: 'mini' },
+      { providerId: agyProviderId, agentDeviceId: shareDeviceId },
+    ],
+  };
+  const agyGeminiChild: ModelGroupRoute = {
+    id: 'auto:antigravity:gemini',
+    name: 'Gemini 4 Neon',
+    strategy: 'expiring',
+    parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'mini', model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: shareDeviceId, model: 'gemini-4-neon' },
+    ],
+  };
+
+  const namesOf = ((candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    provider: undefined,
+    pluginEngine: {
+      providerId: candidate.providerId,
+      name: 'Google Gemini',
+      harnessBrand: 'antigravity',
+      accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+    },
+    modelName: candidate.model === 'claude-opus-4-6-thinking' ? 'Claude Opus 4.6' : 'Gemini 4 Neon',
+    sourceName: 'Google Gemini',
+    sourceLabel: candidate.agentDeviceId === shareDeviceId
+      ? 'Google Gemini · Shared'
+      : candidate.agentDeviceId
+        ? 'Google Gemini · Mac mini'
+        : 'Google Gemini',
+    ...(candidate.agentDeviceId === shareDeviceId
+      ? { location: 'Shared' }
+      : candidate.agentDeviceId
+        ? { location: 'Mac mini' }
+        : {}),
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const graph = buildRelationGraph({
+    userRoutes: [],
+    providerRoutes: [
+      { route: anthropicRoute, children: [anthropicOpusChild] },
+      { route: geminiRoute, children: [agyGeminiChild] },
+    ],
+    standalone: [],
+    pools: new Map<string, SubscriptionPoolView>([
+      [agyProviderId, {
+        providerId: agyProviderId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [
+          makeAgyAccount('local-1', 'local-1@example.com', 21, 84, [
+            makeReadyEstimate('pool:gemini', 1_000_000, 100),
+            makeReadyEstimate('pool:gemini:5h', 400_000, 40, 300),
+            makeReadyEstimate('pool:claude-gpt', 500_000, 50),
+          ]),
+          makeAgyAccount('local-2', 'local-2@example.com', 55, 92, [
+            makeReadyEstimate('weekly', 2_000_000, 200),
+          ]),
+          localExpiredGeminiWithUnlabeled,
+          localMultiSubmodel,
+        ],
+      }],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      [`mini\u0000${agyProviderId}`, {
+        providerId: agyProviderId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [makeAgyAccount('remote-1', 'remote-1@example.com', 21, 84)],
+      }],
+    ]),
+    shareQuota: new Map([[shareBareId, {
+      group: false,
+      accounts: [sharedAccount0, sharedAccount1, sharedMultiSubmodel, sharedExpiredGemini, sharedClaudeOnlyWithUnlabeled],
+    }]]),
+    providerGroups: {},
+    providerName: () => 'Google Gemini',
+    providerIcon: () => null,
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map(),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: null,
+    namesOf,
+    t,
+    locale: 'en',
+  });
+
+  const allNodes = new Map<string, MapNode>();
+  for (const node of [...graph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...graph.accounts]) {
+    allNodes.set(node.id, node);
+  }
+  const localAccount = allNodes.get(`account:${agyProviderId}\u0000local-1`)!;
+  const localLegacyCapacity = allNodes.get(`account:${agyProviderId}\u0000local-2`)!;
+  const localExpiredAccount = allNodes.get(`account:${agyProviderId}\u0000local-expired-gemini`)!;
+  const localMultiSubmodelAccount = allNodes.get(`account:${agyProviderId}\u0000local-multi-submodel`)!;
+  const remoteAccount = allNodes.get(`account:mini\u0000${agyProviderId}\u0000remote-1`)!;
+  const shareAccount1 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#1`)!;
+  const shareAccount2 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#2`)!;
+  const shareAccount3 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#3`)!;
+  const shareAccount4 = allNodes.get(`account:${shareDeviceId}\u0000${agyProviderId}\u0000#4`)!;
+
+  expect(localAccount.left).toBe(21);
+  expect(localAccount.poolSummary?.totalFullTokens).toBe(1_000_000);
+  expect(localAccount.poolSummary?.totalUsableTokens).toBe(210_000);
+  expect(localAccount.poolSummary?.members[0]?.weightSource).toBe('calibrated');
+  expect(localAccount.poolSummary?.recovery.nextWave).toMatchObject({
+    atMs: geminiReset,
+    deltaPercent: 79,
+    projectedPercent: 100,
+    deltaTokens: 190_000,
+  });
+  expect(localAccount.usageCard?.windows).toHaveLength(4);
+
+  expect(localLegacyCapacity.left).toBe(55);
+  expect(localLegacyCapacity.poolSummary?.totalFullTokens).toBeNull();
+
+  expect(localExpiredAccount.left).toBe(84);
+  expect(localMultiSubmodelAccount.left).toBe(8);
+  expect(localMultiSubmodelAccount.poolSummary?.recovery.nextWave).toMatchObject({
+    atMs: geminiReset,
+    deltaPercent: 92,
+    projectedPercent: 100,
+  });
+
+  expect(remoteAccount.left).toBe(21);
+  expect(remoteAccount.poolSummary?.recovery.nextWave).toMatchObject({ atMs: geminiReset, deltaPercent: 79, projectedPercent: 100 });
+  expect(remoteAccount.usageCard?.windows).toHaveLength(4);
+
+  expect(shareAccount1.left).toBe(21);
+  expect(shareAccount1.poolSummary?.recovery.nextWave).toMatchObject({ atMs: geminiReset, deltaPercent: 79, projectedPercent: 100 });
+  expect(shareAccount1.usageCard?.windows).toHaveLength(4);
+
+  expect(shareAccount2.left).toBe(8);
+  expect(shareAccount2.poolSummary?.recovery.nextWave).toMatchObject({ atMs: geminiReset, deltaPercent: 92, projectedPercent: 100 });
+
+  expect(shareAccount3.left).toBe(84);
+  expect(shareAccount4.left).toBe(72);
+
+  const traversal = createRelationGraphTraversal(graph.edges, allNodes);
+  const anthropicHover = traversal.accountLeft(routeBalanceKey('auto:anthropic'));
+  expect(anthropicHover.get(localAccount.id)).toBe(84);
+  expect(anthropicHover.get(remoteAccount.id)).toBe(84);
+  expect(anthropicHover.get(shareAccount1.id)).toBe(84);
+
+  const geminiHover = traversal.accountLeft(routeBalanceKey('auto:antigravity'));
+  expect(geminiHover.get(localAccount.id)).toBe(21);
+  expect(geminiHover.get(remoteAccount.id)).toBe(21);
+  expect(geminiHover.get(shareAccount1.id)).toBe(21);
+});
+
 describe('credits left on spent OpenAI subscriptions', () => {
   const spent = (id: string, credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, extra: Partial<SubscriptionAccountView> = {}): SubscriptionAccountView => ({
     ...account(id, 0, HOUR), accountKey: `codex:${id}`,
