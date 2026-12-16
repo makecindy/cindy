@@ -134,7 +134,10 @@ export function createDurableImInbox(options: {
   const activeLaneMessages = new Map<string, Set<string>>();
   const rescanLanes = new Set<string>();
   const activeInputs = new Map<string, () => void>();
-  const resume = async () => { await drain().catch(retryDrain); };
+  const resume = async () => {
+    for (const lane of activeLanes.keys()) rescanLanes.add(lane);
+    await drain().catch(retryDrain);
+  };
   const wake = options.availability?.(resume) ?? new TaskEventInbox<TaskEvent>({
     policy: { eligible: () => !closed, deliver: async () => { await resume(); return { ok: true }; } },
     settleMs: 10_000, availabilitySettleMs: 0, maxAttempts: 1, log,
@@ -376,11 +379,7 @@ export function createDurableImInbox(options: {
       current(binding, generation);
       return ids.filter((_, index) => known.has(keys[index]!));
     },
-    restore() {
-      wake.clear();
-      for (const lane of activeLanes.keys()) rescanLanes.add(lane);
-      return drain().catch(retryDrain);
-    },
+    restore() { wake.clear(); return resume(); },
     async pendingGuests(event: IMMessageEvent): Promise<number> {
       const generation = captureImAccountGeneration(), binding = options.binding();
       if (generation === null || !binding || closed) return 0;
@@ -397,16 +396,29 @@ export function createDurableImInbox(options: {
       const generation = captureImAccountGeneration(), binding = options.binding();
       if (generation === null || !binding || closed || event.contextId !== binding.contextId || (!event.speaker ? event.senderId !== binding.ownerId : !event.speaker.isOwner || event.speaker.id !== binding.ownerId)) return 0;
       const inbox = readInbox(); let count = 0;
-      for (const row of await inbox.pending(options.source)) {
+      const check = () => current(binding, generation);
+      const settleCancel = async (row: InboxIngressRecord): Promise<{ event: IMMessageEvent; reactionId?: string } | undefined> => {
         const input = decode(row);
-        if (input && inputLane(input.event) === inputLane(event) && authority(input.event, binding) === row.authority &&
-            await inbox.settleRecord(row, () => current(binding, generation))) {
-          activeInputs.get(row.messageId)?.();
-          count++;
-          if (input.queuedReactionId) {
-            current(binding, generation);
-            await options.removeQueuedReaction?.(input.event, input.queuedReactionId);
-          }
+        if (!input || inputLane(input.event) !== inputLane(event)) return;
+        check();
+        if (authority(input.event, binding) !== row.authority) return;
+        if (await inbox.settleRecord(row, check)) return { event: input.event, reactionId: input.queuedReactionId };
+        const latest = await inbox.read(row.source, row.messageId);
+        if (!latest || latest.phase !== 'pending' || latest.payload === row.payload) return;
+        const fresh = decode(latest);
+        if (!fresh || inputLane(fresh.event) !== inputLane(event)) return;
+        check();
+        if (authority(fresh.event, binding) !== latest.authority) return;
+        return await inbox.settleRecord(latest, check) ? { event: fresh.event, reactionId: fresh.queuedReactionId } : undefined;
+      };
+      for (const row of await inbox.pending(options.source)) {
+        const settled = await settleCancel(row);
+        if (!settled) continue;
+        activeInputs.get(row.messageId)?.();
+        count++;
+        if (settled.reactionId) {
+          current(binding, generation);
+          await options.removeQueuedReaction?.(settled.event, settled.reactionId);
         }
       }
       requestDrain();

@@ -351,6 +351,53 @@ describe('persistent task inbox ingress', () => {
     } finally { release(); inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
   });
 
+  it('retries queued-input cancellation against payloads updated after the cancel snapshot', async () => {
+    const db = connect(':memory:', true);
+    const source = 'im:feishu';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const realInbox = getTaskInboxIngress();
+    let staleSnapshot = false;
+    const guardedInbox = new Proxy(realInbox, {
+      get(target, property, receiver) {
+        if (property === 'pending') {
+          return async (rowSource: string, includeClaimed?: boolean) => {
+            const rows = await target.pending(rowSource, includeClaimed);
+            if (!staleSnapshot) return rows;
+            staleSnapshot = false;
+            return rows.map(row => {
+              const stored = JSON.parse(row.payload) as Record<string, unknown>;
+              if (!stored.queuedReactionId) return row;
+              return { ...row, payload: JSON.stringify({ ...stored, queuedReactionId: undefined }) };
+            });
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const first: IMMessageEvent = { channelName: 'feishu', contextId: 'bot', chatId: 'chat', senderId: 'owner',
+      messageId: 'first', text: 'first', attachments: [], unsupported: [] };
+    const notifyQueued = vi.fn(async (event: IMMessageEvent) => event.messageId === 'second' ? 'reaction-1' : null);
+    const removeQueuedReaction = vi.fn(async () => {});
+    const process = vi.fn(async (event: IMMessageEvent) => { event.delivery!.defer(); });
+    const inbox = createDurableImInbox({ source, channel: 'feishu', binding: () => binding, process,
+      inbox: () => guardedInbox, notifyQueued, removeQueuedReaction, isInteractionReply: () => false });
+    try {
+      expect(await inbox.admit(first)).toBe(true);
+      expect(await inbox.admit({ ...first, messageId: 'second' })).toBe(true);
+      await vi.waitFor(async () => {
+        const row = await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'second']));
+        expect(JSON.parse(row?.payload ?? '{}')).toMatchObject({ queuedNotified: true, queuedReactionId: 'reaction-1' });
+      });
+      staleSnapshot = true;
+      expect(await inbox.cancelPending(first)).toBe(2);
+      expect(staleSnapshot).toBe(false);
+      expect(removeQueuedReaction).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'second' }), 'reaction-1');
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'first']))).toMatchObject({ phase: 'settled' }));
+      expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'second']))).toMatchObject({ phase: 'settled', payload: '' });
+    } finally { inbox.close(); db.close(); }
+  });
+
   it('restores unbound messages without changing the legacy session snapshot', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-test-'));
     const file = path.join(folder, 'test.sqlite');
@@ -776,6 +823,67 @@ describe('persistent task inbox ingress', () => {
       await vi.waitFor(() => expect(wakes).toHaveLength(1));
       busy = false;
       await resumeWake!();
+      await vi.waitFor(() => expect(processed).toEqual(['first', 'second']));
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().pending(source)).toHaveLength(0));
+    } finally { releaseScan(); releaseNotify(); inbox.close(); db.close(); }
+  });
+
+  it('re-arms a deferred lane wakeup when availability deliveries overlap active work', async () => {
+    const db = connect(':memory:', true);
+    const source = 'im:telegram';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const realInbox = getTaskInboxIngress();
+    let holdFirstScan = true, releaseScan!: () => void;
+    const scanGate = new Promise<void>(resolve => { releaseScan = resolve; });
+    const guardedInbox = new Proxy(realInbox, {
+      get(target, property, receiver) {
+        if (property === 'pending') {
+          return async (rowSource: string, includeClaimed?: boolean) => {
+            if (holdFirstScan) { holdFirstScan = false; await scanGate; }
+            return target.pending(rowSource, includeClaimed);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    let busy = true;
+    const wakes: string[] = [], processed: string[] = [];
+    let releaseWake!: () => Promise<void>;
+    let releaseNotify!: () => void;
+    const notifyGate = new Promise<void>(resolve => { releaseNotify = resolve; });
+    let notifyStarted!: () => void;
+    const queued = new Promise<void>(resolve => { notifyStarted = resolve; });
+    const inbox = createDurableImInbox({ source, channel: 'telegram', binding: () => binding, inbox: () => guardedInbox,
+      isInteractionReply: () => false,
+      availability: resume => {
+        releaseWake = async () => { wakes.shift(); await resume(); };
+        return { defer: event => { wakes.push(event.clientId); }, clear: () => { wakes.length = 0; } };
+      },
+      notifyQueued: async event => {
+        if (event.messageId === 'second') { notifyStarted(); await notifyGate; }
+        return null;
+      },
+      process: async event => {
+        if (busy) { event.delivery!.defer(); return; }
+        event.delivery!.accept();
+        processed.push(event.messageId);
+      },
+    });
+    const event = (messageId: string): IMMessageEvent => ({ channelName: 'telegram', contextId: 'bot', chatId: 'owner',
+      senderId: 'owner', messageId, text: messageId, attachments: [], unsupported: [] });
+    try {
+      const admitted = Promise.all([inbox.admit(event('first')), inbox.admit(event('second'))]);
+      releaseScan();
+      expect(await admitted).toEqual([true, true]);
+      await queued;
+      expect(wakes).toHaveLength(1);
+      const delivery = releaseWake();
+      releaseNotify();
+      await delivery;
+      await vi.waitFor(() => expect(wakes).toHaveLength(1));
+      busy = false;
+      await releaseWake();
       await vi.waitFor(() => expect(processed).toEqual(['first', 'second']));
       await vi.waitFor(async () => expect(await getTaskInboxIngress().pending(source)).toHaveLength(0));
     } finally { releaseScan(); releaseNotify(); inbox.close(); db.close(); }
