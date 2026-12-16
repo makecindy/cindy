@@ -129,11 +129,13 @@ export function PluginPage({
     (<T>(action: string, input?: Record<string, unknown>) => Promise<T>) | null
   >(null);
   const documentRef = useRef<PluginPageDocument | undefined>(undefined);
+  const firstPoll = useRef(true);
   const cursor = useRef(0),
     rendered = useRef(false);
 
   useEffect(() => {
     const owner = getMobileAuthOwner();
+    let disposedWithPage = false;
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     let page: PluginPageDocument | undefined,
@@ -141,6 +143,21 @@ export function PluginPage({
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const visible = () =>
       current() && focusedRef.current && AppState.currentState === "active";
+    let resume: (() => void) | undefined;
+    let paused: Promise<void> | undefined;
+    const resumeAssets = () => {
+      if (!disposed && !visible()) return;
+      resume?.();
+      paused = undefined;
+      resume = undefined;
+    };
+    const waitForPage = async () => {
+      while (current() && !visible()) {
+        paused ??= new Promise<void>(resolve => { resume = resolve; });
+        await paused;
+      }
+      if (!current()) throw new Error("PLUGIN_PAGE_CLOSED");
+    };
     const call = <T,>(action: string, input: Record<string, unknown> = {}) =>
       invokePlugin<T>(
         (device, channel, args) =>
@@ -149,6 +166,7 @@ export function PluginPage({
               if (
                 !current() ||
                 ([
+                  "poll",
                   "post",
                   "fetch",
                   "media:open",
@@ -173,6 +191,8 @@ export function PluginPage({
     documentRef.current = undefined;
     cursor.current = 0;
     rendered.current = false;
+    firstPoll.current = true;
+    let lastUnread: PluginPagePoll["unreadAt"];
     setContent(undefined);
     setError(false);
     setConfirm(undefined);
@@ -194,11 +214,15 @@ export function PluginPage({
           !Array.isArray(result.confirms)
         )
           throw new Error("PLUGIN_PAGE_INVALID");
-        send({
-          type: "events",
-          events: result.events,
-          unreadAt: result.unreadAt,
-        });
+        if (firstPoll.current || result.events.length || result.unreadAt !== lastUnread) {
+          send({
+            type: "events",
+            events: result.events,
+            unreadAt: result.unreadAt,
+          });
+          firstPoll.current = false;
+          lastUnread = result.unreadAt;
+        }
         setConfirm(result.confirms[0]);
         setDirectoryRequest(result.directories?.[0]);
         setModelPicker(result.modelPickers?.find(value => !completedModelPickers.current.has(value.requestId)));
@@ -207,7 +231,7 @@ export function PluginPage({
           setNotice(result.notifications.at(-1)!.text);
         setError(false);
       } catch {
-        if (current()) setError(true);
+        if (visible()) setError(true);
       } finally {
         polling = false;
         if (visible()) timer = setTimeout(() => void poll(), 1_000);
@@ -219,23 +243,27 @@ export function PluginPage({
         if (!current()) return;
         const assets = await loadPluginPageAssets(
           page,
-          (path, offset) => call("asset", { path, offset }),
+          async (path, offset) => {
+            await waitForPage();
+            return call("asset", { path, offset });
+          },
           current,
         );
-        if (!current()) return;
+        await waitForPage();
         documentRef.current = page;
         setContent({ document: page, assets });
         loadedCallback.current?.();
       } catch {
         if (current()) setError(true);
       } finally {
-        if (!current() && page && isMobileAuthOwnerCurrent(owner))
+        if (!current() && page && isMobileAuthOwnerCurrent(owner) && !disposedWithPage)
           void invokePlugin(invoke, deviceId, pluginId, "close", {
             pageId: page.pageId,
           }).catch(() => {});
       }
     })();
     const ready = () => {
+      resumeAssets();
       if (timer) clearTimeout(timer);
       void poll();
     };
@@ -246,7 +274,7 @@ export function PluginPage({
         active: state === "active" && focusedRef.current,
       });
       if (timer) clearTimeout(timer);
-      if (state === "active" && documentRef.current) ready();
+      if (state === "active") ready();
       else {
         setConfirm(undefined);
         setDirectoryRequest(undefined);
@@ -256,7 +284,9 @@ export function PluginPage({
       }
     });
     return () => {
+      disposedWithPage = !!page;
       disposed = true;
+      resumeAssets();
       request.current = null;
       startPolling.current = null;
       if (timer) clearTimeout(timer);
@@ -437,6 +467,14 @@ export function PluginPage({
         }
         return;
       }
+      if (message.type === "ready") {
+        rendered.current = true;
+        firstPoll.current = true;
+        const active = focusedRef.current && AppState.currentState === "active";
+        send({ type: "lifecycle", active });
+        if (active) startPolling.current?.();
+        return;
+      }
       if (
         !focusedRef.current ||
         AppState.currentState !== "active" ||
@@ -462,13 +500,6 @@ export function PluginPage({
           onTitle?.(message.title.trim());
       } else if (message.type === "resource-error") {
         setError(true);
-      } else if (message.type === "ready") {
-        rendered.current = true;
-        send({
-          type: "lifecycle",
-          active: focusedRef.current && AppState.currentState === "active",
-        });
-        startPolling.current?.();
       } else if (
         message.type === "content-rendered" &&
         documentRef.current?.surface === "panel" &&
