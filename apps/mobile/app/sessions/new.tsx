@@ -15,7 +15,6 @@ import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
-import { ChatSnowcap, ChatSnowfall } from '@/session/ChatSnow';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { Alert, type ViewInstance, type TextInputInstance, type ScrollViewInstance } from 'react-native';
 import { useBotGroupRemoteMedia } from "@/session/useBotGroupRemoteMedia";
@@ -6939,7 +6938,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     <SafeAreaView edges={paneLayout.persistent
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
-      <ChatSnowfall />
       {Platform.OS === 'ios' && paneLayout.persistent ? (
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
       ) : Platform.OS === 'ios' ? (
@@ -8989,7 +8987,6 @@ function NewSessionComposerInput({
           voicePlacement={composerVoicePlacement}
           floatingVoiceButton={voiceUiAvailable ? renderComposerVoiceButton : undefined}
         />
-        <ChatSnowcap />
       </View>
     </>
   );
