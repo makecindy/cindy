@@ -2134,6 +2134,11 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
         const afterSecondAttempt = offers.length;
 
         await advance(1_500);
+        initiator.setRelayPreferred('p1', true);
+        initiator.setDirectUdp('p2', true);
+        initiator.networkChanged({ resetBackoff: false });
+        initiator.setRelayPreferred('p1', false);
+        initiator.setDirectUdp('p2', false);
         await advance(20_000);
         expect(offers).toHaveLength(afterSecondAttempt);
 
