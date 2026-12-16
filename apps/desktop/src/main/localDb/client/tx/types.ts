@@ -61,6 +61,7 @@ export type DbTxName =
   | 'bots.updateAttention'
   | 'bots.reconcileCanonicalLink'
   | 'bots.replaceCanonicalSession'
+  | 'bots.restoreRotatedCanonicalSession'
   | 'bots.prepareRuntime'
   | 'bots.finishRuntime'
   | 'bots.pauseLifecycle'
@@ -640,12 +641,6 @@ export interface BotsReplaceCanonicalSessionArgs {
   expectedCanonicalSessionId: string | null;
   compatibilityMissingCanonicalSessionId?: string | null;
   expectedProfileVersion: number;
-  allowRotateActive?: boolean;
-  handoffMarker?: {
-    id: string;
-    clientId: string;
-    content: string;
-  };
   session: {
     id: string;
     title: string;
@@ -689,6 +684,75 @@ export interface BotsReplaceCanonicalSessionResult {
   created: boolean;
   canonicalSessionId: string | null;
   archivedCanonicalSessionId: string | null;
+}
+
+export interface CanonicalScheduleOrigin {
+  scheduleId: string;
+  previousSessionId: string;
+  digest: string;
+  clientId: string | null;
+}
+
+export interface BotsRestoreRotatedCanonicalSessionArgs {
+  scheduleOrigins?: CanonicalScheduleOrigin[];
+  botId: string;
+  currentCanonicalSessionId: string;
+  targetCanonicalSessionId: string;
+  transientSessionIds: string[];
+  handoffMarker?: {
+    id: string;
+    clientId: string;
+    content: string;
+    expectedClearedAt?: number | null;
+  } | null;
+  now: number;
+}
+
+export type BotsRestoreRotatedCanonicalSessionPatch = {
+  title?: string;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: 'project' | 'dialogue';
+  model?: string;
+  providerId?: string | null;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  permissionMode?: string;
+  planModeEnabled?: boolean;
+  agentKind?: string;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  notificationsMuted?: boolean;
+  pinnedAt?: string | null;
+  summary?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  usedProjectContext?: boolean;
+  inboxHandledAt?: string | null;
+  hiddenAt?: string | null;
+  archivedAt?: string | null;
+  clearedAt?: string | null;
+  userSendAt?: string | null;
+  lastActivityAt?: string | null;
+  lastTurnEndedAt?: number | null;
+  activeTurnStartedAt?: number | null;
+  contextWindow?: number;
+  preview?: string | null;
+};
+
+export interface BotsRestoreRotatedCanonicalSessionResult {
+  restored: boolean;
+  canonicalSessionId: string | null;
+  restoredMessageCount: number;
+  updatedAt?: number;
+  clearedAt?: number | null;
+  restoredPatch?: BotsRestoreRotatedCanonicalSessionPatch;
+  restoredRuntimeInputs?: {
+    scheduledModelBaseline?: string | null;
+    pendingModelChoice?: string | null;
+  };
   retargetedScheduleIds?: string[];
   retargetedImBindings?: number;
   retargetedDelegations?: number;
@@ -1325,6 +1389,7 @@ export type DbTxArgsByName = {
   'bots.updateAttention': BotsUpdateAttentionArgs;
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkArgs;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionArgs;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionArgs;
   'bots.prepareRuntime': BotsPrepareRuntimeArgs;
   'bots.finishRuntime': BotsFinishRuntimeArgs;
   'bots.pauseLifecycle': BotsLifecycleTransitionArgs;
@@ -1450,6 +1515,7 @@ export type DbTxResultByName = {
   'bots.updateAttention': { changed: boolean };
   'bots.reconcileCanonicalLink': BotsReconcileCanonicalLinkResult;
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionResult;
+  'bots.restoreRotatedCanonicalSession': BotsRestoreRotatedCanonicalSessionResult;
   'bots.prepareRuntime': undefined;
   'bots.finishRuntime': boolean;
   'bots.pauseLifecycle': undefined;

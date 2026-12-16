@@ -9,6 +9,7 @@ import { mountPage, subscription } from '../../ui-page/harness';
 
 const error = 'queued heartbeat Codex thread provider identity does not match the current session route; api_key=private-fixture-value';
 const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
+const loginError = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
 const reviewError = '[AUTO_REVIEW_NO_AVAILABLE_MODEL] No automatic review model is available.';
 const catalogError = '[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.';
 const preRunError = 'pre-run hook failed with exit code 1: release not found (HTTP 404)';
@@ -62,6 +63,11 @@ function Fixture({ kind }: { kind: string }) {
             : undefined}
           onCancel={() => {}}
         />
+      ) : kind === 'claude-login' ? (
+        <ErrorBanner error={loginError} errorReason="claude-session-login-mismatch" agentKind="claude-code"
+          retryText="Continue the task" onRetry={() => setRetryCount(value => value + 1)} />
+      ) : kind === 'claude-login-history' ? (
+        <ErrorMessageCard message={loginError} reason="claude-session-login-mismatch" />
       ) : kind === 'moved-source-unavailable' ? (
         <ErrorBanner error="LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable"
           agentKind="pi" inputNotDispatched retryText="Continue the moved task"
@@ -82,6 +88,14 @@ function Fixture({ kind }: { kind: string }) {
           : kind === 'review-history-narrow'
             ? <ErrorMessageCard message={reviewError} canConfigureAutoReview />
             : <ErrorBanner error={reviewError} />
+      ) : kind === 'plugin-action-required' ? (
+        <ErrorBanner error="Link this workspace to your organization in the plugin settings."
+          errorReason="acp-action-required" agentKind="acp" providerId={boundEngine.providerId + '@enterprise'}
+          actionRequired={{
+            action: 'open-plugin-settings',
+            userMessages: { zh: '请在插件设置中关联此工作区所属的组织。' },
+          }}
+          retryText="Continue the task" onRetry={() => setRetryCount(value => value + 1)} />
       ) : kind.startsWith('plugin-managed-sign-in') ? (
         <ErrorBanner error={pluginSignInError} agentKind="acp" providerId={boundEngine.providerId + '@enterprise'}
           onRetry={() => setRetryCount(value => value + 1)} />

@@ -23,7 +23,7 @@ function ChatLayoutPreview({ width }: { width: number }) {
         style={{ width: `${messageWidth / paneWidth * 100}%` }}
         data-testid="chat-layout-preview-column"
       >
-        <ChatBubble speaker="user" className="ml-auto flex w-[30%] items-center justify-center px-1 py-0.5">
+        <ChatBubble speaker="user" own className="ml-auto flex w-[30%] items-center justify-center px-1 py-0.5">
           <span className="h-px w-full rounded-full bg-current opacity-25" />
         </ChatBubble>
         <ChatBubble bare className="flex flex-col gap-0.5">

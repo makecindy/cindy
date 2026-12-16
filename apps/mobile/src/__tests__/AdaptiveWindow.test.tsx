@@ -6,7 +6,7 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { Platform } from 'react-native';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
-import type { WindowGeometry } from '@/platform/windowGeometry';
+import { floatingTopRow, type WindowGeometry } from '@/platform/windowGeometry';
 
 const fixture = vi.hoisted(() => ({
   size: { width: 700, height: 900 },
@@ -151,7 +151,26 @@ it('adds window controls only on a resized iPad and clears them on return to ful
   emit({ ...full, width: 1180, height: 500 });
   expect(latest.windowControls?.height).toBe(56);
   emit({ ...full, width: 540 });
-  expect(latest.windowControls?.width).toBe(72);
+  expect(latest.windowControls?.width).toBe(126);
   emit(full);
   expect(latest.windowControls).toBeUndefined();
+});
+
+it('keeps the leading action clear of expanded iPad controls before and after native reports', () => {
+  Object.assign(Platform, { OS: 'ios', isPad: true });
+  render();
+  const expanded = { kind: 'occlusion' as const, x: 10, y: 10, width: 116, height: 44 };
+  const collapsed = { ...expanded, x: 21, y: 21, width: 41, height: 22 };
+  for (const regions of [[], [collapsed], [expanded], [collapsed]]) {
+    emit({ ...fixture.size, regions, reservedRegionsSupported: true });
+    const wide = floatingTopRow(latest, 44);
+    expect(wide.left).toBe(134);
+    expect(wide.top).toBe(fixture.insets.top);
+    const sidebar = floatingTopRow({ ...latest, width: 400 }, 44);
+    expect(sidebar.top).toBeGreaterThanOrEqual(expanded.y + expanded.height);
+    expect(sidebar.left).toBe(12);
+  }
+  emit({ ...fixture.size, regions: [{ ...expanded, width: 150, height: 60 }], reservedRegionsSupported: true });
+  expect(floatingTopRow(latest, 44).left).toBe(168);
+  expect(floatingTopRow({ ...latest, width: 400 }, 44).top).toBe(70);
 });

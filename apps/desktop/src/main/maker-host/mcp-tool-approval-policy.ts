@@ -27,6 +27,8 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_telegram_bot::get_chat',
   'cindy_feishu_bot::get_chat',
   'cindy_feishu_bot::get_message',
+  'cindy_group_history::search',
+  'cindy_group_history::get_images',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([

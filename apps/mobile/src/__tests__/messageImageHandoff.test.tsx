@@ -51,7 +51,7 @@ function fixture() {
   };
   const Image = Object.assign(ExpoImage, { getSize: vi.fn() });
   const bindings = { React, View, AttachmentImageFrame, AttachmentImageRow, userImageTileHeight,
-    partitionMessageAttachments, svgAttachmentForDisplay, useSentAttachmentThumbsVersion: () => 0,
+    partitionMessageAttachments, svgAttachmentForDisplay,
     ChatFilePathContext: React.createContext(null), Text: View, ExpoImage, Image,
     MessageLoadingImage: ExpoImage,
     MessageImagePlaceholder: ({ style }: any) => <View style={style} testID="message.mediaThumbLoading" />,
@@ -63,7 +63,7 @@ function fixture() {
     MessageListItemInViewportContext, useMessageHistoryPositioning,
     attachmentIntrinsicSizeCache: cache, ATTACHMENT_INTRINSIC_CACHE_MAX: 500,
     attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail, isDesktopLocalMediaUrl, mediaLoadFailureKey,
-    getSentAttachmentThumbUri: (ref: string) => durable.get(ref) ?? null,
+    useSentAttachmentThumbUri: (ref: string) => durable.get(ref) ?? null,
     MessageContentOpenButton: View,
     buildMediaPayload: (media: unknown) => media,
     summarizeMessagePayloadPreview: () => ({ actionLabel: 'Open', title: 'Image', meta: ['Image'], detail: 'Preview' }),

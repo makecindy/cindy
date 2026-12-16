@@ -5,7 +5,15 @@ import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classificati
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport as MakerTransport } from '@/device-link/mobileMakerTransport';
+import * as selfHostedRelayRouting from '@/device-link/selfHostedRelayRouting';
 import { MODEL_GROUP_EFFORTS, type CompanionModelGroup } from './companionProfileData';
+import {
+  coldStartRelayKey,
+  getColdStartScope,
+  getColdStartValue,
+  putColdStartValue,
+  subscribeColdStart,
+} from './mobileColdStartCache';
 import type { NewSessionDraft } from './newSession';
 import {
   parseHostModelGroupsPayload,
@@ -42,13 +50,69 @@ const subscribeMobileAuthOwnerSafe = (listener: () => void): (() => void) => {
     return () => {};
   }
 };
+const getActiveRelaySafe = () => {
+  try {
+    return typeof selfHostedRelayRouting.getActiveSelfHostedRelay === 'function'
+      ? selfHostedRelayRouting.getActiveSelfHostedRelay()
+      : null;
+  } catch {
+    return null;
+  }
+};
+const getRelayGenerationSafe = (): number => {
+  try {
+    return typeof selfHostedRelayRouting.getSelfHostedRelayRouteGeneration === 'function'
+      ? selfHostedRelayRouting.getSelfHostedRelayRouteGeneration()
+      : 0;
+  } catch {
+    return 0;
+  }
+};
+const subscribeRelaySafe = (listener: () => void): (() => void) => {
+  try {
+    const subscribe = selfHostedRelayRouting.subscribeSelfHostedRelayRoute;
+    return typeof subscribe === 'function' ? subscribe(listener) : () => {};
+  } catch {
+    return () => {};
+  }
+};
 
 const cache = new Map<string, CacheEntry>();
+const diskStateCache = new WeakMap<HostModelGroupsPayload, HostModelGroupsState>();
 subscribeMobileAuthOwnerSafe(() => cache.clear());
+subscribeRelaySafe(() => cache.clear());
 
 function cacheKey(deviceId: string): string | null {
   const owner = getMobileAuthOwner();
-  return owner.accountKey && !owner.switching ? `${owner.accountKey}\u0000${owner.generation}\u0000${deviceId}` : null;
+  if (!owner.accountKey || owner.switching) return null;
+  const relayKey = coldStartRelayKey(getActiveRelaySafe());
+  const relayGeneration = getRelayGenerationSafe();
+  return `${owner.accountKey}\u0000${owner.generation}\u0000${relayKey}\u0000${relayGeneration}\u0000${deviceId}`;
+}
+
+function canUseColdStartModelGroups(): boolean {
+  const scope = getColdStartScope();
+  if (!scope) return false;
+  const owner = getMobileAuthOwner();
+  if (!owner.accountKey || owner.switching) return false;
+  return scope.accountKey === owner.accountKey && scope.relayKey === coldStartRelayKey(getActiveRelaySafe());
+}
+
+function diskModelGroupsPayload(deviceId: string): HostModelGroupsPayload | null {
+  if (!canUseColdStartModelGroups()) return null;
+  return getColdStartValue('modelGroups', deviceId);
+}
+
+function diskStateFor(payload: HostModelGroupsPayload): HostModelGroupsState {
+  const existing = diskStateCache.get(payload);
+  if (existing) return existing;
+  const state: HostModelGroupsState = Object.freeze({ payload, unsupported: false });
+  diskStateCache.set(payload, state);
+  return state;
+}
+
+export function clearHostModelGroupsCache(): void {
+  cache.clear();
 }
 
 export function resetHostModelGroupsCacheForTests(): void {
@@ -82,6 +146,9 @@ export function markHostModelGroupsStale(deviceId: string): void {
 }
 
 export function evictHostModelGroups(deviceId: string): void {
+  if (canUseColdStartModelGroups()) {
+    putColdStartValue('modelGroups', deviceId, null);
+  }
   const entry = cachedEntry(deviceId);
   if (!entry) return;
   markStale(entry);
@@ -115,24 +182,39 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
   const key = cacheKey(deviceId);
   if (!key) return Promise.resolve(false);
   const owner = getMobileAuthOwner();
+  const capturedRelayGeneration = getRelayGenerationSafe();
   const entry = entryFor(key);
   const generation = entry.generation;
   const pending = entry.pending;
   if (pending) {
     if (pending.generation === generation) return pending.promise;
-    return pending.promise.then(() => entry.generation === generation && cache.get(key) === entry && wanted()
-      ? readHostModelGroups(deviceId, maker, wanted) : false);
+    return pending.promise.then(() =>
+      isMobileAuthOwnerCurrent(owner)
+      && getRelayGenerationSafe() === capturedRelayGeneration
+      && entry.generation === generation
+      && cache.get(key) === entry
+      && wanted()
+        ? readHostModelGroups(deviceId, maker, wanted)
+        : false);
   }
   const reuseFor = entry.unsupported ? UNSUPPORTED_REREAD_MS : REREAD_MS;
   if (entry.readAt !== null && Date.now() - entry.readAt < reuseFor) return Promise.resolve(false);
   const run = maker.listModelGroups()
     .then((raw) => {
-      if (!isMobileAuthOwnerCurrent(owner) || entry.generation !== generation || cache.get(key) !== entry) return false;
+      if (
+        !isMobileAuthOwnerCurrent(owner)
+        || getRelayGenerationSafe() !== capturedRelayGeneration
+        || entry.generation !== generation
+        || cache.get(key) !== entry
+      ) return false;
       const payload = raw === null ? null : parseHostModelGroupsPayload(raw);
       if (raw !== null && !payload) return false;
       entry.payload = payload;
       entry.unsupported = raw === null;
       entry.readAt = Date.now();
+      if (canUseColdStartModelGroups()) {
+        putColdStartValue('modelGroups', deviceId, payload);
+      }
       for (const notify of entry.readers.keys()) notify();
       return true;
     })
@@ -174,8 +256,11 @@ export function useHostModelGroupsState(
 ): HostModelGroupsState {
   const [, setVersion] = useState(0);
   const [ownerGeneration, setOwnerGeneration] = useState(() => getMobileAuthOwner().generation);
+  const [relayGeneration, setRelayGeneration] = useState(() => getRelayGenerationSafe());
   const lastFetchedConnectionRef = useRef<{ deviceId: string; epoch: number | undefined } | null>(null);
   useEffect(() => subscribeMobileAuthOwnerSafe(() => setOwnerGeneration(getMobileAuthOwner().generation)), []);
+  useEffect(() => subscribeRelaySafe(() => setRelayGeneration(getRelayGenerationSafe())), []);
+  useEffect(() => subscribeColdStart(() => setVersion((value) => value + 1)), []);
   useEffect(() => {
     if (!enabled || !deviceId || !maker || typeof maker.listModelGroups !== 'function') return;
     const key = cacheKey(deviceId);
@@ -197,30 +282,47 @@ export function useHostModelGroupsState(
     entry.readers.set(notify, maker);
     void readHostModelGroups(deviceId, maker, () => entry.readers.has(notify));
     return () => { entry.readers.delete(notify); };
-  }, [enabled, deviceId, maker, ownerGeneration, connectionEpoch]);
+  }, [enabled, deviceId, maker, ownerGeneration, relayGeneration, connectionEpoch]);
   const key = enabled && deviceId ? cacheKey(deviceId) : null;
-  return (key ? cache.get(key) : undefined) ?? UNREAD_MODEL_GROUPS;
+  const entry = key ? cache.get(key) : undefined;
+  if (entry) {
+    if (entry.payload || entry.unsupported || entry.readAt !== null) return entry;
+    const disk = deviceId ? diskModelGroupsPayload(deviceId) : null;
+    return disk ? diskStateFor(disk) : entry;
+  }
+  if (key && deviceId) {
+    const disk = diskModelGroupsPayload(deviceId);
+    if (disk) return diskStateFor(disk);
+  }
+  return UNREAD_MODEL_GROUPS;
 }
 
 export function useHostModelGroupsPayload(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroupsPayload | null {
-  return useHostModelGroupsState(deviceId, maker, enabled).payload;
+  return useHostModelGroupsState(deviceId, maker, enabled, connectionEpoch).payload;
 }
 
 export function useHostModelGroups(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroup[] | null {
-  return useHostModelGroupsPayload(deviceId, maker, enabled)?.groups ?? null;
+  return useHostModelGroupsPayload(deviceId, maker, enabled, connectionEpoch)?.groups ?? null;
 }
 
 export function cachedHostModelGroupsPayload(deviceId: string): HostModelGroupsPayload | null {
   const entry = cachedEntry(deviceId);
-  return entry && !entry.unsupported ? entry.payload : null;
+  if (entry) {
+    if (entry.unsupported) return null;
+    if (entry.payload || entry.readAt !== null) return entry.payload;
+    return diskModelGroupsPayload(deviceId);
+  }
+  return cacheKey(deviceId) ? diskModelGroupsPayload(deviceId) : null;
 }
 
 export function cachedHostModelGroups(deviceId: string): HostModelGroup[] | null {

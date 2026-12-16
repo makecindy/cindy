@@ -407,6 +407,77 @@ describe('createAutoPermissionReviewer', () => {
     expect(requestText).toHaveBeenCalledTimes(1);
   });
 
+  it('routes pure read-only shell inspection commands to the reviewer when userIntent is empty while keeping mutations blocked', async () => {
+    const requestText = vi.fn(async () => '{"verdict":"allow"}');
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const readOnlyExecs = [
+      'ls -la ~/code/Cindy/cindy 2>/dev/null || ls -la ~/Code/Cindy/cindy 2>/dev/null',
+      "cd ~/code/Cindy/cindy && git tag -l 'v0.1.17*' --sort=-v:refname; git branch -a | head -n 20",
+      "cd ~/code/Cindy/cindy && git ls-remote --tags origin 'v0.1.17*' | tail -n 20",
+    ];
+    for (const command of readOnlyExecs) {
+      await expect(reviewer(request({ userIntent: '', action: { kind: 'exec', command, cwd: '/repo' } })))
+        .resolves.toEqual({ verdict: 'allow' });
+    }
+    expect(requestText).toHaveBeenCalledTimes(readOnlyExecs.length);
+
+    for (const action of [
+      { kind: 'exec' as const, command: 'cd ~/code/Cindy/cindy && git fetch -q origin tag v0.1.179-beta', cwd: '/repo' },
+      { kind: 'network' as const, operation: 'WebSearch', target: 'cindy release notes' },
+      { kind: 'file-write' as const, path: '/repo/a.ts' },
+      { kind: 'exec' as const, command: 'rm -rf /tmp/scratch', cwd: '/repo' },
+    ]) {
+      await expect(reviewer(request({ userIntent: '', action }))).resolves.toMatchObject({
+        verdict: 'ask',
+        hostReason: true,
+      });
+    }
+    expect(requestText).toHaveBeenCalledTimes(readOnlyExecs.length);
+  });
+
+  it('routes grounded lookup, safe git fetch, and exact attachment inspection when an empty-text turn has Host references', async () => {
+    const requestText = vi.fn(async () => '{"verdict":"allow"}');
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const videoBlob = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/deadbeef.mp4';
+    const imageOnlyIntent = appendAutoReviewUserIntent('', [{ type: 'image', path: videoBlob }], {
+      [MAIN_OWNED_SEND_CONTEXT]: {
+        origin: { kind: 'im', channel: 'telegram' },
+        rawChannelText: '',
+        autoReviewReferences: {
+          attachments: { images: 1, files: 0 },
+          readOnlyAttachmentPaths: [videoBlob],
+        },
+      },
+    });
+    const allowedActions: AutoReviewRequest['action'][] = [
+      { kind: 'network', operation: 'WebSearch', target: 'cindy auto review release' },
+      { kind: 'network', operation: 'WebFetch', target: 'https://example.com/status' },
+      { kind: 'exec', command: 'cd ~/code/Cindy/cindy && git fetch -q origin tag v0.1.179-beta 2>/dev/null; git log --oneline -n 10', cwd: '/repo' },
+      { kind: 'exec', command: `ffprobe -v error -show_format "${videoBlob}" 2>&1`, cwd: '/repo' },
+    ];
+    for (const action of allowedActions) {
+      await expect(reviewer(request({ userIntent: imageOnlyIntent, action }))).resolves.toEqual({ verdict: 'allow' });
+    }
+    expect(requestText).toHaveBeenCalledTimes(allowedActions.length);
+
+    const blockedActions: AutoReviewRequest['action'][] = [
+      { kind: 'file-write', path: '/repo/notes.md' },
+      { kind: 'exec', command: 'git commit -m "auto"', cwd: '/repo' },
+      { kind: 'exec', command: 'git fetch --force origin main', cwd: '/repo' },
+      { kind: 'exec', command: `ffmpeg -i "${videoBlob}" /Users/alice/Desktop/out.jpg`, cwd: '/repo' },
+      { kind: 'exec', command: `ffmpeg -i "${videoBlob}" -frames:v 1 /tmp/frame.jpg`, cwd: '/repo' },
+      { kind: 'network', operation: 'WebFetch', target: 'http://127.0.0.1:8080/internal' },
+      { kind: 'network', operation: 'fetch', target: 'https://example.com/api', request: JSON.stringify({ method: 'POST', body: '{}' }) },
+    ];
+    for (const action of blockedActions) {
+      await expect(reviewer(request({ userIntent: imageOnlyIntent, action }))).resolves.toMatchObject({
+        verdict: 'ask',
+        hostReason: true,
+      });
+    }
+    expect(requestText).toHaveBeenCalledTimes(allowedActions.length);
+  });
+
   it('routes read-only cindy-github ghost_call queries to the reviewer when userIntent is empty across engines', async () => {
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
     const explicitOnlyReviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });

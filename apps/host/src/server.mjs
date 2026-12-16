@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
+import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
@@ -28,6 +29,8 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+const HOST_SERVER_HEADERS_TIMEOUT_MS = 70_000;
 const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
@@ -321,7 +324,11 @@ export function createHostServer(input) {
         const startupResume = typeof deps.declareStartupResume === 'function';
         if (startupResume && declared.includes(HOST_STARTUP_RESUME_CAPABILITY)) deps.declareStartupResume();
         const health = await deps.probe();
+        const release = deps.release ?? hostPackagedReleaseIdentity();
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
+          ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+          ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+          ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
           capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
@@ -514,7 +521,14 @@ export function createHostServer(input) {
         if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.requestStop !== 'function') {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
-        response.once('finish', () => deps.requestStop());
+        const reason = body?.reason === 'upgrade' || body?.reason === 'uninstall' || body?.reason === 'user'
+          ? body.reason
+          : undefined;
+        const stopOptions = {
+          upgrade: body?.upgrade === true || reason === 'upgrade',
+          ...(reason ? { reason } : {}),
+        };
+        response.once('finish', () => deps.requestStop(stopOptions));
         send(response, 202, { stopping: true });
         return;
       }
@@ -937,9 +951,13 @@ export function createHostServer(input) {
         }
         const health = await deps.probe();
         const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
+        const release = localClient ? (deps.release ?? hostPackagedReleaseIdentity()) : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
         send(response, 200, { ...health,
+          ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+          ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+          ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
         });
@@ -1005,6 +1023,8 @@ export function createHostServer(input) {
       if (!activeRequests) finishRequestDrain?.();
     }
   });
+  server.keepAliveTimeout = HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HOST_SERVER_HEADERS_TIMEOUT_MS;
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     if (request.headers[migration.header] !== undefined || request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight

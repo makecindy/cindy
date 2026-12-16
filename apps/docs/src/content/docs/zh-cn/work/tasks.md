@@ -13,9 +13,16 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/mobile/src/session/InlineQueueSection.tsx"
+  - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.ios.tsx"
+  - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
+  - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/offlineInboxIntents.ts"
+  - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
@@ -33,15 +40,18 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
+verified: 2026-12-16
+verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
-2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，先选 **改用 worktree**。
+2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，勾选 **worktree**，再点左侧的分支名。
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 ### 选择什么时候创建独立副本
+
+如果当前电脑和引擎支持按需创建，在桌面或手机上打开独立副本开关时，Cindy 会默认选用 **按需创建**。要提前准备副本，在分支菜单里选择 **立即创建**。手机上的菜单叫 **分支与工作区**。
 
 - **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
 - **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
@@ -51,6 +61,8 @@ verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
+
+手机与电脑断开连接时，你仍可在收件箱里点 **完成**。重连后，如果电脑上的任务有新进展，Cindy 会保留任务，在列表底部短暂提示。多个任务有新进展时，提示会显示总数。查看最新内容后，仍想结束任务时再点一次 **完成**。
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
 
@@ -75,6 +87,12 @@ verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
 ## 在同一任务里切换模型
 
 在输入框旁选择模型，发送下一条消息。切换引擎后，点对话中的切换提示可以查看交接内容。如果显示工作记录数量，再点下方的交接标题即可查看详情。切回原引擎时，提示会说明是否恢复了原会话，以及离开期间的记录是否经过压缩。压缩只影响本次交接，仍可向上翻看原消息。
+
+手机上遇到模型额度用完时，如果卡片显示自动继续时间，可以等到该时间，也可以点 **取消自动继续** 停止本次等待。点卡片标题查看错误详情、手动重试或打开诊断。
+
+要换模型，点 **切换模型**，选择可用的模型，再点 **重试发送**。只打开选择器不会重发消息。如果卡片直接给出可切换的模型，点对应按钮会切换并尝试继续。
+
+如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
 
 ## 恢复已归档任务的 worktree
 

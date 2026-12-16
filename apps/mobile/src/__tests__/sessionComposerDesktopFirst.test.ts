@@ -364,10 +364,10 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('const COMPOSER_VOICE_OVERLAY_HORIZONTAL_PADDING');
     expect(source).toContain('const composerInputIsMultiline = composerResize.dragging');
     expect(source).toContain('const composerEffectiveContentHeight = composerInputContentHeight;');
-    expect(source).toContain('const composerInputMaxContentHeight = useMemo(() => {');
+    expect(source).toMatch(/const \{\s*showDecoration: showWinterCat,\s*composerChromeHeight,\s*autoMaxContentHeight: composerInputMaxContentHeight,\s*\}\s*=\s*resolveComposerHeightBudget\(/);
     expect(source).toContain('const statusReserve = voiceStatusVisible');
-    expect(source).toContain('const availableHeight = nativeShellLayout.composerMaxHeight - composerChromeHeight;');
-    expect(source).toContain('Math.max(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT, availableHeight)');
+    expect(source).toMatch(/resolveComposerHeightBudget\(\{\s*composerMaxHeight: nativeShellLayout\.composerMaxHeight,[^}]*decorationHeight: winterCatVisible && canUseComposer \? winterCatPerchHeight \+ spacing\.xs : 0,/);
+    expect(source).toMatch(/const composerResize = useComposerResize\(\{[^}]*autoMaxContentHeight: composerInputMaxContentHeight,[^}]*\bcomposerChromeHeight,/);
     expect(source).toContain('const composerResize = useComposerResize({');
     expect(source).toContain('const composerInputVisibleHeight = composerResize.visibleContentHeight;');
     expect(source).toContain('const composerInputScrollEnabled = composerResize.scrollEnabled;');
@@ -626,7 +626,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('readComposerDocumentDraft,');
     expect(source).toContain('readComposerDocumentDraftSync,');
     expect(source).toContain('saveComposerDocumentDraft,');
-    expect(source).toContain('saveComposerDocumentDraft(sessionId, value);');
+    expect(source).toContain('saveComposerDocumentDraft(sessionId, value, options);');
     expect(source).toContain('saveComposerDraft(sessionId, projected);');
     expect(source).toContain('void flushComposerDraftWrites(sessionId);');
     expect(source).toContain('readComposerDraftSync(sessionId)');
@@ -634,7 +634,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const quoteHydration = immediateQuotes.length > 0');
     expect(source).toContain(': hydrateQuotes(sessionId);');
     expect(source).toContain('quoteHydration,');
-    expect(source).toContain('!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)');
+    expect(source).toContain('visibleEditedAt !== undefined || !composerDocumentsEqual(visibleDocument, immediateDocumentSnapshot)');
     expect(source).toContain('if (canUseRemoteSessionControls) return;');
     expect(source).toContain('setModelSheetOpen(false);');
     expect(source).toContain('if (!canUseRemoteSessionControls || !currentSession || !modelSheetSelection) return;');

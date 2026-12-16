@@ -106,4 +106,42 @@ describe('synced draft presence after a cold load', () => {
     expect(await hasSyncedComposerDraft('following')).toBe(true);
     expect((await readSyncedComposerDraft('phone', 'initial'))?.text).toBe('draft');
   });
+  it('persists a new debounced draft even when every older cache entry is protected', async () => {
+    for (let i = 0; i < 128; i += 1) {
+      writeSyncedComposerDraft('phone', `dirty-${i}`, {
+        deviceId: 'phone', sessionKey: `dirty-${i}`, text: 'x', attachments: [],
+        revision: 1, updatedAt: 1, dirtyText: true,
+      }, { immediate: true });
+    }
+    writeSyncedComposerDraft('phone', 'fresh', {
+      deviceId: 'phone', sessionKey: 'fresh', text: 'fresh draft', attachments: [],
+      revision: 1, updatedAt: 2,
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    resetSyncedComposerDraftStoreForTest();
+    expect((await readSyncedComposerDraft('phone', 'fresh'))?.text).toBe('fresh draft');
+  });
+
+  it('keeps counting mutations for a key so a stale cold read cannot overwrite a newer write', async () => {
+    save('racing');
+    await reload();
+    const pending = readSyncedComposerDraft('phone', 'racing');
+    writeSyncedComposerDraft('phone', 'racing', null);
+    writeSyncedComposerDraft('phone', 'racing', {
+      deviceId: 'phone', sessionKey: 'racing', text: 'newer', attachments: [],
+      revision: 2, updatedAt: 2000,
+    }, { immediate: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await pending)?.text).toBe('newer');
+  });
+  it('discards a delayed cold read after the target epoch was trimmed by many other clears', async () => {
+    save('target');
+    await reload();
+    const pending = readSyncedComposerDraft('phone', 'target');
+    writeSyncedComposerDraft('phone', 'target', null);
+    for (let i = 0; i < 300; i += 1) writeSyncedComposerDraft('phone', `other-${i}`, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await pending).toBeUndefined();
+    expect(await readSyncedComposerDraft('phone', 'target')).toBeUndefined();
+  });
 });

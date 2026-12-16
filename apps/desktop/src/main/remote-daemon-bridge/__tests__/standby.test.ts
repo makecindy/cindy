@@ -2,15 +2,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { it, expect, vi } from 'vitest';
+import {
+  applyAttachedClientElectronPaths, prepareAttachedClientDataDir, resetAttachedClientDataForTest, resolveAttachedServiceProfile,
+} from '../../attachedClientDataCore.js';
 import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../remote-daemon/src/credentials/recovery.js';
 import { consumeDesktopStop, startDesktopStandby } from '../standby.js';
 
 const hooks = vi.hoisted(() => ({
-  attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
+  taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', () => ({
   uninstallPlatformService: hooks.uninstall,
+}));
+vi.mock('../../../../../remote-daemon/src/service/windowsStandby.js', () => ({
+  windowsStandbyRemoved: hooks.taskRemoved,
+  rememberWindowsStandby: vi.fn(),
 }));
 vi.mock('../index.desktop.js', () => {
   const client = { isDesktopStandby: true, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
@@ -105,5 +112,82 @@ it('only provisions for an authorized desktop, invalidates before account change
   } finally {
     stop();
     fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('respects a removed standby task across retries and restarts until desktop sharing is re-enabled', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'standby-removed-'));
+  const root = path.join(profile, 'remote-desktop-service');
+  const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
+  let change = () => {};
+  vi.clearAllMocks();
+  hooks.attached = false;
+  hooks.attach.mockImplementation(async () => { hooks.attached = true; return true; });
+  const options: Parameters<typeof startDesktopStandby>[0] = {
+    profile, installDir: profile, serviceName: 'cindycn', scope: () => 'owner', settings: () => settings,
+    config: async () => null, loadIce: async () => ({ kind: 'stun' }), onActivity: vi.fn(),
+    onChange: listener => { change = listener; return () => {}; },
+  };
+  vi.useFakeTimers();
+  let stop = startDesktopStandby(options);
+  try {
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(hooks.attach).toHaveBeenCalledOnce();
+    expect(hooks.taskRemoved).not.toHaveBeenCalled();
+    const grant = readGrant(root);
+    hooks.attached = false;
+    hooks.taskRemoved.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(true);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(readGrant(root)).toEqual(grant);
+    expect(hooks.attach).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(readGrant(root)).toBeNull();
+    expect(hooks.taskRemoved).toHaveBeenCalledTimes(2);
+    stop();
+    stop = startDesktopStandby(options);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(hooks.attach).toHaveBeenCalledOnce();
+    settings.remoteDesktopEnabled = false;
+    change();
+    settings.remoteDesktopEnabled = true;
+    change();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hooks.attach).toHaveBeenCalledTimes(2);
+    expect(readGrant(root)?.id).not.toBe(grant?.id);
+  } finally {
+    stop();
+    hooks.attached = false;
+    vi.useRealTimers();
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('consumes only the original profile stop request after client isolation', async () => {
+  const appDataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'attached-stop-')));
+  try {
+    const profileDir = path.join(appDataDir, 'Cindy');
+    fs.mkdirSync(profileDir);
+    const layout = prepareAttachedClientDataDir({
+      appDataDir, profileDir, region: 'global', platform: 'darwin', sameDirectoryCutover: true,
+    })!;
+    let userData = profileDir;
+    applyAttachedClientElectronPaths({ setPath(name, value) { if (name === 'userData') userData = value; } }, layout);
+    const requests = [profileDir, userData].map(dir => {
+      const file = stopRequestPath(path.join(dir, 'remote-desktop-service'));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'stopped');
+      return file;
+    });
+    const disable = vi.fn().mockRejectedValueOnce(new Error('retired')).mockResolvedValue(undefined);
+    const consume = () => consumeDesktopStop(resolveAttachedServiceProfile(userData), disable);
+    await expect(consume()).rejects.toThrow('retired');
+    expect(requests.map(file => fs.existsSync(file))).toEqual([true, true]);
+    await consume();
+    await consume();
+    expect(disable).toHaveBeenCalledTimes(2);
+    expect(requests.map(file => fs.existsSync(file))).toEqual([false, true]);
+  } finally {
+    resetAttachedClientDataForTest();
+    fs.rmSync(appDataDir, { recursive: true, force: true });
   }
 });

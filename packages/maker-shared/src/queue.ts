@@ -306,13 +306,31 @@ export function isOrcaQueueItem(
   return origin?.kind === 'orca';
 }
 
+function hasSourcePluginId(item: { sourcePlugin?: unknown }): boolean {
+  const plugin = readRecord(item.sourcePlugin);
+  return typeof plugin?.pluginId === 'string' && plugin.pluginId.trim().length > 0;
+}
+
+function isGhostAgentEnvelope(record: Record<string, unknown> | null): boolean {
+  const ghostAgent = readRecord(record?.ghostAgent);
+  return ghostAgent !== null
+    && typeof ghostAgent.ghostId === 'string'
+    && ghostAgent.ghostId.trim().length > 0;
+}
+
+function isUserContentEnvelope(record: Record<string, unknown> | null): boolean {
+  return record !== null
+    && typeof record.text === 'string'
+    && Array.isArray(record.images)
+    && Array.isArray(record.files);
+}
+
 export function isAutoSentQueueItem(
   item: { origin?: unknown; sourcePlugin?: unknown },
 ): boolean {
   const kind = readRecord(item.origin)?.kind;
   if (kind === 'scheduler' || kind === 'session') return true;
-  const plugin = readRecord(item.sourcePlugin);
-  return typeof plugin?.pluginId === 'string' && plugin.pluginId.trim().length > 0;
+  return hasSourcePluginId(item);
 }
 
 export function queueItemVisibleText(item: QueueVisibleTextItem): string {
@@ -341,11 +359,14 @@ export function queueItemVisibleSource(item: QueueVisibleTextItem): {
   if (!isAutoSentQueueItem(item)) return { text, replaceRanges: null };
   const persisted = item.persistedContent ?? text;
   const ranges = item.chatMessage?.pastedTextRanges;
-  if (!item.files?.length && !ranges?.length) return { text: persisted, replaceRanges: null };
+  const hasStructuredHostFields = Boolean(item.files?.length || ranges?.length);
+  const maybePluginEnvelope = !hasStructuredHostFields && hasSourcePluginId(item) && persisted.startsWith('{');
+  if (!hasStructuredHostFields && !maybePluginEnvelope) return { text: persisted, replaceRanges: null };
   try {
-    const envelope = JSON.parse(persisted) as unknown;
-    const envelopeText = readRecord(envelope)?.text;
-    if (typeof envelopeText === 'string') {
+    const envelope = readRecord(JSON.parse(persisted) as unknown);
+    const envelopeText = envelope?.text;
+    if (typeof envelopeText === 'string'
+      && (hasStructuredHostFields || isGhostAgentEnvelope(envelope) || isUserContentEnvelope(envelope))) {
       return {
         text: envelopeText,
         replaceRanges: ranges?.length && rangesFit(envelopeText, ranges) ? ranges : null,

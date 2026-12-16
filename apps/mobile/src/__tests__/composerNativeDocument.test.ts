@@ -25,6 +25,7 @@ describe("native composer document projection", () => {
   it("keeps full semantic payloads behind compact labels", () => {
     const result = nativeComposerNodes(document);
     expect(result.map((row) => row.node)).toEqual(document.nodes);
+    expect(result[0].wire).toBe("");
     expect(result[2].label).toBe("日志");
     expect(result[2].wire).toBe(
       serializeComposerDocument({ version: 1, nodes: [document.nodes[2]] })

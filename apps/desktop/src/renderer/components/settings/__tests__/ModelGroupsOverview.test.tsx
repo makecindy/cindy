@@ -545,6 +545,166 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     }
   });
 
+  it('defaults shared and local Antigravity account cards to Gemini weekly at rest and on account hover when Claude weekly is higher', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const SHARE_ID = '99999999-9999-4999-8999-999999999999';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const geminiReset = now + 46 * 3_600_000;
+    const claudeReset = now + 63 * 3_600_000;
+    const shortReset = now + 3 * 3_600_000;
+    const geminiConfig = {
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: AGY }, { providerId: AGY, agentDeviceId: SHARE }],
+        },
+      ],
+      routes: [
+        {
+          id: 'auto:antigravity:gemini',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: AGY, agentDeviceId: SHARE, model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+    } as unknown as ModelGroupsConfig;
+    const localPool = {
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [
+        {
+          id: 'sub1',
+          identity: 'sub1@example.com',
+          accountKey: 'plugin:agy:sub1',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: 'sub1',
+          status: 'ready',
+          running: 0,
+          usage: {
+            plugin: {
+              updatedAt: now - 1_000,
+              windows: [
+                { label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon'] },
+                { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+                { label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          },
+        },
+        {
+          id: 'sub2',
+          identity: 'sub2@example.com',
+          accountKey: 'plugin:agy:sub2',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: 'sub2',
+          status: 'ready',
+          running: 0,
+          usage: {
+            plugin: {
+              updatedAt: now - 1_000,
+              windows: [
+                { label: 'Gemini Models · weekly', remainingPercent: 55, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    const providerShare = {
+      command: vi.fn(async () => ({
+        status: { quota: 'ready' },
+        quota: {
+          group: false,
+          accounts: [
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon'] },
+                { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+                { kind: 'session' as const, label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          ],
+        },
+      })),
+    };
+    resetPluginEnginesStoreForTests();
+    Object.assign(window, {
+      electronAPI: {
+        maker: {
+          listPluginEngines: vi.fn().mockResolvedValue([
+            {
+              key: '_root__cindy-antigravity-acp:agy',
+              providerId: AGY,
+              ghostId: '_root__cindy-antigravity-acp',
+              name: 'Google Gemini',
+              harnessBrand: 'antigravity',
+              models: [],
+              availability: { state: 'available' },
+              accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+            },
+          ]),
+          onPluginEnginesChanged: () => () => {},
+        },
+        modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+        subscriptionAccounts: {
+          command: vi.fn().mockResolvedValue(localPool),
+          onChanged: () => () => {},
+        },
+        providerShare,
+      },
+    });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<ModelGroupsOverview config={geminiConfig} onOpenRoute={vi.fn()} />);
+    try {
+      const routeButton = () => document.querySelector<HTMLElement>('[data-model-group-node="route:auto:antigravity"]');
+      const accountButton = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-model-group-node^="account:"]')]
+        .find((cell) => cell.getAttribute('data-model-group-node') === id);
+      const sharedAccountId = `account:${SHARE}\u0000${AGY}\u0000#1`;
+      const localAccountId = `account:${AGY}\u0000sub1`;
+
+      await waitFor(() => expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%'));
+      expect(accountButton(localAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+
+      fireEvent.mouseEnter(accountButton(sharedAccountId)!);
+      expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+
+      fireEvent.mouseEnter(routeButton()!);
+      expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+      expect(accountButton(localAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+    } finally {
+      view.unmount();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
   it('shows per-model scoped balance on merged Antigravity candidates in the route detail page', async () => {
     const previous = config;
     const now = Date.now();
@@ -958,7 +1118,8 @@ describe('ModelGroupsSection route edits', () => {
       const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
       const exhausted = sparkUsed === 100;
       const source = () => view.container.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]');
-      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent).toContain(`${100 - sparkUsed}%`));
+      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent)
+        .toMatch(exhausted ? /modelGroups\.settings\.quotaReset/ : `${100 - sparkUsed}%`));
       const edge = view.container.querySelector('svg path[d^="M10 0 C"]')!;
       expect(edge).not.toBeNull();
       expect(edge.getAttribute('stroke-dasharray')).toBe(exhausted ? '3 3' : null);
@@ -1087,10 +1248,11 @@ describe('local subscription accounts that ran out of quota', () => {
   it('keeps the source usable and shows the remaining credits in the warning tone', async () => {
     const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' }, { routes: optedInRoutes });
     try {
-      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('modelGroups.overview.balance.creditsLeft'));
+      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('0% · modelGroups.overview.balance.creditsAmount'));
       expect(cell().className).not.toContain('opacity-60');
       expect(cell().getAttribute('aria-label')).not.toMatch(/quotaReset/);
-      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-warn');
+      expect(cell().querySelector('[data-source-quota-percent]')!.className).toContain('--quota-bar-crit');
+      expect(cell().querySelector('[data-source-credits-balance]')!.className).toContain('--quota-bar-warn');
       expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeNull();
       const route = screen.getByTestId('model-groups-map').querySelector('[data-model-group-node^="route:"] [data-model-group-node-left]')!;
       expect(route.textContent).toBe('0%');
@@ -1116,12 +1278,13 @@ describe('local subscription accounts that ran out of quota', () => {
       await waitFor(() => {
         const badge = cell().querySelector('[data-model-group-node-credits]');
         expect(badge?.textContent).toBe(mode === 'unapproved'
-          ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft');
-        expect(badge?.className).toContain(mode === 'unapproved' ? '--quota-bar-crit' : '--quota-bar-warn');
+          ? '0% · modelGroups.overview.balance.creditsAmountDisabled' : '0% · modelGroups.overview.balance.creditsAmount');
+        expect(badge?.querySelector('[data-source-quota-percent]')?.className).toContain('--quota-bar-crit');
+        expect(badge?.querySelector('[data-source-credits-balance]')?.className).toContain(mode === 'unapproved' ? '--text-secondary' : '--quota-bar-warn');
         if (mode === 'pool') {
           const accountBadge = screen.getByText('sub@example.com').closest('button')?.querySelector('[data-model-group-node-credits]');
-          expect(accountBadge?.textContent).toBe('modelGroups.overview.balance.creditsLeft');
-          expect(accountBadge?.className).toContain('--quota-bar-warn');
+          expect(accountBadge?.textContent).toBe('0% · modelGroups.overview.balance.creditsAmount');
+          expect(accountBadge?.querySelector('[data-source-credits-balance]')?.className).toContain('--quota-bar-warn');
         }
       });
     } finally {
@@ -1137,7 +1300,7 @@ describe('local subscription accounts that ran out of quota', () => {
         expect(balance).not.toBeNull();
         return balance!;
       });
-      const tone = [...mapBalance.classList].find(className => className.includes('--quota-bar-'));
+      const tone = [...mapBalance.querySelector('[data-source-credits-balance]')!.classList].find(className => className.includes('--quota-bar-'));
       expect(tone).toContain('--quota-bar-warn');
       fireEvent.click(screen.getByTestId('model-groups-map').querySelector('button[data-model-group-node^="route:"]')!);
       await waitFor(() => {
@@ -1155,7 +1318,8 @@ describe('local subscription accounts that ran out of quota', () => {
       await waitFor(() => expect(cell().getAttribute('aria-label')).toMatch(/quotaReset/));
       expect(cell().className).toContain('opacity-60');
       expect(cell().querySelector('[data-model-group-node-credits]')).toBeNull();
-      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-crit');
+      expect(cell().querySelector('[data-source-quota-percent]')).toBeNull();
+      expect(cell().querySelector('[data-model-group-node-left]')?.textContent).toMatch(/quotaReset/);
     } finally {
       cleanup();
     }

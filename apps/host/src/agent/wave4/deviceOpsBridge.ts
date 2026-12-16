@@ -10,7 +10,7 @@ import { createAgentTerminationExecutor } from '../../assembly/agent-termination
 import { createDeviceTerminalExecutor } from '../../assembly/device-terminal-executor.js';
 import { orcaMemberOperations } from '../../assembly/orca-profile-operations.js';
 import { assertHostTaskOwner, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
-import { cutoverSharedTasks, type SharedTaskCutover } from '../shared-task-cutover.js';
+import { cutoverSharedTasks, type SharingTransfer } from '../shared-task-cutover.js';
 import { createTerminalDocumentHandoff, type TerminalHandoffPorts, type TerminalSource } from '../m10/terminalDocumentHandoff.js';
 import { bindCaptureTrafficSettlement } from '../m10/captureTrafficSettlement.js';
 import { current, captureWindow, captureDevice, createDeviceOperationOrigin, type OperationAuthority } from '../m10/deviceOperationOrigin.js';
@@ -27,6 +27,19 @@ type Request = HostIpcHandlerContext;
 type Hook = Parameters<ReturnType<typeof createScheduleHookAuthority>['authorize']>[1];
 type Reporter = Parameters<typeof bindCaptureTrafficSettlement>;
 type Shared = Awaited<ReturnType<typeof cutoverSharedTasks>>;
+type Deletion = Pick<Shared, 'withSessionDeletion'>;
+type Generation = {
+  owner: ReturnType<HostTaskWriteAdmissionDeps['readOwnerStamp']>;
+  database: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
+  originalLease: Lease;
+  realm: string;
+};
+const sharing = new WeakMap<Generation['database'], (source: Generation) => Deletion | undefined>();
+
+export function captureSharedTaskDeletion(source: Generation) {
+  return sharing.get(source.database)?.(source);
+}
+
 type Terminal = Pick<TerminalHandoffPorts, 'registration' | 'refresh' | 'windows' | 'spawn'> & {
   opener(sender: object): Omit<TerminalSource, 'profile' | 'lease' | 'holdGeneration' | 'ssh'> | null;
 };
@@ -57,7 +70,7 @@ export interface DeviceOpsPorts extends HostTaskWriteAdmissionDeps {
   approvedHook?: Parameters<typeof createScheduleHookAuthority>[0]['approvedHook'];
   captureReporter?(sender: object): ReturnType<Reporter[1]>;
   log?: Reporter[3];
-  sharedTasks?(): SharedTaskCutover | null;
+  sharedTasks?(): SharingTransfer | null;
 }
 
 function unavailable(): never {
@@ -334,31 +347,96 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
     const db = getCurrentDbClientSnapshot();
     const hold = p.profileHoldGeneration();
     if (!db || db.userId !== input.owner || db.client !== input.db) unavailable();
-    const { connection, credentials, network, client, owner: account } = input;
+    const { connection, credentials, network, owner: account, mode } = input;
+    const client = input.mode === 'borrowed' ? undefined : input.client;
+    const original = input.mode === 'borrowed' ? input.retirement : input.client.original;
+    if (!original) unavailable();
+    const lease = p.admission();
+    const { realm, deviceId } = original;
+    const ownerGeneration = input.ownerGeneration(), dbEpoch = input.dbEpoch();
+    let acquired: Lease | undefined;
+    const checkLoan = () => {
+      if (mode === 'borrowed' && (!lease || p.admission() !== lease || acquired && acquired !== lease ||
+          db.clientEpoch !== dbEpoch)) unavailable();
+    };
     const assertTransfer = () => {
+      checkLoan();
       lifetime.signal.throwIfAborted();
       const owner = p.readOwnerStamp();
       if (p.heldReason() || p.profileHoldGeneration() !== hold || p.isOwnerBoundaryPending() || owner.dataOwnerId !== account ||
-          owner.ownerGeneration !== input.client.original.ownerGeneration ||
+          owner.ownerGeneration !== ownerGeneration ||
           getCurrentDbClientSnapshot()?.client !== input.db) unavailable();
       p.assertWritable();
       input.assertTransfer();
     };
     assertTransfer();
+    const assertOwner = () => {
+      checkLoan();
+      input.assertOwner();
+      if (input.connection !== connection || input.credentials !== credentials || input.network !== network ||
+          input.mode !== mode || input.mode !== 'borrowed' && input.client !== client ||
+          (input.mode === 'borrowed' ? input.retirement : input.client.original) !== original ||
+          input.ownerGeneration() !== ownerGeneration || input.dbEpoch() !== dbEpoch ||
+          input.owner !== account || input.profile !== profile || p.profileDir !== profile ||
+          input.deviceId !== deviceId || db !== getCurrentDbClientSnapshot() ||
+          db.client !== input.db) unavailable();
+      assertHostTaskOwner(p, { dataOwnerId: account, ownerGeneration });
+    };
     const run = async () => {
-      const result = await cutoverSharedTasks({
-        ...input, assertTransfer,
-        assertOwner() {
-          input.assertOwner();
-          if (input.connection !== connection || input.credentials !== credentials || input.network !== network ||
-              input.client !== client || input.owner !== account || db !== getCurrentDbClientSnapshot() || p.isOwnerBoundaryPending() ||
-              getCurrentDbClientSnapshot()?.client !== input.db ||
-              p.readOwnerStamp().dataOwnerId !== input.owner ||
-              p.readOwnerStamp().ownerGeneration !== input.client.original.ownerGeneration) unavailable();
+      const transfer: SharingTransfer = input.mode === 'borrowed' ? {
+        ...input, assertTransfer, assertOwner,
+        async borrow(check: () => void) {
+          const loan = await input.borrow(check);
+          acquired = loan.admission;
+          return { admission: acquired, releaseBorrow: loan.releaseBorrow.bind(loan) };
         },
-      });
+      } : {
+        ...input, assertTransfer, assertOwner,
+        async acquire(check) {
+          const admission = await input.acquire(check);
+          acquired = admission;
+          return admission;
+        },
+      };
+      const result = await cutoverSharedTasks(transfer);
+      if (mode === 'borrowed') {
+        try {
+          assertTransfer();
+          result.assertRetained();
+          if (!acquired || acquired !== lease) unavailable();
+        } catch (error) {
+          await result.rollback();
+          throw error;
+        }
+      }
       shared = result;
       lifetime.signal.throwIfAborted();
+      if (!lease || lease !== acquired) return;
+      const retained = () => {
+        result.assertRetained();
+        if (lifetime.signal.aborted || shared !== result || opening || stopping ||
+            p.admission() !== lease) unavailable();
+        if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+        else lease.assertCurrent();
+      };
+      const deletion = Object.freeze<Deletion>({
+        withSessionDeletion(caller, id, remove) {
+          if (caller.kind !== 'document' || caller.owner !== account) unavailable();
+          const scope = capture();
+          const check = () => { retained(); scope.check(); caller.assertCurrent(); };
+          check();
+          return result.withSessionDeletion({ kind: 'document', owner: account, assertCurrent: check }, id, remove);
+        },
+      });
+      const project = (source: Generation) => {
+        if (source.originalLease !== lease || source.realm !== realm || source.owner.dataOwnerId !== account ||
+            source.owner.ownerGeneration !== ownerGeneration) return;
+        try { retained(); return deletion; } catch { return undefined; }
+      };
+      sharing.set(db, project);
+      lifetime.signal.addEventListener('abort', () => {
+        if (sharing.get(db) === project) sharing.delete(db);
+      }, { once: true });
     };
     opening = run();
     try { await opening; } finally { opening = undefined; }

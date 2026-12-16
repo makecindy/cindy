@@ -605,7 +605,9 @@ async function submit(options: {
     ? { ...options.collab, team: followNewTaskTeamHost(team, target) } : options.collab;
   const noteLeadInputSent = vi.fn();
   const environment = {
-    startNewTaskTeam, teamNeedsReview, setCreateWorkerOpen: vi.fn(),
+    startNewTaskTeam,
+    teamReviewNotice: teamNeedsReview ? 'orca.newTaskTeam.recheckTeam' : undefined,
+    setCreateWorkerOpen: vi.fn(),
     orcaTeamEnableRuns: {
       noteLeadInputSent,
       captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
@@ -937,6 +939,55 @@ describe('draft remote creation failures', () => {
     });
     return renderToStaticMarkup(alert);
   }
+
+  it.each([false, true])('keeps the real preview after device removal during creation (ACP: %s)', async (acp) => {
+    const { remoteProjectsStore: store } = await vi.importActual<typeof import('@/features/device-link/remoteProjectsStore')>(
+      '@/features/device-link/remoteProjectsStore',
+    );
+    store.clear();
+    const restore = Object.entries(remoteProjectsStore).map(([name, spy]) => {
+      const implementation = spy.getMockImplementation();
+      spy.mockImplementation((...args: unknown[]) => Reflect.apply(store[name as keyof typeof store], store, args));
+      return () => {
+        spy.mockReset();
+        if (implementation) spy.mockImplementation((...args: unknown[]) => Reflect.apply(implementation, undefined, args));
+      };
+    });
+    try {
+      const navigate = vi.fn();
+      const result = await submit({
+        deviceId: 'task-computer', navigate, message: 'Keep this unsent draft',
+        ...(acp ? { activePluginEngine: syntheticPluginEngine } : {}),
+        createRemote: async () => {
+          store.removeDevice('task-computer');
+          throw new Error(ipcPrefix + '[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+        },
+      });
+      const preview = store.getCreationPreview('remote-created');
+      expect(preview?.editAfterFailure).toBeTypeOf('function');
+      expect(preview?.failureMessage).toBe(accessGuidance);
+      expect(preview?.message.content).toBe('Keep this unsent draft');
+      expect(store.wasDeviceExplicitlyRemoved('task-computer')).toBe(true);
+      expect(store.getDeviceIds()).toEqual([]);
+      expect(result.toastError).toHaveBeenCalledExactlyOnceWith(accessGuidance);
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      store.removeDevice('task-computer');
+      expect(store.getCreationPreview('remote-created')?.editAfterFailure).toBe(preview!.editAfterFailure);
+      const markup = renderFailureAlert({ ...preview!, editAfterFailure: preview!.editAfterFailure! });
+      expect(markup).toContain(accessGuidance);
+      expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
+      await preview!.editAfterFailure!();
+      expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        'remote-create-draft-remote-created', expect.objectContaining({ clientId: expect.any(String) }),
+      );
+      expect(navigate).toHaveBeenLastCalledWith('/cc-agent/new', expect.objectContaining({ replace: true }));
+      expect(store.getCreationPreview('remote-created')).toBeUndefined();
+      expect(result.invokeRemote.mock.calls.filter(([, channel]) => channel === 'maker:create-session')).toHaveLength(1);
+    } finally {
+      store.clear();
+      restore.forEach(reset => reset());
+    }
+  });
 
   const deniedErrors = [
     '[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target',

@@ -12,7 +12,7 @@ import {
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
 import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { useSessionUsageMoney } from '@/hooks/useSessionUsageMoney';
@@ -131,7 +131,19 @@ export function PluginEngineUsageChip({
 }) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
-  const [usage, setUsage] = useState<GhostHarnessUsage | null>(null);
+  const peekTask = sessionId ? {
+    sessionId,
+    ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
+  } : undefined;
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${deviceId ?? ''}:${engineKey}:${sessionId ?? ''}:${hosted ? '1' : '0'}:${hostedForDeviceId ?? ''}`;
+  const [usageState, setUsageState] = useState<{ targetKey: string; usage: GhostHarnessUsage | null }>(() => ({
+    targetKey,
+    usage: peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask),
+  }));
+  const usage = usageState.targetKey === targetKey
+    ? usageState.usage
+    : peekPluginEngineUsage(ownerForPeek, deviceId, engineKey, peekTask);
   const [now, setNow] = useState(Date.now);
   const refresh = useRef<() => void>(() => {});
 
@@ -161,7 +173,7 @@ export function PluginEngineUsageChip({
       pending = false;
       if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       setNow(Date.now());
-      setUsage(snapshot);
+      setUsageState({ targetKey, usage: snapshot });
       if (deviceId && !snapshot && !retriedMissingUsage) {
         retriedMissingUsage = true;
         timer = setTimeout(check, Math.max(0, nextRead - Date.now()) + 1);
@@ -190,7 +202,7 @@ export function PluginEngineUsageChip({
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId]);
+  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId, targetKey]);
 
   const wasRunning = useRef(running);
   useEffect(() => {

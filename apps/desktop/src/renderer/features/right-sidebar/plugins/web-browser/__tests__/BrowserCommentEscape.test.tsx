@@ -2,6 +2,11 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement, useState } from 'react';
+import { Editor, Extension } from '@tiptap/core';
+import Document from '@tiptap/extension-document';
+import Paragraph from '@tiptap/extension-paragraph';
+import Text from '@tiptap/extension-text';
+import { ComposerEscapePassthrough } from '@/components/new-chat/composerEscape';
 import type { WebviewTag } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -371,6 +376,97 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
       expect(screen.getByRole('button', { name: 'rightSidebar.browser.comment' })).toBeTruthy();
     }
   });
+
+  it.each(['starting', 'selecting', 'pending'] as const)(
+    'handles idle Escape through real TipTap in %s mode',
+    async (mode) => {
+      render(createElement(BrowserTabBody, {
+        state: { url: 'file:///tmp/page.html', title: 'Page', favicon: null, isAudible: false },
+        ctx: makeCtx(), active: true, shellVisible: true,
+      }));
+      const composer = document.createElement('div');
+      composer.dataset.chatInputRoot = '';
+      document.body.appendChild(composer);
+      const editor = new Editor({
+        element: composer,
+        extensions: [Document, Paragraph, Text, ComposerEscapePassthrough],
+      });
+      try {
+        if (mode === 'starting') {
+          fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.browser.comment' }));
+        } else {
+          await enterSelectingMode();
+        }
+        if (mode === 'pending') {
+          act(() => webview.dispatchIpc(BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL, TARGET));
+          expect(screen.getByPlaceholderText('rightSidebar.browser.commentPlaceholder')).toBeTruthy();
+        }
+        editor.view.dom.focus();
+        const event = dispatchEscape(editor.view.dom, { keyCode: 27 });
+        expect(event.defaultPrevented).toBe(true);
+        expect(webview.lastCommand().command).toBe(mode === 'pending'
+          ? BROWSER_COMMENT_CANCEL_PENDING_CHANNEL : BROWSER_COMMENT_EXIT_MODE_CHANNEL);
+        if (mode === 'pending') {
+          await webview.ackLastCommand(true);
+          editor.view.dom.focus();
+          dispatchEscape(editor.view.dom, { keyCode: 27 });
+          expect(webview.lastCommand().command).toBe(BROWSER_COMMENT_EXIT_MODE_CHANNEL);
+        }
+        expect(screen.queryByText('rightSidebar.browser.commentModeHint')).toBeNull();
+      } finally {
+        editor.destroy();
+        composer.remove();
+      }
+    },
+  );
+
+  it.each(['handler', 'plugin', 'capture', 'repeat', 'modified', 'IME', 'overlay'] as const)(
+    'yields real TipTap Escape to %s',
+    async (consumer) => {
+      render(createElement(BrowserTabBody, {
+        state: { url: 'file:///tmp/page.html', title: 'Page', favicon: null, isAudible: false },
+        ctx: makeCtx(), active: true, shellVisible: true,
+      }));
+      const composer = document.createElement('div');
+      composer.dataset.chatInputRoot = '';
+      document.body.appendChild(composer);
+      const consume = vi.fn(() => true);
+      const editor = new Editor({
+        element: composer,
+        extensions: [Document, Paragraph, Text, ComposerEscapePassthrough, Extension.create({
+          name: 'escapeConsumer', priority: 0,
+          addKeyboardShortcuts: () => ({ Escape: () => consumer === 'plugin' && consume() }),
+        })],
+        editorProps: { handleKeyDown: () => consumer === 'handler' ? consume() : false },
+      });
+      const onCapture = (event: KeyboardEvent) => {
+        if (consumer === 'capture') event.preventDefault();
+      };
+      const overlay = document.createElement('div');
+      if (consumer === 'overlay') {
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+      }
+      window.addEventListener('keydown', onCapture, true);
+      try {
+        await enterSelectingMode();
+        document.body.appendChild(overlay);
+        const count = webview.send.mock.calls.length;
+        dispatchEscape(editor.view.dom, {
+          keyCode: 27, repeat: consumer === 'repeat',
+          ctrlKey: consumer === 'modified', isComposing: consumer === 'IME',
+        });
+        expect(webview.send.mock.calls.length).toBe(count);
+        expect(screen.getByText('rightSidebar.browser.commentModeHint')).toBeTruthy();
+        if (consumer === 'handler' || consumer === 'plugin') expect(consume).toHaveBeenCalledOnce();
+      } finally {
+        window.removeEventListener('keydown', onCapture, true);
+        editor.destroy();
+        composer.remove();
+        overlay.remove();
+      }
+    },
+  );
 
   it('exits during starting before enter ACK and ignores the late enter acknowledgement', async () => {
     render(

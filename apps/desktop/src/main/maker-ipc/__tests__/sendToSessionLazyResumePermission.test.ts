@@ -515,6 +515,7 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
       source: { permissionMode, planModeEnabled },
     };
     const getSessionMeta = async (id: string) => ({ id, agentKind: 'codex' as const,
+      workspaceKind: 'project' as const, projectDir: '/fixture/project',
       workDir: '/tmp/fixture/source', model: 'remote-model', providerId: 'remote-only-provider',
       agentDeviceId: 'other-computer', sdkSessionId: `sdk-${id}` });
     const h = botTaskDispatchHarness(rows, {}, {
@@ -540,6 +541,8 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
     expect(admitLocalSession).not.toHaveBeenCalled();
     expect(h.bootstrapped).toHaveLength(1);
     expect(h.bootstrapped[0]).toMatchObject({ id: target, permissionMode, planMode: rows[target]!.planModeEnabled });
+    expect(h.bootstrapped[0]).toMatchObject({ workspaceKind: 'project', projectDir: '/fixture/project' });
+    expect(h.bootstrapped[0]).not.toHaveProperty('isNewMakerTask');
     expect(h.sentTo).toEqual([{ sessionId: target, planMode: false }]);
   }
 });
@@ -1568,11 +1571,12 @@ it.each([
 ])('preserves resolved membership during creation ($projectDir, cwd=$workingDir, worktree=$useWorktree)', async ({ projectDir, workingDir, useWorktree }) => {
   const executionDir = useWorktree ? '/repo/.cindy-worktrees/child' : workingDir ?? '/managed/dialogues/new-child';
   const workspaceKind = projectDir === null ? 'dialogue' : 'project';
-  const row = { id: 'new-child', permissionMode: 'auto', planModeEnabled: false, workingDir: executionDir, workspaceKind };
+  const row = { id: 'new-child', source: 'desktop', permissionMode: 'auto', planModeEnabled: false, workingDir: executionDir, workspaceKind };
   const open = vi.fn(async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
     ({ row, value: await create(row, async () => {}) }));
   const h = botTaskDispatchHarness({ 'new-child': row }, {}, {
     openSession: open,
+    getSessionRowSnapshotStrict: async () => null,
     validateHandoffWorkingDir: async (dir: string) => ({ ok: true, dir }),
     broadcastSessionCreated: vi.fn(),
     worktreeManager: {},
@@ -1586,6 +1590,8 @@ it.each([
     projectDir, workingDir: workingDir === undefined ? '' : executionDir, workspaceKind,
   }) }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({ projectDir, workingDir: executionDir });
+  const probe = h.bootstrapped[0]?.isNewMakerTask as () => Promise<boolean>;
+  await expect(probe()).resolves.toBe(workspaceKind === 'project');
 });
 
 it.each([
@@ -2293,6 +2299,27 @@ describe('idle forwarded request authorization', () => {
     });
     expect(conflict).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
+});
+
+it('captures scheduler permissions before enqueue and uses the replacement only for recovered acceptance', async () => {
+  const createOpts = { permissionMode: 'auto', planMode: false };
+  const onQueuedPermissions = vi.fn();
+  const onAccepted = vi.fn();
+  const register = vi.fn();
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+    buildSessionControlInputItem: async () => ({ createOpts }),
+    inputCoordinator: { ensureQueueRestored: async () => {}, enqueue: () => {
+      expect(onQueuedPermissions).toHaveBeenCalledExactlyOnceWith({ permissionMode: 'auto', planMode: false });
+      Object.assign(createOpts, { permissionMode: 'ask', planMode: true });
+    } },
+    orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: register },
+  });
+  await h.enqueueGroupMessage({ targetSessionId: 'child', clientId: 'scheduled', onQueuedPermissions, onAccepted });
+  const accept = register.mock.calls[0][1];
+  await accept(createOpts);
+  expect(onAccepted).toHaveBeenLastCalledWith({ permissionMode: 'auto', planMode: false });
+  await accept({ ...createOpts, recovered: true });
+  expect(onAccepted).toHaveBeenLastCalledWith({ permissionMode: 'ask', planMode: true, recovered: true });
 });
 
 describe('group dispatch cancellation during preparation', () => {

@@ -1,3 +1,4 @@
+import { assertMcpAppCardSource, assertMcpAppServerSource, assertMcpAppSessionOpen, assertMcpAppSessionOwner, isMcpAppDocumentCurrent, mcpAppViewOpenKey, ownsMcpAppView, type McpAppViewSession } from './viewSessionCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { isCanonicalBase64 } from '@cindy/maker-shared';
@@ -303,7 +304,7 @@ function isViewStateSave(message: JSONRPCMessage): boolean {
   return 'method' in message && [VIEW_STATE_METHOD, 'ui/set-view-state'].includes(message.method);
 }
 
-interface View {
+interface View extends McpAppViewSession {
   suspended: boolean;
   hiddenSuspended?: boolean;
   resuming?: boolean;
@@ -327,10 +328,6 @@ interface View {
     expiresAt: number;
     generation: number;
   };
-  openId?: string;
-  owner: object;
-  caller: string;
-  sessionId: string | null;
   clientId: string;
   record?: McpAppRecord;
   resourceBinding?: McpAppResourceBinding;
@@ -340,7 +337,6 @@ interface View {
   bridge: AppBridge;
   transport: ViewTransport;
   initialized: boolean;
-  generation: number;
   documentTransport: Transport;
   documentReady: Promise<void>;
   restartDocument(): Promise<void>;
@@ -427,7 +423,7 @@ export class McpAppsHost {
     const owner = this.captureOwner();
     const assertCurrent = async () => {
       signal.throwIfAborted();
-      if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
+      this.assertOwner(owner);
       await source.assertCurrent();
     };
     await assertCurrent();
@@ -450,7 +446,7 @@ export class McpAppsHost {
   }
 
   assertOwner(owner: object): void {
-    if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
+    assertMcpAppSessionOwner(this.deps.owner(), owner);
   }
 
   registerConnection(connection: AppConnection, owner = this.captureOwner()): string {
@@ -509,7 +505,7 @@ export class McpAppsHost {
     acceptsViewPackage = false,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
-    const key = JSON.stringify([caller, sessionId, openId ?? randomUUID()]);
+    const key = mcpAppViewOpenKey(caller, sessionId, openId ?? randomUUID());
     this.pruneCancelledOpens();
     if (this.cancelledOpens.get(key)?.owner === owner) throw new Error('MCP_APP_OPEN_CANCELLED');
     if (this.opening.has(key) || this.opening.size >= 256) throw new Error('MCP_APP_VIEW_LIMIT');
@@ -523,7 +519,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage),
+        this.openView(owner, caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage),
         cancelled,
       ]);
     } finally {
@@ -534,7 +530,7 @@ export class McpAppsHost {
   }
 
   async cancelOpen(caller: string, sessionId: string | null, openId: string): Promise<void> {
-    const key = JSON.stringify([caller, sessionId, openId]);
+    const key = mcpAppViewOpenKey(caller, sessionId, openId);
     this.pruneCancelledOpens();
     if (this.cancelledOpens.size >= 512)
       this.cancelledOpens.delete(this.cancelledOpens.keys().next().value!);
@@ -543,12 +539,7 @@ export class McpAppsHost {
     if (pending && pending.owner === this.deps.owner())
       pending.abort.abort(new Error('MCP_APP_OPEN_CANCELLED'));
     for (const [id, view] of this.views) {
-      if (
-        view.owner === this.deps.owner() &&
-        view.caller === caller &&
-        view.sessionId === sessionId &&
-        view.openId === openId
-      )
+      if (ownsMcpAppView(view, this.deps.owner(), caller, sessionId) && view.openId === openId)
         await this.disposeView(id, view);
     }
   }
@@ -571,6 +562,7 @@ export class McpAppsHost {
   }
 
   private async openView(
+    owner: object,
     caller: string,
     sessionId: string | null,
     clientId: string,
@@ -581,24 +573,29 @@ export class McpAppsHost {
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
     acceptsViewPackage = false,
   ): Promise<McpAppDocument> {
+    const assertOpeningCurrent = () => {
+      signal.throwIfAborted();
+      this.assertOwner(owner);
+    };
     await this.sweep();
-    signal.throwIfAborted();
-    const owner = this.deps.owner();
-    if (!owner) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
+    assertOpeningCurrent();
     if (this.callerAtViewLimit(caller))
       throw new Error('MCP_APP_VIEW_LIMIT');
-    if (!resourceBinding && sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+    if (!resourceBinding) assertMcpAppSessionOpen(sessionId, true);
     let record = resourceBinding ? undefined : await this.deps.readCard(sessionId!, clientId);
     await resourceBinding?.assertCurrent();
     await resourceBinding?.assertOperation?.();
-    signal.throwIfAborted();
+    assertOpeningCurrent();
     const serverId = resourceBinding?.serverId ?? record!.serverId;
     const serverRevision = resourceBinding?.serverRevision ?? record!.serverRevision;
     const resourceUri = resourceBinding?.resourceUri ?? record!.resourceUri;
     const config = resourceBinding?.config ?? this.deps.config(serverId);
-    if (!config || this.serverRevision(config) !== serverRevision)
-      throw new Error('MCP_APP_SERVER_CHANGED');
-    config.plugin?.assertCurrent(sessionId ?? undefined);
+    assertMcpAppServerSource(config, serverRevision, candidate => this.serverRevision(candidate), sessionId);
+    const assertOpeningSource = () => {
+      assertOpeningCurrent();
+      assertMcpAppServerSource(resourceBinding?.config ?? this.deps.config(serverId),
+        serverRevision, candidate => this.serverRevision(candidate), sessionId);
+    };
     const remote = caller.startsWith('device:');
     const page = config.plugin?.assetPage(resourceUri);
     const packagePage = remote && acceptsViewPackage && viewPackagesEnabled() ? page : undefined;
@@ -612,7 +609,7 @@ export class McpAppsHost {
     if (record && !registered && !record.result && !record.cancelled) {
       record = { ...record, cancelled: 'Tool execution interrupted before completion' };
       await this.updateResult(sessionId!, clientId, record, owner);
-      signal.throwIfAborted();
+      assertOpeningSource();
     }
     const connection =
       registered?.owner === owner && !registered.connection.isClosed
@@ -624,15 +621,16 @@ export class McpAppsHost {
     let liveView: View | undefined;
     try {
       const client = await connection.getClient();
-      signal.throwIfAborted();
+      assertOpeningSource();
       const tool = record ? (await connection.tools(signal)).find((item) => item.name === record!.tool.name) : undefined;
+      assertOpeningSource();
       if (record && (!tool || uiToolUri(tool) !== resourceUri))
         throw new Error('MCP_APP_TOOL_UNAVAILABLE');
       const resourceKey = JSON.stringify([serverId, serverRevision, config.plugin?.packageSha256, resourceUri]);
       let resource = config.plugin ? this.resourceCache.get(owner, resourceKey) : undefined;
       if (!resource) {
         const loaded = await connection.resource(resourceUri, signal);
-        signal.throwIfAborted();
+        assertOpeningSource();
         const parsed = readAppResource(loaded.result, resourceUri, loaded.meta);
         resource = { ...parsed, policy: appCsp(parsed.meta) };
         if (config.plugin) this.resourceCache.set(owner, resourceKey, resource);
@@ -652,7 +650,7 @@ export class McpAppsHost {
         !!this.deps.sendComposerAttachment && (this.deps.composerCaller?.(caller) ?? true);
       const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
       await resourceBinding?.assertCurrent();
-      if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
+      assertOpeningSource();
       if (this.callerAtViewLimit(caller))
         throw new Error('MCP_APP_VIEW_LIMIT');
       const viewId = randomUUID();
@@ -688,7 +686,7 @@ export class McpAppsHost {
         if (liveView && this.views.get(viewId) === liveView)
           this.context(caller, sessionId, viewId, { cindy: liveView.context.cindy });
       }, signal);
-      signal.throwIfAborted();
+      assertOpeningSource();
       const { toolInfo: _untrustedToolInfo, cindy: _untrustedCindy, ...environmentContext } = hostContext;
       const localEnvironment = config.plugin && caller.startsWith('renderer:')
         ? this.deps.localPluginEnvironment(caller) : undefined;
@@ -760,9 +758,9 @@ export class McpAppsHost {
           const next = view.bridge = createBridge(view.context);
           const generation = view.generation;
           await old.close();
-          if (this.views.get(viewId) !== view || view.generation !== generation) return;
+          if (!isMcpAppDocumentCurrent(view, this.views.get(viewId), generation)) return;
           await connectDocument(next);
-          if (view.composerDrag && this.views.get(viewId) === view && view.generation === generation)
+          if (view.composerDrag && isMcpAppDocumentCurrent(view, this.views.get(viewId), generation))
             await transport.send({ jsonrpc: '2.0', method: DRAG_TICKETS_INVALIDATED });
         },
         inputSent: false,
@@ -821,13 +819,19 @@ export class McpAppsHost {
       const connectDocument = async (bridge: AppBridge): Promise<void> => {
         view.assets?.invalidatePending();
         const generation = view.generation;
+        const isCurrentDocument = () => isMcpAppDocumentCurrent(view, this.views.get(viewId), generation);
+        const assertCurrentDocument = () => {
+          const current = this.ownedView(caller, sessionId, viewId);
+          if (!isCurrentDocument()) throw new Error('MCP_APP_DOCUMENT_CHANGED');
+          this.assertViewServer(current);
+        };
         const assertCurrent = async () => {
           await this.waitUntilActive(viewId, view);
-          if (view.generation !== generation) throw new Error('MCP_APP_DOCUMENT_CHANGED');
+          if (!isCurrentDocument()) throw new Error('MCP_APP_DOCUMENT_CHANGED');
           await assertView();
           await this.waitUntilActive(viewId, view);
           await resourceBinding?.assertOperation?.();
-          if (view.generation !== generation) throw new Error('MCP_APP_DOCUMENT_CHANGED');
+          assertCurrentDocument();
         };
         let initializeId: string | number | undefined;
         let restored: { value: unknown } | undefined;
@@ -849,7 +853,7 @@ export class McpAppsHost {
                 timer = setTimeout(() => reject(viewStateError('CINDY_VIEW_STATE_STORAGE_UNAVAILABLE')), 2_000);
               }),
             ]);
-            if (view.generation === generation && initializeId === id && this.views.get(viewId) === view) {
+            if (initializeId === id && isMcpAppDocumentCurrent(view, this.views.get(viewId), generation)) {
               this.view(caller, sessionId, viewId);
               restored = { value };
             }
@@ -874,7 +878,7 @@ export class McpAppsHost {
         const scopedTransport: Transport = {
           async start() {},
           send: async (message) => {
-            if (this.views.get(viewId) !== view || view.generation !== generation) return;
+            if (!isCurrentDocument()) return;
             if (!view.initialized && 'method' in message && message.method === 'ui/notifications/host-context-changed') return;
             if ('id' in message && message.id === initializeId && 'result' in message && restored) {
               const result = message.result as Record<string, unknown>;
@@ -927,12 +931,14 @@ export class McpAppsHost {
           const current = await connection.getClient(signal);
           await check();
           signal.throwIfAborted();
+          assertCurrentDocument();
           return current;
         };
         const currentResult = async <T>(pending: Promise<T>, signal: AbortSignal, check = assertCurrent): Promise<T> => {
           const result = await pending;
           await check();
           signal.throwIfAborted();
+          assertCurrentDocument();
           return result;
         };
         bridge.oninitialized = () => {
@@ -1056,6 +1062,8 @@ export class McpAppsHost {
               ...(typeof token === 'string' || typeof token === 'number' ? { onProgress: progress.update } : {}),
             }, invoke);
             const projected = view.files ? await view.files.project(result) : result;
+            assertCurrentDocument();
+            extra.signal.throwIfAborted();
             if (!view.files) collectComposerAttachmentResources(projected, view.composerAttachmentResources);
             return projected;
           } finally {
@@ -1235,12 +1243,16 @@ export class McpAppsHost {
               if (!view.files) throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
               await view.files.describeGranted(content.uri);
             }
+            await assertCurrent();
+            extra.signal.throwIfAborted();
             const result = await this.deps.downloadFile!({ content, signal: extra.signal, assertCurrent,
               readGranted: uri => {
                 if (!view.files) throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
                 return view.files.readGranted(uri, extra.signal);
               },
             });
+            assertCurrentDocument();
+            extra.signal.throwIfAborted();
             if (result.isError) return result;
           }
           return {};
@@ -1384,13 +1396,7 @@ export class McpAppsHost {
         const latest = await this.deps.readCard(sessionId!, clientId);
         signal.throwIfAborted();
         this.view(caller, sessionId, viewId);
-        if (
-          latest.serverId !== record!.serverId ||
-          latest.serverRevision !== record!.serverRevision ||
-          latest.resourceUri !== record!.resourceUri ||
-          latest.tool.name !== record!.tool.name
-        )
-          throw new Error('MCP_APP_CARD_UNAVAILABLE');
+        assertMcpAppCardSource(record!, latest);
         if (view.record && !view.record.result && !view.record.cancelled) view.record = latest;
       } catch (error) {
         await this.disposeView(viewId, view);
@@ -1473,13 +1479,7 @@ export class McpAppsHost {
       throw error;
     }
     this.view(view.caller, view.sessionId, id);
-    if (
-      latest.serverId !== view.record.serverId ||
-      latest.serverRevision !== view.record.serverRevision ||
-      latest.resourceUri !== view.record.resourceUri ||
-      latest.tool.name !== view.record.tool.name
-    )
-      throw new Error('MCP_APP_CARD_UNAVAILABLE');
+    assertMcpAppCardSource(view.record, latest);
   }
 
   async viewPackageOperation(caller: string, sessionId: string | null, id: string, ticket: string, offset?: number) {
@@ -1550,24 +1550,21 @@ export class McpAppsHost {
 
   private ownedView(caller: string, sessionId: string | null, id: string): View {
     const view = this.views.get(id);
-    if (
-      !view ||
-      view.caller !== caller ||
-      view.sessionId !== sessionId ||
-      view.owner !== this.deps.owner()
-    )
+    if (!view || !ownsMcpAppView(view, this.deps.owner(), caller, sessionId))
       throw new Error('MCP_APP_VIEW_UNAVAILABLE');
     return view;
   }
 
   private view(caller: string, sessionId: string | null, id: string): View {
     const view = this.ownedView(caller, sessionId, id);
-    const config = view.resourceBinding?.config ?? this.deps.config(view.serverId);
-    if (!config || this.serverRevision(config) !== view.serverRevision)
-      throw new Error('MCP_APP_SERVER_CHANGED');
-    config.plugin?.assertCurrent(sessionId ?? undefined);
+    this.assertViewServer(view);
     view.lastUsed = Date.now();
     return view;
+  }
+
+  private assertViewServer(view: View): void {
+    const config = view.resourceBinding?.config ?? this.deps.config(view.serverId);
+    assertMcpAppServerSource(config, view.serverRevision, candidate => this.serverRevision(candidate), view.sessionId);
   }
 
   private async waitUntilActive(id: string, view: View, closingPoll = false): Promise<void> {

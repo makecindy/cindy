@@ -432,6 +432,7 @@
     "joinedTab": "参加した共有",
     "reconnecting": "再接続中…",
     "ownedLoadFailed": "取得できません",
+    "statusUnconfirmed": "共有状態を確認できません。再読み込みしてください。",
     "loadingOwned": "取得中…",
     "retryAction": "再読み込み",
     "invitationCopyFailed": "招待リンクをコピーできませんでした。もう一度お試しください。",
@@ -1444,7 +1445,8 @@
     "privacyScreen": "接続中にプライバシースクリーンを表示",
     "privacyScreenHint": "リモート操作中、このパソコンの画面を覆います。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
     "privacyActive": "プライバシースクリーンがオンです。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
-    "privacyFailed": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。接続先が Mac の場合は、その Mac で実行中の Cindy に制御の権限があるか確認してください。",
+    "privacyFailed": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。",
+    "privacyPermissionRequired": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。接続先が Mac の場合は、その Mac で実行中の Cindy に制御の権限があるか確認してください。",
     "hostMute": "操作先をミュート",
     "hostMuteHint": "接続中は操作先の音声をミュートします",
     "hostMuteFailed": "操作先のミュート状態を変更できません",
@@ -2490,6 +2492,22 @@
       "deviceUnavailable": "利用不可"
     },
     "appearance": {
+      "userBubble": {
+        "title": "自分のメッセージの吹き出しの色",
+        "presets": "カラー",
+        "default": "デフォルト",
+        "peach": "したがき",
+        "yellow": "あさひ",
+        "sage": "ひらめき",
+        "blue": "ゆめ",
+        "lavender": "よるねこ",
+        "red": "くびわ",
+        "custom": "カスタムカラー",
+        "preview": "メッセージのプレビュー",
+        "sampleUser": "今日のアイデアを整理して。",
+        "sampleAssistant": "一緒にアイデアを整理しましょう。",
+        "hint": "ライト／ダークモードに合わせて明るさを自動調整します。この端末にのみ保存されます。"
+      },
       "chatLayout": {
         "label": "チャットのレイアウト",
         "standard": "標準",
@@ -7542,7 +7560,7 @@
           "defaultWorkspaceChip": "デフォルト: {{name}}",
           "defaultWorkspaceAria": "タスク発行時に使う既定のプロジェクトを選択",
           "defaultWorkspaceRadioAria": "「{{name}}」を既定のプロジェクトに設定",
-          "defaultWorkspaceRowHint": "選択中が既定のプロジェクトです。Telegram・Feishu / Lark・X・Discord でプロジェクトを個別に選んでいない会話のタスクはここで実行されます。",
+          "defaultWorkspaceRowHint": "選択中が既定のプロジェクトです。Telegram・Feishu / Lark・X・Discord・WeCom でプロジェクトを個別に選んでいない会話のタスクはここで実行されます。",
           "defaultProjectTag": "既定",
           "defaultProjectFullAccessWarning": "既定のプロジェクト「{{name}}」の権限はフルアクセスです。どのグループから @ で呼ばれても、この中でフルアクセスで実行されます。",
           "sharedSettingsPointer": "プロジェクト・モデル・権限はすべての公式ボットで共通です。",
@@ -7817,6 +7835,39 @@
             "copy": "コードをコピー",
             "copied": "連携コードをコピーしました",
             "hint": "Discord の DM でこのコードを Cindy bot に送信するか、Discord で /bind を実行してコードを入力してください。Cindy をまだ追加していない場合は、先に Discord に追加してください。"
+          }
+        },
+        "wecom": {
+          "description": "WeCom アカウントを連携し、組織の WeCom bot の DM やグループチャットで {{appName}} にタスクを依頼できます。",
+          "disabledHint": "スイッチをオンにすると連携コードが発行されます。WeCom で組織の {{appName}} bot に送信して連携を完了してください。",
+          "toggleAria": "WeCom（組織）接続を切り替える",
+          "connect": "WeCom と連携",
+          "cancel": "連携をキャンセル",
+          "retry": "連携を再試行",
+          "unlink": "WeCom の連携を解除",
+          "unlinkConfirmTitle": "WeCom（組織）の連携を解除しますか？",
+          "unlinkConfirmDescription": "WeCom からこのデバイスへメッセージを送れなくなります。ローカルプロジェクトとほかのチャネルには影響しません。",
+          "status": {
+            "checking": "サーバーの対応状況を確認中…",
+            "unavailable": "このサーバーでは利用できません",
+            "disabled": "無効",
+            "none": "未連携",
+            "pending": "連携コードを {{appName}} bot に送信してください",
+            "awaiting_confirmation": "WeCom で連携を確認してください",
+            "confirmed": "{{user}} と連携済み",
+            "denied": "連携が拒否されました",
+            "expired": "連携コードの期限が切れました",
+            "failed": "連携に失敗しました",
+            "revoked": "連携を解除しました",
+            "superseded": "別のデバイスに連携されています",
+            "botNotConfigured": "組織で WeCom bot がまだ設定されていません。組織の管理者にお問い合わせください。",
+            "personalAccount": "組織アカウントでのみ利用できます。組織アカウントでサインインしてください。"
+          },
+          "bindCode": {
+            "label": "連携コード",
+            "copy": "コードをコピー",
+            "copied": "連携コードをコピーしました",
+            "hint": "WeCom の DM でこのコードを組織の {{appName}} bot に送信するか、/bind に続けてコードを送信してください。"
           }
         }
       },
@@ -8303,6 +8354,7 @@
         "providerX": "X",
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "WeCom（組織）",
         "requireConnected": "{{provider}} 接続後に編集できます（上のスイッチをオンにして接続をお待ちください）。",
         "offlineLocal": "{{provider}} に接続できない間、変更はこのコンピューターに保存されます。再接続後にチャットのモデルカードへ同期します。",
         "requireBinding": "先に {{provider}} アカウントの連携を完了してください。",
@@ -9865,7 +9917,6 @@
         "chatAria": "{{name}} と会話",
         "manageAction": "管理",
         "manageAria": "{{name}} を管理",
-        "agentInvoked": "Agent が自動で呼び出し",
         "oauthAuthorizationExpired": "認証期限切れ・再接続が必要",
         "installAria": "{{name}} をインストール"
       },
@@ -12190,6 +12241,7 @@
       "cancellingAction": "キャンセル中…",
       "finalizingAction": "完了処理中…",
       "cancelHint": "安全にキャンセルできます。元のデータベースを保持して Cindy の起動を続けます。",
+      "recoveryHint": "データベースを復元中です。現在はキャンセルできません。",
       "cancellingHint": "クリーンアップを停止中です。元のデータベースは変更されません。",
       "finalizingHint": "データベースを安全に置き換えています。Cindy を終了しないでください。"
     },
@@ -14269,6 +14321,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}は待機期限内に処理を開始できませんでした。今回のリクエストは終了しました。\n仲間のオーナーに、所属するパソコンで Cindy が正常に動作し、ネットワークに接続されているか確認してもらってください。"
         },
+        "effortRecovery": {
+          "buddy": "{{name}} のモデルは選択した推論強度に対応していません。\n仲間の設定でモデルまたは推論強度を選び直し、もう一度メンションしてください。",
+          "group": "{{name}} のモデルは選択した推論強度に対応していません。\n「グループ実行設定」でモデルまたは推論強度を選び直し、もう一度メンションしてください。"
+        },
         "modelUnavailableRecovery": {
           "assistant": "リクエストを送った方は、グループ設定で自分が選んだ実行コンピューターを確認してください。そのコンピューターの「新しいタスク」で利用可能なモデルかスマートルートを選び、新しいトピックで再試行してください。",
           "buddy": "仲間の設定で接続済みの利用可能なモデルを選び、メッセージを再送してください。",
@@ -14786,6 +14842,13 @@
             "runtimeSectionTitle": "グループ実行設定",
             "guestSectionTitle": "グループメンバーの質問と権限",
             "scopeCaption": "変更はこのグループの次の返信から反映され、このコンピューターにのみ適用されます。",
+            "scopeCaptionRemote": "変更はこのグループの次の返信から反映され、{{device}} に適用されます。",
+            "scopeCaptionRemoteUnknown": "変更はこのグループの次の返信から反映され、仲間のいるパソコンに適用されます。",
+            "remoteOfflineNotice": "{{device}} がオフラインのため、グループ実行設定や細かい権限設定は変更できません。",
+            "remoteControlOffNotice": "{{device}} でリモート操作がオフになっているため、グループ実行設定や細かい権限設定は変更できません。",
+            "remoteUnsupportedNotice": "{{device}} の Cindy を最新バージョンに更新すると、ここで完全なグループ実行設定と権限を編集できます。",
+            "remoteLoadFailedNotice": "{{device}} に接続してグループ実行設定を読み込めませんでした。",
+            "remoteRetry": "再試行",
             "statusPaused": "メンバー返信停止中",
             "statusReadOnly": "プロジェクト読み取り専用",
             "statusAuto": "自動承認まで",
@@ -15409,7 +15472,7 @@
       },
       "remove": "削除",
       "removeAria": "{{platform}} を削除",
-      "empty": "既存のボットを追加するか、下で個人用 WeChat を接続すると、{{name}} がそこで返信します。",
+      "empty": "「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せられます。",
       "feishuReply": {
         "reactions": "絵文字リアクション",
         "reactionsHint": "メッセージを受信したときに絵文字で自動的に反応します。",
@@ -15429,6 +15492,41 @@
         "mode": {
           "mention": "@ のみ",
           "always": "常時"
+        }
+      },
+      "plugin": {
+        "disabled": "プラグインは無効です",
+        "uninstalled": "プラグインはアンインストール済みです",
+        "settings": "プラグイン設定",
+        "find": "プラグインを探す",
+        "removeDescription": "プラグインと {{name}} の接続を解除します。これまでの会話履歴は残ります。",
+        "platforms": "プラグインのプラットフォーム",
+        "privateChatConfigured": "自分の個別チャットへの許可あり",
+        "privateChatUnconfigured": "自分の個別チャットへの許可なし",
+        "bind": {
+          "action": "接続",
+          "title": "{{platform}} を {{name}} に接続しますか？",
+          "description": "接続すると、プラグインはメッセージを {{name}} に転送し、元のチャットに返信できます。",
+          "privateAccess": "任意です。自分の個別チャットの情報だけを入力してください。そのチャットで {{name}} が個人のメモリとこの端末の機能を使えるようになります。ほかの個別チャットやグループでは引き続き利用が制限されます。",
+          "senderLabel": "自分のアカウント ID",
+          "senderPlaceholder": "プラグイン設定に表示されるアカウント ID",
+          "routeLabel": "個別チャット ID",
+          "routePlaceholder": "プラグイン設定からコピーした個別チャット ID",
+          "pairRequired": "両方を入力するか、両方を空欄にしてください。",
+          "invalid": "アカウント ID と個別チャット ID の形式を確認してください。",
+          "failed": "{{platform}} を接続できませんでした。",
+          "unavailable": "このプラグインは接続できなくなりました。",
+          "openSettings": "プラグイン設定を開く",
+          "candidatesLabel": "許可するダイレクトチャットを選択",
+          "noPrivateAccess": "プライベートチャットを許可しない",
+          "manualToggle": "手動で入力",
+          "hideManualToggle": "手動入力を閉じる"
+        },
+        "edit": {
+          "title": "{{platform}} の接続を編集",
+          "description": "両方の欄を空にすると、個別チャットへの許可を取り消せます。",
+          "action": "保存",
+          "failed": "{{platform}} の設定を保存できませんでした。"
         }
       },
       "lanes": {
@@ -15580,7 +15678,13 @@
       "handedOver": "{{apps}} は設定で {{name}} が返信するようになっています。",
       "handedOverSeparator": "、",
       "manageInSettings": "設定で管理",
-      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。"
+      "handedOverHint": "以下で追加するボットは {{name}} 専用で、設定画面のボットとは別管理になります。",
+      "emptyTitle": "メッセージプラットフォーム未接続",
+      "manageMoreInSettings": "「設定 → IM ボット」で管理・追加",
+      "remoteEmpty": "{{device}} の「設定 → IM ボット」でプラットフォームを接続し、{{name}} に返信を任せてください。",
+      "remoteShared": {
+        "title": "{{device}} 上のその他のプラットフォーム"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -15875,6 +15979,7 @@
         "remoteUnsupported": "{{device}} の Cindy が古いため設定をコピーできません。アップデートしてください。",
         "remoteOffline": "{{device}} はオフラインです。オンラインにしてから再試行してください。",
         "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
+        "remoteMainTaskUnavailable": "コピー先の仲間のメインタスクを利用できません。{{device}} で「{{target}}」を開いてから、もう一度お試しください。",
         "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
         "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
         "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",
@@ -17612,6 +17717,7 @@
       "label": "ブランチ",
       "loading": "ブランチを読み込み中…",
       "loadFailed": "ブランチの読み込みに失敗しました。クリックして再試行",
+      "empty": "選択できるブランチがありません。クリックして更新",
       "currentTooltip": "現在のブランチ",
       "sourceTooltip": "worktree のソースブランチ",
       "searchPlaceholder": "ブランチを検索",
@@ -18745,6 +18851,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
       "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
@@ -18781,6 +18888,7 @@
       "viewBalance": "残高を見る",
       "pluginEngineSignIn": "ログイン",
       "pluginLoginRequired": "{{pluginName}} へのログインが必要です。プラグイン設定でログインしてから、もう一度お試しください。",
+      "openNamedPluginSettings": "{{pluginName}} の設定を開く",
       "openPluginSettings": "プラグイン設定を開く",
       "viewBalanceTitle": "「使用量と請求」を開いて残高を確認・チャージ",
       "credentialSwitchBusy": "他の Codex タスクが実行中のため、このタスクで選択したプロバイダーへまだ切り替えられません（共有 Codex プロセスの再起動が必要です）。他のタスクの終了後に「再試行」を押してください。",
@@ -18840,6 +18948,13 @@
       "providerSafetyRefusal": "モデルプロバイダーの安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "switchModelAndRetry": "モデルを切り替えて再試行",
       "switchModelAndRetryTitle": "別のモデルを選んでこのターンを再試行",
+      "claudeSessionOwnerSwitchBack": "{{computer}} に戻して続ける",
+      "claudeSessionOwnerSwitchBackLocal": "このコンピューターに戻して続ける",
+      "claudeSessionOwnerSwitchBackFailed": "元のコンピューターに戻せませんでした。オンラインであることを確認してから再試行してください。",
+      "claudeSessionOwnerContinueInCopy": "現在のアカウントでコピーを作って続ける",
+      "claudeSessionOwnerCopyConfirmTitle": "現在の Claude アカウントでコピーを作って続けますか？",
+      "claudeSessionOwnerCopyConfirmDescription": "コピーでは、ここまでの会話が現在サインインしている Claude アカウントで Claude に送信されます。元のタスクは残ります。未送信のメッセージはコピーの入力欄に入るので、確認してから送信してください。",
+      "claudeSessionOwnerCopyConfirm": "コピーを作成",
       "silentStopContinue": "続行",
       "silentStopContinueTitle": "現在のタスクを続行",
       "piTransportClosed": "リモート Pi の接続が切断されました（SSH チャンネルが閉じました）。リモートのタスクは実行中のままです。再接続すると続行できます。",
@@ -20572,7 +20687,8 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
-        "im": "IM タスク"
+        "im": "IM タスク",
+        "emptyProjects": "空のプロジェクト"
       },
       "filterCreatorsNone": "すべて非表示",
       "filterSelectedCreators": "{{count}} 人を選択",
@@ -24103,8 +24219,8 @@
       "silentStopExhausted": "空の応答を検出したため、自動続行を一時停止しました。",
       "executionResultUnavailable": "実行結果を取得できなかったため、自動継続を停止しました。既存の実行結果を確認するようアシスタントに依頼してください。",
       "unexecutedToolMarkup": "モデルがツール呼び出しをテキストとして出力しました。実行結果を確認できないため、このターンは完了していません。",
-      "outputLimit": "モデルが出力上限に達したため、この応答は不完全な可能性があります。新しいメッセージを送信して続行できます。繰り返す場合は、推論強度を下げるか、先に対話履歴を圧縮してください。",
-      "outputLimitReasoning": "推論が今回の出力予算の大部分を消費したため、応答は不完全な可能性があります。推論強度を下げるか、対話履歴を圧縮してから続行してください。",
+      "outputLimit": "モデルの出力上限に達したため、回答が途中で切れている可能性があります。「続けて」と送るか、分けて回答するよう依頼してください。",
+      "outputLimitReasoning": "思考に出力枠の大半を使ったため、回答が途中で切れている可能性があります。タスクをいくつかの手順に分け、最初の手順だけを依頼してください。",
       "outputLimitUsage": "今回のモデルリクエストの出力は {{outputTokens}} トークンで、うち {{reasoningTokens}} トークンが推論に使われました。",
       "outputLimitOutputUsage": "今回のモデルリクエストの出力は {{outputTokens}} トークンです。",
       "permissionTightenInterruptFailed": "権限を厳格化する際に実行中のタスクを停止できませんでした。タスクは終了まで確認なしで実行され続ける可能性があります。必要に応じて手動で停止してください。",
@@ -24216,7 +24332,9 @@
     "newTaskTeam": {
       "plannerTitle": "新規タスク · チーム編成",
       "lead": "Lead",
-      "writeToLead": "Lead にメッセージを書く",
+      "writeToLead": "最初のメッセージを書く",
+      "cancelTeam": "チームを取り消してメッセージ作成に戻る",
+      "reviewChanges": "送信する前にチームの変更を確定してください。",
       "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
       "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
       "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
@@ -24279,8 +24397,7 @@
       "notStarted": "未開始：{{reason}}",
       "branchUnavailable": "ブランチを利用できません",
       "companionModel": "仲間のモデル",
-      "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
-      "viewProgress": "進捗を表示",
+      "viewTeam": "チームを見る",
       "retryFailed": "作成に失敗したメンバーを再試行",
       "taskComputer": "タスクを実行するコンピューター",
       "append": {
@@ -24298,6 +24415,7 @@
       "appendMembers_other": "{{count}} 人を追加",
       "localComputerDescription": "ローカル · このコンピューター",
       "leadAssignsWork": "すべての作業を Lead が割り当てます",
+      "unassignedByLead": "タスクが未入力のメンバーには Lead が作業を割り当てます",
       "anotherComputerHint": "コンピューターを選びメンバーを追加",
       "onlyThisComputer": "使えるコンピューターは1台です。すべてのメンバーが同じコンピューターで動作します。",
       "emptyTeam": "メンバーはまだいません",
@@ -24338,6 +24456,7 @@
           "worktree": "利用できるワークツリーのブランチを選択してください。"
         },
         "blank": "空のチーム",
+        "restoreDraft": "前回の下書きを復元",
         "modified": "未保存",
         "adjustedForThisRun": "今回のみ",
         "restore": "保存済みチームの内容に戻す",
@@ -24380,12 +24499,13 @@
       "limitsUnavailable": "チームの上限を取得できません。",
       "applyHardLimit": "適用すると上限の {{count}} 人を超えます。空きがあれば一人ずつ追加するか、既存のメンバーをアーカイブしてください。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
-      "hardLimitWithResolution": "現在のチームは {{active}} 人で、上限は {{limit}} 人です。メンバーをアーカイブするか、設定で上限を引き上げてください。",
-      "reachesHardLimit": "追加するとチームの上限（{{count}} 人）に達します。",
-      "overHardLimit": "あと {{available}} 人追加できます。この下書きから {{excess}} 人減らしてください。メンバーをアーカイブするか、設定で上限を引き上げてください。",
+      "hardLimitWithResolution": "チームの上限（{{limit}} 人）に達しています。現在のチームは {{active}} 人です。メンバーをアーカイブするか、設定で上限を引き上げてください。",
+      "reachesHardLimit": "追加するとチームの上限（{{count}} 人）に達します。さらにメンバーを追加するには、設定で上限を引き上げてください。",
+      "overHardLimit": "追加するとチームの上限（{{limit}} 人）を超えます。あと {{available}} 人追加できます。下書きから {{excess}} 人減らすか、メンバーをアーカイブするか、設定で上限を引き上げてください。",
       "submitDeviceOffline": "{{name}} はオフラインです",
       "submitDeviceNeedsUpdate": "{{name}} は更新が必要です",
       "lead": "Lead · {{name}}",
+      "chooseRole": "役割を選択",
       "changeRole": "{{name}} の役割を変更",
       "start_one": "コラボレーションを開始 · {{count}} 人",
       "start_other": "コラボレーションを開始 · {{count}} 人",
@@ -24419,15 +24539,18 @@
       "templateLabel": "Worker に任せること",
       "templates": {
         "developer": {
-          "name": "開発"
+          "name": "開発",
+          "example": "例：ログイン機能を実装する"
         },
         "reviewer": {
           "name": "レビュー",
-          "task": "Lead の作業を確認して、いくつか提案してください。"
+          "task": "Lead の作業を確認して、いくつか提案してください。",
+          "example": "例：今回の変更に漏れがないか確認する"
         },
         "tester": {
           "name": "テスト",
-          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。"
+          "task": "Lead のここまでの成果をテストし、失敗した項目と再現手順を報告してください。",
+          "example": "例：新機能のテストを追加する"
         }
       },
       "removePreset": "{{role}} を削除",
@@ -24438,6 +24561,7 @@
         "cancel": "キャンセル"
       },
       "addRole": "ロールを追加",
+      "useCustomRole": "このロールを使う",
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
@@ -24490,6 +24614,8 @@
         "error": "エラー"
       },
       "worker": "Worker",
+      "reorderWorker": "{{name}} の順序を変更",
+      "reorderListHint": "ドラッグして並べ替えます。",
       "workersHeader": "Workers",
       "workerCountSummary_other": "Worker 合計 {{totalCount}} · 稼働中 {{activeCount}}",
       "statusAria": "ステータス {{status}}",
@@ -24502,6 +24628,7 @@
       "layoutMenuLabel": "Worker リストの表示方式",
       "layoutTabs": "タブ",
       "layoutDropdown": "ドロップダウン",
+      "reorderHint": "ドラッグして並べ替えます。このコンピューターに順序を保存します。",
       "scrollWorkersLeft": "前の Worker を表示",
       "scrollWorkersRight": "次の Worker を表示",
       "scrollWorkersLeftEdge": "すでに先頭の Worker を表示しています",
@@ -24512,6 +24639,7 @@
       "deviceUnreachable": "状態を取得できません",
       "unknownDevice": "別のパソコン",
       "archiveRemoteWorkerConfirmDesc": "この協同から外し、{{device}} で進行中のラウンドを停止します。{{device}} 上のタスク、履歴、ファイルは保持され「協同は終了しました」と表示されるので、そちらで引き続き確認できます。",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "この Worker を協同から外し、{{device}} で進行中のラウンドを停止します。worktree 内の未コミットの変更は、ディレクトリを削除する前にスナップショットとして保存されます。{{device}} 上で通常のタスクとして復元できます。",
       "editWorkerAria": "Worker {{name}} を編集"
     },
     "split": {
@@ -24544,7 +24672,7 @@
       "from": "分岐元",
       "fromSuffix": "（変更可能）",
       "splitWarning": "{{branch}} の最新コミットから新しいブランチを作成します。Lead の未コミットの変更は引き継がれません。その後の変更は互いに反映されず、マージが必要です。",
-      "dialogue": "現在のタスクにプロジェクトがないため、worktree は作成できません。Worker は {{directory}} で作業します。",
+      "dialogue": "現在のタスクにプロジェクトがないため、worktree は作成できません。",
       "notGit": "このディレクトリは Git リポジトリではないため、worktree は作成できません。Worker は {{directory}} で作業します。",
       "emptyRepo": "このリポジトリにはまだコミットがないため、worktree を作成できません。Worker は {{directory}} で作業します。",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -25192,7 +25320,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "現在のサブスクリプション",
@@ -26572,6 +26701,14 @@
     "fullscreen": "全画面"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "{{line}} 行目",
+      "invalid": "{{field}} が無効です",
+      "missing": "{{field}} がありません",
+      "limit": "{{field}} の上限を超えています",
+      "duplicate": "{{field}} が重複しています",
+      "more": "その他の無効な行数：{{count}}"
+    },
     "invalidImageReference": "画像の参照先が無効なため、表示できません。",
     "requestImageAgain": "画像の再表示を依頼",
     "requestImageAgainMessage": "この既存の画像（{{name}}、参照先：{{source}}）をもう一度表示してください。元のツール結果またはファイルを確認し、実際のアドレスを使ってください。画像を新たに生成せず、どの画像か特定できない場合は先に私に確認してください。",
@@ -27470,12 +27607,15 @@
   },
   "modelGroups": {
     "alignment": {
+      "activityTitle": "新しい設定に合わせてタスクを調整",
+      "activityWindow": "タスクを使った期間",
+      "activityDays_other": "{{count}}日",
       "entry_other": "新しい設定で調整できるタスク：{{count}} 件 · 表示",
       "title_other": "新しい設定に合わせて {{count}} 件のタスクを調整",
-      "applyDescription": "適用後、各タスクは次のメッセージからソースを切り替えます。キャッシュの期限が切れたタスクや短い会話を優先します。実行中のタスクは移動しません。",
+      "applyDescription": "適用後、各タスクは次のメッセージからソースを切り替えます。キャッシュの期限が切れたタスクや短い会話を優先します。実行中のタスクは後回しにし、現在のターンの終了後に切り替えます。無効なソースのタスクは期間にかかわらず対象です。",
       "plannedTarget": "適用後 → {{target}}",
       "pendingEntry_other": "切り替え待ち {{count}} 件 · 表示",
-      "otherComputers_other": "他のコンピューターのタスク {{count}} 件を除く",
+      "otherComputers_other": "他のコンピューターで作成したタスク {{count}} 件を除く。",
       "pendingTitle": "切り替え待ち",
       "pendingDescription_other": "切り替え待ち {{count}} 件 · 各タスクの次のメッセージで切り替わります",
       "error": "配分を更新できませんでした。最新のプランを確認して、もう一度お試しください。",
@@ -27487,6 +27627,7 @@
       "pendingList": "切り替え待ちのタスク",
       "waiting": "次のメッセージを待機中",
       "taskCount_other": "{{count}} 件",
+      "unchangedSources_other": "ほかの {{count}} 件のソースは変更なし",
       "unchanged": "移動しない {{count}} 件（{{reasons}}）",
       "older_other": "古いタスク {{count}} 件は今回は移動しません。",
       "sourceUnknown": "ソースを利用できません",
@@ -27671,7 +27812,7 @@
       "billingRecovery": "残高不足です。接続テストに成功すると再開します",
       "quotaResetOn": "利用枠を使い切りました。{{time}} にリセットされます",
       "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
-      "weightHint": "比率で配分するとき、数値が大きいほど多くのタスクを割り振ります。1–1000。",
+      "weightHint": "比率で配分するとき、数値が大きいほど多くのタスクを割り振ります。1⁠–⁠1000。",
       "sources": "使えるソース",
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",
       "sourcesEmptyMerged": "ソースはまだありません。下から接続済みのプロバイダーを追加してください。",
@@ -27688,6 +27829,7 @@
       "poolCreditsNote": "アカウントグループはグループ内のルールに従って credits を使用します。ここでは個別に設定できません。",
       "useSource": "このルートで {{name}} を使う",
       "sourceOffAlignmentHint": "新しいタスクではこのソースを使いません。既存のタスクは調整を適用するまでこのソースを使いますが、利用できなくなった場合は自動で切り替わります。",
+      "sourceOffAlignmentManualHint": "新しいタスクではこのソースを使いません。利用できる限り、使用中のタスクは調整を適用するまでこのソースを使い続けます。",
       "sourceOffHint": "オフにすると、新しいタスクでは使われなくなります。使用中のタスクは中断されず、次のメッセージから自動的にほかのソースに切り替わります。",
       "sourceOffHintNoAlternative": "今はほかに代わりになるソースがありません。オフにすると、使用中のタスクはひとまずこのソースを使い続け、ほかのソースが使えるようになったら自動的に切り替わります。新しいタスクでは最初に選んだモデルが使われます。",
       "try": {
@@ -27765,9 +27907,12 @@
         "off": "使用していません",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits（無効）",
+        "creditsAmountDisabled": "{{credits}} credits（無効）",
         "creditsDisabledHint": "スマートルーティングではこの credits を使用しません。ルート設定で有効にできます。",
-        "creditsUnlimited": "{{left}}% · credits 無制限"
+        "creditsUnlimited": "{{left}}% · credits 無制限",
+        "creditsAmountUnlimited": "credits 無制限"
       },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",
@@ -27822,6 +27967,7 @@
       "defaultHint": "個別設定がない仲間はすべてこれを使います。新しい仲間や別のコンピューターから引き継いだ仲間も同じです。",
       "ownTitle": "個別に設定した仲間",
       "ownTitleWithRest_other": "個別に設定した仲間 · ほか {{count}} 人はデフォルト",
+      "chooseDefaultFirst": "先にデフォルトモデルを選択してください。",
       "addOwn": "仲間に個別のモデルを設定",
       "allFollow": "すべての仲間がデフォルトモデルを使っています。",
       "otherComputers": "ほかのコンピューターの仲間",
@@ -28302,5 +28448,31 @@
         "countPrefix": "回数指定で繰り返し実行"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 仮想ディスプレイ",
+    "description": "メイン画面のフォーカスを奪わずに、独立したディスプレイ上で Agent のブラウザ自動化やデスクトップ作業を実行します。",
+    "statusRunning": "稼働中",
+    "statusIdle": "オフ",
+    "statusUnsupported": "利用不可",
+    "start": "仮想ディスプレイを開始",
+    "stop": "停止",
+    "routeBrowser": "Agent ブラウザを移動",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 拡張ディスプレイ",
+      "linux-hyprland-headless": "Linux Hyprland ヘッドレスディスプレイ",
+      "linux-xvfb": "Linux Xvfb ヘッドレスディスプレイ",
+      "windows-unsupported": "Windows（未対応）",
+      "unsupported": "利用不可"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows では署名付き仮想ディスプレイドライバーが必要なため、今後の別アップデートで対応予定です。",
+    "linuxDependencyHint": "AI 仮想ディスプレイを有効にするには、Xvfb（xvfb または xorg-server-xvfb など）をインストールするか、Hyprland 環境で実行してください。",
+    "errorGeneric": "AI 仮想ディスプレイを更新できませんでした。システム権限や依存関係を確認して再試行してください。",
+    "routeBrowserSuccess": "フォーカスを奪わずに Agent ブラウザを AI 仮想ディスプレイへ移動しました。",
+    "routeBrowserXvfbHint": "この仮想ディスプレイでヘッドレスブラウザを実行するには DISPLAY {{display}} を使用してください。",
+    "routeBrowserMissing": "実行中の Cindy 管理ブラウザが見つかりません。先にブラウザ自動化を開始してください。",
+    "permissionRequired": "フォーカスを奪わずにウィンドウを移動するには、システム設定でアクセシビリティ権限を許可してください。"
   }
 }
