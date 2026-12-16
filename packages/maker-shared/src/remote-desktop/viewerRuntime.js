@@ -2162,6 +2162,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       });
       pc = rtc;
       dc = rtc.createDataChannel("input-v1");
+      if (typeof config !== "undefined" && config.desktop) {
+        dc.onclose = () => {
+          if (g === generation && pc === rtc)
+            post({ type: "channelClosed", attemptId });
+        };
+      }
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {

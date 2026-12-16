@@ -1362,6 +1362,52 @@ const channelFixture = async (caps: Record<string, unknown> = { channelRequests:
 };
 const control = { op: 'control', lease: 'lease', enabled: true };
 
+it('checks the current lease when the media channel closes and clears on a confirmed stop', async () => {
+  const f = await fixture();
+  const closed = { type: 'channelClosed', epoch: 'lease', attemptId: 'video' };
+  runtime.post?.({ ...closed, type: 'iceConfig' });
+  runtime.post?.({ ...closed, type: 'streaming' });
+  runtime.post?.({ ...closed, epoch: 'previous' });
+  runtime.post?.({ ...closed, attemptId: 'retired' });
+  expect(f.heartbeat).not.toHaveBeenCalled();
+  f.heartbeat.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_STOPPED'));
+  runtime.receive.mockClear();
+  runtime.post?.(closed);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.heartbeat).toHaveBeenCalledOnce();
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  expect(snapshot).toMatchObject({ status: 'stopped', ready: false, controlling: false });
+});
+
+it('keeps video and control when only the data channel closes and the host is still active', async () => {
+  const f = await fixture();
+  const channel = { epoch: 'lease', attemptId: 'video' };
+  runtime.post?.({ ...channel, type: 'iceConfig' });
+  runtime.post?.({ ...channel, type: 'streaming' });
+  runtime.receive.mockClear();
+  runtime.post?.({ ...channel, type: 'channelClosed' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.heartbeat).toHaveBeenCalledOnce();
+  expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'stop' }));
+  expect(snapshot).toMatchObject({ status: 'live', ready: true, controlling: true });
+});
+
+it('returns only the pending heartbeat to signaling when its media channel closes', async () => {
+  const f = await channelFixture({ channelRequests: true, signalingContinuity: true });
+  const channel = { epoch: 'lease', attemptId: 'video' };
+  runtime.post?.({ ...channel, type: 'iceConfig' });
+  runtime.post?.({ ...channel, type: 'streaming' });
+  f.ask(control, 'action');
+  f.ask({ op: 'heartbeat', lease: 'lease' }, 'beat');
+  runtime.post?.({ ...channel, type: 'channelClosed' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.channelReply).toHaveBeenCalledExactlyOnceWith(1, 'beat', { kind: 'relay' });
+  expect(f.heartbeat).not.toHaveBeenCalled();
+  runtime.post?.({ ...channel, type: 'channelReply', id: 'action', ok: true, result: { controlling: true } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.channelReply).toHaveBeenLastCalledWith(1, 'action', { kind: 'result', value: { controlling: true } });
+});
+
 it('clears on a matching channel stop before the main process receives the reply', async () => {
   const f = await channelFixture();
   present();

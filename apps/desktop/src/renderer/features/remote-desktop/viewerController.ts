@@ -1470,6 +1470,15 @@ export class DesktopViewerController {
         this.publish({ transport: 'screenshots', latency: null, videoQuality: null });
         this.applySettings();
         break;
+      case 'channelClosed': {
+        if (!this.streaming || !this.media.matches(message.attemptId)) break;
+        const heartbeats = [...this.channelRequests.values()].filter(
+          (pending) => pending.op === 'heartbeat',
+        );
+        if (heartbeats.length === 0) void this.heartbeat();
+        for (const pending of heartbeats) pending.settle({ kind: 'relay' });
+        break;
+      }
       case 'channelRequestState':
         if (typeof message.id === 'string' && message.sent !== true)
           this.channelRequests.get(message.id)?.settle({ kind: 'relay' });

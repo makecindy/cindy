@@ -740,7 +740,10 @@ it('coalesces a wheel burst on the input tick and flushes it before a button edg
   ]);
 });
 it('continues input over relay after the input channel closes without replacing video', async () => {
-  const channel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
+  const channel = {
+    readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
+    onclose: null as (() => void) | null,
+  };
   const close = vi.fn();
   class Peer {
     connectionState = 'connected';
@@ -774,6 +777,8 @@ it('continues input over relay after the input channel closes without replacing 
   expect(direct.events).toEqual([{ kind: 'move', x: 0.5, y: 0.5 }]);
   expect(messages.filter((message) => message.type === 'input')).toEqual([]);
   channel.readyState = 'closed';
+  channel.onclose?.();
+  expect(messages).toContainEqual({ type: 'channelClosed', epoch: 'lease', attemptId: config.attemptId });
   pointer('pointerdown');
   expect(messages.find((message) => message.type === 'input')).toMatchObject({
     epoch: 'lease',
@@ -783,6 +788,10 @@ it('continues input over relay after the input channel closes without replacing 
   expect(channel.send).toHaveBeenCalledOnce();
   expect(close).not.toHaveBeenCalled();
   expect(messages.some((message) => message.type === 'fallback')).toBe(false);
+  viewer.receive({ type: 'stop' });
+  messages = [];
+  channel.onclose?.();
+  expect(messages.some((message) => message.type === 'channelClosed')).toBe(false);
 });
 it('commits IME text once and never forwards local toolbar keyboard input', () => {
   pointer('pointerdown');
