@@ -186,17 +186,29 @@ describe('linuxHyprlandTextInsertion', () => {
     await expect(client.captureTarget()).resolves.toBeNull();
   });
 
-  it('re-verifies focus before and after helper ready, sends Ctrl+V/Ctrl+Shift+V, and closes stdin cleanly', async () => {
+  it.each([
+    { windowClass: 'foot', initialClass: 'foot', captured: 'foot', shortcut: 'ctrl+shift+v' },
+    { windowClass: 'org.gnome.Ptyxis', initialClass: 'unknown', captured: 'unknown', shortcut: 'ctrl+shift+v' },
+    { windowClass: 'unknown', initialClass: '  PtYxIs  ', captured: 'unknown', shortcut: 'ctrl+shift+v' },
+    { windowClass: 'unknown', initialClass: 'unknown', captured: 'org.gnome.Ptyxis', shortcut: 'ctrl+shift+v' },
+    { windowClass: 'org.gnome.Ptyxis.Editor', initialClass: 'editor', captured: 'editor', shortcut: 'ctrl+v' },
+    { windowClass: 'kwrite', initialClass: 'kwrite', captured: 'kwrite', shortcut: 'ctrl+v' },
+  ] as const)('rechecks focus, sends $shortcut for $windowClass / $initialClass and closes stdin', async (testCase) => {
+    const { windowClass, initialClass, captured, shortcut } = testCase;
     const fake = createFakeInputHelper();
     const execHyprctl = vi.fn(async () =>
       JSON.stringify({
         address: '0xabcd',
         pid: 7777,
-        class: 'foot',
-        initialClass: 'foot',
+        class: windowClass,
+        initialClass,
       }),
     );
-    const spawnProcess = vi.fn(() => fake.child);
+    const spawnProcess = vi.fn(() => {
+      fake.child.stdin.once('data', () => fake.stdout.write('ok\n'));
+      fake.stdout.write('ready\n');
+      return fake.child;
+    });
     const client = new LinuxHyprlandTextInsertionClient({
       execHyprctl,
       resolveInputBinary: async () => '/opt/cindy/cindy-linux-desktop-input',
@@ -204,36 +216,33 @@ describe('linuxHyprlandTextInsertion', () => {
       selfPid: 5555,
     });
 
-    const pastePromise = client.pasteVerified({
-      processName: 'foot',
-      bundleId: 'foot',
+    const result = await client.pasteVerified({
+      processName: captured,
+      bundleId: captured,
       pid: 7777,
       hyprAddress: '0xabcd',
-      wmClass: ['foot'],
+      wmClass: [captured],
     });
 
-    await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
+    expect(spawnProcess).toHaveBeenCalledOnce();
     expect(spawnProcess).toHaveBeenCalledWith(
       '/opt/cindy/cindy-linux-desktop-input',
       [],
       expect.objectContaining({ stdio: ['pipe', 'pipe', 'pipe'] }),
     );
 
-    fake.stdout.write('ready\n');
-    await vi.waitFor(() => expect(fake.written).toHaveLength(1));
+    expect(fake.written).toHaveLength(1);
     expect(execHyprctl).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(fake.written[0])).toEqual(buildHyprlandPasteKeyBatch('ctrl+shift+v'));
+    expect(JSON.parse(fake.written[0])).toEqual(buildHyprlandPasteKeyBatch(shortcut));
 
-    fake.stdout.write('ok\n');
-    const result = await pastePromise;
     expect(result).toEqual({
       ok: true,
       outcome: 'command_issued',
       commandIssued: true,
-      shortcut: 'ctrl+shift+v',
+      shortcut,
       currentAddress: '0xabcd',
       currentPid: 7777,
-      currentProcessName: 'foot',
+      currentProcessName: windowClass,
     });
     expect(fake.stdinEnded).toBe(true);
   });
