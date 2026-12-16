@@ -91,12 +91,21 @@ export function createHostImportProjectSources(ports: {
     return grant.root;
   };
   const pinProject = (dir: string) => {
+    const root = registeredRoot(dir);
+    return pinImportProjectDirectory(root, () => assertProjectRootSync(registeredRoot(dir)));
+  };
+  const pinProjectAutomation = (dir: string, authorize: () => void = assertReply) => {
+    authorize();
     const grant = readAtResourceRootGrants([dir]).find(grant => !grant.attachmentScope);
-    if (grant) return pinImportProjectDirectory(grant.root, () => assertProjectRootSync(registeredRoot(dir)));
-    return pinOwnBuddyWorkspace(dir);
+    if (grant) return pinImportProjectDirectory(grant.root, () => {
+      authorize();
+      assertProjectRootSync(registeredRoot(dir));
+    });
+    return pinOwnBuddyWorkspace(dir, authorize);
   };
 
-  function pinOwnBuddyWorkspace(dir: string): ProjectOperationResource {
+  function pinOwnBuddyWorkspace(dir: string, authorize: () => void): ProjectOperationResource {
+    authorize();
     const botId = teammateFolderOfProjectPath(dir);
     if (!botId) refused();
     if (path.resolve(teammateWorkspaceDir(ownerScopedUserDataPath(), botId)) !== path.resolve(dir)) refused();
@@ -111,6 +120,7 @@ export function createHostImportProjectSources(ports: {
     if (!active()) refused();
     const identity = captureProjectRootSync(dir);
     return pinImportProjectDirectory(identity, () => {
+      authorize();
       assertProjectRootSync(identity);
       if (!active()) refused();
     });
@@ -203,7 +213,8 @@ export function createHostImportProjectSources(ports: {
       return anchored;
     }, close() { for (const pin of directories.values()) pin.close(); directories.clear(); } };
   }
-  const operations = createImportProjectOperations({ profileDir: profile, lockRoot, capture, pin: pinProject, pinGit: pinProject, pinImport, bindAttachment });
+  const operations = createImportProjectOperations({ profileDir: profile, lockRoot, capture, pin: pinProject,
+    pinProjectAutomation: dir => pinProjectAutomation(dir), pinGit: pinProject, pinImport, bindAttachment });
   let releaseScheduler: (() => void) | undefined;
   return {
     ...operations,
@@ -216,8 +227,7 @@ export function createHostImportProjectSources(ports: {
       releaseScheduler = bindProjectDispatch(deps.scheduler, directory => {
         const write = capture().lease.assertCurrent;
         write();
-        const root = registeredRoot(directory);
-        return pinImportProjectDirectory(root, () => { write(); assertProjectRootSync(registeredRoot(directory)); });
+        return pinProjectAutomation(directory, write);
       });
       return loader;
     },

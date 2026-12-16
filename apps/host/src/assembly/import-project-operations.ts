@@ -25,6 +25,7 @@ export function createImportProjectOperations(ports: {
   lockRoot: string;
   capture(): { lease: DomainAdmissionLease & { assertReply(): void }; client: DbClient };
   pin(directory: string): ProjectOperationResource;
+  pinProjectAutomation?(workingDir: string): ProjectOperationResource;
   bindAttachment?(file: string): BoundImportAttachment | null;
   pinImport?(directory: string): ProjectOperationResource;
   pinGit?(checkout: string): ProjectOperationResource;
@@ -79,6 +80,17 @@ export function createImportProjectOperations(ports: {
         resource.assertCurrent();
       } };
   } });
+  const projectAutomationResources = ports.pinProjectAutomation ? createProjectOperationLease({
+    lockRoot: ports.lockRoot, capture: () => current().assertWrite, pin(directory) {
+      const active = current();
+      const resource = ports.pinProjectAutomation!(directory);
+      return { identity: resource.identity, pathFor: path => resource.pathFor(path), close: () => resource.close(),
+        assertCurrent() {
+          if (active.committedReadFailure) throw active.committedReadFailure.error;
+          resource.assertCurrent();
+        } };
+    },
+  }) : resources;
   const importResources = ports.pinImport ? createProjectOperationLease({
     lockRoot: ports.lockRoot, capture: () => current().assertWrite, pin: ports.pinImport,
   }) : resources;
@@ -111,7 +123,7 @@ export function createImportProjectOperations(ports: {
   }
   function runProjectMutationScoped<T>(directory: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const active = current();
-    return resources.run(directory, () => runWithScheduleWriteGuard({
+    return projectAutomationResources.run(directory, () => runWithScheduleWriteGuard({
       assertOwner: active.assertReply, assertHold: assertWrite,
     }, () => withCommittedProjectScheduleRead(async read => {
       try {
@@ -272,7 +284,7 @@ export function createImportProjectOperations(ports: {
     },
     async drain() {
       retired = true;
-      await Promise.all([resources.drain(), gitResources.drain(), importResources.drain()]);
+      await Promise.all([resources.drain(), projectAutomationResources.drain(), gitResources.drain(), importResources.drain()]);
       await Promise.allSettled([...pending]);
     },
   };

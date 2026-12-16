@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
@@ -24,6 +25,9 @@ import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from '
 import { createWave4RuntimeOwners } from './wave4/runtimeOwners.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { batchThreeSources } from '../assembly/wiring/services.js';
+import { createHostImportProjectSources } from './import-project-sources.js';
+import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 
 const OWNER = 'owner-project-operation';
 
@@ -133,9 +137,46 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
       { id: 'third', name: 'Third', prompt: 'run checks', cronExpr: '0 12 * * *', followTeammateModel: true },
     ],
   }, null, 2) + '\n');
+  execFileSync('git', ['init', '-q', '-b', 'main', projectDir]);
+  execFileSync('git', ['-C', projectDir, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-qm', 'project-operation-control']);
+  const importTargetId = 'unregistered-buddy-import';
+  const importCreatedAt = Date.now();
+  opened.db.prepare(
+    "INSERT INTO sessions (id, title, agent_kind, model, working_dir, workspace_kind, status, source, permission_mode, plan_mode_enabled, created_at, updated_at) VALUES (?, '[Import control]', 'codex', 'buddy-model', ?, 'project', 'active', 'import', 'ask', 0, ?, ?)",
+  ).run(importTargetId, importSource, importCreatedAt, importCreatedAt);
+  opened.db.prepare(
+    "INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at) VALUES (?, 'deepseek', 'unregistered-buddy-import-source', 'native', 'ready', ?, ?)",
+  ).run(importTargetId, importCreatedAt, importCreatedAt);
   const ordinaryProjectGrantCount = readAtResourceRootGrants([projectDir]).filter(grant => !grant.attachmentScope).length;
   assert.equal(ordinaryProjectGrantCount, 0,
     'buddy workspace is not granted as an ordinary project resource');
+  t.diagnostic(JSON.stringify({ projectDir, buddyId: teammateFolderOfProjectPath(projectDir),
+    exactBuddyWorkspace: path.resolve(teammateWorkspaceDir(ownerScopedUserDataPath(), 'buddy-1')) === path.resolve(projectDir),
+    activeBuddyProfiles: opened.db.prepare('SELECT id, status FROM bot_profiles').all() }));
+  const directoryControls = createHostImportProjectSources({ profileDir: profile, admission: () => admission,
+    authority: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+      profileHoldGeneration: () => held.generation, assertWritable: () => {} } });
+  t.after(async () => directoryControls.drain());
+  const { checkout } = directoryControls.worktree({ getCallerScope: () => 'owner', listActivity: async () => [],
+    isDeviceLinkInvoke: () => false, assertTrustedAppRendererEvent() {} });
+  const imports = directoryControls.sessionImport({ listProviders: async () => [], codexAuthInjection: () => assert.fail('unexpected import route'),
+    sendProgress() {}, sessionCreated() {} });
+  const rejectedMessage = async (operation: Promise<unknown>) => {
+    try { await operation; return 'resolved'; }
+    catch (error) { return String(error); }
+  };
+  const [gitDirectoryError, importDestinationError] = await Promise.all([
+    rejectedMessage(checkout({}, { baseRepo: projectDir, action: 'status' })),
+    rejectedMessage(imports.relocate('unregistered-buddy-import', projectDir)),
+  ]);
+  t.diagnostic(JSON.stringify({ gitDirectoryError, importDestinationError }));
+  assert.match(gitDirectoryError, /Project resource unavailable/,
+    `an unregistered buddy workspace remains refused by the Git entry point: ${gitDirectoryError}`);
+  assert.match(importDestinationError, /Project resource unavailable/,
+    `an unregistered buddy workspace remains refused as an import destination: ${importDestinationError}`);
+  assert.equal((opened.db.prepare('SELECT working_dir FROM sessions WHERE id = ?').get(importTargetId) as { working_dir: string }).working_dir,
+    importSource, 'the rejected import destination left the imported session unchanged');
 
   const owners = createWave4RuntimeOwners({
     profileDir: profile,
@@ -405,9 +446,15 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   await routeWait;
   watchRouteWait = false;
   await assertPending(cancelledFirePromise, 'the run entered the project operation lock wait');
-  const fileBeforeWrite = await fs.readFile(automationsPath, 'utf8');
-  const hostRowBeforeWrite = structuredClone(await engine.get(first.id));
-  const dispatchedCountBeforeWrite = dispatchedTurns.length;
+  const preWriteSnapshot = {
+    file: await fs.readFile(automationsPath, 'utf8'),
+    hostRow: structuredClone(await engine.get(first.id)),
+    dispatchedCount: dispatchedTurns.length,
+  };
+  const preWriteFileSha256 = createHash('sha256').update(preWriteSnapshot.file).digest('hex');
+  const fileBeforeWrite = preWriteSnapshot.file;
+  const hostRowBeforeWrite = preWriteSnapshot.hostRow;
+  const dispatchedCountBeforeWrite = preWriteSnapshot.dispatchedCount;
   assert.ok(hostRowBeforeWrite);
   assert.equal(hostRowBeforeWrite.effort, undefined, 'the waiting writer has a distinct Host row value to commit');
   const firstConfigBeforeWrite = (JSON.parse(fileBeforeWrite) as { schedules: Array<{ id: string; effort?: string }> })
@@ -422,14 +469,20 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   const pauseStartedAt = Date.now();
   const pausePromise = engine.pause(cancelled.id);
   let cancellationWaitError: unknown;
+  let heldSnapshotAfterCancel: { fileSha256: string; hostEffort: string | null; dispatchedCount: number } | undefined;
   try {
     await completeBefore(pausePromise, 2_500, 'pause waited for the natural project lock timeout');
     assert.equal(holderReleased, false, 'cancellation completed while the lock holder was still active');
     await completeBefore(cancelledFirePromise, 250, 'cancelled run did not exit before holder release');
     assert.equal(holderReleased, false, 'runNow exited before releasing the held project lock');
-    assert.equal(await fs.readFile(automationsPath, 'utf8'), fileBeforeWrite,
+    const fileAfterCancel = await fs.readFile(automationsPath, 'utf8');
+    const hostRowAfterCancel = await engine.get(first.id);
+    assert.ok(hostRowAfterCancel);
+    heldSnapshotAfterCancel = { fileSha256: createHash('sha256').update(fileAfterCancel).digest('hex'),
+      hostEffort: hostRowAfterCancel.effort ?? null, dispatchedCount: dispatchedTurns.length };
+    assert.equal(fileAfterCancel, fileBeforeWrite,
       'the project file did not change before lock release');
-    assert.deepEqual(await engine.get(first.id), hostRowBeforeWrite,
+    assert.deepEqual(hostRowAfterCancel, hostRowBeforeWrite,
       'the Host row did not change before lock release');
     assert.equal(dispatchedTurns.length, dispatchedCountBeforeWrite,
       'the cancelled run did not dispatch before lock release');
@@ -474,6 +527,7 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
   assert.ok((await engine.list()).every(row => row.id !== second.id), 'unregistered buddy removal works');
   t.diagnostic(JSON.stringify({
     ordinaryProjectGrantCount,
+    directoryControls: { gitDirectoryError, importDestinationError, importedWorkingDirAfterRefusal: importSource },
     inheritedRun: { runId: inheritedFire.runId, status: inheritedRun.status, sentModel: inheritedTurn.model },
     pinnedRun: { runId: pinnedFire.runId, status: pinnedRun.status, sentModel: pinnedTurn.model },
     concurrentWrites: {
@@ -482,6 +536,9 @@ test('Host MCP model-route updates and pre-run readbacks share the project opera
     },
     effortRoute: { file: effortContent.schedules.find(schedule => schedule.id === 'first')?.effort, host: (await engine.get(first.id))?.effort },
     sourceRoute: { file: providerConfig?.providerId, host: (await engine.get(first.id))?.providerId },
+    preWriteSnapshot: { fileSha256: preWriteFileSha256, hostEffort: hostRowBeforeWrite.effort ?? null,
+      dispatchedCount: preWriteSnapshot.dispatchedCount },
+    heldSnapshotAfterCancel,
     cancelledRun: { status: cancelledRun.status, cancellationElapsedMs, lockReleasedBeforeCancellation: false,
       fileHostDispatchStableUntilCancellation: true, noDispatchAfterRelease: dispatchedTurns.length === dispatchedCountBeforeWrite },
   }));
