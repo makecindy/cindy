@@ -3,6 +3,8 @@ import * as interfaceRoutes from '../providerInterfaceRoutes.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
 import { mergeDiscoveredRuntimeModels } from '../modelMetadataLayers.js';
+import { deriveModelList } from '../modelList.js';
+import type { ProviderView } from '../registry.js';
 import { buildUserProvider, DEFAULT_CUSTOM_CONTEXT_WINDOW } from '../user-provider.js';
 import type { AgentKind, CustomProviderConfig } from '../types.js';
 
@@ -26,6 +28,25 @@ function runtime(models = discoveredModels()): Runtime {
 }
 
 describe('generation capabilities follow the effective protocol', () => {
+  it('keeps discovered embedding models out of chat choices but preserves an explicit chat selection', () => {
+    const discovered = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [
+      { id: 'bge-m3' },
+      { id: 'qwen3.7-text-embedding' },
+      { id: 'qwen3.7-text-embedding-flash' },
+      { id: 'qwen3.7-max' },
+    ] }, 'https://relay.example/v1/models')!);
+    const configured = project({ ...runtime(discovered), baseUrl: 'https://relay.example' });
+    const connection = { ...configured, connected: true } as ProviderView;
+    const chatChoices = deriveModelList({ providers: [connection], agent: 'codex', providerScope: 'as-given' });
+    expect(chatChoices.map((model) => model.id)).toEqual(['qwen3.7-max']);
+
+    const currentSelection = deriveModelList({
+      providers: [connection], agent: 'codex', providerScope: 'as-given',
+      keepSelected: { providerId: connection.id, modelId: 'qwen3.7-max' },
+    });
+    expect(currentSelection.map((model) => model.id)).toContain('qwen3.7-max');
+  });
+
   it.each(['anthropic-messages', 'openai-responses'] as const)('checks the catalog protocol of configured predecessors using %s', api => {
     const provider = project(runtime([
       { id: 'gpt-6.2-sol', name: 'Source', api },

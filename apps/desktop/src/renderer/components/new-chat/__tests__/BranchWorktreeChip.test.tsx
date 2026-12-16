@@ -706,6 +706,44 @@ it('lazy-loads branches on menu open and does not refetch them on focus', async 
   expect(listBranches).toHaveBeenCalledTimes(1);
   expect(checkout).toHaveBeenCalled();
 });
+it('distinguishes a failed request from an empty branch list and refreshes after the first commit', async () => {
+  setupCheckout(true, { current: 'HEAD', head: '' });
+  const retry = Promise.withResolvers<{ current: string; branches: string[] }>();
+  vi.mocked(window.electronAPI.worktreeListBranches)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockReturnValueOnce(retry.promise)
+    .mockResolvedValueOnce({ current: 'main', branches: ['main'] });
+  const onEnabledChange = vi.fn();
+  render(<CheckoutRow onEnabledChange={onEnabledChange} />);
+  await waitFor(() => expect(branchName()).toBe('HEAD'));
+  await openPopover();
+  fireEvent.click(await screen.findByRole('button', { name: 'newChat.branchChip.loadFailed' }));
+  expect(screen.getByText('newChat.branchChip.loading')).toBeTruthy();
+  await act(async () => retry.resolve({ current: '', branches: [] }));
+  expect(screen.queryByText('newChat.branchChip.loadFailed')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.branchChip.empty' }));
+  expect(await screen.findByRole('option', { name: 'main' })).toBeTruthy();
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+  expect(onEnabledChange).not.toHaveBeenCalled();
+});
+
+it.each([
+  { remoteDefaultBranch: 'refs/remotes/origin/main', linkedWorktrees: [] },
+  {
+    remoteDefaultBranch: undefined,
+    linkedWorktrees: [
+      { branch: 'feature', path: '/repo/feature', managed: true, dirtyFiles: 0, sessions: [] },
+    ],
+  },
+])('keeps the only available candidate searchable without local branches %j', async (options) => {
+  render(<BranchWorktreeChip {...props} branches={[]} {...options} />);
+  await openPopover();
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'missing' } });
+  expect(screen.getByText('newChat.branchChip.noMatch')).toBeTruthy();
+  expect(screen.queryByText('newChat.branchChip.empty')).toBeNull();
+});
+
 it('shows actual checkout when off and the remembered source when on; toggles never mutate Git', async () => {
   const checkout = setupCheckout();
   const branchView = vi.fn();

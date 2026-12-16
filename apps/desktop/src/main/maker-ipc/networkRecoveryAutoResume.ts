@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -79,7 +80,7 @@ export function classifyNetworkRecoveryReason(
   const code = typeof signals.code === 'string' ? signals.code : '';
   const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
 
-  if (reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||

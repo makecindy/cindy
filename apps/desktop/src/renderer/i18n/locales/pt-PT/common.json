@@ -7712,7 +7712,7 @@
           "defaultWorkspaceChip": "Predefinido: {{name}}",
           "defaultWorkspaceAria": "Escolha o projeto predefinido para as tarefas enviadas",
           "defaultWorkspaceRadioAria": "Definir «{{name}}» como projeto predefinido",
-          "defaultWorkspaceRowHint": "O projeto selecionado é o predefinido: as conversas do Telegram, Feishu / Lark, X e Discord que não escolheram um projeto executam as suas tarefas aí.",
+          "defaultWorkspaceRowHint": "O projeto selecionado é o predefinido: as conversas do Telegram, Feishu / Lark, X, Discord e WeCom que não escolheram um projeto executam as suas tarefas aí.",
           "defaultProjectTag": "Predefinido",
           "defaultProjectFullAccessWarning": "O projeto predefinido «{{name}}» tem Acesso total: uma @mention de qualquer grupo é executada nele com acesso total.",
           "sharedSettingsPointer": "Os projetos, modelos e permissões são partilhados por todos os bots oficiais.",
@@ -7991,6 +7991,39 @@
             "copy": "Copiar código",
             "copied": "Código de associação copiado",
             "hint": "Envie este código ao bot Cindy por mensagem direta no Discord ou execute /bind com o código no Discord. Ainda não adicionou o Cindy? Adicione-o primeiro ao Discord."
+          }
+        },
+        "wecom": {
+          "description": "Associe a sua conta WeCom e envie tarefas para o {{appName}} através do bot WeCom da sua organização, por mensagem direta ou em conversas de grupo.",
+          "disabledHint": "Ative o interruptor para obter um código de associação e envie-o ao bot {{appName}} da sua organização no WeCom.",
+          "toggleAria": "Alternar ligação ao WeCom (organização)",
+          "connect": "Associar WeCom",
+          "cancel": "Cancelar associação",
+          "retry": "Tentar associar novamente",
+          "unlink": "Desassociar WeCom",
+          "unlinkConfirmTitle": "Desassociar WeCom (organização)?",
+          "unlinkConfirmDescription": "O WeCom deixará de encaminhar mensagens para este dispositivo. Os seus projetos locais e os outros canais não são afetados.",
+          "status": {
+            "checking": "A verificar o suporte do servidor…",
+            "unavailable": "Não disponível neste servidor",
+            "disabled": "Desativado",
+            "none": "Não associado",
+            "pending": "Envie o código ao bot {{appName}}",
+            "awaiting_confirmation": "Confirme a associação no WeCom",
+            "confirmed": "Associado como {{user}}",
+            "denied": "A associação foi recusada",
+            "expired": "Código de associação expirado",
+            "failed": "Falha na associação",
+            "revoked": "Associação removida",
+            "superseded": "Associado a outro dispositivo",
+            "botNotConfigured": "A sua organização ainda não configurou um bot WeCom. Contacte o administrador da sua organização.",
+            "personalAccount": "Disponível apenas para contas de organização. Inicie sessão com uma conta de organização para o utilizar."
+          },
+          "bindCode": {
+            "label": "Código de associação",
+            "copy": "Copiar código",
+            "copied": "Código de associação copiado",
+            "hint": "Envie este código ao bot {{appName}} da sua organização por mensagem direta no WeCom ou envie /bind seguido do código."
           }
         }
       },
@@ -8477,6 +8510,7 @@
         "providerX": "X",
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "WeCom (organização)",
         "requireConnected": "Editável assim que {{provider}} estiver ligado (ative o respetivo interruptor acima e aguarde a ligação).",
         "offlineLocal": "{{provider}} está offline. As alterações são guardadas neste computador e sincronizadas com o cartão de modelo da conversa quando voltar a ligar-se.",
         "requireBinding": "Conclua primeiro a associação da conta {{provider}}.",
@@ -12378,6 +12412,7 @@
       "cancellingAction": "A cancelar a limpeza…",
       "finalizingAction": "A concluir…",
       "cancelHint": "Pode cancelar em segurança. Cindy manterá a base de dados original e continuará a iniciar.",
+      "recoveryHint": "A base de dados está a ser recuperada. Não é possível cancelar agora.",
       "cancellingHint": "A parar a limpeza. A base de dados original não será alterada.",
       "finalizingHint": "A substituir a base de dados em segurança. Não feche Cindy."
     },
@@ -14485,6 +14520,10 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Este pedido terminou.\nPeça ao proprietário do amigo para verificar se a Cindy está a funcionar e se o respetivo computador está ligado à rede."
         },
+        "effortRecovery": {
+          "buddy": "O modelo de {{name}} não suporta o esforço de raciocínio selecionado.\nEscolha outro modelo ou esforço de raciocínio nas definições do amigo e volte a mencioná-lo.",
+          "group": "O modelo de {{name}} não suporta o esforço de raciocínio selecionado.\nEscolha outro modelo ou esforço de raciocínio nas definições de execução do grupo e volte a mencionar o amigo."
+        },
         "modelUnavailableRecovery": {
           "assistant": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico.",
           "buddy": "Escolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
@@ -15008,6 +15047,13 @@
             "runtimeSectionTitle": "Definições de execução do grupo",
             "guestSectionTitle": "Acesso dos membros do grupo a {{name}}",
             "scopeCaption": "As alterações entram em vigor na próxima resposta neste grupo e aplicam-se apenas neste computador.",
+            "scopeCaptionRemote": "As alterações entram em vigor na próxima resposta neste grupo em {{device}}.",
+            "scopeCaptionRemoteUnknown": "As alterações entram em vigor na próxima resposta neste grupo no computador deste amigo.",
+            "remoteOfflineNotice": "{{device}} está offline. Não é possível alterar agora as definições de execução e permissões detalhadas do grupo.",
+            "remoteControlOffNotice": "O controlo remoto está desativado em {{device}}. Não é possível alterar agora as definições de execução e permissões detalhadas do grupo.",
+            "remoteUnsupportedNotice": "Atualize o Cindy em {{device}} para editar aqui todas as definições de execução e permissões do grupo.",
+            "remoteLoadFailedNotice": "Não foi possível ligar a {{device}} para carregar as definições de execução do grupo.",
+            "remoteRetry": "Tentar novamente",
             "statusPaused": "Membros em pausa",
             "statusReadOnly": "Projeto só de leitura",
             "statusAuto": "Aprovação automática",
@@ -17924,6 +17970,7 @@
       "label": "Branch",
       "loading": "A carregar branches…",
       "loadFailed": "Não foi possível carregar as branches — clique para tentar novamente",
+      "empty": "Não há branches disponíveis. Clique para atualizar",
       "currentTooltip": "Branch atual",
       "sourceTooltip": "Branch de origem do worktree",
       "searchPlaceholder": "Pesquisar branches",
@@ -19099,6 +19146,7 @@
       "viewBalance": "Ver saldo",
       "pluginEngineSignIn": "Iniciar sessão",
       "pluginLoginRequired": "Tens de iniciar sessão em {{pluginName}}. Inicia sessão nas definições do plugin e tenta novamente.",
+      "openNamedPluginSettings": "Abrir definições de {{pluginName}}",
       "openPluginSettings": "Abrir definições do plugin",
       "viewBalanceTitle": "Abrir Utilização e faturação para consultar o saldo e adicionar fundos",
       "credentialSwitchBusy": "Ainda está outra tarefa Codex em execução, pelo que ainda não é possível aplicar o fornecedor desta tarefa (o processo Codex partilhado precisa de ser reiniciado). Tente novamente quando essas tarefas terminarem.",
@@ -24770,8 +24818,7 @@
       "notStarted": "Não iniciado: {{reason}}",
       "branchUnavailable": "Ramo indisponível",
       "companionModel": "Modelo próprio do amigo",
-      "leadMemberUpdates": "O líder receberá avisos sobre alterações na equipa e poderá consultar a lista completa de membros",
-      "viewProgress": "Ver progresso",
+      "viewTeam": "Ver equipa",
       "retryFailed": "Tentar criar novamente os membros que falharam",
       "taskComputer": "Computador que executa a tarefa",
       "append": {
@@ -28277,7 +28324,7 @@
       "billingRecovery": "Saldo insuficiente. A distribuição é retomada após um teste de ligação bem-sucedido.",
       "quotaResetOn": "Quota esgotada, reposição: {{time}}",
       "quotaResetTime": "Quota esgotada, será reposta às {{time}}",
-      "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas. 1\u2060–\u20601000.",
+      "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas. 1⁠–⁠1000.",
       "sources": "Fontes que pode usar",
       "sourcesEmpty": "Podem coexistir modelos diferentes · A tarefa indica qual foi usado · Adicione abaixo um modelo ligado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um fornecedor ligado.",
@@ -28438,6 +28485,7 @@
       "ownTitleWithRest_many": "Amigos com modelo próprio · {{count}} outros usam o predefinido",
       "ownTitleWithRest_one": "Amigos com modelo próprio · {{count}} outro usa o predefinido",
       "ownTitleWithRest_other": "Amigos com modelo próprio · {{count}} outros usam o predefinido",
+      "chooseDefaultFirst": "Escolha primeiro um modelo predefinido.",
       "addOwn": "Dar a um amigo um modelo próprio",
       "allFollow": "Todos os amigos usam o modelo predefinido.",
       "otherComputers": "Amigos noutros computadores",

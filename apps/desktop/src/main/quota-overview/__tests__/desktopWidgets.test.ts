@@ -148,3 +148,40 @@ it.each([
     vi.restoreAllMocks();
   }
 });
+
+it('writes well-formed JSON when device or source names contain lone surrogates', () => {
+  const listeners: Array<(build: QuotaOverviewBuild) => void> = [];
+  let written = '';
+  const controller = new DesktopWidgets({
+    onSessionInvalidated: () => () => undefined,
+    overview: {
+      subscribe: (changed) => {
+        listeners.push(changed);
+        return () => {
+          const index = listeners.indexOf(changed);
+          if (index >= 0) listeners.splice(index, 1);
+        };
+      },
+      acquire: () => () => undefined,
+      latest: () => null,
+    },
+    native: {
+      apply: () => JSON.stringify({ ok: true, dataPath: 'Library/x', widgets: 1 }),
+    },
+    dataDir: '/home/Library/x',
+    snapshot: () => ({
+      ...snapshotWith('50'),
+      sources: [{ ...snapshotWith('50').sources[0]!, name: 'Provider \ud83d Name' }],
+    }),
+    deviceName: () => 'Studio \ude00',
+    write: (_file, contents) => { written = contents; },
+    now: Date.now,
+  });
+  controller.start();
+  for (const listener of listeners) listener({ stale: false } as QuotaOverviewBuild);
+  expect(written).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+  const parsed = JSON.parse(written) as DesktopWidgetStore;
+  expect(parsed.computers[0]?.name).toBe('Studio \ufffd');
+  expect(parsed.states.local?.snapshot.sources[0]?.name).toBe('Provider \ufffd Name');
+  controller.stop();
+});
