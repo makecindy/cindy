@@ -75,6 +75,15 @@ describe('answers-only timeline', () => {
     expect(projectAnswersOnly([...items, row('live', 'assistant')], true)).toEqual([question, history, items.at(-1)]);
   });
 
+  it('keeps an unmarked answer before later confirmations and queued questions', () => {
+    const answer = row('answer', 'assistant');
+    const confirmation = row('confirm', 'ask_user', { askUserStatus: 'pending' });
+    const queued = { ...row('next', 'user'), pending: true as const };
+    const items = [question, answer, confirmation, queued];
+    expect(projectAnswersOnly(items, false)).toEqual(items);
+    expect(projectAnswersOnly(items, true)).toEqual([question, confirmation, queued]);
+  });
+
   it('leaves the original assistant metadata intact when hiding task attachments', () => {
     const botStartedTasks = [{ sessionId: 'task', title: 'task', created: true }];
     const answer = row('answer', 'assistant', { turnCompleted: true, botStartedTasks });

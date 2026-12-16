@@ -27,9 +27,9 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
   let personalTurn = true;
   let turnHead: string | undefined;
   let humanSteered = false;
-  let fallback: MessageRenderItem | undefined;
+  let fallback: { item: MessageRenderItem; index: number } | undefined;
   const finishTurn = () => {
-    if (fallback) result.push(answerRow(fallback));
+    if (fallback) result.splice(fallback.index, 0, answerRow(fallback.item));
     fallback = undefined;
   };
 
@@ -71,7 +71,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     if (!personal) {
       if (humanSteered && message.replyToClientId === turnHead && message.role === 'assistant' &&
         message.assistantPhase === 'final_answer' && !message.systemCardType && !message.failedSamplingAttempt) {
-        fallback = item;
+        fallback = { item, index: result.length };
       }
       continue;
     }
@@ -86,7 +86,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       fallback = undefined;
       result.push(answerRow(item));
     } else if (!message.isStreaming && message.turnCompleted !== false) {
-      fallback = item;
+      fallback = { item, index: result.length };
     }
   }
   if (!isSessionStreaming) finishTurn();
