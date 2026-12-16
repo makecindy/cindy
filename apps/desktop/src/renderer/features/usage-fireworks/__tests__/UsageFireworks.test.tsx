@@ -147,6 +147,75 @@ describe('desktop fireworks', () => {
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
   });
 
+  it('keeps checking while the initial device sync is pending and unlocks history quietly', async () => {
+    const { getHistory, mount } = setup();
+    getHistory.mockResolvedValue({ ...history(first), stale: true, devicesSyncing: true });
+    mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+
+    expect(getHistory).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    getHistory.mockResolvedValue(history(first));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+
+    expect(getHistory).toHaveBeenCalledTimes(4);
+    expect(screen.getByText('Dec 15, 2026')).toBeTruthy();
+    expect(screen.queryByLabelText('Celebrating')).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('celebrates the first live unlock after midnight with reduced motion = %s', async (reduced) => {
+    const { getHistory, mount, notify } = setup();
+    getHistory.mockResolvedValue(history(first - 1));
+    mount(reduced);
+    await act(async () => {});
+
+    const tomorrow = '2026-12-16';
+    const newDay = { day: tomorrow, tokens: 1 };
+    getHistory.mockResolvedValueOnce({ todayKey: tomorrow, peerVersion: 1, days: [newDay], devicesSyncing: true });
+    getHistory.mockImplementation(async ({ days }) => ({
+      todayKey: tomorrow,
+      peerVersion: 1,
+      days: days === 'all' ? [{ day: today, tokens: first - 1 }, newDay] : [newDay],
+    }));
+    notify();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+
+    expect(getHistory.mock.calls.map(([options]) => options.days)).toEqual(['all', 1, 1, 'all']);
+    expect(screen.getByText('Dec 16, 2026')).toBeTruthy();
+    if (reduced) {
+      expect(screen.queryByLabelText('Celebrating')).toBeNull();
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith('usageHistory.achievements.unlocked 100,000,000', { icon: 'star', duration: 4_000 });
+    } else {
+      expect(screen.getByLabelText('Celebrating').textContent).toBe(String(first));
+      expect(toast.info).not.toHaveBeenCalled();
+    }
+  });
+
+  it('treats a rollover with peer backfill as history even if a live notice was queued', async () => {
+    const { getHistory, mount, notify } = setup();
+    getHistory.mockResolvedValue(history(first - 1));
+    mount();
+    await act(async () => {});
+
+    const tomorrow = '2026-12-16';
+    const newDay = { day: tomorrow, tokens: 1 };
+    getHistory.mockResolvedValue({ todayKey: tomorrow, peerVersion: 1, days: [newDay], devicesSyncing: true });
+    notify();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+
+    getHistory.mockImplementation(async ({ days }) => ({
+      todayKey: tomorrow,
+      peerVersion: days === 'all' ? 2 : 1,
+      days: days === 'all' ? [{ day: today, tokens: first }, newDay] : [newDay],
+    }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(screen.getByText('Dec 15, 2026')).toBeTruthy();
+    expect(screen.queryByLabelText('Celebrating')).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
   it('keeps the static notification when reduced motion is enabled', async () => {
     const { getHistory, mount, notify } = setup();
     getHistory.mockResolvedValue(history(first - 1));

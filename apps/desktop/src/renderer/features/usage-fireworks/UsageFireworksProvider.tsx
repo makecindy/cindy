@@ -91,11 +91,6 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
     let baseline: { todayKey: string; peerVersion?: number; earlierDays: TokenUsageDay[] } | null = null;
     const isCurrent = () => !closed && isWindowShown() && isDataOwnerGenerationCurrent(owner);
 
-    const read = async (days: 1 | 'all') => {
-      const result = await usage.getHistory({ days, modelDays: 1, device: 'all', forceRefresh: true }) as UsageHistoryPayload | null;
-      return result && !result.stale && !result.devicesSyncing && result.todayKey && Array.isArray(result.days) ? result : null;
-    };
-
     const schedule = (live: boolean) => {
       if (!isCurrent()) return;
       pending = true;
@@ -107,6 +102,19 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         pending = pendingLive = false;
         void refresh(live);
       }, REFRESH_DELAY_MS);
+    };
+
+    const read = async (days: 1 | 'all', live: boolean) => {
+      const result = await usage.getHistory({ days, modelDays: 1, device: 'all', forceRefresh: true }) as UsageHistoryPayload | null;
+      if (!isCurrent()) return null;
+      if (result?.devicesSyncing) {
+        schedule(live);
+        return null;
+      }
+      if (!result || result.stale || !result.todayKey || !Array.isArray(result.days)) {
+        throw new Error('Usage snapshot unavailable');
+      }
+      return result;
     };
 
     const applyProgress = (next: Progress, live: boolean) => {
@@ -137,21 +145,22 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
       if (!isCurrent()) return;
       inFlight = true;
       try {
-        const recent = baseline ? await read(1) : null;
-        if (!isCurrent()) return;
-        if (baseline && !recent) throw new Error('Daily usage snapshot unavailable');
-        if (baseline && recent && recent.todayKey === baseline.todayKey && recent.peerVersion === baseline.peerVersion) {
-          applyProgress(tokenMilestoneProgress([...baseline.earlierDays, ...recent.days]), live);
+        const previous = baseline;
+        const recent = previous ? await read(1, live) : null;
+        if (!isCurrent() || (previous && !recent)) return;
+        if (previous && recent && recent.todayKey === previous.todayKey && recent.peerVersion === previous.peerVersion) {
+          applyProgress(tokenMilestoneProgress([...previous.earlierDays, ...recent.days]), live);
         } else {
-          const history = await read('all');
-          if (!isCurrent()) return;
-          if (!history) throw new Error('Usage history snapshot unavailable');
+          const history = await read('all', live);
+          if (!isCurrent() || !history) return;
+          const liveRollover = live && previous !== null && history.todayKey > previous.todayKey
+            && history.peerVersion === previous.peerVersion;
           baseline = {
             todayKey: history.todayKey,
             peerVersion: history.peerVersion,
             earlierDays: history.days.filter((day) => day.day < history.todayKey),
           };
-          applyProgress(tokenMilestoneProgress(history.days), false);
+          applyProgress(tokenMilestoneProgress(history.days), liveRollover);
         }
         retries = 0;
       } catch {
