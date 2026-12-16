@@ -244,7 +244,8 @@ export function describeProvidersRequestFailure(error: unknown): string {
   if (message.startsWith('Start Cindy Host first')) return 'Cindy Host is not running. Start it with cindy-host serve, using the same data directory.';
   const status = /\((\d{3})\)(?::\s*([A-Za-z0-9_]+))?/.exec(message);
   if (status?.[1] === '401') return 'Cindy Host rejected the request. Restart the Host and try again.';
-  if (status?.[1] === '409' && status[2] === 'owner_runtime_unavailable')
+  const desktopHeld = error instanceof Error && 'reason' in error && error.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP';
+  if (status?.[1] === '409' && status[2] === 'owner_runtime_unavailable' && !desktopHeld)
     return "Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check.";
   if (status?.[1] === '409') return 'Cindy Host is busy (the desktop app may be using this profile). Try again shortly.';
   if (status) return `Cindy Host could not list providers (HTTP ${status[1]}${status[2] ? `, ${status[2]}` : ''}).`;
