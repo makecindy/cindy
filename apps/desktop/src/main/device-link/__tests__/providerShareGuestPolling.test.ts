@@ -78,7 +78,7 @@ vi.mock('../providerShareCrossRegion.js', () => ({
 }));
 vi.mock('../providerShareGuestPrefs.js', () => {
   return {
-    beginProviderShareGuestLeave: () => () => undefined,
+    withProviderShareGuestLeave: (_shareId: string, leave: () => Promise<void>) => leave(),
     forgetProviderShareGuestPrefs: vi.fn(async () => undefined),
     isProviderShareCredentialConsentSkipped: () => state.credentialConsentSkipped,
     retryProviderShareGuestPrefsRemovals: vi.fn(),
