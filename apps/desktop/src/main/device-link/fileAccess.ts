@@ -52,13 +52,6 @@ export function readRemoteDeviceFile(
     assertCacheCurrent?: () => void;
   } = {},
 ) {
-  const restrictPreview = (source: string) => {
-    if (options.previewBaseDir === undefined) return source;
-    const bounded = new URL(source);
-    bounded.searchParams.set('baseDir', options.previewBaseDir);
-    return bounded.toString();
-  };
-  url = restrictPreview(url);
   const normalizedPreview = options.preview ? parseFilePeerPreview(options.preview) : undefined;
   const owner = captureDataOwnerBroadcastScope();
   const assertCacheCurrent = options.assertCacheCurrent ?? captureRemoteMediaCacheValidity();
@@ -215,10 +208,11 @@ export function readRemoteDeviceFile(
         const file = reference.result as { ok?: boolean; url?: string; message?: string };
         if (!reference.ok || !file?.ok || !file.url)
           throw new Error(file?.message ?? 'FILE_READ_FAILED');
-        url = restrictPreview(file.url);
-        if (options.maxBytes !== undefined) {
+        url = file.url;
+        if (options.maxBytes !== undefined || options.previewBaseDir) {
           const bounded = new URL(url);
-          bounded.searchParams.set('maxBytes', String(options.maxBytes));
+          if (options.previewBaseDir) bounded.searchParams.set('baseDir', options.previewBaseDir);
+          if (options.maxBytes !== undefined) bounded.searchParams.set('maxBytes', String(options.maxBytes));
           url = bounded.toString();
         }
       }

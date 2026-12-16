@@ -4,6 +4,9 @@ description: "Control another computer from a phone or desktop, or start a task 
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
+  - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -17,8 +20,8 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: ad94fa7c5bef0409db137056b2bf73416ab06024
+verified: 2026-12-16
+verifiedRevision: b4a216ec35e700b66ebd355e3194e4d4ea0d7f4a
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -31,6 +34,10 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
+
+When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
+
+On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
 
 ## Find a window on a Mac with multiple displays
 

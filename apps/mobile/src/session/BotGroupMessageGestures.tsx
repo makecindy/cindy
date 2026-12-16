@@ -2,13 +2,14 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 import { Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
-import { Check, Copy, CornerDownRight, FileText, MessageSquare, Plus, Reply, Share, Trash2 } from 'lucide-react-native';
+import { Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { ChatReplyIcon } from '@/components/ChatReplyIcon';
 import { getCachedReduceMotionEnabled, useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import { playHaptic } from '@/platform/haptics';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -243,6 +244,7 @@ export type BotGroupMessageOverlayTarget = {
   onShare?: () => void;
   onReveal?: () => void;
   onShareImage?: () => void;
+  onToggleLock?: () => void;
   onDelete?: () => void;
 };
 
@@ -286,7 +288,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const quickReactions = useQuickGroupReactions();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const pane = usePaneViewport();
 
   const [renderedTarget, setRenderedTarget] = useState<BotGroupMessageOverlayTarget | null>(target);
   const presentation = useNativeSheetPresentation({ kind: 'sheet-modal', name: 'group-message-menu', visible: !!renderedTarget, awaitDismiss: Platform.OS === 'ios' });
@@ -338,7 +341,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
 
   if (!renderedTarget) return null;
 
-  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onShare, onReveal, onShareImage, onDelete } = renderedTarget;
+  const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onShare, onReveal, onShareImage, onToggleLock, onDelete } = renderedTarget;
   const copyDisabled = message.threadShare ? message.threadShare.status !== 'available' : !message.content.trim();
   const copyText = message.threadShare?.status === 'available' ? message.threadShare.content : message.content;
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
@@ -383,6 +386,15 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText)) }] : []),
     ...(onShare && !readOnly ? [{ id: 'share', label: t(shared?.bySelf ? 'groupChat.thread.showInGroup' : 'groupChat.thread.shareToGroup'), disabled: shareDisabled, icon: <CornerDownRight size={iconSize.md} strokeWidth={iconStroke.regular} color={shareDisabled ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(() => (shared?.bySelf ? onReveal?.() : onShare())) }] : []),
     ...(onShareImage ? [{ id: 'image', label: t('session.shareImage.title'), icon: <Share size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onShareImage) }] : []),
+    ...(onToggleLock && !readOnly ? [{
+      id: 'lockTopic',
+      label: t(message.locked ? 'groupChat.thread.unlockTopic' : 'groupChat.thread.lockTopic'),
+      disabled: !online,
+      icon: message.locked
+        ? <Unlock size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />
+        : <Lock size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.textPrimary : colors.textTertiary} />,
+      onPress: runAction(onToggleLock),
+    }] : []),
     ...(onDelete && !readOnly ? [{ id: 'delete', label: t('groupChat.thread.deleteMessage'), destructive: true, disabled: !online, icon: <Trash2 size={iconSize.md} strokeWidth={iconStroke.regular} color={online ? colors.destructive : colors.textTertiary} />, onPress: runAction(onDelete) }] : []),
   ];
 
@@ -410,6 +422,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           justifyContent: anchoredTop !== null ? 'flex-start' : 'center',
           paddingTop: anchoredTop ?? Math.max(insets.top, spacing.xl),
           paddingBottom: Math.max(insets.bottom, spacing.xl),
+          paddingLeft: Math.max(0, pane.x) + spacing.lg,
+          paddingRight: Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg,
           alignItems: alignRight ? 'flex-end' : 'flex-start',
         }]}>
           <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
@@ -519,7 +533,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   swipeBadgeArmed: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.botUnread, alignItems: 'center', justifyContent: 'center' },
   overlayRoot: { flex: 1 },
   airyScrim: { backgroundColor: colors.overlay },
-  overlayBackdrop: { flex: 1, paddingHorizontal: spacing.lg },
+  overlayBackdrop: { flex: 1 },
   overlayStack: { alignItems: 'flex-start', gap: spacing.sm, maxWidth: '100%' },
   overlayStackRight: { alignItems: 'flex-end' },
   pillRadius: { borderRadius: radius.pill },

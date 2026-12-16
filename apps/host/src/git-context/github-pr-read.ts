@@ -208,9 +208,10 @@ export function createHostPullRequestReader(deps: {
           const pluginDigest = request.gitlabPluginDigests.get(normalizedHost);
           if (pluginDigest) entry.rejectedPluginDigest = pluginDigest;
         },
-        fetchGitlab: (token, q, signal) => {
+        fetchGitlab: (token, q, signal, authHeader) => {
           const { scope, gitlabChecks } = active();
-          return fetchGitlabMrStatus(token, q, scope.fetchGitlab(`https://${q.host}`, signal, gitlabChecks.get(q.host!)));
+          const request = scope.fetchGitlab(`https://${q.host}`, signal, gitlabChecks.get(q.host!));
+          return fetchGitlabMrStatus(token, q, request, authHeader);
         },
         fetchPr: (token, q, signal) => fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
         fetchPrBatch: (token, queries, signal) => fetchPrRemoteBatchWithFallback(queries, {
@@ -220,7 +221,6 @@ export function createHostPullRequestReader(deps: {
           fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
           shouldPreferRest: () => preferRest(token),
         }),
-        staleTtlMs: 0,
         onInvalidated: () => broadcaster.reset(),
         onObserved: (query, result) => {
           const req = requests.getStore();

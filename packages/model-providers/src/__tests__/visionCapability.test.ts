@@ -23,6 +23,10 @@ describe('classifyVisionCapability', () => {
   it.each([
     'deepseek-flash',
     'deepseek/deepseek-flash',
+    'deepseek-v4-flash',
+    'deepseek/deepseek-v4-flash',
+    'deepseek/deepseek-v4-flash[1m]',
+    'openai-codex/DeepSeek/DeepSeek-V4-Flash[1m]',
     'deepseek-v4.1-flash',
     'deepseek/deepseek-v4.1-flash',
     'codex/DeepSeek-V4.1-Flash[1m]',
@@ -30,11 +34,11 @@ describe('classifyVisionCapability', () => {
     expect(classifyVisionCapability(id)).toBe('vision');
   });
 
-  it('classifies deepseek v4 series as no-vision (namespace + bare + suffix)', () => {
+  it('keeps other DeepSeek V4 models and text-only variants out of the Flash aliases', () => {
     expect(classifyVisionCapability('deepseek/deepseek-v4-pro')).toBe('no-vision');
-    expect(classifyVisionCapability('deepseek/deepseek-v4-flash')).toBe('no-vision');
-    expect(classifyVisionCapability('deepseek/deepseek-v4-flash[1m]')).toBe('no-vision');
-    expect(classifyVisionCapability('deepseek-v4-flash')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek/deepseek-v4-pro[1m]')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek-v4-pro')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek/deepseek-v4-flash-text')).toBe('no-vision');
     expect(classifyVisionCapability('deepseek-v4.1-flash-text')).toBe('no-vision');
   });
 
@@ -77,7 +81,7 @@ describe('classifyVisionCapability', () => {
     expect(classifyVisionCapability('deepseek/deepseek-v4-flash-vision-exp')).toBe('vision');
     expect(classifyVisionCapability('deepseek-v4-flash-vision-exp')).toBe('vision');
     expect(classifyVisionCapability('z-ai/glm-5.2-vision')).toBe('vision');
-    expect(classifyVisionCapability('deepseek/deepseek-v4-flash')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek/deepseek-v4-pro')).toBe('no-vision');
     expect(classifyVisionCapability('z-ai/glm-5.2')).toBe('no-vision');
     expect(classifyVisionCapability('deepseek/deepseek-vl2[1m]')).toBe('vision');
   });
@@ -94,7 +98,8 @@ describe('classifyVisionCapability', () => {
   });
 
   it('isKnownNoVisionModel helper', () => {
-    expect(isKnownNoVisionModel('deepseek/deepseek-v4-flash')).toBe(true);
+    expect(isKnownNoVisionModel('deepseek/deepseek-v4-flash')).toBe(false);
+    expect(isKnownNoVisionModel('deepseek/deepseek-v4-pro')).toBe(true);
     expect(isKnownNoVisionModel('anthropic/claude-opus-4-8')).toBe(false);
   });
 });

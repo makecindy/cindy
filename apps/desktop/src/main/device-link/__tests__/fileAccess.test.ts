@@ -21,46 +21,6 @@ beforeEach(() => {
   peer.mockResolvedValue(null);
 });
 describe('desktop shared file access', () => {
-  it.each([true, false])('keeps the HTML directory on every shared media fetch (fileRead=%s)', async (fileRead) => {
-    const workdir = '/work';
-    const previewBaseDir = '/work/课程 & A';
-    const relPath = '课程 & A/assets/style.css';
-    const url = new URL('xdt-file://local/');
-    url.searchParams.set('path', workdir + '/' + relPath);
-    url.searchParams.set('baseDir', workdir);
-    url.searchParams.set('maxBytes', '70000');
-    const media: URL[] = [];
-    const invoke = vi.fn(async (_device, channel, [request]) => {
-      if (channel === 'file-browser:remote-op') {
-        expect(request.workdir).toBe(workdir);
-        if (request.op === 'caps') return { ok: true, result: { fileRead } };
-        expect(request).toMatchObject({ op: 'fileUrl', relPath });
-        const reference = new URL(url);
-        reference.hostname = 'open';
-        reference.searchParams.set('maxBytes', '80000');
-        return { ok: true, result: { ok: true, url: reference.href } };
-      }
-      expect(channel).toBe('device-link:media:fetch');
-      media.push(new URL(request.url));
-      return { ok: true, result: {
-        size: 70000, mimeType: 'text/css', ossKey: request.prepareOnly ? '' : 'shared/style',
-        transferRequired: request.prepareOnly,
-      } };
-    });
-    const fallback = vi.fn();
-    await readRemoteDeviceFile(sharedTaskHostPeer('shared', 'host'), url.href, invoke, {
-      workdir, relPath, previewBaseDir, maxBytes: 70000, fallback,
-    });
-    expect(media).toHaveLength(fileRead ? 2 : 1);
-    for (const request of media) {
-      expect(request.hostname).toBe(fileRead ? 'open' : 'local');
-      expect(request.searchParams.getAll('baseDir')).toEqual([previewBaseDir]);
-      expect(request.searchParams.get('path')).toBe(workdir + '/' + relPath);
-      expect(request.searchParams.get('maxBytes')).toBe('70000');
-    }
-    expect(fallback).not.toHaveBeenCalled();
-  });
-
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },

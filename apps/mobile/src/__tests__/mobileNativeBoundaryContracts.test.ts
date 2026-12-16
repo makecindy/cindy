@@ -266,6 +266,24 @@ describe('mobile native boundary contracts', () => {
     expect(expoUiPatch).toContain('!(props?.children ?? []).isEmpty');
     expect(expoUiPatch).toContain('transaction.animation = nil');
 
+    const expoSharingPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/expo-sharing@58.0.22.patch'),
+      'utf8',
+    );
+    const workspaceManifest = readFileSync(
+      resolve(process.cwd(), '../../pnpm-workspace.yaml'),
+      'utf8',
+    );
+    expect(workspaceManifest).toContain(
+      'expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch',
+    );
+    expect(expoSharingPatch).toContain('resolvePresenterViewController');
+    expect(expoSharingPatch).toContain('UIDevice.current.userInterfaceIdiom == .pad');
+    expect(expoSharingPatch).toContain('viewController.viewIfLoaded?.window != nil');
+    expect(expoSharingPatch).toContain('SceneGeometry.keyWindow()');
+    expect(expoSharingPatch).toContain('sourceBounds.midX');
+    expect(expoSharingPatch).toContain('sourceBounds.maxY');
+
     const incomingShare = readFileSync(
       resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
       'utf8',
@@ -548,5 +566,25 @@ describe('persistent native history ownership', () => {
         source.indexOf('</ResidentHomeListProvider>'),
       );
     }
+  });
+});
+
+describe('android on-device speech pipe lifecycle', () => {
+  it('retains pipe read descriptor across async startListening and closes it on listener or cleanup', () => {
+    const source = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const startIdx = source.indexOf('createdRecognizer.startListening(intent)');
+    const clearIdx = source.indexOf('readFd = null', startIdx);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(clearIdx).toBeGreaterThan(startIdx);
+    expect(source.slice(startIdx, clearIdx)).not.toContain('readFd?.close()');
+    expect(source).toContain('readFd = pipe[0]');
+    expect(source).toContain('private fun closeReadEnd()');
+    expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
   });
 });

@@ -17,6 +17,7 @@ export function createMaintenanceServices(ports: {
   provisioning(): Provisioning | null;
   receiver(): ReceiverPorts | null;
 }) {
+  const templates = new Set<Promise<unknown>>();
   let generation = 0;
   let draining: Promise<void> = Promise.resolve();
   let receiver: { lease: Lease; scheduler: WebhookResources['scheduler']; stop(): Promise<void>;
@@ -29,7 +30,7 @@ export function createMaintenanceServices(ports: {
   }
   function retire() {
     generation++;
-    return stopReceiver();
+    return Promise.all([stopReceiver(), Promise.allSettled(templates)]).then(() => {});
   }
   function capture() {
     const lease = ports.current();
@@ -62,10 +63,12 @@ export function createMaintenanceServices(ports: {
       getSchedulerIfInitialized() { assertCurrent(); return scheduler === ports.scheduler.getSchedulerIfInitialized() ? scheduler : null; },
       createFromTemplate: scheduler && ((raw: unknown, authority: Parameters<HostScheduler['createFromTemplate']>[1]) => {
         checkScheduler();
-        return ports.scheduler.createFromTemplate(raw, {
+        const work = ports.scheduler.createFromTemplate(raw, {
           check() { checkScheduler(); authority.check(); },
-          deliver() { lease.assertCurrent(); authority.deliver(); },
+          deliver: () => { deliver(); authority.deliver(); },
         });
+        templates.add(work);
+        return work.finally(() => templates.delete(work));
       }),
       retryProvisioning: provisioning && (async (sessionId: string) => {
         const check = () => {

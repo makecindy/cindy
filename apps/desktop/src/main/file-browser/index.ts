@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { readRemoteDeviceFile } from '../device-link/fileAccess';
 
 import { app, ipcMain, BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron';
@@ -59,6 +60,7 @@ import { getRemoteWatchRegistry } from './remote-watch.js';
 import { throwRemoteFsIpcError } from './remote.js';
 import { watcherManager, type FileTreeEvent } from './watcher.js';
 import type { HtmlPreviewArgs } from './html-preview.js';
+import { sharedPreviewTarget } from './htmlPreviewDeviceCore.js';
 import { registerHtmlPreviewIpc } from './html-preview-ipc.js';
 import { statSshPreviewMetadata } from './html-preview-read.js';
 import { toWorkdirRel } from '../../shared/workdirPath.js';
@@ -183,19 +185,18 @@ async function fetchRemoteBigFile(
   },
   onProgress: (received: number, total: number, phase?: 'upload' | 'download') => void,
   signal?: AbortSignal,
-  previewBaseDir?: string,
+  sharedPreview?: { workdir: string; relPath: string },
 ): Promise<string> {
   if (!args.workdir || !args.relPath || !Number.isFinite(args.size)) {
     throw new Error('bad fetch-remote args');
   }
   if (args.deviceId) {
     const deviceId = args.deviceId;
-    const endpointId = previewBaseDir === undefined ? deviceId : JSON.stringify([deviceId, previewBaseDir]);
     return fetchRemoteFileToCache(
       {
         ...(args.ssh
           ? deviceSshCachePathIdentity(deviceId, args.ssh, path.posix.join(args.workdir, args.relPath), args.workdir)
-          : { transport: 'device', endpointId, workdir: args.workdir, relPath: args.relPath }),
+          : { transport: 'device', endpointId: deviceId, workdir: args.workdir, relPath: args.relPath }),
         size: args.size,
         mtimeMs: args.mtimeMs,
       },
@@ -220,9 +221,9 @@ async function fetchRemoteBigFile(
               }
             : {
                 cacheFirst: false,
-                workdir: args.workdir,
-                relPath: args.relPath,
-                previewBaseDir,
+                workdir: sharedPreview?.workdir ?? args.workdir,
+                relPath: sharedPreview?.relPath ?? args.relPath,
+                previewBaseDir: sharedPreview ? args.workdir : undefined,
                 maxBytes: Math.max(1, args.size),
                 fallback: async () => {
               progress(0, args.size);
@@ -454,16 +455,17 @@ function chatTransferKey(wc: WebContents, requestId: unknown): string | null {
 function beginChatTransfer(wc: WebContents, requestId: unknown) {
   const abort = new AbortController();
   const key = chatTransferKey(wc, requestId);
-  if (key) chatTransfers.set(key, abort);
   const onGone = () => abort.abort();
-  wc.once('destroyed', onGone);
-  wc.once('render-process-gone', onGone);
+  const dispose = subscribeWebContentsEvents(wc,
+    ['destroyed', onGone, 'once'],
+    ['render-process-gone', onGone, 'once'],
+  );
+  if (key) chatTransfers.set(key, abort);
   return {
     signal: abort.signal,
     end: () => {
       if (key && chatTransfers.get(key) === abort) chatTransfers.delete(key);
-      wc.removeListener('destroyed', onGone);
-      wc.removeListener('render-process-gone', onGone);
+      dispose();
     },
   };
 }
@@ -553,13 +555,17 @@ export function registerFileBrowserIpc(): void {
           map.set(relPath, { ...fetched, reuseOnNextStat: true });
           return { relPath, type: 'file' as const, size: fetched.size, mtimeMs: 0 };
         }
-        return deviceOpInvoke<import('@cindy/file-browser-core').FileStat>(args.origin.deviceId, {
-          op: 'stat', workdir: root, relPath,
+        const target = sharedPreviewTarget(args, root, relPath);
+        const metadata = await deviceOpInvoke<import('@cindy/file-browser-core').FileStat>(args.origin.deviceId, {
+          op: 'stat', ...(target ?? { workdir: root, relPath }),
         }, signal);
+        if (!target) return metadata;
+        if (metadata.relPath !== target.relPath) throw new Error('NOT_FOUND');
+        return { ...metadata, relPath };
       }
       return statSshPreviewMetadata(getRemoteFileBrowser(), args, root, relPath, signal);
     },
-    read: async (args, root, entry, signal, previewBaseDir) => {
+    read: async (args, root, entry, signal) => {
       if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
       if (args.origin.kind === 'device' && args.origin.ssh) {
         const map = prefetchedDeviceSsh.get(args);
@@ -606,7 +612,7 @@ export function registerFileBrowserIpc(): void {
         },
         () => {},
         signal,
-        previewBaseDir,
+        sharedPreviewTarget(args, root, entry.relPath),
       );
       if (signal?.aborted) throw new Error('PREVIEW_CANCELLED');
       return result;

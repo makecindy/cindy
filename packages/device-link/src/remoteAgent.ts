@@ -244,6 +244,7 @@ export interface RemoteAgentCaps {
   localApplication?: boolean;
   nativeHistoryTransfer?: boolean;
   nativeHistoryBackup?: boolean;
+  nativeHistoryClaudeAccountCheck?: true;
   directGuestExecution?: boolean;
   directGuestStandby?: true;
   linkedShareExecutor?: true;
@@ -893,6 +894,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.nativeFork === true ? { nativeFork: true } : {}),
     ...(v.nativeHistoryTransfer === true ? { nativeHistoryTransfer: true } : {}),
     ...(v.nativeHistoryBackup === true ? { nativeHistoryBackup: true } : {}),
+    ...(v.nativeHistoryClaudeAccountCheck === true ? { nativeHistoryClaudeAccountCheck: true as const } : {}),
     ...(v.imageRecovery === true ? { imageRecovery: true } : {}),
     ...(v.imageRecoveryRelay === true ? { imageRecoveryRelay: true } : {}),
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),

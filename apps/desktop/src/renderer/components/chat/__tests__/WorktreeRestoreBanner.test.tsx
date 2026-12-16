@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from '@/lib/toast';
 import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => ({
   addSessionAttention: vi.fn(),
@@ -84,6 +85,18 @@ describe('WorktreeRestoreBanner', () => {
       ['home-pc', 'worktree:restore-status', ['s1']],
       ['home-pc', 'worktree:restore-for-session', ['s1']],
     ]);
+    expect(mocks.restoreStatus).not.toHaveBeenCalled();
+  });
+
+  it('never checks a shared-task host or this computer for the guest\'s worktree', async () => {
+    const invoke = vi.fn().mockResolvedValue(RECYCLED);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    const view = render(banner('s1', peer, false));
+    view.rerender(banner('s1', peer, true, 'workdir-failure'));
+    await act(async () => {});
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
     expect(mocks.restoreStatus).not.toHaveBeenCalled();
   });
 

@@ -1,3 +1,6 @@
+import { omittedImageName } from '@/lib/omittedImageName';
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
@@ -6,17 +9,19 @@ import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
-import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
-import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
+import { buildChatErrorExplain, formatUsageLimitResetAt, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
+import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
+import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
 
 import { useEffect, useRef, useState } from 'react';
@@ -42,6 +47,7 @@ import {
   localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
   isRemoteAgentResumeRejectedError,
+  isClaudeSessionOwnerRefusedError,
 } from '@cindy/maker-shared/error-redaction';
 import { chatRemoteErrorGuidanceKey } from '@/lib/autoReviewUnavailableGuidance';
 import { AlertCircle, ArrowRightLeft, Check, Split, Play, RotateCcw, RefreshCw, Timer, Wallet } from 'lucide-react';
@@ -94,6 +100,7 @@ interface ErrorBannerProps {
   onChooseComputer?: () => void;
   error: string;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -122,9 +129,11 @@ interface ErrorBannerProps {
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
+  onContinueInCopy?: () => Promise<void>;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   isRecoverable?: boolean;
   sessionSource?: string | null;
@@ -143,17 +152,6 @@ function OpenAiConnectionSettingsAction({ providerId }: { providerId: string }) 
   );
 }
 
-function PluginEngineSignInAction({ engineKey }: { engineKey: string }) {
-  const navigate = useNavigate();
-  const { t } = useTranslation();
-  return (
-    <Button size="sm" compact type="button" data-split-pane-route-action="" data-testid="plugin-engine-sign-in-action"
-      onClick={() => navigate(pluginEngineSettingsPath(engineKey))}>
-      {t('chat.errorBanner.pluginEngineSignIn')}
-    </Button>
-  );
-}
-
 export function ErrorBanner({
   onReselectFailedModel,
   onSwitchModelAndRetry,
@@ -161,6 +159,7 @@ export function ErrorBanner({
   onChooseComputer,
   error,
   errorReason,
+  actionRequired,
   reconnectHandoff,
   toolLoop,
   outputLimit,
@@ -189,9 +188,11 @@ export function ErrorBanner({
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderName,
   silentEncryptedRetryEnabled = false,
   onForkStripEncrypted,
   forkStripEncryptedRunning = false,
+  onContinueInCopy,
   onDiagnose,
   isRecoverable = false,
   sessionSource,
@@ -276,11 +277,13 @@ export function ErrorBanner({
   const isOversizedHistoryError =
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
   const isSshRemoteSession = Boolean(remoteHostId);
+  const isAcpUsageLimit = errorReason === 'acp-usage-limit';
   const normalizedProviderId = providerId?.trim() || null;
-  const authProviderId = errorSourceProviderId?.trim() || normalizedProviderId;
+  const explicitErrorSourceProviderId = errorSourceProviderId?.trim() || null;
+  const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
   const isQuotaExhausted =
-    !isProviderSafetyRefusal && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
+    !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
@@ -397,8 +400,23 @@ export function ErrorBanner({
   const remoteGuidance = localizeUnavailableModelGroup(error, t)
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
+  const explicitErrorSourceProvider = explicitErrorSourceProviderId
+    ? errorProviders.find((provider) => provider.id === explicitErrorSourceProviderId)
+    : undefined;
+  const isNonCodexUsageLimitSource =
+    errorReason === 'acp-usage-limit'
+    || (explicitErrorSourceProviderId !== null && (
+      explicitErrorSourceProviderId === 'anthropic'
+      || explicitErrorSourceProviderId.startsWith('anthropic-')
+      || explicitErrorSourceProviderId === 'xd'
+      || isPluginEngineProviderIdShape(explicitErrorSourceProviderId)
+    ))
+    || isClaudeSubscriptionProvider(explicitErrorSourceProvider)
+    || explicitErrorSourceProvider?.agents?.includes('codex') === false;
   const isCodexUsageLimitError =
-    agentKind === 'codex' && usageLimitRecovery?.isAccountUsageLimit === true
+    agentKind === 'codex'
+    && !isNonCodexUsageLimitSource
+    && usageLimitRecovery?.isAccountUsageLimit === true
     && remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
   const codexResetProviderId = authProviderId ?? 'openai';
   const canReadCodexResetCredits =
@@ -411,17 +429,7 @@ export function ErrorBanner({
     codexResetProviderId,
   );
   const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, codexResetProviderId);
-  const usageLimitResetDate =
-    usageLimitRecovery?.resetAtMs && Number.isFinite(usageLimitRecovery.resetAtMs)
-      ? new Date(usageLimitRecovery.resetAtMs)
-      : null;
-  const usageLimitResetAt =
-    usageLimitResetDate && Number.isFinite(usageLimitResetDate.getTime())
-      ? new Intl.DateTimeFormat(i18n?.resolvedLanguage ?? i18n?.language, {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        }).format(usageLimitResetDate)
-      : null;
+  const usageLimitResetAt = formatUsageLimitResetAt(usageLimitRecovery?.resetAtMs, i18n?.resolvedLanguage ?? i18n?.language);
   const isOrganizationCodexPlan = ['business', 'enterprise', 'team'].includes(
     usageLimitRecovery?.planType?.toLowerCase() ?? '',
   );
@@ -436,7 +444,7 @@ export function ErrorBanner({
   })();
   const isAccountUsageLimit =
     !isProviderSafetyRefusal &&
-    (errorReason === 'acp-usage-limit' || isAccountUsageLimitReachedText(error));
+    (isAcpUsageLimit || isAccountUsageLimitReachedText(error));
   const isReconnectStalled = errorReason === 'codex_reconnect_stalled';
   const isSilentStopExhausted = errorReason === 'silent-stop-exhausted';
   const isClaudeGatewayOpusPlanMismatch = errorReason === CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON;
@@ -459,7 +467,9 @@ export function ErrorBanner({
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
-  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch;
+  const isSessionOwnerRefused = isClaudeSessionOwnerRefusedError(error, errorReason);
+  const hideRetry = hideRetryBase || safetyRefusalNeedsModelSwitch
+    || (isSessionOwnerRefused && Boolean(providerGroupSwitch ?? modelGroupSwitch));
   const safeRetryText = !hideRetry && retryText ? retryText : null;
   const switchRetryText = !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
@@ -525,6 +535,13 @@ export function ErrorBanner({
       await executeRetry(switchRetryText, switchRetryAction, capturedRecoveryClientId);
     }
   };
+  const [copying, setCopying] = useState(false);
+  const handleContinueInCopy = async () => {
+    if (!onContinueInCopy || copying) return;
+    setCopying(true);
+    await onContinueInCopy().catch(() => undefined);
+    setCopying(false);
+  };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
     setSwitchingClaudeSubscription(false);
@@ -534,16 +551,24 @@ export function ErrorBanner({
     isCodexUsageLimitError || isProviderSafetyRefusal
       ? undefined
       : sharedTaskRecoveryFor(error, agentDeviceId);
-  const subscriptionGuidance = localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
-  const pluginEngineSignInKey =
+  const pluginSignInProviderId =
     isLocalAuthSession && !sharedRecoveryReason
     && ((errorReason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(error, errorReason))
       || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
       || isAcpSignInRequiredStartupError(error))
-      ? pluginEngineKeyFromProviderId(authProviderId)
+      ? authProviderId
       : null;
+  const pluginEngineSignInKey = pluginEngineKeyFromProviderId(pluginSignInProviderId);
+  const pluginManagedSignIn = usePluginManagedSignIn(pluginSignInProviderId, error, errorReason);
+  const accountGuidance = pluginManagedSignIn
+    ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
+    : localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
+  const externalErrorProviderId = errorReason === 'acp-usage-limit'
+    ? (explicitErrorSourceProviderId ?? (isPluginEngineProviderIdShape(normalizedProviderId) ? normalizedProviderId : null))
+    : authProviderId;
   const externalProviderName = resolveExternalErrorProviderName({
-    providerId: authProviderId,
+    providerId: externalErrorProviderId,
+    providerName: errorSourceProviderName,
     providers: errorProviders,
   });
   const quotaSourceProviderId = errorSourceProviderId?.trim() || null;
@@ -579,8 +604,8 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (geminiLimit !== null) {
     displayError = t(errorReason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
-  } else if (subscriptionGuidance) {
-    displayError = subscriptionGuidance;
+  } else if (accountGuidance) {
+    displayError = accountGuidance;
     hasSpecialGuidance = false;
   } else if (isResponsesLiteParallelToolCallsError(error)) {
     displayError = t('chat.errorBanner.requestFormatError');
@@ -936,6 +961,39 @@ export function ErrorBanner({
     }
   };
 
+  const omittedName = isRecoverable && errorReason === 'claude-image-omitted' ? omittedImageName(error) : null;
+  if (omittedName !== null) {
+    return (
+      <ErrorNotice ref={bannerRef} className={cn('mx-auto', className)} style={style}
+        tone="neutral" message={t('chat.errorBanner.imageOmitted', { name: omittedName })} onDismiss={onCancel} />
+    );
+  }
+
+  if (errorReason === ACP_ACTION_REQUIRED_REASON) {
+    const retry = retryText ? () => onRetry(retryText) : !isRecoverable ? onContinueAfterError : undefined;
+    return (
+      <PluginActionRequiredNotice
+        noticeRef={bannerRef}
+        className={cn('mx-auto', className)}
+        style={style}
+        message={error}
+        details={error}
+        onDismiss={onCancel}
+        providerId={authProviderId}
+        deviceId={agentDeviceId ?? deviceLinkDeviceId ?? undefined}
+        canOpenPluginSettings={isLocalAuthSession}
+        actionRequired={actionRequired}
+        actions={retry && (
+          <Button size="sm" compact loading={retrying} onClick={() => void executeRetry(retryText ?? null, retry)}
+            title={t('chat.errorBanner.retryTitle')}>
+            <RotateCcw size={12} />
+            {t('chat.errorBanner.retry')}
+          </Button>
+        )}
+      />
+    );
+  }
+
   return (
     <ErrorNotice
       ref={bannerRef}
@@ -952,12 +1010,12 @@ export function ErrorBanner({
             ? t('chat.errorBanner.queuedSendRecovery')
             : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
               ? t('chat.errorBanner.readableHistoryRecoveryDescription')
-              : renderProviderErrorExplanation(error, displayError, t)
+              : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
-      details={canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
+      details={!pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
       onDiagnose={
-        onDiagnose
+        onDiagnose && !pluginManagedSignIn
           ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })
           : undefined
       }
@@ -981,7 +1039,7 @@ export function ErrorBanner({
       actions={showingRetry ? undefined : (
         <>
           {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
-          {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
+          {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} pluginInstanceId={pluginManagedSignIn?.ghostId} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
               {t(byokBindingRemoved || turnPolicyUnsupported || acpModelNotOffered ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
@@ -1133,13 +1191,13 @@ export function ErrorBanner({
               {t('chat.errorBanner.usageLimitAutoContinueCancel')}
             </Button>
           )}
-          {recoverySwitch && (providerGroupSwitch || switchRetryAction) && (
+          {recoverySwitch && (providerGroupSwitch || switchRetryAction || isSessionOwnerRefused) && (
             <Button
               size="sm"
               compact
               type="button"
               className="min-w-0 max-w-full shrink"
-              disabled={forkStripEncryptedRunning || retrying}
+              disabled={forkStripEncryptedRunning || retrying || copying}
               loading={switchingRecoverySource}
               onClick={() => void handleRecoverySwitch()}
               title={recoverySwitch.label}
@@ -1172,6 +1230,23 @@ export function ErrorBanner({
             >
               {isReconnectStalled ? <Play size={12} /> : <RotateCcw size={12} />}
               {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retry')}
+            </Button>
+          )}
+          {isSessionOwnerRefused && onContinueInCopy && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              variant="secondary"
+              className="min-w-0 max-w-full shrink"
+              data-split-pane-route-action=""
+              disabled={retrying || switchingRecoverySource}
+              loading={copying}
+              onClick={() => void handleContinueInCopy()}
+              title={t('chat.errorBanner.claudeSessionOwnerContinueInCopy')}
+            >
+              <Split size={14} strokeWidth={2} className="shrink-0" />
+              <span className="min-w-0 truncate">{t('chat.errorBanner.claudeSessionOwnerContinueInCopy')}</span>
             </Button>
           )}
           {(showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted && (

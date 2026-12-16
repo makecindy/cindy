@@ -29,6 +29,10 @@ export default {
     pinned: {
       about: 'Pinned items in inbox mode share inbox display rules without Snooze or Done buttons',
     },
+    'pinned-empty': {
+      about: 'Keep individual pins when an empty project disappears and restore the project on its next active task',
+      storage: { 'sidebar.taskListMode': 'inbox', 'sidebar.cardMode': 'list' },
+    },
     'pinned-icons': {
       about: 'Pinned tasks show project or dialogue icons by default while tasks inside pinned folders follow the checkbox',
       storage: { 'cc-agent.sidebar.filter.taskInfo': '{"version":2,"fields":["time"]}' },
@@ -223,6 +227,24 @@ export default {
         .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.inbox') }).locator('..');
       await pendingSection.locator('[data-session-id="offline-done-target"]').waitFor();
       await ui.capture('offline-undo');
+      return;
+    }
+    if (ui.case === 'pinned-empty') {
+      const pins = page.locator('[data-sortable-scope="pinned"]');
+      const project = pins.locator('[data-project-header]');
+      const child = pins.locator('[data-session-id="pinned-project-child"]');
+      await project.waitFor();
+      assert.equal(await child.count(), 0);
+      await page.evaluate(() => window.__hideEmptyProjects(true));
+      await project.waitFor({ state: 'detached' });
+      assert.equal(await pins.locator('[data-session-id="pinned-ready"]').count(), 1);
+      await ui.capture('empty-project-hidden');
+      await page.evaluate(() => window.__addPinnedChild());
+      await child.waitFor();
+      assert.equal(await project.count(), 1);
+      assert.equal(await pins.locator('[data-session-id="previous-child"]').count(), 0);
+      assert.equal(await pins.locator('[data-session-id="pinned-ready"]').count(), 1);
+      await ui.capture('project-restored');
       return;
     }
     if (ui.case === 'pinned' || ui.case === 'pinned-icons') {

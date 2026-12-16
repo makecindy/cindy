@@ -1,4 +1,4 @@
-import { resolveTeammateStatus, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
+import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import {
   getRemoteLiveGeneration,
   getRemoteSessionLifecycle,
@@ -8,9 +8,29 @@ import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { readWorkingPhase } from '../../../shared/workingStatus';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { liveCompanionActivity, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
-import { withoutBotHiddenLanes } from './botGroupLane';
+import { isBotGroupLaneSession, withoutBotHiddenLanes } from './botGroupLane';
 import { canonicalBotSessionId, type BotProfile } from './botStore';
 import type { RemoteBot } from './remoteBotRoster';
+
+export function localBotActivitySessionIds(bots: readonly BotProfile[]): string[] {
+  const ids: string[] = [];
+  for (const bot of bots) {
+    const canonical = canonicalBotSessionId(bot);
+    if (canonical) ids.push(canonical);
+    for (const session of bot.sessions) ids.push(session.id);
+  }
+  return ids;
+}
+
+export function groupActivitySessionIds(groupId: string, bots: readonly BotProfile[]): string[] {
+  const ids: string[] = [];
+  for (const bot of bots) {
+    for (const session of bot.sessions) {
+      if (session.groupId === groupId || (!session.groupId && isBotGroupLaneSession(session))) ids.push(session.id);
+    }
+  }
+  return ids;
+}
 
 export function localCompanionAvatarActivity(
   bot: BotProfile,
@@ -94,10 +114,7 @@ export function remoteTeammateStatus(bot: RemoteBot, unread: boolean, quietOffli
     working: !!bot.generation, failed: bot.needsAttention, activities: [bot.teammateActivity] });
 }
 
-export function groupTeammateStatus(group: BotGroupSummary, bots: readonly BotProfile[],
-  activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
-  return resolveTeammateStatus({ unread, activities: [teammateGroupActivity(group),
-    ...(!group.archived ? bots.flatMap(bot => bot.sessions.filter(session => session.groupId === group.id)
-      .map(session => activities.get(session.id))
-      .filter(activity => activity?.phase === 'needs-interaction')) : [])] });
+export function groupTeammateStatus(group: BotGroupSummary, _bots: readonly BotProfile[],
+  _activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
+  return resolveTeammateStatus({ unread: !group.archived && unread });
 }

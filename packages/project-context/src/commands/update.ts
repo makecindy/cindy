@@ -173,7 +173,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
         continue;
       }
 
-      if (!adapter) {
+      if (options.checkOnly) {
         updated.push(id);
         continue;
       }
@@ -181,7 +181,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
       const diffText = await getDiffText(repoRoot, baseRef, head, files);
       try {
         const fullOld = fs.readFileSync(filePath, 'utf8');
-        const newBody = await adapter.rewriteKnowledge({
+        const newBody = await adapter!.rewriteKnowledge({
           oldContent: fullOld,
           diff: diffText,
           instruction: REWRITE_INSTRUCTION,

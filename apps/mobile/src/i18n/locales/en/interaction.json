@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "Input Handoff Needed",
       "label": "Input Handoff"
+    },
+    "plugin_publish_confirm": {
+      "title": "Choose visibility",
+      "label": "Publish"
     }
   },
   "rewind": {
@@ -565,5 +569,41 @@
     "attribution": "By {{name}}",
     "environment": "Environment included",
     "identitySettings": "Name and account"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publish {{name}}",
+    "cancel": "Cancel",
+    "confirm": "Publish",
+    "denied": {
+      "title": "This plugin can't be published",
+      "forbidden": "Member publishing is off for your organization, or you don't have permission to publish. Contact an admin.",
+      "archived": "This plugin is archived and can't get new versions.",
+      "commonManaged": "This plugin is managed by your admins and can't be published or changed here.",
+      "repositoryManaged": "This plugin is published from its code repository. Publish new versions there."
+    },
+    "all": "All members",
+    "specified": "Specific departments and members",
+    "keepCurrent": "Keep current visibility",
+    "blockedLocked": "You can't change this plugin's visibility, or it couldn't be read right now. Cancel and publish without setting one, or ask the plugin's author to change it.",
+    "blockedLegacyRoles": "This plugin's current visibility includes legacy role conditions and can't be changed while publishing. Cancel and publish without setting one, then change it in the plugin details.",
+    "notFound": "Not found",
+    "ambiguous": "Several people share this name. Choose in the picker.",
+    "roleLabels": {
+      "owner": "Owner",
+      "admin": "Admin",
+      "finance": "Finance",
+      "department_manager": "Department admin",
+      "member": "Member"
+    },
+    "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+    "search": "Search departments, member names or emails",
+    "remove": "Remove {{name}}",
+    "addEmail": "Add by email {{email}}",
+    "loadMore": "Load more",
+    "selected": "{{count}} selected",
+    "retry": "Retry",
+    "members": "Members",
+    "departments": "Departments",
+    "loadFailed": "Couldn't load"
   }
 }

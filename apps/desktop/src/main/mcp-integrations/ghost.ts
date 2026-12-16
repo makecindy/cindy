@@ -1643,6 +1643,17 @@ function pageControlHidden(ghost: InstalledGhost): { tools: Set<string>; manual:
   return { tools: new Set(replaces.tools), manual: new Set(replaces.manual ?? []) };
 }
 
+function isAgentPluginToolAvailableByInstance(instanceId: string, tool: string, workingDir: string): boolean {
+  const target = findInstalledGhostByInstanceId(getGhostManager().list(), instanceId);
+  if (!target || installedGhostStoragePart(target) !== instanceId) return false;
+  const visibility = classifyInstalledGhostVisibility(target, workingDir, ghostVisibilityDeps);
+  if (!visibility.ok || visibility.ghost.approval.state !== 'approved') return false;
+  if (getGhostSetupAssessment(instanceId).state !== 'ready') return false;
+  return !pageControlHidden(visibility.ghost)?.tools.has(tool) &&
+    (visibility.ghost.manifest.tools ?? []).some(candidate =>
+      candidate.name === tool && pluginToolVisible(visibility.ghost.manifest, candidate.name, 'model'));
+}
+
 function resolveAgentPluginTool(input: {
   ghostId: string;
   namespace?: string | null;
@@ -2944,6 +2955,7 @@ function getCindyGhostsMcpDeps(
       try {
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
+          agentCall: !pageCall && !settingsCall,
           tool,
           args: mergedArgs,
           callId,
@@ -3305,11 +3317,17 @@ function getCindyGhostsMcpDeps(
             };
       }
       try {
+        const context = resolveSessionContext();
+        const sessionId = context?.sessionId;
+        const instanceId = context?.sessionInstanceId;
+        const task = sessionId && instanceId && hostDeps.getLiveSessionGrantState && !context?.remoteHostId && !context?.hostCaller
+          ? { sessionId, isCurrent: () => requireLiveSessionInstance(sessionId, instanceId, hostDeps.getLiveSessionGrantState).ok }
+          : undefined;
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
-        }, audienceHint);
+        }, audienceHint, task);
         return {
           ok: true,
           transferId: started.transferId,
@@ -3351,5 +3369,5 @@ function getCindyGhostsMcpDeps(
   } satisfies CindyGhostsMcpDeps;
   return mcpDeps;
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool };
+return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
 }

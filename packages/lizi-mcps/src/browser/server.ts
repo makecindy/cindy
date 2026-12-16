@@ -33,21 +33,29 @@ const D_CALL_TOOL =
 
 const BROWSER_TOOL_BRIEF = '浏览器自动化统一入口:call_tool({name:"browser",args:{action,…}}),常规用法见 call_tool 的说明;参数写错会返回 JSON Schema。';
 const TOPIC_ENUM = ['all', ...Object.keys(BROWSER_RULE_TOPICS) as BrowserRuleTopic[]] as const;
+const LIST_TOOLS_INPUT_SCHEMA = z.object({
+  category: z.enum(['browser']).optional().describe('工具类目,只有 browser;可省略'),
+  name: z.string().optional().describe('工具名,只有 browser;可省略'),
+  topic: z.enum(TOPIC_ENUM).optional().describe('专题名,见不传参数时返回的 topics;all 返回全部规则,内容很长'),
+});
+const CALL_TOOL_INPUT_SCHEMA = z.object({
+  name: z.string().describe('工具名;浏览器操作是 browser'),
+  args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
+});
 
 function textContent(value: Record<string, unknown>) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
 }
 
-function registerListToolsEntry(server: McpServer, registry: BrowserToolRegistry, deps: BrowserMcpDeps): void {
-  server.tool(
+function registerListToolsEntry(server: McpServer, getRegistry: () => BrowserToolRegistry, deps: BrowserMcpDeps): void {
+  server.registerTool(
     'list_tools',
-    D_LIST_TOOLS,
     {
-      category: z.enum(['browser']).optional().describe('工具类目,只有 browser;可省略'),
-      name: z.string().optional().describe('工具名,只有 browser;可省略'),
-      topic: z.enum(TOPIC_ENUM).optional().describe('专题名,见不传参数时返回的 topics;all 返回全部规则,内容很长'),
+      description: D_LIST_TOOLS,
+      inputSchema: LIST_TOOLS_INPUT_SCHEMA,
     },
     async ({ name, topic }) => {
+      const registry = getRegistry();
       const tools = registry.list('browser');
       if (name !== undefined && !tools.some((tool) => tool.name === name)) {
         return {
@@ -80,34 +88,43 @@ function registerListToolsEntry(server: McpServer, registry: BrowserToolRegistry
   );
 }
 
-function registerCallToolEntry(server: McpServer, registry: BrowserToolRegistry): void {
-  server.tool(
+function registerCallToolEntry(server: McpServer, getRegistry: () => BrowserToolRegistry): void {
+  server.registerTool(
     'call_tool',
-    D_CALL_TOOL,
     {
-      name: z.string().describe('工具名;浏览器操作是 browser'),
-      args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
+      description: D_CALL_TOOL,
+      inputSchema: CALL_TOOL_INPUT_SCHEMA,
     },
-    async ({ name, args }) => registry.call(name, args),
+    async ({ name, args }) => getRegistry().call(name, args),
   );
 }
 
 function buildBrowserHostTools(
-  registry: BrowserToolRegistry,
+  getRegistry: () => BrowserToolRegistry,
   close: () => Promise<void>,
 ): HostToolRuntime {
   return {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
-    describe: (name: string) => registry.list().find(tool => tool.name === name),
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    list: () => getRegistry().list().map(({ name, category }) => ({ name, category })),
+    describe: (name: string) => getRegistry().list().find(tool => tool.name === name),
+    call: (name: string, args?: Record<string, unknown>) => getRegistry().call(name, args),
     close,
   };
 }
 
 export function createBrowserHostTools(deps: BrowserMcpDeps): HostToolRuntime {
-  const registry = new BrowserToolRegistry();
-  registerBrowserTools(registry, deps);
-  return buildBrowserHostTools(registry, async () => {});
+  let cached: BrowserToolRegistry | undefined;
+  const getRegistry = () => {
+    if (!cached) {
+      const registry = new BrowserToolRegistry();
+      registerBrowserTools(registry, deps);
+      cached = registry;
+    }
+    return cached;
+  };
+  return buildBrowserHostTools(getRegistry, async () => {
+    cached?.clear();
+    cached = undefined;
+  });
 }
 
 export function createBrowserMcpServer(deps: BrowserMcpDeps): HostToolMcpServer {
@@ -115,9 +132,22 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): HostToolMcpServer 
     name: 'cindy_browser',
     version: '1.0.0',
   });
-  const registry = new BrowserToolRegistry();
-  registerBrowserTools(registry, deps);
-  registerListToolsEntry(server, registry, deps);
-  registerCallToolEntry(server, registry);
-  return Object.assign(server, { hostTools: buildBrowserHostTools(registry, () => server.close()) });
+  let cached: BrowserToolRegistry | undefined;
+  const getRegistry = () => {
+    if (!cached) {
+      const registry = new BrowserToolRegistry();
+      registerBrowserTools(registry, deps);
+      cached = registry;
+    }
+    return cached;
+  };
+  const baseClose = server.close.bind(server);
+  server.close = async () => {
+    cached?.clear();
+    cached = undefined;
+    await baseClose();
+  };
+  registerListToolsEntry(server, getRegistry, deps);
+  registerCallToolEntry(server, getRegistry);
+  return Object.assign(server, { hostTools: buildBrowserHostTools(getRegistry, () => server.close()) });
 }

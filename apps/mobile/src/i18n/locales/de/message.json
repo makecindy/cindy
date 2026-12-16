@@ -376,6 +376,8 @@
     "loadingOriginal": "Originalbild wird geladen…",
     "sourceMissing": "Das Quellbild fehlt auf diesem Computer. Importiere die Originaldatei erneut.",
     "deviceOffline": "Der Computer ist nicht verbunden. Verbinde ihn erneut und versuche es noch einmal.",
+    "agentNetUnavailable": "Prüfe, ob Agent-Net auf deinem Smartphone und Computer aktiviert ist. Verbinde beide erneut und versuche es noch einmal.",
+    "checkAgentNet": "Agent-Net prüfen",
     "cancelAnnotation": "Anmerkungen abbrechen",
     "cancel": "Abbrechen",
     "undoLastStroke": "Letzten Strich rückgängig machen",
@@ -398,12 +400,13 @@
     "annotateImageUnavailable": "Bild kommentieren (nicht verfügbar)"
   },
   "queue": {
+    "savingLocally": "Wird gespeichert…",
     "continueSystemInstruction": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
     "systemInstruction": "Systemanweisung",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Erneut senden",
     "clearError": "Fehler zurücksetzen",
-    "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
+    "usageLimitAutoContinueAt": "Automatische Fortsetzung · {{time}}",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
     "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
     "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",

@@ -1,1 +1,1 @@
-{"platforms":["apple"],"apple":{"modules":["CindyWatchVoiceModule"]}}
+{"platforms":["apple"],"apple":{"modules":["CindyWatchVoiceModule"],"appDelegateSubscribers":["CindyWatchHandoffSubscriber"]}}

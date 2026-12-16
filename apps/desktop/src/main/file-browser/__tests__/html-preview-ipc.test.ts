@@ -24,7 +24,6 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: mocks.db }) }));
 import { disposeHtmlPreviews, registerHtmlPreviewIpc } from '../html-preview-ipc';
-import { sharedTaskPreviewSource } from '../htmlPreviewRemoteCore';
 import { readPreviewMetadata, statSshPreviewMetadata } from '../html-preview-read';
 const args = {
   origin: { kind: 'device', deviceId: 'remote' },
@@ -63,11 +62,7 @@ it('rejects an untrusted guest before any filesystem or remote operation', async
   await expect(mocks.handle.mock.calls[0][1]({}, args)).rejects.toThrow('PERMISSION_DENIED');
   expect(stat).not.toHaveBeenCalled();
 });
-const sharedDevice = sharedTaskHostPeer('shared', 'host');
-it.each([
-  ['remote', '/remote/preview', 'index.html'],
-  [sharedDevice, '/remote', 'preview/index.html'],
-])('requires a remote read for %s even if a guest has old cached bytes', async (deviceId, root, relPath) => {
+it.each(['remote', sharedTaskHostPeer('shared', 'host')])('requires a remote read for %s even if a guest has old cached bytes', async (deviceId) => {
   const stat = vi.fn().mockRejectedValue(new Error('METHOD_NOT_FOUND'));
   const cached = vi.fn(async () => deviceId === 'remote' ? null : '/stale-guest.html');
   const source = { ...args, origin: { kind: 'device', deviceId } };
@@ -75,116 +70,8 @@ it.each([
   await expect(mocks.handle.mock.calls[0][1]({}, source)).rejects.toMatchObject({
     code: 'HTML_PREVIEW_UNSUPPORTED',
   });
-  expect(stat).toHaveBeenCalledExactlyOnceWith(source, root, relPath, expect.any(AbortSignal));
+  expect(stat).toHaveBeenCalledExactlyOnceWith(source, '/remote/preview', 'index.html', expect.any(AbortSignal));
   if (deviceId !== 'remote') expect(cached).not.toHaveBeenCalled();
-});
-
-it.each([
-  ['/remote', '/remote/课程/第 1 章/index.html', '课程/第 1 章/', '/remote/课程/第 1 章'],
-  ['C:\\Task', 'C:\\Task\\site\\index.html', 'site/', 'C:\\Task\\site'],
-  ['C:\\Task', 'C:\\Task\\site\\sub\\index.html', 'site/sub/', 'C:\\Task\\site\\sub'],
-  ['C:\\Task\\', 'c:/Task/课程 & A/sub/index.html', '课程 & A/sub/', 'c:\\Task\\课程 & A\\sub'],
-  ['/remote/', '/remote/index.html', '', '/remote'],
-])('keeps the task workdir for shared HTML and its resources at %s (%s)', async (workdir, absPath, prefix, baseDir) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-preview-shared-'));
-  const source = { origin: { kind: 'device', deviceId: sharedDevice }, workdir, absPath };
-  const files = new Map([
-    [prefix + 'index.html', '<link rel="stylesheet" href="assets/site.css"><p>Shared page</p>'],
-    [prefix + 'assets/site.css', 'body { color: blue; }'],
-  ]);
-  const stat = vi.fn(async (_args, root, relPath) => {
-    const content = files.get(relPath);
-    if (root !== workdir || !content) throw new Error('PERMISSION_DENIED');
-    return { relPath, type: 'file' as const, size: Buffer.byteLength(content), mtimeMs: 1 };
-  });
-  const read = vi.fn(async (_args, root, entry, _signal, _previewBaseDir) => {
-    const content = files.get(entry.relPath);
-    if (root !== workdir || !content) throw new Error('PERMISSION_DENIED');
-    const file = path.join(dir, entry.name);
-    await fs.writeFile(file, content);
-    return file;
-  });
-  try {
-    registerHtmlPreviewIpc({ stat, read });
-    const { url } = await mocks.handle.mock.calls[0][1]({}, source);
-    expect(await (await readResource(url, '/index.html')).text()).toContain('Shared page');
-    expect(await (await readResource(url, '/assets/site.css')).text()).toBe('body { color: blue; }');
-    expect(read.mock.calls.map(([, , entry]) => entry.relPath)).toEqual([...files.keys()]);
-    for (const call of read.mock.calls) expect(call[4]).toBe(baseDir);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-it.each([
-  ['/remote', '/remote-other/index.html'],
-  ['/remote', '/remote/demo/../../other/index.html'],
-  ['C:\\Task', 'C:\\Task-other\\index.html'],
-  ['C:\\Task', 'D:\\Task\\site\\index.html'],
-])(
-  'rejects a shared preview outside %s before contacting the host: %s', async (workdir, absPath) => {
-    const stat = vi.fn().mockRejectedValue(new Error('PERMISSION_DENIED'));
-    const read = vi.fn();
-    registerHtmlPreviewIpc({ stat, read });
-    const open = mocks.handle.mock.calls[0][1];
-    await expect(open({}, { ...args, workdir, absPath, origin: { kind: 'device', deviceId: sharedDevice } }))
-      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-    expect(stat).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
-  },
-);
-
-it('rejects mismatched shared metadata before translating it back to the preview path', async () => {
-  const stat = vi.fn().mockResolvedValue({ type: 'file', relPath: 'index.html', size: 1, mtimeMs: 1 });
-  const read = vi.fn();
-  registerHtmlPreviewIpc({ stat, read });
-  const open = mocks.handle.mock.calls[0][1];
-  await expect(open({}, { ...args, origin: { kind: 'device', deviceId: sharedDevice } }))
-    .rejects.toMatchObject({ code: 'NOT_FOUND' });
-  expect(read).not.toHaveBeenCalled();
-});
-
-it('does not expose the underlying cache reader on shared previews', () => {
-  const remote = { stat: vi.fn(), read: vi.fn(), cached: vi.fn(async () => '/stale.html') };
-  const source = sharedTaskPreviewSource(remote, '/remote', '/remote/preview');
-  expect(source).toHaveProperty('cached', undefined);
-});
-
-it.each(['index.html', 'assets/site.css'])('rechecks shared access before serving %s again', async (rel) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-preview-recheck-'));
-  try {
-    const file = path.join(dir, 'source');
-    await fs.writeFile(file, 'shared');
-    const stat = vi.fn(async (_args, _root, relPath) => ({ relPath, type: 'file' as const, size: 6, mtimeMs: 1 }));
-    const read = vi.fn().mockResolvedValueOnce(file).mockRejectedValue(new Error('PERMISSION_DENIED'));
-    const cached = vi.fn(async () => file);
-    registerHtmlPreviewIpc({ stat, read, cached });
-    const open = mocks.handle.mock.calls[0][1];
-    const { url } = await open({}, { ...args, origin: { kind: 'device', deviceId: sharedDevice } });
-    expect(await (await readResource(url, '/' + rel)).text()).toContain('shared');
-    const second = await readResource(url, '/' + rel);
-    expect(second.ok).toBe(false);
-    expect(await second.text()).not.toContain('shared');
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(cached).not.toHaveBeenCalled();
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-it('does not fall back to cached files when shared access is revoked after opening', async () => {
-  const stat = vi.fn()
-    .mockResolvedValueOnce({ type: 'file', relPath: 'preview/index.html', size: 1, mtimeMs: 1 })
-    .mockRejectedValue(new Error('PERMISSION_DENIED'));
-  const read = vi.fn();
-  const cached = vi.fn(async () => '/stale.html');
-  registerHtmlPreviewIpc({ stat, read, cached });
-  const open = mocks.handle.mock.calls[0][1];
-  const { url } = await open({}, { ...args, origin: { kind: 'device', deviceId: sharedDevice } });
-  expect((await readResource(url, '/index.html')).ok).toBe(false);
-  expect(stat).toHaveBeenCalledTimes(2);
-  expect(cached).not.toHaveBeenCalled();
-  expect(read).not.toHaveBeenCalled();
 });
 
 it('backs off read-only metadata across congestion and a short disconnect', async () => {

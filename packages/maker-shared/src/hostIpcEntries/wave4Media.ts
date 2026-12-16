@@ -1,0 +1,66 @@
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+
+const text = { type: 'string' } as const;
+const number = { type: 'number' } as const;
+const boolean = { type: 'boolean' } as const;
+const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
+const urls = { type: 'array', items: text, maxItems: 1000 } as const;
+const windowScope = {
+  contractVersion: 1, audience: ['local'], nativeOnly: true, sender: 'trusted-app-renderer', documentScope: 'connection',
+} as const;
+
+const write = { ...windowScope, access: 'write' } as const;
+const key = { ...text, nonBlank: true, maxLength: 256 } as const;
+const optionalNumber = { ...number, optional: true, nullable: true } as const;
+const optionalText = { ...text, optional: true } as const;
+const optionalResource = { type: 'json', optional: true } as const;
+const wallpaper = {
+  wallpaperOverlay: { ...number, optional: true }, wallpaperVisibility: optionalNumber,
+  desktopVisibility: optionalNumber, wallpaperBlur: optionalNumber,
+  wallpaperMotion: { ...text, enum: ['static', 'dynamic'], optional: true },
+} as const;
+const patch = object({ ...wallpaper, wallpaperId: { ...optionalText, nullable: true } });
+const entries = { type: 'record', maxEntries: 256, maxKeyLength: 256,
+  values: object({ ...wallpaper, wallpaperId: optionalText, customWallpaperUrl: optionalText }) } as const;
+const appearance = object({
+  ...wallpaper, wallpaperOverlay: number, wallpaperMotion: { ...text, enum: ['static', 'dynamic'] },
+  wallpaperId: text, customWallpaperUrl: optionalText, customWallpaperFallbackUrl: optionalText,
+  singleWallpaperUrlDuringPlaylist: optionalText, customizedKeys: { type: 'array', items: text, optional: true },
+  density: number, motion: number, uiSize: number, codeSize: number, terminalSize: number, windowZoom: number,
+  uiFamily: text, codeFamily: text, terminalFamily: text, appIcon: text,
+  terminalFontResource: optionalResource, uiFontResource: optionalResource, codeFontResource: optionalResource,
+  bodyFontResource: optionalResource, uiFontTraits: optionalResource, codeFontTraits: optionalResource,
+  bodyFont: optionalResource, reading: optionalResource, contentStyle: optionalResource, themeColors: optionalResource,
+});
+
+export const WAVE4_MEDIA_IPC = [
+  { ...write, channel: 'appearance-settings:remove-wallpaper', params: [], result: appearance },
+  {
+    ...write, channel: 'cindy-media:chat-attachments-clear', awaitsAcceptedWork: 'write',
+    params: [], result: object({ cleared: boolean }),
+  },
+  {
+    ...windowScope, channel: 'cindy-media:report-draft-urls', access: 'write', ipcKind: 'event',
+    params: [urls], result: { type: 'void' },
+  },
+  {
+    ...windowScope, channel: 'cindy-media:storage-scan', access: 'read',
+    params: [object({ draftUrls: urls, scope: { ...text, enum: ['remote-media'], optional: true } })],
+    result: object({
+      success: boolean, error: { ...text, optional: true }, protectionComplete: { ...boolean, optional: true },
+      zeroRef: object({ count: number, bytes: number, hashes: { type: 'array', items: text }, protectedCount: number }),
+      cache: object({
+        totalBytes: number, count: number, limitBytes: number, excessBytes: number,
+        evictable: { type: 'array', items: object({ hash: text, ext: text, bytes: number }) },
+      }),
+      tmpFileCount: number,
+      deadDirs: { type: 'array', maxItems: 3, items: object({
+        name: text, exists: boolean, bytes: number, fileCount: number, newestMtimeMs: number, eligible: boolean,
+      }) },
+    }),
+  },
+  { ...write, channel: 'companion-wallpapers:delete-entry', params: [key], result: { type: 'void' } },
+  { ...write, channel: 'companion-wallpapers:remove-wallpaper', params: [key], result: entries },
+  { ...write, channel: 'companion-wallpapers:reset', params: [key], result: entries },
+  { ...write, channel: 'companion-wallpapers:set-patch', params: [key, patch], result: entries },
+] as const satisfies readonly HostIpcEntry[];

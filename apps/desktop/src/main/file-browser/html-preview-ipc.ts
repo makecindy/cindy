@@ -1,7 +1,8 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { ipcMain } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { statEntry } from '@cindy/file-browser-core';
+import { statEntry, type DirEntry } from '@cindy/file-browser-core';
 import {
   createHtmlPreview,
   copyPreviewFile,
@@ -22,10 +23,19 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { previewTransportErrorCode, readPreviewMetadata } from './html-preview-read.js';
-import { sharedTaskPreviewSource, type RemotePreviewSource } from './htmlPreviewRemoteCore.js';
 
 const log = createLogger('html-preview');
 export const HTML_PREVIEW_CHANNEL = 'maker:html-preview:open';
+interface RemoteSource {
+  cached?(args: HtmlPreviewArgs, root: string, rel: string): Promise<string | null>;
+  stat(
+    args: HtmlPreviewArgs,
+    root: string,
+    rel: string,
+    signal?: AbortSignal,
+  ): Promise<Omit<DirEntry, 'name'>>;
+  read(args: HtmlPreviewArgs, root: string, entry: DirEntry, signal?: AbortSignal): Promise<string>;
+}
 
 const active = new Set<() => Promise<void>>();
 const requests = new Map<string, { controller: AbortController; close?: () => Promise<void> }>();
@@ -36,7 +46,7 @@ export async function disposeHtmlPreviews(): Promise<void> {
   for (const request of requests.values()) request.controller.abort();
   await Promise.allSettled([...active].map((close) => close()));
 }
-export function registerHtmlPreviewIpc(remoteSource: RemotePreviewSource): void {
+export function registerHtmlPreviewIpc(remote: RemoteSource): void {
   ipcMain.handle(HTML_PREVIEW_CHANNEL, async (event, args: HtmlPreviewArgs) => {
     assertTrustedAppRendererEvent(event);
     if (shuttingDown || preparing >= 8)
@@ -54,21 +64,18 @@ export function registerHtmlPreviewIpc(remoteSource: RemotePreviewSource): void 
     };
     if (key) requests.set(key, request);
     const cancel = () => request.controller.abort();
-    event.sender?.once('destroyed', cancel);
     const onNavigate = (_event: unknown, _url: string, _inPlace: boolean, mainFrame: boolean) => {
       if (mainFrame) cancel();
     };
-    event.sender?.on('did-start-navigation', onNavigate);
+    const dispose = subscribeWebContentsEvents(event.sender,
+      ['destroyed', cancel, 'once'],
+      ['did-start-navigation', onNavigate],
+    );
     preparing++;
     try {
-      const { root: previewRoot } = previewLocation(args);
-      const { origin } = args;
-      const shared = origin.kind === 'device' && isSharedTaskPeer(origin.deviceId);
-      const remote = shared && !origin.ssh
-        ? sharedTaskPreviewSource(remoteSource, args.workdir, previewRoot)
-        : remoteSource;
+      previewLocation(args);
       const scope = captureDataOwnerBroadcastScope();
-      const cacheable = !!scope.ownerScopeKey && !shared;
+      const cacheable = !!scope.ownerScopeKey && !(args.origin.kind === 'device' && isSharedTaskPeer(args.origin.deviceId));
       const isCurrent = () =>
         !shuttingDown &&
         !request.controller.signal.aborted &&
@@ -189,8 +196,7 @@ export function registerHtmlPreviewIpc(remoteSource: RemotePreviewSource): void 
       throwIpcError(code, 'Could not prepare HTML preview');
     } finally {
       preparing--;
-      event.sender?.removeListener('destroyed', cancel);
-      event.sender?.removeListener('did-start-navigation', onNavigate);
+      dispose();
       if (!request.close && key && requests.get(key) === request) requests.delete(key);
     }
   });
