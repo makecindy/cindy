@@ -16,7 +16,7 @@ import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
-import { hibernateIdleImWorktrees } from '../../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { hibernateIdleImWorktrees, hibernateIdleProjectWorktrees } from '../../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
 import { registerImActivityProbe } from '../../../desktop/src/main/worktree/imActivity.js';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -442,6 +442,16 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
 
   const hibernateService = createHibernateTaskWorktreeService(hibernation);
   const preservedHead = f.git(f.worktreePath, 'rev-parse', 'HEAD');
+  const ordinary = () => hibernateIdleProjectWorktrees({
+    client: f.client, hibernation, assertCurrent() {},
+    policy: () => ({ enabled: true, idleDays: 14 }), hasBinding: () => false,
+    projectProtected: () => false, hasDraft: async () => false,
+  }, Date.now() + 16 * 86_400_000);
+  assert.equal(await ordinary(), 1);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+  assert.deepEqual(await ensureAttachedReady('target-host', f.repo), { status: 'ready' });
+  assert.equal(f.git(f.worktreePath, 'rev-parse', 'HEAD'), preservedHead);
+  assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);
   const release = registerImActivityProbe(() => false);
   t.after(release);
   const auto = () => hibernateIdleImWorktrees({
@@ -563,4 +573,167 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
     t.mock.timers.reset();
     statMock.mock.restore();
   }
+});
+
+test('Node Host reports gone for a missing unowned managed worktree and falls back for bound scheduled runs', async (t) => {
+  const f = await createHostFixture(t);
+  const unownedWorktree = path.join(f.repo, '.cindy-worktrees', 'token-product-rollup');
+  const otherRepoWorktree = path.join(f.root, 'other-repo', '.cindy-worktrees', 'witty-jepsen');
+  const nowMs = Date.now();
+  await f.db.insert(schema.sessions).values({
+    id: 'unowned-host-target',
+    title: 'unowned target',
+    agentKind: 'claude-code',
+    workingDir: unownedWorktree,
+    projectDir: f.repo,
+    worktreePath: otherRepoWorktree,
+    status: 'active',
+    source: 'desktop',
+    createdAt: nowMs,
+    updatedAt: nowMs,
+  });
+
+  const admission = {
+    owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+  };
+  const ensureReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureReadyForSend(sessionId, workingDir, admission);
+  const ensureAttachedReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureAttachedReadyForSend(sessionId, workingDir, admission);
+
+  assert.equal(await ensureReady('unowned-host-target', unownedWorktree), 'gone');
+
+  const workingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [unownedWorktree],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: ensureReady,
+    ensureAttachedWorktreeReady: ensureAttachedReady,
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  const enqueuedPrompts: Array<{ sessionId: string; prompt: string }> = [];
+  const hostScheduler = createHostScheduler({
+    readyWaitMs: 50,
+    profileHold: () => null,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
+    listProviders: async () => [],
+    agents: () => ['claude-code'],
+    bootstrapSession: async () => {
+      throw new Error('unexpected bootstrap');
+    },
+    onSessionCreated: () => {},
+    broadcastSessionPatched: () => {},
+    publish: () => {},
+    logger: {},
+    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: () => {} },
+    schedulerQueue: () => ({
+      isSessionBusy: () => false,
+      hasQueuedPrompt: () => false,
+      removeQueuedPrompt: () => {},
+      isPromptTracked: () => false,
+      enqueuePrompt: async (req) => {
+        enqueuedPrompts.push({ sessionId: req.sessionId, prompt: req.text });
+        return { clientId: 'client-unowned' };
+      },
+    }),
+    modelGroupStart: {
+      prepare: async () => {
+        throw new Error('unused');
+      },
+      canRoute: async () => true,
+      exists: async () => true,
+    },
+    resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
+    commitBoundModelGroupDecision: () => {},
+    applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
+    readAutoReviewHistory: async () => [],
+    scriptBroker: { call: async () => ({ ok: true, data: {} }) } as never,
+    restoreArchivedSessionForSend: async () => {},
+    getManagedWorktreeReadinessForSession: ensureReady,
+    ensureAttachedWorktreeReadyForSession: ensureAttachedReady,
+    createMessage: async () => {
+      throw new Error('unused');
+    },
+    rewindPersistedUserMessageAfterClear: async () => {},
+    touchUserSendInDb: async () => {},
+    wireSessionToIpc: () => {},
+    isSessionInTurn: () => false,
+    noteSilentStopUserSend: () => {},
+    onSilentStopSettled: () => () => {},
+    agentHandoffPending: { peek: async () => null, consume: async () => {} },
+  });
+  await hostScheduler.start({
+    maker: {
+      getSession: () => undefined,
+      getSessionMeta: async () => ({ workDir: unownedWorktree }),
+      listActiveSessions: () => [],
+    } as never,
+    getDb: () => f.db,
+  });
+  t.after(async () => {
+    await hostScheduler.stop();
+  });
+
+  const hookCwdMarker = path.join(f.root, 'unowned-hook-cwd.txt');
+  const hookScriptPath = path.join(f.root, 'unowned-hook.mjs');
+  fs.writeFileSync(
+    hookScriptPath,
+    [
+      "import fs from 'node:fs';",
+      `fs.writeFileSync(${JSON.stringify(hookCwdMarker)}, process.cwd());`,
+      'process.exit(2);',
+    ].join('\n'),
+  );
+  const engine = hostScheduler.mcp.getScheduler();
+  const sched = await engine.create({
+    name: 'Host Unowned Worktree Fallback',
+    prompt: 'daily report',
+    kind: 'cron',
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    agentKind: 'claude-code',
+    useWorktree: false,
+    targetSessionId: 'unowned-host-target',
+    preRunHook: {
+      command: `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`,
+      timeoutMs: 10_000,
+    },
+    notify: { desktop: false, feishu: false },
+  });
+  await engine.runNow(sched.id);
+  const [run] = await engine.listRuns(sched.id, 1);
+  assert.equal(run?.status, 'skipped', JSON.stringify(run));
+  const fallbackCwd = fs.readFileSync(hookCwdMarker, 'utf8');
+  const resolvedFallback = workingDirectory.resolveRecoveredWorkingDir('unowned-host-target', unownedWorktree);
+  assert.equal(workingDirectory.isPersistedWorktreeFallback(resolvedFallback), true);
+  assert.equal(fs.realpathSync(fallbackCwd), fs.realpathSync(resolvedFallback));
+  assert.equal(enqueuedPrompts.length, 0);
+
+  const removingId = worktreeResourceId(await physicalWorktreeKey(unownedWorktree));
+  await writeRecycleRecord({
+    version: 1,
+    id: removingId,
+    generation: 'gen-removing',
+    meta: {
+      sessionId: 'deleted-owner',
+      name: 'token-product-rollup',
+      path: unownedWorktree,
+      baseRepo: f.repo,
+      branch: 'cindy/token-product-rollup',
+      sourceBranch: 'main',
+      createdAt: new Date(nowMs).toISOString(),
+    },
+    requestedAt: new Date(nowMs).toISOString(),
+    phase: 'removing',
+    attempts: 0,
+    nextAttemptAt: 0,
+  });
+  assert.equal(await ensureReady('unowned-host-target', unownedWorktree), 'retry');
+  fs.rmSync(path.join(f.profile, 'worktree-recycle', `${removingId}.json`), { force: true });
+
+  fs.rmSync(f.repo, { recursive: true, force: true });
+  assert.equal(await ensureReady('unowned-host-target', unownedWorktree), 'retry');
 });

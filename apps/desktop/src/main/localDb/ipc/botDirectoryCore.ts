@@ -350,6 +350,7 @@ export async function readBotProfileProjection(
           role: link.role,
           ...(groupId ? { groupId } : {}),
           ...(threadRoot ? { threadRoot } : {}),
+          ...(threadRoot && link.archivedAt !== null ? { threadLinkArchived: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
             ? (() => {

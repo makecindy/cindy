@@ -1,4 +1,9 @@
 import { isIP } from 'node:net';
+import {
+  readAcpActionRequiredDetails,
+  sanitizeAcpActionRequiredText,
+  type AcpActionRequiredDetails,
+} from '@cindy/maker-shared/error-redaction';
 import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
 import { readAcpMcpInvocationId } from './mcp-tool-result.js';
 
@@ -25,12 +30,15 @@ export const ACP_SET_MCP_SERVERS_METHOD = '_session/set_mcp_servers';
 export const ACP_PERMISSION_GATE_SCOPE = 'all-tool-calls';
 
 export type AcpCindyErrorKind = 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error';
-export interface AcpCindyError {
+export interface AcpCindyClassifiedError {
   kind: AcpCindyErrorKind;
   resetsAt?: number;
   model?: string;
   proxy?: string;
 }
+
+export type AcpCindyError = AcpCindyClassifiedError | AcpCindyActionRequired;
+export type AcpCindyActionRequired = { kind: 'action-required'; userMessage: string } & AcpActionRequiredDetails;
 
 const ACP_PROXY_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 const ACP_PROXY_PORT_RE = /^[1-9]\d{0,4}$/;
@@ -77,6 +85,10 @@ function sanitizeAcpProxy(raw: unknown): string | undefined {
 export function readAcpCindyError(data: unknown): AcpCindyError | null {
   const meta = asRecord(asRecord(asRecord(data)._meta).cindy);
   const kind = meta.kind;
+  if (kind === 'action-required') {
+    const userMessage = sanitizeAcpActionRequiredText(meta.userMessage);
+    return userMessage ? { kind, userMessage, ...readAcpActionRequiredDetails(meta) } : null;
+  }
   if (kind !== 'usage-limit' && kind !== 'auth-required' && kind !== 'overloaded' && kind !== 'network-error') return null;
   const resetsAt = meta.resetsAt;
   const model = meta.model;
@@ -96,6 +108,10 @@ export function acpCindyErrorSignals(error: AcpCindyError): Record<string, unkno
       return { usageLimit: true, ...(error.resetsAt !== undefined ? { usageResetAt: error.resetsAt } : {}) };
     case 'overloaded':
       return { errorStatus: 529 };
+    case 'action-required': {
+      const { action, userMessages } = error;
+      return { actionRequired: { ...(action ? { action } : {}), ...(userMessages ? { userMessages } : {}) } };
+    }
     case 'auth-required':
     case 'network-error':
       return {};

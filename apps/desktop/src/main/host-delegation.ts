@@ -15,14 +15,17 @@ import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwn
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
 import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
-import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
+import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
 }
 
+import { nativeWindowPublicKey } from './hostWindowRoleCore.js';
 import { HOST_DELEGATION_ENV } from './hostDelegationEnv.js';
 
 export { HOST_DELEGATION_ENV };
@@ -56,6 +59,16 @@ export function resolveHostDelegation(input: {
   return { baseUrl: url.origin, token, ...(instanceId ? { instanceId } : {}) };
 }
 
+export function announceHostWindowKey(config: HostDelegationConfig | null, parent: NodeJS.Process = process) {
+  if (parent.env.CINDY_HOST_WINDOW_IPC !== '1') return;
+  delete parent.env.CINDY_HOST_WINDOW_IPC;
+  if (!parent.connected || !parent.send || !config?.instanceId) return;
+  const spki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
+  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki }, (error: Error | null) => {
+    if (error) console.warn('[host] Window endorsement unavailable');
+  });
+}
+
 export interface HostClient {
   readonly instanceId?: string;
   request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
@@ -76,12 +89,25 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
         },
         body: JSON.stringify(body ?? null),
       };
-      const headersTimeout = path === '/api/project-info/desktop-set'
-        ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [(body as { input?: unknown })?.input])
-        : undefined;
+      const projectSetInput =
+        path === '/api/project-info/desktop-set'
+          ? (body as { input?: unknown } | null | undefined)?.input
+          : path === '/api/project-info/set'
+            ? body
+            : undefined;
+      const isAsyncImport =
+        projectSetInput !== null &&
+        typeof projectSetInput === 'object' &&
+        (projectSetInput as { asyncImport?: unknown }).asyncImport === true;
+      const headersTimeout =
+        projectSetInput !== undefined && !isAsyncImport
+          ? resolveRemoteInvokeTimeoutMs(PROJECT_SETTINGS_SET_CHANNEL, [projectSetInput])
+          : undefined;
       const response = headersTimeout
         ? await requestHttp(url, { ...init, headersTimeout }).then(({ statusCode, body }) => ({
-            status: statusCode, ok: statusCode >= 200 && statusCode < 300, text: () => body.text(),
+            status: statusCode,
+            ok: statusCode >= 200 && statusCode < 300,
+            text: () => body.text(),
           }))
         : await fetch(url, { ...init, redirect: 'error' });
       const text = await response.text();
@@ -156,6 +182,49 @@ export async function requestHostLocalMode(
   if (reply?.instance !== instance || reply.document !== document.id || !reply.state)
     throw createIpcError('PRECONDITION_FAILED', 'Local mode receipt changed');
   return reply.state;
+}
+
+export async function authorizeHostLocalMode(
+  client: HostClient, action: 'enter-local' | 'exit-local',
+  window: { id: string; signal: AbortSignal; assertCurrent(): void },
+  source: { mode: string; dataOwnerId: string | null; ownerGeneration: number }, stream?: string,
+) {
+  const instance = client.instanceId;
+  if (!instance) throw createIpcError('PRECONDITION_FAILED', 'Host instance is required');
+  window.assertCurrent();
+  const reply = await client.request('/api/auth/' + action, {
+    window: window.id, source: { mode: source.mode, dataOwnerId: source.dataOwnerId, ownerGeneration: source.ownerGeneration },
+    ...(stream ? { stream } : {}),
+  }, window.signal) as { instance?: unknown; document?: unknown; ticket?: unknown } | null;
+  window.signal.throwIfAborted();
+  window.assertCurrent();
+  if (reply?.instance !== instance || reply.document !== window.id || typeof reply.ticket !== 'string')
+    throw createIpcError('PRECONDITION_FAILED', 'Local mode ticket changed');
+  const id = reply.ticket;
+  return {
+    id, instance, document: window.id,
+    async assertCommitted() {
+      const receipt = await client.request('/api/auth/' + action, { committed: id, window: window.id }, window.signal) as
+        { instance?: unknown; document?: unknown; committed?: unknown } | null;
+      if (receipt?.instance !== instance || receipt.document !== window.id || receipt.committed !== true)
+        throw createIpcError('RESULT_UNKNOWN', 'Local mode result could not be confirmed');
+    },
+  };
+}
+
+export function hostLocalModeAuthorizer(
+  client: HostClient,
+  openWindow?: (document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string } | null>,
+) {
+  return async (
+    window: { id: string; signal: AbortSignal; assertCurrent(): void }, _instance: string, action: 'enter-local' | 'exit-local',
+    source: { mode: string; dataOwnerId: string | null; ownerGeneration: number },
+  ) => {
+    const opened = source.dataOwnerId ? await openWindow?.(window) : null;
+    if (source.dataOwnerId && opened?.instance !== client.instanceId)
+      throw createIpcError('PRECONDITION_FAILED', 'Host local mode unavailable');
+    return authorizeHostLocalMode(client, action, window, source, opened?.stream);
+  };
 }
 
 export const HOST_CLIENT_CAPABILITIES = {
@@ -680,6 +749,7 @@ export interface HostEventBridgeInput {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
   readonly owner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly broadcast: (payload: unknown) => void;
   readonly onSettingsChanged?: (domain: string, value: unknown) => void;
@@ -702,6 +772,7 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
+  readonly onWallpaperProgressReady?: (stream: HostWallpaperStream) => void;
   readonly onModelConnection?: (stream?: ModelPageConnection) => void;
   readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal; client: HostClient }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
@@ -710,13 +781,19 @@ export interface HostEventBridgeInput {
 export function startHostEventBridge(input: HostEventBridgeInput) {
   const client = createHostClient(input);
   async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
-    if (input.instanceId || !input.owner) return input.instanceId;
+    if (!input.expectedRelease && (input.instanceId || !input.owner)) return input.instanceId;
     const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
       protocol?: unknown; instanceId?: unknown;
     } | null;
     if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
       || !/^[a-zA-Z0-9-]{1,128}$/.test(reply.instanceId)) {
       throw new Error('Host attachment did not identify the event instance');
+    }
+    if (input.instanceId && reply.instanceId !== input.instanceId) {
+      throw new Error('Host attachment instance changed');
+    }
+    if (input.expectedRelease && !verifyHostAttachmentRelease(reply, input.expectedRelease)) {
+      throw new Error('Host attachment release mismatch');
     }
     return reply.instanceId;
   }
@@ -737,13 +814,17 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
+    wallpaperProgress: input.onWallpaperProgressReady && input.onModelConnection && input.owner ? {
+      connection: () => modelConnection, owner: input.owner.bind(input), onReady: input.onWallpaperProgressReady.bind(input),
+    } : undefined,
     open: async (query, signal) => {
       subscribedOwner = undefined;
       const instance = await eventInstance(signal);
       subscribedInstance = instance;
       if (input.owner) await input.beforeEvents?.(signal, instance);
       signal.throwIfAborted();
-      const owner = input.owner?.();
+      const activeOwner = input.owner?.();
+      const owner = activeOwner && input.onWallpaperProgressReady ? { ...activeOwner } : activeOwner;
       subscribedOwner = owner;
       modelDisconnect = new AbortController();
       modelConnection = owner && instance && input.onModelConnection ? { id: randomUUID(), instance, owner,

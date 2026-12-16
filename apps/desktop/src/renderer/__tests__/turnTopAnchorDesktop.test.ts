@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   computePinnedScrollTop,
+  shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
   DEFAULT_TURN_TOP_PADDING_PX,
 } from '@cindy/maker-shared/turn-top-anchor';
@@ -372,6 +373,7 @@ describe('turnTopAnchorDesktop', () => {
       expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
         startKey: 'assistant-final',
         endKey: 'assistant-final',
+        questionKey: 'user-1',
       });
     });
 
@@ -389,6 +391,7 @@ describe('turnTopAnchorDesktop', () => {
       expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
         startKey: 'a1',
         endKey: 'a2',
+        questionKey: 'user-1',
       });
     });
 
@@ -408,6 +411,26 @@ describe('turnTopAnchorDesktop', () => {
       expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
         startKey: 'assistant-bg-delivery',
         endKey: 'assistant-bg-delivery',
+        questionKey: null,
+      });
+    });
+
+    it('omits questionKey when latest user item is an invisible synthetic trigger', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-synth', {
+          role: 'user',
+          content: 'trigger',
+          isSyntheticTrigger: true,
+        }),
+        createMessageItem('a-synth-reply', {
+          role: 'assistant',
+          content: 'Automated result body.',
+        }),
+      ];
+      expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
+        startKey: 'a-synth-reply',
+        endKey: 'a-synth-reply',
+        questionKey: null,
       });
     });
 
@@ -418,7 +441,7 @@ describe('turnTopAnchorDesktop', () => {
         createMessageItem('a2', { role: 'assistant', content: 'second paragraph' }),
       ];
       const span = selectLatestTurnReplySpanFromRenderItems(items);
-      expect(span).toEqual({ startKey: 'a1', endKey: 'a2' });
+      expect(span).toEqual({ startKey: 'a1', endKey: 'a2', questionKey: 'user-1' });
 
       const firstHeight = 400;
       const secondHeight = 400;
@@ -527,6 +550,58 @@ describe('turnTopAnchorDesktop', () => {
       });
       expect(nextPin.anchoredAtTop).toBe(true);
       expect(nextPin.scrollTop).toBe(1200 - DEFAULT_TURN_TOP_PADDING_PX);
+    });
+
+    it('anchors to question top when question plus lead work leaves room for reply opening', () => {
+      const questionTop = 400;
+      const replyTop = 500;
+      const replyBottom = 1400;
+      const readableViewportHeight = 700;
+      const useQuestion = shouldAnchorTurnToQuestion({
+        leadHeightPx: replyTop - questionTop,
+        readableViewportHeightPx: readableViewportHeight,
+      });
+      expect(useQuestion).toBe(true);
+
+      const anchorTop = useQuestion ? questionTop : replyTop;
+      const spanHeight = replyBottom - anchorTop;
+      const result = computePinnedScrollTop({
+        scrollHeight: 2000,
+        clientHeight: readableViewportHeight,
+        anchorTopInContent: anchorTop,
+        replyHeightPx: spanHeight,
+        allowTopAnchor: true,
+      });
+      expect(result).toEqual({
+        scrollTop: questionTop - DEFAULT_TURN_TOP_PADDING_PX,
+        anchoredAtTop: true,
+      });
+    });
+
+    it('falls back to reply top when an oversized question would push reply opening out of view', () => {
+      const questionTop = 400;
+      const replyTop = 1050;
+      const replyBottom = 1950;
+      const readableViewportHeight = 700;
+      const useQuestion = shouldAnchorTurnToQuestion({
+        leadHeightPx: replyTop - questionTop,
+        readableViewportHeightPx: readableViewportHeight,
+      });
+      expect(useQuestion).toBe(false);
+
+      const anchorTop = useQuestion ? questionTop : replyTop;
+      const spanHeight = replyBottom - anchorTop;
+      const result = computePinnedScrollTop({
+        scrollHeight: 2400,
+        clientHeight: readableViewportHeight,
+        anchorTopInContent: anchorTop,
+        replyHeightPx: spanHeight,
+        allowTopAnchor: true,
+      });
+      expect(result).toEqual({
+        scrollTop: replyTop - DEFAULT_TURN_TOP_PADDING_PX,
+        anchoredAtTop: true,
+      });
     });
   });
 });

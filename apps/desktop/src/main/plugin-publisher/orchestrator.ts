@@ -21,9 +21,9 @@ import type {
   PublisherDeniedReason,
 } from '../../shared/pluginPublisher.js';
 import { audienceToSend, PublisherAudienceInvalidError } from './audienceContext.js';
-import { PluginPublisherApi, PluginPublisherApiError } from './api.js';
+import { PluginPublisherApiCore as PluginPublisherApi, PluginPublisherApiError } from './apiCore.js';
 import { hashLocalFile, PluginPublisherHashCancelledError } from './hashFile.js';
-import { PluginPublisherPutError, putLocalFile } from './putObject.js';
+import { createPutLocalFile, PluginPublisherPutError } from './putObjectCore.js';
 import {
   PLUGIN_PUBLISHER_MAX_CONCURRENT,
   PLUGIN_PUBLISHER_MIN_PUT_BUDGET_MS,
@@ -67,7 +67,7 @@ export interface PluginPublisherOrchestratorDeps {
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   onProgress?: (progress: PluginPublisherProgress) => void;
-  putFile?: typeof putLocalFile;
+  putFile?: ReturnType<typeof createPutLocalFile>;
   openFile?: typeof fsPromises.open;
   inspectGate?: { acquire(signal: AbortSignal): Promise<void>; release(): void };
 }
@@ -495,7 +495,7 @@ export class PluginPublisherOrchestrator {
         }
         this.update(record, { uploadId: prepared.uploadId, stage: 'uploading', bytesSent: 0 });
 
-        const putFile = this.deps.putFile ?? putLocalFile;
+        const putFile = this.deps.putFile ?? directPutLocalFile;
         const openHandle = handle;
         const putDeadline = putDeadlineAtMs(prepared.expiresAt, this.now());
         const putOnce = () => {
@@ -795,6 +795,8 @@ function isUnsupportedPrepareEndpoint(error: unknown): boolean {
   if (error.status === 404 || error.status === 405) return true;
   return error.status === 503 && error.code === 'INTERNAL_ERROR';
 }
+
+const directPutLocalFile = createPutLocalFile(async () => undefined);
 
 export function createPluginPublisherOrchestrator(
   deps: PluginPublisherOrchestratorDeps,

@@ -1,7 +1,6 @@
 import { createLocalGroupRoomCommands, failure, readId, readBotIds, parseMentions, txFailure } from './localGroupRoomCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import { BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
-import { groupTaskName } from './groupTaskNaming.desktop.js';
 import type { GroupTaskTopic } from './groupTaskNaming.js';
 import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
 import path from 'node:path';
@@ -127,6 +126,7 @@ export interface BotGroupChatServiceDeps {
     continueConversation?: boolean;
     modelRoute?: import('../../shared/groupBotSettings.js').GroupBotModelRouteOverride | null;
   }) => Promise<LaneResult>;
+  taskName: (room: string, participant: string, subject?: string) => { title: string; topic?: GroupTaskTopic };
   refineTopicTitle?: (sessionId: string, initialTitle: string | undefined, topic: GroupTaskTopic) => void;
   readLaneContext?: (sessionId: string) => { key: string; contextTokens: number } | null;
   dispatch: (params: {
@@ -249,6 +249,7 @@ interface LaneWaiter {
   groupId: string;
   clientId: string;
   accepted: boolean;
+  readyToAbort: Promise<boolean>;
   settle: (outcome: TurnOutcome) => void;
   refreshPendingInteraction?: () => void;
 }
@@ -479,7 +480,7 @@ export const readPersistedReplyText = (sessionId: string, messageClientId: strin
 export const readPersistedInputSenderTask = (sessionId: string, messageClientId: string) =>
   readGroupInputSenderTask(getDbClient(), sessionId, messageClientId);
 
-export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
+export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
   const now = deps.now ?? Date.now;
   const createId = deps.createId ?? randomUUID;
   const turnTimeoutMs = deps.memberTurnTimeoutMs ?? MEMBER_TURN_TIMEOUT_MS;
@@ -487,6 +488,12 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   const runtimes = new Map<string, GroupRuntime>();
   const waiters = new Map<string, LaneWaiter>();
   const interruptedLanes = new Set<string>();
+  const pending = new Set<Promise<unknown>>();
+  const track = (task: Promise<unknown>) => {
+    pending.add(task);
+    const forget = () => pending.delete(task);
+    void task.then(forget, forget);
+  };
   let disposed = false;
 
   const toGroupRow = (row: typeof botGroups.$inferSelect): GroupRow => ({
@@ -508,6 +515,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     const runtime = runtimeFor(groupId);
     const next = runtime.tail.then(run, run);
     runtime.tail = next.catch(() => undefined);
+    track(runtime.tail);
     return next;
   };
 
@@ -881,7 +889,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     scope: DataOwnerBroadcastScope | undefined,
     subject?: string,
   ): Promise<TurnOutcome> => {
-    const lane = await deps.ensureLane({ botId: member.botId, groupId: group.id, ...groupTaskName(group.name, member.name, subject) });
+    const lane = await deps.ensureLane({ botId: member.botId, groupId: group.id, ...deps.taskName(group.name, member.name, subject) });
     if (round.cancelled || !scopeIsCurrent(scope)) return { kind: 'cancelled' };
     if (!lane.ok) return unavailableLaneOutcome(lane.errorCode, lane.message);
     try {
@@ -982,9 +990,11 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     isCancelled: () => boolean;
     afterDispatch?: () => Promise<void>;
   }): Promise<TurnOutcome> => {
+    if (disposed) return { kind: 'cancelled' };
     let settle!: (outcome: TurnOutcome) => void;
     const settled = new Promise<TurnOutcome>((resolve) => { settle = resolve; });
-    const waiter: LaneWaiter = { groupId: turn.groupId, clientId: turn.clientId, accepted: false, settle };
+    const readyToAbort = Promise.withResolvers<boolean>();
+    const waiter: LaneWaiter = { groupId: turn.groupId, clientId: turn.clientId, accepted: false, readyToAbort: readyToAbort.promise, settle };
     cancelWaiter(turn.sessionId);
     waiters.set(turn.sessionId, waiter);
     let dispatched: DispatchResult;
@@ -995,11 +1005,15 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${turn.prompt}`,
         clientId: turn.clientId,
         ...(turn.attachments && turn.attachments.length > 0 ? { attachments: turn.attachments } : {}),
-        onAccepted: () => { waiter.accepted = true; },
+        onAccepted: () => {
+          waiter.accepted = true;
+          readyToAbort.resolve(true);
+        },
       });
     } catch (error) {
       dispatched = { ok: false, errorCode: 'DISPATCH_FAILED', message: error instanceof Error ? error.message : String(error) };
     }
+    readyToAbort.resolve(dispatched.ok);
     if (!dispatched.ok) {
       if (waiters.get(turn.sessionId) === waiter) waiters.delete(turn.sessionId);
       deps.log?.warn('Bot group turn was not accepted', { groupId: turn.groupId, errorCode: dispatched.errorCode });
@@ -1105,8 +1119,8 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     scope?: DataOwnerBroadcastScope;
     subject?: string;
   }) => {
-    if (input.responders.length === 0) return;
-    void runRound({ ...input, scope: input.scope });
+    if (disposed || input.responders.length === 0) return;
+    track(runRound({ ...input, scope: input.scope }));
   };
 
 
@@ -1187,17 +1201,19 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     fallback: (() => void) | null;
     scope?: DataOwnerBroadcastScope;
   }) => {
+    if (disposed) return;
     const runtime = runtimeFor(input.group.id);
     const planning: PlanningState = { cancelled: false, organizerBotId: input.organizer.botId, abort: new AbortController() };
     runtime.planning = planning;
     emit(input.group.id, 'round', input.scope);
-    void runPlanning(planning, input);
+    track(runPlanning(planning, input));
   };
 
   const runPlanning = async (
     planning: PlanningState,
     input: Parameters<typeof startPlanning>[0],
   ): Promise<void> => {
+    if (disposed || planning.cancelled) return;
     const groupId = input.group.id;
     let decision: PlanDecision | null = null;
     try {
@@ -1205,13 +1221,15 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       const currentSteps = input.revisePlan
         ? (await readSteps(input.revisePlan.id)).map((step) => ({ botId: step.botId, task: step.task }))
         : undefined;
-      if (deps.decidePlan && !planning.cancelled) {
+      if (deps.decidePlan && !planning.cancelled && !disposed) {
+        const recent = await recentChat(groupId, input.requestSequence);
+        if (disposed || planning.cancelled) return;
         decision = await deps.decidePlan({
           mode: input.mode,
           groupName: input.group.name,
           organizerName: input.organizer.name,
           members: usable.map((member) => ({ botId: member.botId, name: member.name, description: member.description })),
-          recent: await recentChat(groupId, input.requestSequence),
+          recent,
           request: input.requestText,
           ...(input.requestAttachments.length > 0
             ? { requestAttachments: input.requestAttachments.map((attachment) => attachment.name) }
@@ -1318,7 +1336,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       .where(and(eq(botGroupPlanSteps.planId, plan.id), eq(botGroupPlanSteps.position, step.position)));
     emit(plan.groupId, 'plan', scope);
     emit(plan.groupId, 'round', scope);
-    void runStep(active, notes, scope);
+    if (!disposed) track(runStep(active, notes, scope));
   };
 
   const runStep = async (active: ActiveStep, initialNotes: StepNotes | null, scope?: DataOwnerBroadcastScope) => {
@@ -1426,7 +1444,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
       const lane = await deps.ensureLane({
         botId: step.botId,
         groupId,
-        ...groupTaskName(group.name, member.name, step.task),
+        ...deps.taskName(group.name, member.name, step.task),
         plan: { planId, workDir, sessionId: ownerSessionId },
       });
       if (!live()) return;
@@ -1888,7 +1906,24 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     for (const sessionId of [...waiters.keys()]) cancelWaiter(sessionId);
   };
 
-  return {
+  const abortTurn = async (sessionId: string, waiter: LaneWaiter) => {
+    try {
+      if (!await waiter.readyToAbort) return;
+      await deps.abortLane(sessionId, waiter.clientId);
+    } catch (error) {
+      deps.log?.warn('Bot group lane abort failed', { groupId: waiter.groupId, error: String(error) });
+    }
+  };
+
+  const drain = async () => {
+    const active = [...waiters];
+    dispose();
+    for (const [sessionId, waiter] of active) track(abortTurn(sessionId, waiter));
+    while (pending.size > 0) await Promise.allSettled(pending);
+  };
+
+  const localRooms = Object.freeze({ serialize, createGroup, updateGroup, setMembers, deleteGroup, continueRound, stopRound, cancelRound, drain });
+  return { localRooms, service: {
     listGroups,
     getGroup,
     createGroup,
@@ -1906,8 +1941,10 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     settleLaneTurn,
     refreshPendingInteraction,
     dispose,
-  };
+  } };
 }
+
+export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => createBotGroupChatRuntime(deps).service;
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;

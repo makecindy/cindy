@@ -1,10 +1,13 @@
 {
   "profileHandover": {
-    "WRITER_RESTART_REQUIRED": "Quit the older version of Cindy. If the handover still cannot finish, restart the computer and try again.",
+    "WRITER_RESTART_REQUIRED": "The handover was recorded. Restart your computer once, then start the Cindy background service. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
-    "WRITER_STILL_RUNNING": "Another Cindy process is using this profile. Quit it completely and try again.",
-    "HANDOVER_UNVERIFIED": "Cindy could not verify the handover. Close the older app and check the profile location before trying again."
+    "WRITER_STILL_RUNNING": "An older version or another instance of Cindy is still using this profile. Quit it completely, including any tray icon, then try again.",
+    "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
+    "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
+    "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
+    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -283,6 +286,7 @@
     "moved": "Session moved",
     "failed": "Could not move the session. Stop it, check the destination directory and retry.",
     "otherComputers": "Continue on another computer",
+    "remoteAgentUnavailable": "Its Agent runs on another computer, so the full session can’t move yet.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Move when this turn ends",
@@ -372,6 +376,7 @@
       "MIGRATION_TASK_RUNNING": "The session started running again. Try moving it once this turn ends.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Another session is using this directory. Stop it before retrying.",
       "MIGRATION_TASK_UNSUPPORTED": "This session’s type or current state doesn’t support moving to another computer.",
+      "MIGRATION_REMOTE_AGENT_UNSUPPORTED": "Its Agent runs on another computer, so the full session can’t move yet.",
       "MIGRATION_NO_MEMORY": "The session history is too large to move.",
       "MIGRATION_INCOMPLETE_CONTEXT": "The complete session history is unavailable. The move stopped to avoid losing context.",
       "MIGRATION_EXTERNAL_LINK": "The project contains links outside this directory or unsupported link chains. Source files are unchanged.",
@@ -427,6 +432,7 @@
     "joinedTab": "Joined by Me",
     "reconnecting": "Reconnecting…",
     "ownedLoadFailed": "Unable to load",
+    "statusUnconfirmed": "Unable to confirm the sharing status. Reload to try again.",
     "loadingOwned": "Loading…",
     "retryAction": "Reload",
     "invitationCopyFailed": "Could not copy the invitation link. Try again.",
@@ -1113,11 +1119,6 @@
       "deleted": "Deleted the {{provider}} computer group"
     }
   },
-  "schedulerNodeMissing": {
-    "generate": "Install Node.js, add its executable directory to the PATH used to start Cindy, then restart Cindy and generate the check again.",
-    "title": "These automations need Node.js",
-    "repair": "Cindy cannot find node on its PATH. Install Node.js if needed. In a terminal, run node -p process.execPath. In each automation, replace only xdt-node with that absolute path in quotes, keeping all arguments. Choose Pre-run check → Test, then save."
-  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Fit width",
@@ -1289,19 +1290,6 @@
   "appBadge": {
     "attentionCount": "Sessions needing attention: {{count}}"
   },
-  "deviceTerminal": {
-    "title": "Terminal",
-    "openFailed": "Couldn't open the terminal",
-    "ended": "SSH connection closed",
-    "disconnected": "Disconnected (exit code {{code}})",
-    "reconnect": "Reconnect",
-    "retry": "Try again",
-    "errors": {
-      "SSH_NOT_READY": "SSH for this device isn't ready yet",
-      "SSH_NOT_FOUND": "No ssh command found on this computer",
-      "SPAWN_FAILED": "The terminal couldn't start"
-    }
-  },
   "remoteDesktop": {
     "windowsTitle": "Lock screen control",
     "windowsready": "Enabled for this Cindy process. Restarting Cindy requires administrator authorization again.",
@@ -1313,11 +1301,11 @@
     "windowsError": "Authorization was not completed. Try again on this computer.",
     "windowsErrorDetail": "Error code {{code}}",
     "permissionsTitle": "Remote desktop permissions",
-    "permissionsIntro": "On the Mac you want to connect to, allow screen recording to view the desktop. To use the keyboard and mouse, also allow Cindy to control apps. Cindy checks again automatically.",
+    "permissionsIntro": "On the Mac you want to connect to, allow screen recording to view the desktop. To use the keyboard and mouse, also allow {{app}} to control apps. Cindy checks again automatically.",
     "permissionsReady": "System permissions are ready. You can reconnect.",
     "screenRecording": "Screen recording",
     "accessibility": "Keyboard and mouse control",
-    "screenRecordingHelp": "Allow the running copy of Cindy under Screen Recording or Screen & System Audio Recording. Reopen Cindy if macOS asks.",
+    "screenRecordingHelp": "Allow the running copy of {{app}} under Screen Recording or Screen & System Audio Recording. Reopen {{app}} if macOS asks.",
     "accessibilityHelp": "In Privacy & Security, select the app named in the system prompt. If you see System & App Protection Override, choose the apps it may control. On earlier versions, enable Accessibility.",
     "permissionChecking": "Checking…",
     "permissionGranted": "Granted",
@@ -1337,6 +1325,7 @@
     "permissionHint": "On the computer, allow screen recording and accessibility in system settings, then reconnect. On macOS 27.3 or later, control access is in System & App Protection Override. On earlier versions, use Accessibility.",
     "inputUnsupported": "This computer’s current desktop environment does not support remote keyboard and mouse control in Cindy.",
     "controlUnavailable": "Remote keyboard and mouse control is temporarily unavailable. Reconnect to try again.",
+    "backgroundService": "Remote Desktop runs in the background, even after you quit Cindy. Turn this off to stop the service.",
     "beingControlled": "Your desktop is being controlled",
     "beingViewed": "Your desktop is being viewed",
     "controlledByDevice": "{{name}} is controlling your desktop",
@@ -1369,6 +1358,10 @@
     "zoomOut": "Zoom out",
     "fit": "Fit to window",
     "display": "Display",
+    "followWindow": "Follow the active window",
+    "moveWindowHere": "Move the active window here",
+    "windowOnDisplay": "Window on {{display}} · Switch",
+    "moveWindowFailed": "Can’t move this window. Try switching displays.",
     "gestureHint": "Pinch to zoom. Two fingers scroll; Move view pans. Hold, then move to drag.",
     "textPlaceholder": "Type on the computer",
     "sendText": "Send text",
@@ -1389,6 +1382,7 @@
     "directConnection": "Direct to computer",
     "videoRelay": "Server video relay",
     "screenshotRelay": "Server screenshot relay",
+    "networkRoundTrip": "Round trip {{value}} ms",
     "packetLoss": "Loss {{value}}",
     "shortcut": {
       "open": "Open remote desktop",
@@ -1463,7 +1457,8 @@
     "privacyScreen": "Privacy screen while connected",
     "privacyScreenHint": "Covers this computer’s screen during remote control. If someone clicks or presses a key at the computer, it asks before disconnecting.",
     "privacyActive": "Privacy screen is on. If someone clicks or presses a key at the computer, it asks before disconnecting.",
-    "privacyFailed": "Couldn't turn on the privacy screen. The computer's screen may still be visible. If the host is a Mac, check the running Cindy app’s control permission on that Mac.",
+    "privacyFailed": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible.",
+    "privacyPermissionRequired": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible. If the host is a Mac, check the running Cindy app’s control permission on that Mac.",
     "hostMute": "Mute controlled computer",
     "hostMuteHint": "Mute the controlled computer while connected",
     "hostMuteFailed": "Couldn’t change the controlled computer’s mute state",
@@ -1566,6 +1561,7 @@
     "REMOTE_PROVIDER_UNSUPPORTED": "This provider is not supported in SSH remote sessions — pick another source",
     "REMOTE_NATIVE_OAUTH_UNAVAILABLE": "Remote sessions can't use a Claude subscription — pick a gateway or API key model",
     "DEVICE_LINK_DEVICE_UNRESPONSIVE": "The target device isn't responding right now. The network may be slow or the device busy. Cindy keeps checking automatically; try again once the connection recovers.",
+    "DB_SCAN_TIMEOUT": "The database scan timed out. Try again later.",
     "INTERNAL": "The action couldn’t be completed.",
     "SSH_CONFIG_CONCURRENT_MODIFICATION": "The SSH configuration changed on disk. Reload it and try again.",
     "SSH_CONFIG_RELOAD_REQUIRED": "The SSH config was saved, but Cindy could not refresh it. Reload the SSH configuration.",
@@ -2534,6 +2530,22 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "userBubble": {
+        "title": "My message bubble color",
+        "presets": "Color",
+        "default": "Default",
+        "peach": "First Draft",
+        "yellow": "Daybreak",
+        "sage": "Spark",
+        "blue": "Dreamscape",
+        "lavender": "Night Cat",
+        "red": "Red Collar",
+        "custom": "Custom color",
+        "preview": "Message preview",
+        "sampleUser": "Help me organize today’s ideas.",
+        "sampleAssistant": "Sure, let’s work through your ideas together.",
+        "hint": "Adjusts for light and dark mode so text stays readable. Saved on this device only."
+      },
       "chatLayout": {
         "label": "Chat layout",
         "standard": "Standard",
@@ -3166,8 +3178,8 @@
       },
       "linuxUpdates": {
         "title": "Linux install and updates",
-        "description": "Ubuntu uses system .deb packages. Arch Linux and Omarchy use the managed user installer with the same verified .deb payload, without a Debian package manager.",
-        "item1": "Ubuntu: use sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy: follow the user-install guide in docs/linux.md.",
+        "description": "Ubuntu uses system .deb packages. Arch Linux, Omarchy and Fedora use the managed user installer with the same verified .deb payload, without a Debian package manager.",
+        "item1": "Ubuntu: use sudo apt install ./cindy-<version>-<arch>.deb. Arch/Omarchy/Fedora: follow the user-install guide in docs/linux.md.",
         "item2": "After choosing Update, system .deb installs request authorization; managed user installs switch versions without a system password. Other package-managed installs use their package manager.",
         "item3": "Linux x64 and arm64 support the Beta channel. Managed user installs can install updates automatically while idle; system .deb installs with passwordless authorization can install updates automatically while idle, while other system .deb installs apply updates only when you choose to restart."
       },
@@ -3710,7 +3722,14 @@
           "recordingFailed": "Could not start shortcut recording: {{error}}",
           "listenerUnavailable": "Could not start the shortcut listener — restart Cindy and try again",
           "pendingInputMonitoring": "Shortcut saved — it takes effect after you grant the shortcut listener permission"
-        }
+        },
+        "waylandPortalUnavailable": "This Wayland desktop doesn’t provide the GlobalShortcuts portal, so global voice shortcuts aren’t available. Choose an X11 (Xorg) desktop at login, or use the in-app voice input button instead.",
+        "waylandPortalAvailable": "Hold to speak via the system GlobalShortcuts portal. On Wayland, recognized text is copied to your clipboard — press Ctrl+V to paste.",
+        "waylandPortalHyprlandAvailable": "Hold to speak via the system GlobalShortcuts portal. On Hyprland, recognized text is pasted automatically into the active app, or copied to your clipboard if auto-paste isn’t available.",
+        "waylandPortalAppIdRequired": "The desktop couldn’t identify Cindy, so global voice shortcuts can’t be registered via GlobalShortcuts. Launch the installed Cindy app from your application menu, or use the in-app voice input button instead.",
+        "waylandPortalHelperDependencyMissing": "Global voice shortcuts on Wayland require PyGObject, which isn’t installed on this system. Install it and restart Cindy (Ubuntu/Debian: sudo apt install python3-gi; Arch: sudo pacman -S python-gobject; Fedora: sudo dnf install python3-gobject), or use the in-app voice input button instead.",
+        "waylandPortalBound": "Bound",
+        "waylandPortalHyprlandHint": "Registered with Hyprland. Bind a key to {{shortcutId}} in your Hyprland config, e.g. {{legacyBind}} or in Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "Granted",
@@ -4265,6 +4284,8 @@
         "close": "Close",
         "title": "Sessions using {{provider}}",
         "routeTitle": "Sessions in this route using {{provider}}",
+        "routeTotalTitle": "Sessions in the {{provider}} route",
+        "otherRouteSources": "Other sources",
         "total_one": "{{count}} total",
         "total_other": "{{count}} total",
         "menu": "Sessions in use",
@@ -4936,6 +4957,12 @@
           "noPricing": "No pricing data for this route",
           "perMtok": "/ million tokens",
           "discount": "Discount",
+          "reasoningToggle": "Auto · Thinking on/off",
+          "reasoningManual": "Manual · {{levels}}",
+          "reasoningOmit": "Unspecified",
+          "reasoningUnknownHint": "No levels reported. Choose manually only if the service supports them.",
+          "reasoningManualHint": "Applies to this model only. The service must support these levels.",
+          "reasoningOmitHint": "Use the service default without sending a reasoning effort.",
           "defaultEffort": "Default reasoning effort",
           "defaultEffortHint": "The initial effort for new sessions. You can still adjust it within a session.",
           "contextLimit": "Context limit",
@@ -5616,8 +5643,27 @@
         "begin": "Authorize bot",
         "retry": "Authorize again",
         "connecting": "Connecting your bot…",
-        "cardActionHint": "A bot created by scanning only subscribes to message events. Add the card action event in the open platform to use card buttons.",
-        "cardActionHintAction": "Open the open platform ↗"
+        "cardActionHint": "Sending cards requires card permissions. Using card buttons also requires a card callback.",
+        "cardActionHintAction": "Open the {{service}} Developer Console"
+      },
+      "cardSetup": {
+        "permission": "Manage permissions",
+        "guide": "Permission setup guide",
+        "importHint": "In Permissions & Scopes, select Batch import/export scopes → Import. Paste the JSON, then apply for the scopes you need.",
+        "copyJson": "Copy permission JSON",
+        "copied": "Permission JSON copied",
+        "copyFailed": "Couldn’t copy permission JSON",
+        "scope0": "Read direct messages",
+        "scope1": "Receive group @mentions",
+        "scope2": "Send messages as the bot",
+        "scope3": "Create and update cards",
+        "scope4": "Check group membership before sending cards",
+        "historyHint": "Request group message history separately. It usually requires admin approval.",
+        "historyLink": "Request group message history",
+        "callbackHint": "Save the bot credentials, then select a persistent connection in callback settings and add the card interaction callback.",
+        "callback": "Configure card callbacks",
+        "version": "Manage versions",
+        "releaseHint": "Follow the console instructions to publish a new version and wait for approval if required."
       }
     },
     "wechatBot": {
@@ -6598,6 +6644,9 @@
     "collaboration": {
       "loading": "Loading collaboration settings…",
       "title": "Collaboration",
+      "remoteWorkerModel": "Default model for remote Workers",
+      "remoteWorkerModelHint": "Workers sent from this computer to others use this model and reasoning effort by default, including when AI assigns work. The computer running the Worker chooses the provider.",
+      "remoteWorkerModelUnavailable": "The selected computer doesn’t support the default model or reasoning effort. Choose another option.",
       "workerSoftLimit": "Worker Soft Limit",
       "workerSoftLimitHint": "Shows a soft warning when the number of Workers reaches this threshold.",
       "workerHardLimit": "Worker Hard Limit",
@@ -6768,9 +6817,9 @@
         "title": "Browser automation",
         "description": "A dedicated browser for agents — separate from your everyday Chrome",
         "toggleAria": "Toggle browser automation",
-        "toggleHint": "This project’s Browser setting takes effect when its agent sessions start or restart.",
+        "toggleHint": "This project’s Browser setting applies to new agent sessions and automatically syncs to supported running sessions for this project (busy sessions apply it when idle or on the next turn).",
         "userDefaultScopeHint": "This changes the default on this computer. To change a remote project’s setting, open Settings on the computer where the project runs.",
-        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
+        "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your sessions and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other supported agents also automatically sync the Browser default when idle or on the next turn.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",
         "snapDetected": "Detected Snap-packaged {{browser}}. Snap’s sandbox prevents the standalone browser from accessing Cindy’s profile directory; switch to the sidebar browser or install a native package (such as Google Chrome .deb).",
@@ -7061,7 +7110,7 @@
       "description": "Set tool defaults or override them for a project. Project settings take priority.",
       "empty": "No tools available.",
       "toggleAria": "Toggle {{name}} tool",
-      "toggleHint": "New or restarted agent sessions pick up these tool settings.",
+      "toggleHint": "New agent sessions and supported running sessions automatically sync these tool settings.",
       "loadFailed": "Failed to load tool list",
       "scopePicker": {
         "ariaLabel": "Switch the scope of built-in tool settings",
@@ -7077,8 +7126,8 @@
         "productTooltip": "Inherited from Cindy product defaults"
       },
       "toast": {
-        "enabled": "{{name}} enabled — takes effect on next session",
-        "disabled": "{{name}} disabled — takes effect on next session",
+        "enabled": "{{name}} enabled — applies automatically to new and supported running agent sessions",
+        "disabled": "{{name}} disabled — applies automatically to new and supported running agent sessions",
         "toggleFailed": "Failed to toggle tool",
         "cannotModifyEssential": "{{name}} is an essential tool and cannot be disabled."
       },
@@ -7572,7 +7621,7 @@
           "defaultWorkspaceChip": "Default: {{name}}",
           "defaultWorkspaceAria": "Choose the default project for dispatched sessions",
           "defaultWorkspaceRadioAria": "Set “{{name}}” as the default project",
-          "defaultWorkspaceRowHint": "The selected project is the default: Telegram, Feishu / Lark, X and Discord conversations that have not picked a project run their sessions there.",
+          "defaultWorkspaceRowHint": "The selected project is the default: Telegram, Feishu / Lark, X, Discord and WeCom conversations that have not picked a project run their sessions there.",
           "defaultProjectTag": "Default",
           "defaultProjectFullAccessWarning": "The default project “{{name}}” has Full access: an @mention from any group runs with full access inside it.",
           "sharedSettingsPointer": "Projects, models and permissions are shared by all official bots.",
@@ -7847,6 +7896,39 @@
             "copy": "Copy code",
             "copied": "Link code copied",
             "hint": "Send this code to the Cindy bot in a Discord direct message, or run /bind with it in Discord. Haven't added Cindy yet? Add it to Discord first."
+          }
+        },
+        "wecom": {
+          "description": "Link your WeCom account and dispatch sessions to {{appName}} through your organization’s WeCom bot, in direct messages or group chats.",
+          "disabledHint": "Turn on the switch to get a link code, then send it to your organization’s {{appName}} bot in WeCom.",
+          "toggleAria": "Toggle the WeCom (Organization) connection",
+          "connect": "Link WeCom",
+          "cancel": "Cancel Linking",
+          "retry": "Retry Linking",
+          "unlink": "Unlink WeCom",
+          "unlinkConfirmTitle": "Unlink WeCom (Organization)?",
+          "unlinkConfirmDescription": "WeCom will no longer dispatch messages to this device. Your local projects and other channels are not affected.",
+          "status": {
+            "checking": "Checking server support…",
+            "unavailable": "Not available on this server",
+            "disabled": "Disabled",
+            "none": "Not linked",
+            "pending": "Send the link code to the {{appName}} bot",
+            "awaiting_confirmation": "Confirm the link in WeCom",
+            "confirmed": "Linked as {{user}}",
+            "denied": "Linking was denied",
+            "expired": "Link code expired",
+            "failed": "Linking failed",
+            "revoked": "Link removed",
+            "superseded": "Linked to another device",
+            "botNotConfigured": "Your organization has not set up a WeCom bot yet. Contact your organization admin.",
+            "personalAccount": "Available to organization accounts only. Sign in with an organization account to use it."
+          },
+          "bindCode": {
+            "label": "Link code",
+            "copy": "Copy code",
+            "copied": "Link code copied",
+            "hint": "Send this code to your organization’s {{appName}} bot in a WeCom direct message, or send /bind followed by the code."
           }
         }
       },
@@ -8333,6 +8415,7 @@
         "providerX": "X",
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
+        "providerWecom": "WeCom (Organization)",
         "requireConnected": "Editable once {{provider}} is connected (enable its switch above and wait for the connection).",
         "offlineLocal": "{{provider}} is offline. Changes are saved on this computer and sync to the chat model card when it reconnects.",
         "requireBinding": "Complete {{provider}} account linking first.",
@@ -9820,7 +9903,10 @@
       "resetAllConfirm": {
         "heading": "Reset all shortcuts to defaults?",
         "message": "This restores {{count}} customized shortcuts to their default key combinations."
-      }
+      },
+      "waylandPortalConfigure": "Configure system shortcuts",
+      "waylandUnsupportedBadge": "Not supported",
+      "waylandScreenshotUnavailable": "Region screenshot isn’t available on Wayland yet. Choose an X11 (Xorg) desktop at login to use it."
     },
     "ghosts": {
       "title": "Plugins",
@@ -9892,7 +9978,6 @@
         "chatAria": "Chat with {{name}}",
         "manageAction": "Manage",
         "manageAria": "Manage {{name}}",
-        "agentInvoked": "Invoked by Agent",
         "oauthAuthorizationExpired": "Authorization expired — reconnect required",
         "installAria": "Install {{name}}"
       },
@@ -10488,6 +10573,7 @@
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "composerPet": "Show a pet above the chat input. It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.",
           "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",
           "resource": "Use the {{kind}} resource “{{name}}”",
@@ -11081,9 +11167,6 @@
         "cancel": "Cancel",
         "action": "Write a review",
         "distribution": "Rating distribution",
-        "open": "Review plugin",
-        "collapse": "Hide review",
-        "choosePlugin": "Choose a plugin",
         "loading": "Loading review…",
         "loadFailed": "Could not load or save the review.",
         "notInstalled": "Install this plugin to review it.",
@@ -11436,7 +11519,7 @@
       "dialog": {
         "createTitle": "Add MCP server",
         "editTitle": "Edit MCP server",
-        "desc": "Remote http / sse MCP only. New sessions can call it after saving; in-flight sessions are unaffected.",
+        "desc": "Remote http / sse MCP only. After saving, new agent sessions use it, and supported running sessions sync it automatically when idle or on the next turn.",
         "embeddedGuide": "Your assistant opened this form to set up MCP for the current session. Follow the service provider’s instructions to check any prefilled details, fill in what’s missing, and save the configuration.",
         "teammateDesc": "Remote http / sse MCP only. After saving, your buddy adds it to their tools and can use it from the next message in this chat, with no new session needed."
       },
@@ -11470,7 +11553,7 @@
       },
       "deleteConfirm": {
         "title": "Delete “{{name}}”?",
-        "message": "New sessions will no longer load this MCP.",
+        "message": "After deleting, new agent sessions will no longer load this MCP, and supported running sessions sync the removal when idle or on the next turn.",
         "confirm": "Delete"
       },
       "duplicates": {
@@ -12220,6 +12303,7 @@
       "cancellingAction": "Cancelling cleanup…",
       "finalizingAction": "Finishing up…",
       "cancelHint": "You can cancel safely. Cindy will keep the original database and continue starting.",
+      "recoveryHint": "Recovering the database. You can’t cancel right now.",
       "cancellingHint": "Stopping cleanup. The original database will not be changed.",
       "finalizingHint": "Safely replacing the database. Do not close Cindy."
     },
@@ -12806,6 +12890,14 @@
       "styleTweaksSubmitting": "Submitting comment…",
       "styleReset": "Reset",
       "styleTextLabel": "Text",
+      "bookmarks": {
+        "title": "My bookmarks",
+        "add": "Bookmark this page",
+        "edit": "Edit bookmark",
+        "remove": "Remove bookmark",
+        "empty": "Open a page and click ☆ in the address bar to bookmark it.",
+        "failed": "Couldn’t access bookmarks. Try again."
+      },
       "moreTools": "More",
       "openInSystemBrowser": "Open in system browser",
       "copyLink": "Copy link",
@@ -13883,14 +13975,20 @@
       "resume": "Resume buddy",
       "delete": "Delete permanently",
       "deleteTitle": "Permanently delete buddy",
-      "deleteDescription": "Deleting {{name}} permanently removes the buddy’s profile, memory, working directory, channel connections and automated tasks. Session history and separate worktrees are retained.",
+      "deleteDescription": "Removes {{name}}, disconnects group chats and external IM channels, and clears its local folder, automations, chat history, and worktrees. This cannot be undone.",
       "working": "Updating…",
       "actionFailed": "The action did not finish. Try again shortly.",
       "deleteFailed": "The buddy was not deleted.",
       "restart": "Restart buddy",
       "restartDescription": "Stop the current run and prepare a fresh start. Conversation history, memories, and files are kept.",
       "restarting": "Restarting…",
-      "restarted": "Restarted. Send a message to continue."
+      "restarted": "Restarted. Send a message to continue.",
+      "deleteNamedTitle": "Delete “{{name}}”?",
+      "deleteDescriptionKeepProject": "Removes {{name}} and disconnects group chats and external IM channels, while keeping its local folder, files, and automations as a regular project.",
+      "deleteOfflineDescription": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently clear the local folder, automations, chat history, and worktrees.",
+      "deleteOfflineDescriptionKeepProject": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently keep the local folder, files, and automations as a regular project.",
+      "keepLocalProject": "Keep local project folder and automations",
+      "deleted": "Buddy deleted"
     },
     "backToChat": "Back to chat",
     "memory": {
@@ -14220,7 +14318,11 @@
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
         "newTopic": "New topic",
-        "closeNewTopic": "Close topic composer"
+        "closeNewTopic": "Close topic composer",
+        "slowmodeActive": "Slowmode: 1 message every {{duration}}",
+        "slowmodeTopicActive": "Slowmode: 1 new topic every {{duration}}",
+        "slowmodeCooldown": "Slowmode · wait {{duration}} to send",
+        "slowmodeTopicCooldown": "Slowmode · wait {{duration}} to start a topic"
       },
       "outbox": {
         "sending": "Sending…",
@@ -14262,7 +14364,14 @@
         "deleteMessage": "Delete",
         "deleteMessageTitle": "Delete this message?",
         "deleteMessageHint": "This removes the message for everyone in the group.",
-        "deleteMessageFailed": "Could not delete the message."
+        "deleteMessageFailed": "Could not delete the message.",
+        "lockTopic": "Lock topic",
+        "unlockTopic": "Unlock topic",
+        "lockTopicFailed": "Could not update topic lock status.",
+        "chatModeSwitchedToTopic": "Topic mode starts here",
+        "chatModeSwitchedToStandard": "Standard chat resumes here",
+        "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
+        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat"
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -14279,6 +14388,10 @@
         "stepUnavailable": "{{name}} is unavailable and can’t do this step",
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} didn’t start processing in time, so this request ended.\nAsk the buddy’s owner to check that Cindy is running and online on its computer."
+        },
+        "effortRecovery": {
+          "buddy": "{{name}}’s model doesn’t support the selected reasoning effort.\nChoose a model or reasoning effort in the buddy settings, then mention the buddy again.",
+          "group": "{{name}}’s model doesn’t support the selected reasoning effort.\nChoose a model or reasoning effort in Group runtime settings, then mention the buddy again."
         },
         "modelUnavailableRecovery": {
           "assistant": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New session, then try a new topic.",
@@ -14396,7 +14509,10 @@
         "topicPostForbidden": "Only the group owner and admins can start new topics.",
         "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
         "topicRootDeleted": "This topic was deleted. New replies are disabled.",
-        "messageDeleteForbidden": "You cannot delete this message."
+        "messageDeleteForbidden": "You cannot delete this message.",
+        "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
+        "topicLocked": "This topic is locked and no longer accepts replies.",
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14794,6 +14910,13 @@
             "runtimeSectionTitle": "Group runtime settings",
             "guestSectionTitle": "Group member access for {{name}}",
             "scopeCaption": "Changes take effect on the next reply in this group and apply on this computer.",
+            "scopeCaptionRemote": "Changes take effect on the next reply in this group and apply on {{device}}.",
+            "scopeCaptionRemoteUnknown": "Changes take effect on the next reply in this group and apply on this buddy’s computer.",
+            "remoteOfflineNotice": "{{device}} is offline. Group runtime and granular permission settings can’t be changed right now.",
+            "remoteControlOffNotice": "Remote control is off on {{device}}. Group runtime and granular permission settings can’t be changed right now.",
+            "remoteUnsupportedNotice": "Update Cindy on {{device}} to edit full group runtime and permission settings here.",
+            "remoteLoadFailedNotice": "Couldn’t reach {{device}} to load group runtime settings.",
+            "remoteRetry": "Retry",
             "statusPaused": "Members paused",
             "statusReadOnly": "Read-only project",
             "statusAuto": "Auto approval",
@@ -14870,6 +14993,8 @@
               "resume": "Resume"
             }
           },
+          "botReplyInThread": "Bot replies in threads",
+          "botReplyInThreadHint": "Group Cindy and buddies reply in a thread under the original message. Existing threads stay as they are.",
           "topicModeSection": "Topic mode",
           "topicMode": "Topic mode",
           "topicModeHint": "Each main post starts a topic, and replies stay inside that topic. Group owner and admins can switch anytime.",
@@ -14888,7 +15013,17 @@
           "transferLeaveLabel": "New group owner",
           "transferLeaveConfirm": "Transfer and leave",
           "transferLeaveRowHint": "Pick a new group owner and leave in one step",
-          "hideQuiet": "Hide from my list only"
+          "hideQuiet": "Hide from my list only",
+          "slowmodeOff": "Off",
+          "slowmodeSeconds": "{{count}}s",
+          "slowmodeMinutes": "{{count}}m",
+          "slowmodeHours": "{{count}}h",
+          "messageSlowmode": "Message slowmode",
+          "messageSlowmodeHint": "Minimum wait between messages for members. Group owners, admins, and buddies are exempt.",
+          "topicPostSlowmode": "New topic slowmode",
+          "topicPostSlowmodeHint": "Minimum wait between starting new topics for members. Group owners, admins, and buddies are exempt.",
+          "topicReplySlowmode": "Topic reply slowmode",
+          "topicReplySlowmodeHint": "Minimum wait between replies inside topics for members. Group owners, admins, and buddies are exempt."
         },
         "edit": {
           "bannerTitle": "Edit message",
@@ -14950,7 +15085,9 @@
       "topicCard": {
         "replyTopic": "Reply to topic",
         "expand": "Expand",
-        "collapse": "Collapse"
+        "collapse": "Collapse",
+        "lockedBadge": "Locked",
+        "viewTopic": "View topic"
       }
     },
     "joined": {
@@ -15099,7 +15236,8 @@
       "useAvatar": "Use this portrait",
       "liveAvatars": "Live avatars",
       "liveBlackCat": "Minimalist Black Cat",
-      "liveBlackCatHint": "Reacts live to conversation states"
+      "liveBlackCatHint": "Reacts live to conversation states",
+      "remoteCreateUnsupported": "{{device}} needs a newer version of Cindy to create buddies remotely."
     },
     "import": {
       "title": "Import a buddy",
@@ -15326,7 +15464,16 @@
         "offline": "Can’t reach the cloud. Try again later",
         "stillClearing": "Still deleting what the cloud kept. Turn sync back on once it’s done",
         "failed": "Couldn’t change cloud sync for {{name}}. Try again later"
-      }
+      },
+      "requestRemoteControl": "Request Remote Control",
+      "requestRemoteControlPurpose": "Connect to buddy {{name}} from another computer",
+      "requestRemoteControlPending": "Request sent to “{{device}}”. Waiting for approval on that computer…",
+      "requestRemoteControlEnabled": "Remote control is now enabled on “{{device}}”. Reconnecting…",
+      "requestRemoteControlDeclined": "Remote control request was declined on “{{device}}”.",
+      "requestRemoteControlExpired": "The approval prompt on “{{device}}” timed out.",
+      "requestRemoteControlBusy": "“{{device}}” is handling another prompt or received a request recently. Try again shortly.",
+      "requestRemoteControlNoResponse": "“{{device}}” did not respond. It may be unreachable or running an older version of Cindy.",
+      "requestRemoteControlUnavailable": "Could not reach “{{device}}” to request remote control. Check that it is online."
     },
     "market": {
       "heading": "Discover Buddies",
@@ -15385,7 +15532,14 @@
       },
       "remove": "Remove",
       "removeAria": "Remove {{platform}}",
-      "empty": "Add a bot you already have, or connect personal WeChat below, and {{name}} will reply there.",
+      "empty": "Connect platforms in Settings → IM bots and hand them to {{name}}.",
+      "feishuReply": {
+        "reactions": "Emoji reactions",
+        "reactionsHint": "Automatically react to incoming messages with an emoji.",
+        "progressCard": "Progress card",
+        "progressCardHint": "Turn off to skip progress cards and get the result in a new message when it’s ready.",
+        "saveFailed": "Couldn’t save. Try again."
+      },
       "externalNote": "After binding, Telegram and Feishu/Lark accept private messages only from the owner. Groups follow each platform’s participation settings and {{name}}’s tool permissions. Separate sessions share files and memory.",
       "sharedMemoryNote": "{{name}} uses information from here and from other conversations together. To keep memories separate, use another buddy.",
       "groups": {
@@ -15398,6 +15552,41 @@
         "mode": {
           "mention": "@ only",
           "always": "Always"
+        }
+      },
+      "plugin": {
+        "disabled": "Plugin disabled",
+        "uninstalled": "Plugin uninstalled",
+        "settings": "Plugin settings",
+        "find": "Find plugin",
+        "removeDescription": "This disconnects the plugin from {{name}}. Existing conversation history is kept.",
+        "platforms": "Plugin platforms",
+        "privateChatConfigured": "Private chat access enabled",
+        "privateChatUnconfigured": "Private chat access off",
+        "bind": {
+          "action": "Connect",
+          "title": "Connect {{platform}} to {{name}}?",
+          "description": "Once connected, the plugin can forward messages to {{name}} and reply in the original chat.",
+          "privateAccess": "Optional. Enter details for your own private chat only. This lets {{name}} use personal memory and features on this device in that chat. Other private chats and group chats stay restricted.",
+          "senderLabel": "Your account ID",
+          "senderPlaceholder": "Account ID shown in plugin settings",
+          "routeLabel": "Private chat ID",
+          "routePlaceholder": "Private chat ID copied from plugin settings",
+          "pairRequired": "Enter both values or clear both.",
+          "invalid": "Check the format of the account ID and private chat ID.",
+          "failed": "Couldn’t connect {{platform}}.",
+          "unavailable": "This plugin is no longer available to connect.",
+          "openSettings": "Open plugin settings",
+          "candidatesLabel": "Choose a direct chat to authorize",
+          "noPrivateAccess": "Do not authorize a private chat",
+          "manualToggle": "Enter manually",
+          "hideManualToggle": "Hide manual fields"
+        },
+        "edit": {
+          "title": "Edit {{platform}} connection",
+          "description": "Leave both fields blank to turn off private chat access.",
+          "action": "Save",
+          "failed": "Couldn’t save settings for {{platform}}."
         }
       },
       "lanes": {
@@ -15559,7 +15748,13 @@
       "handedOver": "{{apps}}: handed to {{name}} in Settings.",
       "handedOverSeparator": ", ",
       "manageInSettings": "Manage in Settings",
-      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings."
+      "handedOverHint": "Bots added below belong exclusively to {{name}} and stay separate from the bots in Settings.",
+      "emptyTitle": "No messaging platforms yet",
+      "manageMoreInSettings": "Manage or add platforms in Settings → IM bots",
+      "remoteEmpty": "Connect platforms in Settings → IM bots on {{device}} and hand them to {{name}}.",
+      "remoteShared": {
+        "title": "Other platforms on {{device}}"
+      }
     },
     "voiceMode": {
       "realtime": {
@@ -15830,6 +16025,43 @@
       "metaSource": "Source",
       "metaWorkspace": "Workspace",
       "metaGoal": "Goal"
+    },
+    "configSync": {
+      "title": "Copy “{{name}}” Configuration",
+      "description": "Copy persona, profile, skills, and capability preferences to another computer without moving the main computer.",
+      "syncToComputer": "Copy Config to Another Computer…",
+      "copyToThisComputer": "Copy Config to This Computer…",
+      "copyHereShort": "Copy Config Here",
+      "settingsLocalRow": "Copy configuration to another computer",
+      "settingsRemoteRow": "Copy configuration to this computer",
+      "targetComputer": "Target Computer",
+      "noTargetComputer": "No other online computer with remote control enabled is available.",
+      "modeLabel": "Destination",
+      "modeCreate": "New independent buddy",
+      "modeUpdate": "Update existing buddy",
+      "newBuddyName": "New Buddy Name",
+      "targetBuddy": "Existing Buddy",
+      "confirmOverwrite": "Overwrite description, persona, avatar, personal skills, and capability preferences of “{{name}}”. Chat history, memory, workspace files, model, permissions, and channel bindings stay untouched.",
+      "scopeIncluded": "Copies: persona, description, user context, avatar, personal skills, and capability preferences.",
+      "scopeExcluded": "Does not copy: chat history, memory, workspace files, IM bindings, credentials, or secrets. Model and permissions follow the target computer’s defaults.",
+      "submitCreate": "Copy as New Buddy",
+      "submitUpdate": "Overwrite Configuration",
+      "created": "Copied configuration to new buddy “{{name}}” on {{device}}.",
+      "updated": "Updated configuration for “{{name}}” on {{device}}.",
+      "openBuddy": "Open Buddy",
+      "missingCapabilitiesNotice": "{{count}} referenced capabilities are not installed on the target computer ({{items}}).",
+      "partialSkillsNotice": "{{count}} personal skills could not be copied.",
+      "errors": {
+        "snapshotMissing": "No synced configuration snapshot is available in the cloud for “{{name}}”. Bring its main computer online to sync or enable remote control first.",
+        "remoteUnsupported": "{{device}} needs a newer version of Cindy to copy buddy configurations.",
+        "remoteOffline": "{{device}} is offline. Bring it online and try again.",
+        "remoteControlOff": "{{device}} does not allow remote control.",
+        "remoteMainTaskUnavailable": "The target buddy’s main session is unavailable. Open {{target}} on {{device}}, then try again.",
+        "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
+        "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
+        "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again.",
+        "partialRemoteCreate": "Created “{{createdName}}” on “{{device}}”, but applying its settings failed. Confirm below to retry updating it."
+      }
     }
   },
   "common": {
@@ -16037,6 +16269,7 @@
             },
             "preparingImage": "🎨 Developing your image, one moment~",
             "preparingFile": "📦 Packing up your file, on its way~",
+            "answerBelow": "Reply below 👇",
             "fileSentOne": "🎉 Your file is here!",
             "filesSent_other": "🎉 All {{count}} files delivered~",
             "filesSent_one": "🎉 {{count}} file delivered~",
@@ -17300,6 +17533,11 @@
       "retryRemoteModels": "Reload models",
       "remoteEmpty": "This device has no available models",
       "effortLabel": "Reasoning Effort",
+      "effortStatus": {
+        "unknown": "This connection didn’t provide effort levels.",
+        "fixed": "Fixed",
+        "none": "No adjustable levels"
+      },
       "thinking": "Thinking",
       "edit": "Edit",
       "options": "Options",
@@ -17563,6 +17801,7 @@
       "label": "Branch",
       "loading": "Loading branches…",
       "loadFailed": "Failed to load branches — click to retry",
+      "empty": "No branches available. Click to refresh",
       "currentTooltip": "Current branch",
       "sourceTooltip": "Worktree source branch",
       "searchPlaceholder": "Search branches",
@@ -18155,6 +18394,11 @@
       "oneOffBadge": "This session only",
       "oneOffDefaultUnchanged": "Default unchanged",
       "setAsDefault": "Set as default",
+      "isolateOnDemand": "On demand",
+      "isolateNow": "Immediately",
+      "onDemandHint": "Start with read-only access. Create a workspace for edits, builds or tests.",
+      "immediateHint": "Prepare a separate workspace before the session starts.",
+      "slowProjectHint": "This project takes time to prepare. We recommend creating the workspace on demand.",
       "perProjectScopeHint": "Saved per project",
       "compareExistingTitle": "Existing worktree",
       "compareExistingNote": "Continue in an existing copy and keep uncommitted changes",
@@ -18321,7 +18565,9 @@
       "inputFailed": "Input failed",
       "transcriptKept": "Recognized text kept",
       "permissionRequired": "Permission required",
-      "error": "Voice input failed"
+      "error": "Voice input failed",
+      "copiedToClipboard": "Copied to clipboard",
+      "clipboardUnconfirmed": "Copy manually"
     },
     "hint": "Press the shortcut again to input",
     "placeholder": "Start speaking…",
@@ -18332,7 +18578,9 @@
       "unconfirmed": "Could not confirm whether automatic input succeeded. Copy the transcript if needed.",
       "permission": "Accessibility permission is required to enter voice input into the current app. Grant permission, then try again.",
       "appNotAllowed": "{{app}} isn’t allowed to control this app, so the text wasn’t entered. Add this app for {{app}} in System & App Protection Override, or copy the text and paste it yourself.",
-      "failed": "Automatic input failed. Copy the transcript and enter it manually."
+      "failed": "Automatic input failed. Copy the transcript and enter it manually.",
+      "copiedToClipboard": "Press Ctrl+V to paste into the current app.",
+      "clipboardUnconfirmed": "Could not confirm that the system clipboard was updated. Click Copy to copy the text manually."
     },
     "permissionPrompts": {
       "microphone": {
@@ -18449,6 +18697,7 @@
       "retryFailed": "Delivery is still unavailable. Check that the source computer is online."
     },
     "failedSamplingAttempt": "This reply did not complete. Its content is for reference only.",
+    "loadFollowingMessages": "Load following messages",
     "jumpToBottom": "Jump to bottom",
     "prevMessageJump": "Jump to previous prompt: {{preview}}",
     "sessionLoading": "Loading session",
@@ -18609,6 +18858,7 @@
       "label_other": "{{count}} new messages"
     },
     "messageNavRail": {
+      "answeredQuestion": "Answered question",
       "onlyMine": "Show only my questions",
       "showAll": "Show all questions",
       "you": "You",
@@ -18646,6 +18896,9 @@
       "turnCost": "Cost this turn",
       "turnCostEstimated": "Token value this turn (API-price equivalent)",
       "turnCostEstimatedValue": "Worth {{cost}}",
+      "videoSettlementPending": "Video settlement pending",
+      "videoSettlementCharged": "Video charge {{cost}}",
+      "videoSettlementComplete": "Video settled",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "Request details",
       "relative": {
@@ -18698,6 +18951,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
+      "claudeSessionLoginMismatch": "Claude Code can’t resume this session with the current sign-in. Use the original account or API key, or start a new session.",
       "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
@@ -18705,8 +18959,10 @@
       "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
       "sharedTurnStopped": "Your message was not sent. The computer running the Agent stopped it before sending.",
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
+      "acpExecutorStepInterrupted": "The plugin engine ran into an internal execution state error, interrupting this reply. Retry or continue in this session to start a fresh engine process.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
+      "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
       "replyFailed": "Could not complete the reply",
@@ -18731,6 +18987,9 @@
       "gatewayQuotaExhausted": "Your Cindy AI balance is used up. Add funds to continue.",
       "viewBalance": "View balance",
       "pluginEngineSignIn": "Sign in",
+      "pluginLoginRequired": "{{pluginName}} needs you to sign in. Sign in from the plugin settings, then try again.",
+      "openNamedPluginSettings": "Open {{pluginName}} settings",
+      "openPluginSettings": "Open plugin settings",
       "viewBalanceTitle": "Open Usage and billing to check your balance and add funds",
       "credentialSwitchBusy": "Another Codex session is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those sessions finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this session can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
@@ -18789,6 +19048,13 @@
       "providerSafetyRefusal": "The model provider's safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "switchModelAndRetry": "Switch model & retry",
       "switchModelAndRetryTitle": "Choose another model and retry this turn",
+      "claudeSessionOwnerSwitchBack": "Switch back to {{computer}}",
+      "claudeSessionOwnerSwitchBackLocal": "Switch back to this computer",
+      "claudeSessionOwnerSwitchBackFailed": "Couldn't switch back to the original computer. Make sure it's online, then try again.",
+      "claudeSessionOwnerContinueInCopy": "Continue in a copy with this account",
+      "claudeSessionOwnerCopyConfirmTitle": "Continue in a copy with the current Claude account?",
+      "claudeSessionOwnerCopyConfirmDescription": "The copy sends the conversation up to this point to Claude with the account signed in now. The original session is kept. Unsent messages are placed in the copy's input box for you to review and send.",
+      "claudeSessionOwnerCopyConfirm": "Create copy",
       "silentStopContinue": "Continue",
       "silentStopContinueTitle": "Continue the current session",
       "piTransportClosed": "Remote Pi connection interrupted (SSH channel closed). The remote session is still running — reconnect to continue.",
@@ -20530,7 +20796,8 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
-        "im": "IM sessions"
+        "im": "IM sessions",
+        "emptyProjects": "Empty projects"
       },
       "filterCreatorsNone": "Hide all",
       "filterSelectedCreators": "{{count}} selected",
@@ -21636,6 +21903,14 @@
       "infoGit": "Only removes clean merged or pushed idle worktrees. Active sessions and local edits stay protected.",
       "infoMacOsNote": "On macOS APFS, sizes are upper-bound estimates due to shared blocks.",
       "loadingTip": "Checking worktree storage…",
+      "notChecked": "Not checked",
+      "nextBatch": "Next batch",
+      "cleanBatch": "Clean this batch",
+      "retryScanLater": "This scan made no progress. Try again later.",
+      "measurementProgress": "Measured in this batch {{measured}}/{{total}}",
+      "notCounted": "Not measured",
+      "notMeasured": "Not estimated",
+      "lastMeasured": "Last estimated {{time}}",
       "diskLowSummary": "Disk free: {{free}} ({{percent}}%)",
       "shortDirty": "{{count}} uncommitted change(s)",
       "shortUnpushed": "{{count}} local commit(s) not uploaded",
@@ -21990,6 +22265,7 @@
       "boundPluginEngineSelectionLocationRecovery": "The selected plugin engine location cannot run this automation. In the automation’s model settings, choose an engine on a supported computer.",
       "boundPluginEngineTaskLocationRecovery": "The linked session’s plugin engine location cannot run this automation. Move the session’s engine to a supported computer or link a compatible session.",
       "boundPluginEngineModelRecovery": "The automation’s model settings do not match the linked session’s plugin engine. Set the automation to follow the session’s model.",
+      "sleepCatchUp": "Catch-up after sleep (originally scheduled for {{time}})",
       "queueWaitTimeoutRecovery": "Queue wait expired before the prompt was sent. When the target session is idle, choose {{action}} to run it.",
       "prHookStatusOnlyRecovery": "This round only checked PR status; the pre-run script was not executed. It runs when the selected change occurs. To run it every round, change the trigger to Activity.",
       "automationHost": {
@@ -24079,8 +24355,8 @@
       "silentStopExhausted": "An empty response was detected. Automatic continuation is paused.",
       "executionResultUnavailable": "Unable to retrieve the execution result. Automatic continuation has stopped. Ask the assistant to check the existing execution result.",
       "unexecutedToolMarkup": "The model wrote a tool call as text. Execution could not be confirmed, so this turn did not complete.",
-      "outputLimit": "The model reached its output limit, so this response may be incomplete. Send a new message to continue; if this repeats, lower the reasoning effort or compact the conversation history first.",
-      "outputLimitReasoning": "Reasoning consumed most of this request’s output budget, so the response may be incomplete. Lower the reasoning effort or compact the conversation history before continuing.",
+      "outputLimit": "The model reached its output limit, so the reply may be incomplete. Send “Continue” or ask for the answer in parts.",
+      "outputLimitReasoning": "Reasoning used most of the output budget, so the reply may be incomplete. Ask the model to start with just the first step.",
       "outputLimitUsage": "This model request used {{outputTokens}} output tokens, including {{reasoningTokens}} reasoning tokens.",
       "outputLimitOutputUsage": "This model request used {{outputTokens}} output tokens.",
       "permissionTightenInterruptFailed": "Failed to stop the running task while tightening permissions; it may keep running without approval prompts until it finishes. Stop it manually if needed.",
@@ -24183,7 +24459,7 @@
   },
   "orca": {
     "teamMode": {
-      "label": "Collaboration mode",
+      "label": "Member creation mode",
       "single": "Single",
       "team": "Team",
       "newHint": "New: plan multiple members across computers",
@@ -24192,7 +24468,9 @@
     "newTaskTeam": {
       "plannerTitle": "New session · Team setup",
       "lead": "Lead",
-      "writeToLead": "Write to Lead",
+      "writeToLead": "Write the first message",
+      "cancelTeam": "Cancel team and return to message",
+      "reviewChanges": "Confirm your team changes before sending.",
       "createTogether": "Sending the first message creates the session and team together",
       "members": "Team members: {{names}}",
       "sendAndEnable": "Send and start collaboration",
@@ -24203,6 +24481,7 @@
       "teamCount_other": "Team · {{count}} members"
     },
     "teamProgress": {
+      "configurationUnavailable": "The model or member settings are no longer available. Choose them again.",
       "title": "Creation progress",
       "summary": "{{created}} / {{total}} ready",
       "headingCreating": "Creating {{created}} / {{total}}",
@@ -24225,8 +24504,8 @@
       "status": {
         "pending": "Queued",
         "creating": "Creating",
-        "created": "Created",
-        "not-created": "Not created",
+        "created": "Ready",
+        "not-created": "Creation failed",
         "uncertain": "Uncertain",
         "not-started": "Not started"
       },
@@ -24247,30 +24526,45 @@
       "partial": "Part of the team is ready",
       "incomplete": "Team creation incomplete",
       "count": "{{ready}} / {{total}} ready",
-      "readyWaiting": "Ready · Standing by",
-      "readyWorking": "Ready · Work started",
+      "readyWaiting": "Ready · Waiting for an assignment",
+      "readyWorking": "Ready · First assignment sent",
       "readyQueued": "Ready · First instruction queued",
-      "failed": "Not created: {{reason}}",
+      "failed": "Creation failed: {{reason}}",
       "unconfirmed": "Unconfirmed: {{reason}}",
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
       "companionModel": "Buddy’s own model",
-      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
-      "viewProgress": "View progress",
+      "viewTeam": "View team",
       "retryFailed": "Retry failed members",
-      "taskComputer": "Computer running this session"
+      "taskComputer": "Computer running this session",
+      "append": {
+        "creating": "Adding members",
+        "finished": "Members added",
+        "partial": "Some members were added",
+        "incomplete": "Adding members did not finish"
+      }
     },
     "teamView": {
+      "appendTitle": "Add team members",
+      "existingCount_one": "{{count}} on team",
+      "existingCount_other": "{{count}} on team",
+      "alreadyOnTeam": "Already on team",
+      "appendCount_one": "{{count}} to add",
+      "appendCount_other": "{{count}} to add",
+      "appendMembers_one": "Add {{count}} member",
+      "appendMembers_other": "Add {{count}} members",
       "localComputerDescription": "Local · This computer",
       "leadAssignsWork": "Lead assigns all work",
-      "anotherComputerHint": "Choose a computer for another member",
-      "onlyThisComputer": "Only this computer is available. All members run here.",
+      "unassignedByLead": "The Lead assigns work to members without initial instructions",
+      "anotherComputerHint": "Choose a computer to add a member",
+      "onlyThisComputer": "Only one computer is available. All members run on it.",
       "emptyTeam": "No members yet",
       "taskDirectory": "Session folder",
       "followLeadProject": "Follow Lead",
       "companionModel": "Buddy’s model",
       "acpEngine": "ACP",
       "companionBadge": "Buddy",
+      "fillInitialTask": "Insert suggested initial instructions: {{task}}",
       "waitForLead": "Members without initial instructions wait for the Lead.",
       "closeAddMember": "Close add member",
       "addMemberHint": "Choose a role to add a member, then adjust their settings on the right.",
@@ -24280,7 +24574,7 @@
         "new": "New saved team",
         "saveNew": "Save as a new team",
         "empty": "No saved teams yet.",
-        "unavailable": "This computer can’t save teams.",
+        "unavailable": "Teams can’t be saved on the computer running this session.",
         "customized": "Customized",
         "save": "Save team",
         "saved": "Team saved",
@@ -24301,14 +24595,22 @@
           "directoryUnchecked": "This folder still needs to be checked. Apply the saved team again when the computer is online.",
           "worktree": "Choose an available worktree branch."
         },
-        "blank": "Blank setup",
+        "blank": "Blank team",
+        "restoreDraft": "Restore previous draft",
         "modified": "Unsaved",
-        "saveChanges": "Save team changes",
+        "adjustedForThisRun": "This time only",
         "restore": "Restore saved team",
-        "removeModifiedWarning": "This team has unsaved changes. Removing it from saved teams will discard those changes.",
-        "keepFavorite": "Keep it"
+        "removeConfirmTitle": "Remove saved team?",
+        "removeConfirmBody": "“{{name}}” will be removed from saved teams. Existing teams and members won’t be affected.",
+        "removeConfirm": "Remove",
+        "update": "Update saved team",
+        "updateNamed": "Update saved team “{{name}}”",
+        "updateMenu": "Update “{{name}}”",
+        "saveOptions": "Save options",
+        "saveAsNew": "Save as a new team"
       },
       "templates": "Templates",
+      "modifiedTemplate": "Edited",
       "developmentReview": "Develop + review",
       "developmentTest": "Develop + test",
       "delivery": "Full delivery",
@@ -24323,23 +24625,31 @@
       "removeComputer": "Remove computer {{name}}",
       "anotherComputer": "Use another computer",
       "memberSettings": "Member settings",
-      "planner": "Team setup",
       "engineAndModel": "Engine and model",
       "permission": "Permissions",
+      "memberPermissionLabel": "Permission: {{mode}}",
       "removeSelectedMember": "Remove this member",
       "selectMember": "Select a member to edit",
+      "addMemberToEdit": "Add a new member to edit their settings",
       "selectMemberHint": "Edit the initial instructions, model, permissions, project, and computer here. Click an empty area on the canvas to clear the selection.",
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
       "invalidMember": "Check the highlighted member’s settings.",
       "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
+      "applyHardLimit": "Applying this would exceed the {{count}}-member limit. Add members individually if there is room, or archive existing members to free up space.",
       "hardLimit": "Team limit reached ({{count}}).",
+      "hardLimitWithResolution": "The team has reached its limit of {{limit}}. The current team size is {{active}}. Archive a member or raise the limit in Settings.",
+      "reachesHardLimit": "Adding these members will reach the {{count}}-member limit. To add more members, raise the limit in Settings.",
+      "overHardLimit": "Adding these members would exceed the limit of {{limit}}. You can add {{available}} more. Remove {{excess}} from this draft, archive a member, or raise the limit in Settings.",
+      "submitDeviceOffline": "{{name}} is offline",
+      "submitDeviceNeedsUpdate": "{{name}} needs an update",
       "lead": "Lead · {{name}}",
+      "chooseRole": "Choose a role",
       "changeRole": "Change role for {{name}}",
       "start_one": "Start Collaboration · {{count}} member",
       "start_other": "Start Collaboration · {{count}} members",
-      "close": "Close team planner"
+      "close": "Close team window"
     },
     "createWorker": {
       "title": "Create new worker",
@@ -24369,15 +24679,18 @@
       "templateLabel": "What the Worker Does",
       "templates": {
         "developer": {
-          "name": "Develop"
+          "name": "Develop",
+          "example": "For example, implement sign-in"
         },
         "reviewer": {
           "name": "Review",
-          "task": "Take a look at the Lead’s work and give some suggestions."
+          "task": "Take a look at the Lead’s work and give some suggestions.",
+          "example": "For example, check for gaps in these changes"
         },
         "tester": {
           "name": "Test",
-          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce."
+          "task": "Test the Lead’s work so far and report what failed, with steps to reproduce.",
+          "example": "For example, add tests for the new feature"
         }
       },
       "removePreset": "Remove {{role}}",
@@ -24388,10 +24701,11 @@
         "cancel": "Cancel"
       },
       "addRole": "Add Role",
+      "useCustomRole": "Use role",
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
-      "leadComputer": "Lead's computer",
+      "leadComputer": "Computer running this session",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",
@@ -24430,7 +24744,7 @@
       "copyIdentifier": "Copy Worker ID",
       "identifierCopied": "Worker ID copied",
       "identifierCopyFailed": "Couldn’t copy the Worker ID.",
-      "deviceLabel": "Execution device",
+      "deviceLabel": "Runs on",
       "modelLabel": "Model",
       "statusAwaiting": "Needs action",
       "status": {
@@ -24440,6 +24754,8 @@
         "error": "Error"
       },
       "worker": "Worker",
+      "reorderWorker": "Reorder {{name}}",
+      "reorderListHint": "Drag to reorder.",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
       "workerCountSummary_other": "{{totalCount}} workers · {{activeCount}} running",
@@ -24453,6 +24769,7 @@
       "layoutMenuLabel": "Worker list layout",
       "layoutTabs": "Tabs",
       "layoutDropdown": "Dropdown",
+      "reorderHint": "Drag to reorder. Order is remembered on this computer.",
       "scrollWorkersLeft": "Scroll to earlier workers",
       "scrollWorkersRight": "Scroll to more workers",
       "scrollWorkersLeftEdge": "Already at the earliest worker",
@@ -24463,6 +24780,7 @@
       "deviceUnreachable": "Status unavailable",
       "unknownDevice": "Another computer",
       "archiveRemoteWorkerConfirmDesc": "Removes it from this collaboration and stops the current round on {{device}}. The session, history and files on {{device}} are kept and marked “Collaboration ended”, so you can keep viewing them there.",
+      "archiveRemoteOwnedWorktreeConfirmDesc": "Removes this Worker from the collaboration and stops the current round on {{device}}. Uncommitted changes in its worktree are saved as a snapshot before the directory is removed. You can restore it as a regular session on {{device}}.",
       "editWorkerAria": "Edit worker {{name}}"
     },
     "split": {
@@ -24495,7 +24813,7 @@
       "from": "Branch from",
       "fromSuffix": "(changeable)",
       "splitWarning": "A new branch will start at the latest commit on {{branch}}. Lead’s uncommitted changes will not carry over. Later changes stay separate until merged.",
-      "dialogue": "The current session has no project, so a worktree cannot be created. The Worker will work in {{directory}}.",
+      "dialogue": "The current session has no project, so a worktree cannot be created.",
       "notGit": "This directory is not a Git repository, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
@@ -24576,6 +24894,7 @@
       "budgetLimited": "Limit reached",
       "usageLimited": "Usage limited",
       "capacityLimited": "Model service busy",
+      "waiting": "Waiting",
       "networkWaiting": "Waiting for network"
     },
     "turns": "{{used}} turns",
@@ -24603,7 +24922,6 @@
     "capacityRetryAt": "Retrying at {{time}}",
     "usageResumeNotice": "Usage limit reset — resuming the goal",
     "capacityRetryNotice": "Model service was busy — retrying the goal",
-    "networkResumeNotice": "Network restored — resuming the goal",
     "complete": {
       "record": "Goal achieved · {{turns}} turns · {{duration}}"
     },
@@ -24630,7 +24948,9 @@
       "failed": "Failed to set goal",
       "set": "Goal set — working toward it",
       "cleared": "Goal cleared"
-    }
+    },
+    "wake": "Wake goal",
+    "networkResumeNotice": "Network restored — resuming the goal"
   },
   "review": {
     "sessionTitle": "Review · {{title}}",
@@ -25143,7 +25463,8 @@
     },
     "providers": {
       "alipay": "Alipay",
-      "stripe": "Stripe"
+      "stripe": "Stripe",
+      "wechat_pay": "WeChat Pay"
     },
     "currentSubscription": {
       "title": "Current subscription",
@@ -26532,6 +26853,14 @@
     "fullscreen": "Fullscreen"
   },
   "richAnswer": {
+    "rejection": {
+      "line": "Line {{line}}",
+      "invalid": "Invalid {{field}}",
+      "missing": "Missing {{field}}",
+      "limit": "{{field}} limit exceeded",
+      "duplicate": "Duplicate {{field}}",
+      "more": "Additional rejected lines: {{count}}"
+    },
     "invalidImageReference": "This image reference is invalid.",
     "requestImageAgain": "Ask to show image again",
     "requestImageAgainMessage": "Show this existing image again ({{name}}, reference: {{source}}). Check the original tool result or file and use its real address. Do not generate a new image; ask me first if you cannot identify the image.",
@@ -27434,6 +27763,71 @@
     "packageReadyHint": "Cindy plugin or theme package, ready to install."
   },
   "modelGroups": {
+    "alignment": {
+      "activityTitle": "Routing adjustment",
+      "activityWindow": "Activity in the last",
+      "activityDays_other": "{{count}} days",
+      "activityDays_one": "{{count}} day",
+      "entry_one": "Sessions that can move under the new settings: {{count}} · View",
+      "entry_other": "Sessions that can move under the new settings: {{count}} · View",
+      "title_one": "Adjust sessions to match the new settings ({{count}})",
+      "title_other": "Adjust sessions to match the new settings ({{count}})",
+      "applyDescription": "After you apply, each session switches sources on its next message. Sessions with expired caches and shorter conversations go first. Running sessions go last and switch after the current turn. Sessions on disabled sources are included regardless of the selected range.",
+      "plannedTarget": "After applying → {{target}}",
+      "pendingEntry_one": "{{count}} session waiting to switch · View",
+      "pendingEntry_other": "{{count}} sessions waiting to switch · View",
+      "otherComputers_other": "Excludes {{count}} sessions created on other computers.",
+      "otherComputers_one": "Excludes {{count}} session created on another computer.",
+      "pendingTitle": "Pending source changes",
+      "pendingDescription_one": "{{count}} session waiting to switch · It switches on its next message",
+      "pendingDescription_other": "{{count}} sessions waiting to switch · Each switches on its next message",
+      "error": "Couldn’t update alignment. Review the latest plan and try again.",
+      "apply": "Apply alignment",
+      "cancel": "Cancel",
+      "undo": "Undo alignment",
+      "close": "Close",
+      "moveList": "Sessions to move",
+      "pendingList": "Sessions waiting to switch",
+      "waiting": "Waiting for the next message",
+      "taskCount_one": "{{count}} session",
+      "taskCount_other": "{{count}} sessions",
+      "unchangedSources_one": "{{count}} other source unchanged",
+      "unchangedSources_other": "{{count}} other sources unchanged",
+      "unchanged": "Keep {{count}} in place ({{reasons}})",
+      "older_one": "Older sessions staying in place: {{count}}.",
+      "older_other": "Older sessions staying in place: {{count}}.",
+      "sourceUnknown": "Source unavailable",
+      "reason": {
+        "cache-expired": "Cache expired",
+        "shorter": "Shorter conversation",
+        "account-only": "Account change only",
+        "recently-aligned": "Recently moved"
+      },
+      "stay": {
+        "context": "Target window too small",
+        "unavailable": "Target unavailable",
+        "engine": "Different engine",
+        "running": "Running",
+        "at-target": "Already at the target source",
+        "pending": "Already scheduled to switch",
+        "unassigned": "Unassigned",
+        "not-needed": "No move needed"
+      },
+      "unchangedCount": {
+        "context": "{{count}} Target window too small",
+        "unavailable": "{{count}} Target unavailable",
+        "engine": "{{count}} Different engine",
+        "running": "{{count}} running",
+        "at-target": "{{count}} at the target source",
+        "pending": "{{count}} already scheduled to switch",
+        "unassigned": "{{count}} unassigned",
+        "not-needed": "{{count}} need no move"
+      }
+    },
+    "hideAccounts": "Hide account info",
+    "hiddenAccountsHint": "Account info is hidden. Turn off the switch to edit routes.",
+    "privateRoute": "Route {{index}}",
+    "privateSource": "Source {{index}}",
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
@@ -27484,10 +27878,13 @@
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",
       "mergedLabel_other": "{{name}} · route ({{count}} sources)",
+      "sourceCount_one": "{{name}} · {{count}} source",
+      "sourceCount_other": "{{name}} · {{count}} sources",
       "routeDecides": "The route “{{name}}” decides which source this session uses",
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
+      "bindingUnconfirmed": "Couldn’t confirm smart routing. Check the model in this session.",
       "detached": "Detached from smart routing. Keeping the current model.",
       "autoTab": "Smart models",
       "routeDefault": "Route default",
@@ -27583,7 +27980,7 @@
       "billingRecovery": "Insufficient balance. A successful connection test restores allocation.",
       "quotaResetOn": "Quota exhausted · resets {{time}}",
       "quotaResetTime": "Quota exhausted · resets at {{time}}",
-      "weightHint": "With “Split by ratio”, a higher value gets more sessions. 1–1000.",
+      "weightHint": "With “Split by ratio”, a higher value gets more sessions. 1⁠–⁠1000.",
       "sources": "Sources it can use",
       "sourcesEmpty": "Different models can sit together · The session shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
@@ -27599,6 +27996,8 @@
       "allowCredits": "Continue with credits when quota runs out",
       "poolCreditsNote": "Account groups use credits according to their own rules. You can’t configure this here.",
       "useSource": "Let this route use {{name}}",
+      "sourceOffAlignmentHint": "New sessions skip this source. Existing sessions stay until you apply alignment, unless the source becomes unavailable.",
+      "sourceOffAlignmentManualHint": "New sessions skip this source. While it’s available, sessions already using it stay until you apply alignment.",
       "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
       "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",
       "try": {
@@ -27676,9 +28075,12 @@
         "off": "Not in use",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsAmount": "{{credits}} credits",
         "creditsDisabled": "{{left}}% · {{credits}} credits not enabled",
+        "creditsAmountDisabled": "{{credits}} credits not enabled",
         "creditsDisabledHint": "Smart routing won’t use these credits. Enable them in the route settings.",
-        "creditsUnlimited": "{{left}}% · unlimited credits"
+        "creditsUnlimited": "{{left}}% · unlimited credits",
+        "creditsAmountUnlimited": "unlimited credits"
       },
       "recentTitle": "Recent choices",
       "recentEmpty": "No session has used a route yet.",
@@ -27734,6 +28136,7 @@
       "ownTitle": "Buddies with their own model",
       "ownTitleWithRest_one": "Buddies with their own model · {{count}} other uses the default",
       "ownTitleWithRest_other": "Buddies with their own model · {{count}} others use the default",
+      "chooseDefaultFirst": "Choose a default model first.",
       "addOwn": "Give a buddy its own model",
       "allFollow": "All buddies use the default model.",
       "otherComputers": "Buddies on other computers",
@@ -27746,6 +28149,7 @@
       "deviceLoading": "Reading that computer’s settings…"
     },
     "turnSwitch": {
+      "alignment": "Switched from {{from}} to {{to}} to match the route ratio",
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
       "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
@@ -27881,6 +28285,8 @@
     "useExistingFolder": "Use existing folder",
     "createNamedFolder": "Create {{name}}",
     "checkLocationFailed": "Couldn’t check the folder name. Try again.",
+    "chooseImportParent": "Choose parent folder",
+    "thisImport": "Selected for this import",
     "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",
@@ -27892,7 +28298,44 @@
     "mutedToast": "Muted notifications for this project",
     "unmutedToast": "Allowed notifications for this project",
     "muteFailed": "Could not update project notification setting. Try again.",
-    "alreadyMutedByProject": "This project is already muted. Turn it off in Project Settings."
+    "alreadyMutedByProject": "This project is already muted. Turn it off in Project Settings.",
+    "startingClone": "Starting clone…",
+    "shallowClone": "Shallow clone",
+    "shallowCloneHint": "Download only the latest commit (--depth 1). Faster for large repositories.",
+    "importCompletedToast": "Project {{name}} is ready",
+    "importStatus": {
+      "failed": "Failed"
+    },
+    "importActions": {
+      "cancel": "Cancel clone",
+      "cancelFailed": "Could not cancel clone",
+      "retry": "Retry clone",
+      "dismiss": "Dismiss"
+    },
+    "importProgress": {
+      "connecting": "Connecting…",
+      "cancelling": "Cancelling…",
+      "phase": {
+        "enumerating": "Enumerating",
+        "counting": "Counting",
+        "compressing": "Compressing",
+        "receiving": "Receiving",
+        "resolving": "Resolving",
+        "checkout": "Checking out",
+        "filtering": "Downloading files"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Clone stalled with no progress for 5 minutes.",
+      "timeout": "Clone timed out.",
+      "authFailed": "Git authentication failed. Check credentials or SSH keys.",
+      "notFound": "Repository not found or access denied.",
+      "networkError": "Network error while cloning the repository.",
+      "diskFull": "Not enough disk space to clone this repository.",
+      "directoryNotEmpty": "Destination folder already exists and is not empty.",
+      "tooManyImports": "Too many clones are already running. Wait for one to finish or cancel it.",
+      "unknown": "Could not clone the repository. Check the URL and Git access."
+    }
   },
   "taskManagement": {
     "scope": "Applies to this account on this computer only.",
@@ -27988,6 +28431,7 @@
       "footerOpenProject": "Show sessions",
       "footerBack": "Back",
       "footerClose": "Close",
+      "footerSwitchStatus": "Switch",
       "sections": {
         "projects": "Projects",
         "tasks": "Sessions",
@@ -28009,6 +28453,24 @@
       "noAttentionTasks": "No sessions currently waiting for your attention",
       "notificationsMuted": "Muted notifications for this session",
       "notificationsUnmuted": "Unmuted notifications for this session"
+    }
+  },
+  "schedulerNodeMissing": {
+    "generate": "Install Node.js, add its executable directory to the PATH used to start Cindy, then restart Cindy and generate the check again.",
+    "title": "These automations need Node.js",
+    "repair": "Cindy cannot find node on its PATH. Install Node.js if needed. In a terminal, run node -p process.execPath. In each automation, replace only xdt-node with that absolute path in quotes, keeping all arguments. Choose Pre-run check → Test, then save."
+  },
+  "deviceTerminal": {
+    "title": "Terminal",
+    "openFailed": "Couldn't open the terminal",
+    "ended": "SSH connection closed",
+    "disconnected": "Disconnected (exit code {{code}})",
+    "reconnect": "Reconnect",
+    "retry": "Try again",
+    "errors": {
+      "SSH_NOT_READY": "SSH for this device isn't ready yet",
+      "SSH_NOT_FOUND": "No ssh command found on this computer",
+      "SPAWN_FAILED": "The terminal couldn't start"
     }
   },
   "cloudComputer": {
@@ -28156,5 +28618,31 @@
         "countPrefix": "Repeat action N times"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI Virtual Display",
+    "description": "Run Agent browser automation and desktop work on an isolated display without stealing focus from your main screen.",
+    "statusRunning": "Running",
+    "statusIdle": "Off",
+    "statusUnsupported": "Unavailable",
+    "start": "Start virtual display",
+    "stop": "Stop",
+    "routeBrowser": "Move Agent browser here",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics extended display",
+      "linux-hyprland-headless": "Linux Hyprland headless display",
+      "linux-xvfb": "Linux Xvfb headless display",
+      "windows-unsupported": "Windows (not supported yet)",
+      "unsupported": "Unavailable"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows requires a signed Virtual Display Driver and is planned for a separate update.",
+    "linuxDependencyHint": "Install Xvfb and xauth (for example, xvfb and xauth, or xorg-server-xvfb and xorg-xauth) or run Cindy under Hyprland to enable the AI virtual display.",
+    "errorGeneric": "Could not update the AI virtual display. Check system permissions or dependencies and try again.",
+    "routeBrowserSuccess": "Agent browser moved to the AI virtual display without taking focus.",
+    "routeBrowserXvfbHint": "This virtual display runs headlessly (DISPLAY {{display}}); Cindy automatically configures display and auth when launching or restarting the Agent browser.",
+    "routeBrowserMissing": "No running Cindy managed browser was found. Start Browser Use first.",
+    "permissionRequired": "Grant Accessibility permission in System Settings to move windows without stealing focus."
   }
 }

@@ -47,7 +47,7 @@ const parseLegacy = (raw: string | null) => {
 };
 
 export async function applyProjectDirectoriesForTurn(session: Session): Promise<void> {
-  if (session.imProjectQuery) return;
+  if (session.imProjectQuery && !session.imProjectQuery.snapshot?.activated) return;
   const owner = getActiveDataOwnerPushStamp();
   const [row] = await getDbClient()
     .drizzle.select({

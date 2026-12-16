@@ -213,6 +213,8 @@ export interface CatalogModel {
   effortDisplayNames?: Partial<Record<Effort, string>>;
   defaultEffort: Effort | null;
   effortsUnknown?: boolean;
+  reasoningOverride?: 'low-high' | 'low-medium-high' | 'omit';
+  reasoningAutomatic?: 'levels' | 'toggle' | 'unknown' | 'unsupported';
   thinkingToggle?: boolean;
   supportsFastMode?: boolean;
   supportsUltrafastMode?: boolean;
@@ -232,6 +234,7 @@ export interface CatalogModel {
   defaultEnabled?: boolean;
   newSessionDefault?: AgentKind[];
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   disabled?: boolean;
 }
 
@@ -303,6 +306,7 @@ export interface ProviderRuntimeModelConfig extends ModelMetadata {
   contextWindow?: number;
   defaultEnabled?: boolean;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   reasoning?: boolean;
   reasoningEfforts?: PiReasoningEffort[];
   reasoningDefaultEffort?: PiReasoningEffort;

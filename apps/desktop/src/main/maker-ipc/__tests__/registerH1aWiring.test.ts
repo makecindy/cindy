@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 const userData = mkdtempSync(join(tmpdir(), 'h1a-desktop-'));
 afterAll(() => rmSync(userData, { recursive: true, force: true, maxRetries: 3 }));
 const sockets: Array<EventEmitter & { send: ReturnType<typeof vi.fn> }> = [];
-type Handler = (event: Electron.IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
+type Handler = (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>;
 const handlers = new Map<string, Handler>();
 const session = new EventEmitter();
 let realm = 'cn';
@@ -20,7 +20,7 @@ vi.mock('electron', () => ({
   ipcMain: Object.assign(new EventEmitter(), { handle: (key: string, handler: Handler) => handlers.set(key, handler) }),
   BrowserWindow: { getAllWindows: () => [win] }, net: { fetch: vi.fn() },
 }));
-vi.mock('../../authManager.js', () => ({ getActiveAuthRealm: () => realm, getAccessToken: () => 'fixture', getAuthState: () => ({}) }));
+vi.mock('../../authManager.js', () => ({ isPassiveSharedUserDataInstance: vi.fn(() => false), getActiveAuthRealm: () => realm, getAccessToken: () => 'fixture', getAuthState: () => ({}) }));
 
 vi.mock('../../device-link/agentNetSharing.js', () => ({}));
 vi.mock('../../cindy-brain/index.js', () => ({
@@ -58,11 +58,14 @@ vi.mock('ws', async () => {
   } };
 });
 
-const { registerMakerDocuments, registerTaskWriteRecovery } = await import('../register.js');
+const { registerMakerDocuments, registerTaskWriteRecovery, registerCollaborationSettingsWrites } = await import('../register.js');
 const { app, ipcMain, net } = await import('electron');
-const { MAKER_SEND } = await import('../channels.js');
+const { MAKER_SEND, MAKER_INVOKE } = await import('../channels.js');
 const state = await import('../../appSessionState.js');
 const db = await import('../../localDb/client/current.js');
+const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
+const { readCollaborationSettingsState } = await import('../../maker-host/collaboration-settings-store.js');
+const { isPassiveSharedUserDataInstance } = await import('../../authManager.js');
 const { PluginWriteAccessGate } = await import('../pluginWriteAccessGate.js');
 const { withChatServer } = await import('../chatServer.js');
 const { performChatHttpRequest } = await import('../chatServerTransport.js');
@@ -78,7 +81,7 @@ let receipt: { operation: string; pluginId: string; revision: number; payload: s
 
 function documentFixture() {
   const frame = { parent: null };
-  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, isLoadingMainFrame: () => false, isCrashed: () => false });
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, send: vi.fn(), isDestroyed: () => false, isLoadingMainFrame: () => false, isCrashed: () => false });
   win = { webContents: sender, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
   const event = { sender, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent;
   const write = vi.fn(), notify = vi.fn();
@@ -462,5 +465,85 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
     await vi.advanceTimersByTimeAsync(60_000);
     expect(readValues).toHaveBeenCalledWith(botId);
     expect(canonicalSession).toHaveBeenCalledWith(botId);
+  });
+});
+
+describe.each(Array.from({ length: process.env.H1B_STRESS === '1' ? 20 : 1 }, (_, i) => i + 1))('collaboration settings writes round %i', () => {
+  function settings() {
+    const profile = mkdtempSync(join(root, 'profile-'));
+    vi.spyOn(app, 'getPath').mockReturnValue(profile);
+    vi.spyOn(state, 'getActiveDataOwnerPushStamp').mockReturnValue({ dataOwnerId: 'alice', ownerGeneration: 1 });
+    vi.mocked(isPassiveSharedUserDataInstance).mockReturnValue(false);
+    const { event, documents, navigate } = documentFixture();
+    registerCollaborationSettingsWrites(documents);
+    const file = join(profile, 'collaboration-settings.json');
+    writeFileSync(file, JSON.stringify({ workerIdleReleaseMinutes: 7 }));
+    const before = readCollaborationSettingsState();
+    const run = (action: 'set' | 'reset') => action === 'set'
+      ? handlers.get(MAKER_INVOKE.COLLABORATION_SETTINGS_SET)!(event, { key: 'workerIdleReleaseMinutes', value: 9 })
+      : handlers.get(MAKER_INVOKE.COLLABORATION_SETTINGS_RESET)!(event);
+    return { run, file, before, navigate };
+  }
+
+  it.each(['set', 'reset'] as const)('checks the original account, document and write permission after the lock for %s', async action => {
+    for (const change of ['owner', 'profile', 'navigation', 'hold', 'passive']) {
+      const { run, file, before, navigate } = settings();
+      const bytes = readFileSync(file);
+      const successor = mkdtempSync(join(root, 'successor-'));
+      const successorFile = join(successor, 'collaboration-settings.json');
+      const successorBytes = JSON.stringify({ workerIdleReleaseMinutes: 37 });
+      writeFileSync(successorFile, successorBytes);
+      const pending = await withCrossProcessLock(file + '.lock', { label: 'settings-test' }, async lock => {
+        expect(lock.held).toBe(true);
+        const pending = run(action).then(() => false, () => true);
+        if (change === 'owner') owner += ':next';
+        if (change === 'profile') {
+          vi.mocked(app.getPath).mockReturnValue(successor);
+          expect(readCollaborationSettingsState().value.workerIdleReleaseMinutes).toBe(37);
+        }
+        if (change === 'navigation') navigate();
+        if (change === 'hold') state.beginAppSessionBoundary()();
+        if (change === 'passive') vi.mocked(isPassiveSharedUserDataInstance).mockReturnValue(true);
+        return { pending };
+      });
+      expect(await pending.pending).toBe(true);
+      expect(readFileSync(file)).toEqual(bytes);
+      expect(readFileSync(successorFile, 'utf8')).toBe(successorBytes);
+      expect(readCollaborationSettingsState().value.workerIdleReleaseMinutes).toBe(change === 'profile' ? 37 : before.value.workerIdleReleaseMinutes);
+      expect(win.webContents.send).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['set', 'reset'] as const)('publishes %s once, refreshes the GET cache and preserves committed bytes', async action => {
+    for (const after of ['unchanged', 'hold', 'navigation']) {
+      const { run, file, before, navigate } = settings();
+      const committed = () => {
+        if (after === 'hold') state.beginAppSessionBoundary()();
+        if (after === 'navigation') navigate();
+      };
+      const rename = fs.renameSync, unlink = fs.unlinkSync;
+      const moved = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        rename(from, to);
+        if (to === file) committed();
+      });
+      const removed = vi.spyOn(fs, 'unlinkSync').mockImplementation(target => {
+        unlink(target);
+        if (target === file) committed();
+      });
+      try {
+        const result = run(action);
+        const receipt = after === 'navigation' ? await expect(result).rejects.toThrow('Document changed') : await result;
+        const { value, defaults, customizedKeys, isCustomized } = readCollaborationSettingsState();
+        if (after !== 'navigation') expect(receipt).toEqual({ ...value, defaults, customizedKeys, isCustomized });
+        expect(value.workerIdleReleaseMinutes).toBe(action === 'set' ? 9 : before.defaults.workerIdleReleaseMinutes);
+        expect(moved.mock.calls.filter(([, target]) => target === file)).toHaveLength(action === 'set' ? 1 : 0);
+        expect(removed.mock.calls.filter(([target]) => target === file)).toHaveLength(action === 'reset' ? 1 : 0);
+        expect(existsSync(file)).toBe(action === 'set');
+        if (action === 'set') expect(JSON.parse(readFileSync(file, 'utf8')).workerIdleReleaseMinutes).toBe(9);
+      } finally {
+        moved.mockRestore();
+        removed.mockRestore();
+      }
+    }
   });
 });

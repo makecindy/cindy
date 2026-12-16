@@ -102,7 +102,11 @@
     "removeTitle": "Retirer le titre",
     "managersOnlyTopicNotice": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet. Ouvrez un sujet existant pour répondre.",
     "newTopic": "Nouveau sujet",
-    "closeNewTopic": "Fermer la zone de saisie"
+    "closeNewTopic": "Fermer la zone de saisie",
+    "slowmodeActive": "Mode lent : 1 message toutes les {{duration}}",
+    "slowmodeTopicActive": "Mode lent : 1 nouveau sujet toutes les {{duration}}",
+    "slowmodeCooldown": "Mode lent · attendez {{duration}} pour envoyer",
+    "slowmodeTopicCooldown": "Mode lent · attendez {{duration}} pour créer un sujet"
   },
   "timeline": {
     "newMessages_one": "{{count}} nouveau message",
@@ -385,6 +389,8 @@
       "saving": "Enregistrement…",
       "saveFailed": "Impossible d’enregistrer les notifications. Réessayez."
     },
+    "botReplyInThread": "Réponses des bots dans les fils",
+    "botReplyInThreadHint": "Cindy du groupe et les amis répondent dans le fil du message initial. Les fils existants restent inchangés.",
     "topicModeSection": "Mode sujets",
     "topicMode": "Mode sujets",
     "topicModeHint": "Organise le fil principal par sujets. Les réponses restent dans chaque sujet et ne peuvent pas être partagées dans le fil principal.",
@@ -394,7 +400,18 @@
     "topicPostPermission": "Qui peut créer des sujets",
     "topicPostPermissionAll": "Tous les membres",
     "topicPostPermissionManagers": "Propriétaire du groupe et administrateurs uniquement",
-    "replyModeTopicAllNote": "En mode sujets, la réponse automatique s’applique uniquement aux nouveaux sujets du fil principal. Dans un sujet, une @mention ou une citation reste nécessaire."
+    "replyModeTopicAllNote": "En mode sujets, la réponse automatique s’applique uniquement aux nouveaux sujets du fil principal. Dans un sujet, une @mention ou une citation reste nécessaire.",
+    "slowmodeSection": "Mode lent",
+    "slowmodeOff": "Désactivé",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} min",
+    "slowmodeHours": "{{count}} h",
+    "messageSlowmode": "Intervalle des messages",
+    "messageSlowmodeHint": "Délai minimal entre deux messages pour les membres. Le propriétaire, les admins et les amis sont exemptés.",
+    "topicPostSlowmode": "Intervalle des nouveaux sujets",
+    "topicPostSlowmodeHint": "Délai minimal pour les nouveaux sujets et réponses. Le propriétaire, les admins et les amis sont exemptés.",
+    "topicReplySlowmode": "Intervalle des réponses aux sujets",
+    "topicReplySlowmodeHint": "Délai minimal entre deux réponses dans un sujet. Le propriétaire, les admins et les amis sont exemptés."
   },
   "errors": {
     "memberLimit": "Une conversation de groupe nécessite de 2 à 6 amis",
@@ -428,7 +445,10 @@
     "topicPostForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet.",
     "threadShareForbidden": "Le partage d’une réponse vers le fil principal n’est pas disponible en mode sujets.",
     "topicRootDeleted": "Ce sujet a été supprimé et n’accepte plus de réponses.",
-    "messageDeleteForbidden": "Vous n’avez pas l’autorisation de supprimer ce message."
+    "messageDeleteForbidden": "Vous n’avez pas l’autorisation de supprimer ce message.",
+    "slowmodeLimited": "Le mode lent est actif. Attendez la fin du délai avant de renvoyer.",
+    "topicLocked": "Ce sujet est verrouillé et n’accepte plus de réponses.",
+    "topicLockForbidden": "Seuls le propriétaire ou les admins peuvent verrouiller ou déverrouiller un sujet."
   },
   "followUp": {
     "next": "Plan · Étape suivante",
@@ -562,7 +582,14 @@
     "deleteMessageBody": "Ce message sera définitivement supprimé pour tous les membres du groupe.",
     "deleteTopicTitle": "Supprimer ce sujet ?",
     "deleteTopicMessage": "Le sujet d’origine sera définitivement supprimé. Les réponses existantes resteront en lecture seule.",
-    "deleteMessageConfirm": "Supprimer"
+    "deleteMessageConfirm": "Supprimer",
+    "lockTopic": "Verrouiller le sujet",
+    "unlockTopic": "Déverrouiller le sujet",
+    "lockTopicFailed": "Impossible de mettre à jour le verrouillage du sujet.",
+    "chatModeSwitchedToTopic": "Le mode sujet commence ici",
+    "chatModeSwitchedToStandard": "La discussion standard reprend ici",
+    "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujet · les nouveaux messages apparaissent comme sujets",
+    "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard"
   },
   "mask": {
     "toolAccess": "Accès aux outils",
@@ -829,6 +856,8 @@
   "topicCard": {
     "replyTopic": "Répondre au sujet",
     "expand": "Déplier",
-    "collapse": "Replier"
+    "collapse": "Replier",
+    "lockedBadge": "Verrouillé",
+    "viewTopic": "Voir le sujet"
   }
 }

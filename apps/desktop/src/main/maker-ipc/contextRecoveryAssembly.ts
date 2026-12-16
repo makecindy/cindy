@@ -327,10 +327,10 @@ export interface RecoveryCallbackPorts {
 }
 
 export function contextRecoveryRebuilt(
-  ports: RecoveryCallbackPorts, sessionId: string,
+  ports: RecoveryCallbackPorts, sessionId: string, source?: 'account-selection',
 ): void {
   const coordinator = ports.getCoordinator();
-  if (!coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
+  if (source !== 'account-selection' && !coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
     coordinator?.clearError(sessionId);
   }
   ports.resetWireNotes(sessionId);

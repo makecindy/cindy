@@ -177,6 +177,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let latestCursor: RemoteDesktopCursor | null | undefined;
   let cursorTimer: ReturnType<typeof setInterval> | null = null;
+  let inputChannel: RTCDataChannel | null = null;
   let native: Awaited<ReturnType<typeof nativeCaptureStream>> | null = null;
   let live: Awaited<ReturnType<typeof liveScreenStream>> | null = null;
   let audio: Awaited<ReturnType<typeof nativeAudioStream>> | null = null;
@@ -244,6 +245,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     latestCursor = undefined;
     if (cursorTimer) clearInterval(cursorTimer);
     cursorTimer = null;
+    inputChannel = null;
     native?.stop();
     native = null;
     live?.stop();
@@ -344,6 +346,15 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         else if (recoverCapture) recoverCapture();
         else captureResetPending = true;
         resetAudio?.(command.nativeAudio === true);
+      }
+      return;
+    }
+    if (command.op === 'window-display') {
+      if (command.lease === activeLease && command.windowDisplay &&
+          inputChannel?.readyState === 'open' && inputChannel.bufferedAmount < 65536) {
+        try {
+          inputChannel.send(JSON.stringify({ type: 'windowDisplay', ...command.windowDisplay }));
+        } catch {}
       }
       return;
     }
@@ -826,6 +837,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             channel.close();
             return;
           }
+          inputChannel = channel;
           if (command.cursorOverlay) {
             let lastCursor = '';
             cursorTimer = setInterval(() => {

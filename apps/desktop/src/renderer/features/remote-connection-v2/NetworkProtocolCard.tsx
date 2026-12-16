@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CircleAlert, Info, Link2, ShieldCheck } from 'lucide-react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 
@@ -12,6 +13,17 @@ import { extractIpcError } from '@/utils/ipcError';
 
 import type { useRemoteConnectionV2 } from './useRemoteConnectionV2';
 import { AgentNetCredentialsRecoveryDialog } from './AgentNetCredentialsRecoveryDialog';
+
+export function networkProtocolErrorMessage(event: Event, t: TFunction) {
+  const { code, port } = (event as CustomEvent<{ code: string; port?: number }>).detail ?? {};
+  if (code === 'PORT_IN_USE') {
+    return typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535
+      ? t('settings.remoteControl.relay.errors.PORT_IN_USE', { port })
+      : t('settings.remoteControl.relay.errors.START_FAILED');
+  }
+  const known = ['NOT_SIGNED_IN', 'SECURE_STORAGE_UNAVAILABLE', 'START_FAILED'].includes(code) ? code : 'FAILED';
+  return t(`settings.remoteControl.relay.errors.${known}`);
+}
 
 type NetworkProtocolValue = 'agent-net' | 'device-link';
 type NetworkProtocolControlState = Pick<

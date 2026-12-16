@@ -1,6 +1,7 @@
 import type {
   DesktopInput,
   RemoteDesktopCursor,
+  RemoteWindowDisplay,
   RemoteDesktopCursorFrame,
   DesktopPermission,
   RemoteDesktopVideoSettings,
@@ -43,11 +44,13 @@ export interface DesktopHostCommand {
     | 'capture-reset'
     | 'display-hold'
     | 'display-swap'
+    | 'window-display'
     | 'viewer-hidden'
     | 'background-viewing'
     | 'ice'
     | 'prepare'
     | 'frame';
+  windowDisplay?: RemoteWindowDisplay;
   portalCapture?: boolean;
   attemptId?: string;
   retire?: true;
@@ -70,6 +73,7 @@ export interface DesktopLocalState {
   enabled: boolean;
   permissionGuide?: boolean;
   windowsSupport?: WindowsDesktopSupport;
+  backgroundService?: boolean;
   daemonSession?: 'viewing' | 'controlling';
 }
 export type DesktopHostReply =
@@ -87,6 +91,7 @@ export type DesktopHostReply =
 export type WindowsDesktopSupport = 'ready' | 'missing' | 'installRequired' | 'unavailable';
 export type LocalDesktopPermissions = RemoteDesktopPermissions & {
   appBundlePath?: string;
+  permissionAppName?: string;
   separateWindowRetries?: DesktopPermission[];
   accessibilityChosenAppsOnly?: true;
 };

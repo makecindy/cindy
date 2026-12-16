@@ -11,6 +11,7 @@ import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconc
 import { projectRunningMobileToolActivities } from '@/session/workActivityProjection';
 import { buildAgentTaskCardModel, type AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { findMobileRenderItemKeyByClientId } from '@/session/messageScroll';
 import type { RemoteMessage, RemoteMessageRole } from '@/session/types';
 
 function message(
@@ -40,7 +41,77 @@ function toolUse(id: string, toolName: string, input: unknown, seconds: number):
   });
 }
 
+function ask(id: string, seconds: number, content: Record<string, unknown> = {}): RemoteMessage {
+  return message({ id, role: 'ask_user', createdAt: at(seconds), content: {
+    status: 'answered', requestId: id, questions: [{ id: 'color', question: 'Which color?' }, { id: 'size', question: 'Which size?' }],
+    answers: { color: 'Blue' }, ...content,
+  } });
+}
+
 describe('my questions', () => {
+  it('uses the relocated async card row as a jump target and selects it at the reading anchor', () => {
+    const requestId = 'codex:thread:1';
+    const items = buildMobileMessageRenderItems([
+      ask('async', 1, { requestId }),
+      message({ id: 'ordinary', role: 'user', content: 'Other request', createdAt: at(2) }),
+      message({ id: `question-reply:answered:${requestId}:digest`, role: 'user', content: '> Which color?\n\nBlue', createdAt: at(3) }),
+      message({ id: 'answer', role: 'assistant', content: 'Going with blue', createdAt: at(4) }),
+      ask('sync', 5, { answers: { size: 'Large', color: 'Red' } }),
+    ]);
+    const questions = deriveMyQuestions(items);
+    expect(questions).toMatchObject([
+      { clientId: 'ordinary', preview: 'Other request' },
+      { clientId: 'async', rowKey: 'message-async', isAnswer: true, preview: 'Blue', isOwn: true },
+      { clientId: 'sync', rowKey: 'message-sync', isAnswer: true, preview: 'Red · Large', isOwn: true },
+    ]);
+    expect(items.findIndex(item => item.key === 'message-async')).toBeGreaterThan(items.findIndex(item => item.key === 'message-ordinary'));
+    expect(findMobileRenderItemKeyByClientId(items, questions[1].clientId)).toBe(questions[1].rowKey);
+    expect(currentMyQuestion(questions, items, { atEnd: false, anchor: { key: 'message-async', viewportOffset: -20 } })).toBe('async');
+  });
+
+  it.each(['visible queue', 'settled card plus visible queue', 'hidden queue', 'legacy steer', 'hidden steer'])(
+    'keeps one answer for %s and retains independent follow-ups', (scenario) => {
+      const requestId = 'codex:thread:1';
+      const visible = scenario === 'visible queue' || scenario === 'settled card plus visible queue';
+      const synthetic = scenario.startsWith('hidden');
+      const replyId = `question-reply:${synthetic ? 'answered:' : ''}${requestId}:digest`;
+      const followUpId = `question-reply:followup:${requestId}:digest`;
+      const items = buildMobileMessageRenderItems([
+        ask('card', 1, { requestId, ...(scenario === 'visible queue' && { status: 'cancelled', answers: {} }) }),
+        message({ id: replyId, role: 'user', content: '> Which color?\n\nBlue', createdAt: at(2),
+          ...(scenario.endsWith('steer') && { agentMeta: { delivery: 'steer' } }) }),
+        message({ id: followUpId, role: 'user', content: 'Also use navy', createdAt: at(3) }),
+      ]);
+      const questions = deriveMyQuestions(items);
+      expect(questions).toMatchObject([
+        { clientId: visible ? replyId : 'card', preview: 'Blue', isAnswer: true, isOwn: true },
+        { clientId: followUpId, preview: 'Also use navy', isOwn: true },
+      ]);
+      expect(questions[1].isAnswer).toBeUndefined();
+    },
+  );
+
+  it('includes partial and image-only answers in Mine and excludes unsuitable cards', () => {
+    const image = { originalName: 'image.png', url: 'https://example.com/image.png', mimeType: 'image/png' };
+    const questions = deriveMyQuestions(buildMobileMessageRenderItems([
+      ask('partial', 1),
+      ask('image', 2, { answers: {}, images: [image] }),
+      ask('member', 3, { answeredBy: { kind: 'shared_member', displayName: 'Lin' } }),
+      ask('skipped', 4, { answers: {}, skippedKeys: ['color', 'size'] }),
+      ask('withdrawn', 5, { status: 'cancelled', withdrawalReason: 'No longer needed' }),
+      ask('expired', 6, { status: 'expired' }),
+      ask('pending', 7, { status: 'pending', answers: {} }),
+      ask('blank', 8, { answers: { color: ' ' } }),
+      ask('invalid-image', 9, { answers: {}, images: [null, {}] }),
+    ]));
+    expect(questions).toMatchObject([
+      { clientId: 'partial', preview: 'Blue', isOwn: true },
+      { clientId: 'image', preview: '', attachmentsOnly: 1, attachmentKind: 'image', isOwn: true },
+      { clientId: 'member', preview: 'Blue', responderName: 'Lin', isOwn: false },
+    ]);
+    expect(questions.filter(question => question.isOwn).map(question => question.clientId)).toEqual(['partial', 'image']);
+  });
+
   it('includes only own questions and finds the previous own question at the reading anchor', () => {
     const user = (id: string, idx: number, agentMeta: RemoteMessage['agentMeta'] = null, content: unknown = id) =>
       message({ id, role: 'user', createdAt: at(idx), agentMeta, content });
@@ -49,16 +120,21 @@ describe('my questions', () => {
       user('worker', 2, { origin: { kind: 'orca' } }, { orcaSource: 'worker', content: 'reply' }),
       user('task', 3, { origin: { kind: 'session', senderSessionId: 'other' } }),
       user('timer', 4, { origin: { kind: 'scheduler' } }),
+      user('named-timer', 4, { origin: { kind: 'scheduler', scheduleId: 'nightly', scheduleName: 'Nightly' } }),
       user('plugin', 5, { sourcePlugin: { pluginId: 'plugin' } }),
       user('shared', 5, { sharedTaskAuthor: { displayName: 'Teammate' } }),
       user('guest', 6, { imSource: { im: 'feishu', userText: 'guest', origin: { sender: { isOwner: false } } } }),
       user('owner', 7, { imSource: { im: 'feishu', userText: '<p>Owner</p>', origin: { sender: { isOwner: true } } } }),
       user('legacy', 8, { hookSource: { im: 'feishu', userText: 'legacy' }, origin: { kind: 'scheduler', scheduleId: 'hook:feishu' } }),
+      user('hook-only', 8, { origin: { kind: 'scheduler', scheduleId: 'hook:slack-1' } }),
+      user('legacy-redacted', 8, { hookSource: { im: 'feishu', userText: 'legacy-redacted' }, origin: { kind: 'scheduler' } }),
       user('phone', 9, { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
     ]);
     const all = deriveMyQuestions(items);
     const questions = all.filter(q => q.isOwn);
-    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','timer','plugin','shared','guest']);
+    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','plugin','shared','guest','hook-only','legacy-redacted']);
+    expect(all.some(q => q.clientId === 'timer' || q.clientId === 'named-timer')).toBe(false);
+    expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-timer', viewportOffset: -20 } })).toBe('task');
     expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('guest');
     expect(questions.map(q => [q.clientId, q.preview])).toEqual([
       ['first', 'first second'], ['owner', 'Owner'], ['legacy', 'legacy'], ['phone', 'phone'],

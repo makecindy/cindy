@@ -432,20 +432,24 @@ it('hides view-only controls and enables desktop actions only after control is c
 });
 
 it.each([
-  ['direct', '电脑直连', false, true],
-  ['relay', '服务器视频中转', true, false],
-  ['screenshots', '服务器截图中转', true, false],
-] as const)('toggles the picture overlay for %s without changing the panel or session', async (transport, label, isFullscreen, controlling) => {
+  ['direct', '电脑直连', false, true, 12.4],
+  ['relay', '服务器视频中转', true, false, 0],
+  ['screenshots', '服务器截图中转', true, false, null],
+] as const)('toggles the picture overlay for %s without changing the panel or session', async (transport, label, isFullscreen, controlling, latency) => {
   const storageKey = 'remoteDesktop.viewer.showConnectionInfo';
   onTestFinished(() => localStorage.removeItem(storageKey));
   if (transport === 'relay') localStorage.setItem(storageKey, 'invalid');
   fullscreen.value = isFullscreen;
   await i18n.changeLanguage('zh-CN');
+  let changeLocale!: (locale: string) => void;
   Object.assign(window, {
     electronAPI: {
       remoteDesktopViewer: {
         onActive: () => () => {},
-        onLocale: () => () => {},
+        onLocale: (listener: typeof changeLocale) => {
+          changeLocale = listener;
+          return () => {};
+        },
         onCloseRequested: () => () => {},
         state: async () => ({ generation: 1 }),
         rendererReady: async () => {},
@@ -479,12 +483,12 @@ it.each([
       ready: true,
       controlling,
       controlPending: false,
-      status: 'live',
+      status: transport === 'screenshots' ? 'compatibility' : 'live',
       error: null,
       caps: null,
       displayId: 'one',
       transport,
-      latency: 12,
+      latency,
       settings: { fps: 30, quality: 'auto', audio: false },
     }),
   );
@@ -493,9 +497,13 @@ it.each([
   const display = toolbar.getByRole('button', { name: '影音' });
   const checkConnectionText = (surface: HTMLElement | null) => {
     const text = surface?.textContent?.replace(/\s+/g, ' ');
-    expect(text).toContain(`${label} · 142 KB/s · 12 ms`);
-    if (transport === 'screenshots') expect(text).not.toMatch(/FPS|丢包/);
-    else expect(text).toContain('· 1.4 FPS · 丢包 0.4%');
+    expect(text).toContain(`${label} · 142 KB/s`);
+    if (transport === 'screenshots') {
+      expect(text).not.toMatch(/网络往返|\d+ ms|FPS|丢包/);
+    } else {
+      const roundTrip = transport === 'direct' ? '12 ms' : '0 ms';
+      expect(text).toContain(`142 KB/s · 网络往返 ${roundTrip} · 1.4 FPS · 丢包 0.4%`);
+    }
   };
 
   if (controlling) expect(toolbar.getByText('正在控制')).toBeDefined();
@@ -511,6 +519,18 @@ it.each([
   expect(toggle.getAttribute('aria-checked')).toBe('true');
   expect(localStorage.getItem(storageKey)).toBe('true');
   checkConnectionText(overlay());
+  if (transport === 'direct') {
+    for (const [locale, name, roundTrip, previousLabel] of [
+      ['en', 'Display & Sound', 'Round trip 12 ms', '网络往返'],
+      ['zh-CN', '影音', '网络往返 12 ms', 'Round trip'],
+    ] as const) {
+      await act(async () => changeLocale(locale));
+      for (const surface of [screen.getByRole('dialog', { name }), overlay()!]) {
+        expect(within(surface).getByText(`· ${roundTrip}`)).toBeDefined();
+        expect(surface.textContent).not.toContain(previousLabel);
+      }
+    }
+  }
   fireEvent.keyDown(panel, { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: '影音' })).toBeNull();
   checkConnectionText(overlay());

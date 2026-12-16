@@ -13,7 +13,8 @@ const clean = (value: string) => {
   while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
   return value.slice(0, end);
 };
-const keepPiEndpoint = (presetId: string, agent: AgentKind) => presetId === 'zhipu-glm-cn' && agent === 'pi';
+const keepPiEndpoint = (presetId: string, agent: AgentKind) =>
+  (presetId === 'zhipu-glm-cn' || presetId === 'zhipu-glm-global') && agent === 'pi';
 export const MODEL_INTERFACE_CAPABILITIES = [
   ...PI_MODEL_APIS.map(api => `api:${api}`), 'kimi-tool-ids-v1', 'chat-image-v1',
 ] as const;

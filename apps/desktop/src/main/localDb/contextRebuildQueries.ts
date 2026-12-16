@@ -49,6 +49,7 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
 }
 
 export async function findLatestUserMessageForRebuild(sessionId: string): Promise<{
+  rowid: number;
   clientId: string;
   role: string;
   content: unknown;
@@ -66,6 +67,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
   const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
   const rows = await db
     .select({
+      rowid: messageRowid,
       clientId: messages.clientId,
       role: messages.role,
       content: messages.content,
@@ -115,6 +117,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
           : '';
     if (isSyntheticTriggerText(text)) continue;
     return {
+      rowid: r.rowid,
       clientId: r.clientId,
       role: r.role,
       content,

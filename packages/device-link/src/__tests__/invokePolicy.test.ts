@@ -204,6 +204,12 @@ describe('remote invoke policy boundaries', () => {
       expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice' }], platform)).toBe(59_000);
     }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, [{ action: 'open', connection: 'a', url: 'xdt-file://open?path=/a.webm', videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {
     const budget = (action: string) =>

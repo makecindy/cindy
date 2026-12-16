@@ -7,6 +7,7 @@ import {
   peerMediaPlayback,
   releasePeerMedia,
 } from "./peerFileRegistry";
+import { exportAbsoluteMediaFile } from './absoluteMediaExport';
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
@@ -57,7 +58,7 @@ import {
   type CreateSessionAndEnqueueResult,
 } from "@cindy/maker-shared/device-link-contract";
 import {
-  providerPickerListArgs,
+  type MobileBoundByokCatalog,
   type ProviderPickerModel,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   ORCA_WORKER_ROLES_APPLY,
@@ -75,6 +76,7 @@ import {
   assertFileReadActive,
   validFileVersion,
   type DeviceFileResult,
+  type FilePeerVideoCompat,
   type OrcaWorkerRolesMutation,
 } from "@cindy/device-link";
 import { errorText, mediaExtOf, nextFileTrace } from "@/debug/fileDiagnostics";
@@ -102,6 +104,7 @@ import {
   type NativeSubscriptionAuth,
 } from "@cindy/model-providers/types";
 import type { RewindPreviewPayload } from "@/session/rewindPreview";
+import { mobileProviderPickerListArgs } from "./deviceProvidersCache";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
 import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
 import type {
@@ -358,13 +361,8 @@ export type MobileActiveSessionSnapshotResult = MobileActiveSessionSnapshot[] | 
   sessions: MobileActiveSessionSnapshot[];
 };
 
-export interface MobileModelPrice {
-  inputUsdPerMtok: number;
-  outputUsdPerMtok: number;
-  costDiscount?: number;
-}
-
-export type MobileModelPricingMap = Record<string, MobileModelPrice>;
+import type { MobileModelPrice, MobileModelPricingMap } from '@/session/coldStartProjectionTypes';
+export type { MobileModelPrice, MobileModelPricingMap } from '@/session/coldStartProjectionTypes';
 
 export interface MobileSessionModelPref {
   sessionId: string;
@@ -401,6 +399,7 @@ export type MobileNewMakerDraftPref =
 
 export interface MobileNewMakerDefaults {
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   selectedModelGroup?: { type: 'route'; id: string } | null;
   [key: string]: unknown;
 }
@@ -418,6 +417,8 @@ export interface MobileWorktreeDetectCwdResult {
   currentBranch?: string;
   repoRoot?: string;
   supportsRecoveryKeyDiscard?: boolean;
+  supportsOnDemand?: boolean;
+  recommendOnDemand?: boolean;
   supportsCheckout?: boolean;
 }
 
@@ -499,6 +500,7 @@ export interface MobileMakerTransport {
   listProviders(retainedModel?: ProviderPickerModel): Promise<{
     deferredProviderIds?: string[];
     providers: ProviderView[];
+    mobileBoundByok?: MobileBoundByokCatalog;
     providerOrder?: string[];
     modelVisibilityOverrides?: Record<string, boolean>;
   }>;
@@ -601,7 +603,7 @@ export interface MobileMakerTransport {
   getNewMakerDefaults(
     agentKind: MobileAgentKind,
   ): Promise<MobileNewMakerDefaults>;
-  applyNewMakerWorktreePref(worktreeEnabled: boolean): Promise<void>;
+  applyNewMakerWorktreePref(worktreeEnabled: boolean, mode?: "on-demand"): Promise<void>;
   getNewMakerWorktreeBranchPref(
     baseRepo: string,
   ): Promise<MobileWorktreeBranchPreferenceSnapshot | null>;
@@ -721,6 +723,9 @@ export interface MobileMakerTransport {
     intent: "explicit" | "passive",
     expectedCompletionToken?: string,
   ): Promise<void>;
+  markSessionUnread(
+    sessionId: string,
+  ): Promise<{ marked: boolean; completionToken?: string }>;
   goal: {
     set(input: {
       sessionId: string;
@@ -830,7 +835,8 @@ export interface MobileMakerTransport {
       sessionId: string,
       clientId: string,
       locked: boolean,
-    ): Promise<InputProjection>;
+      editLockId?: string,
+    ): Promise<InputProjection & { editLockId?: string }>;
     clearSession(sessionId: string): Promise<InputProjection>;
   };
   fs: {
@@ -851,6 +857,9 @@ export interface MobileMakerTransport {
       beforeInvoke?: () => Promise<unknown>,
       options?: {
         stream?: boolean;
+        playback?: boolean;
+        videoCompat?: FilePeerVideoCompat;
+        skipCache?: boolean;
         retainBackground?: MobileRemoteMediaFetchOptions['retainBackground'];
         onProgress?: (uploaded: number, total: number) => void;
       },
@@ -1049,6 +1058,9 @@ export function createMobileMakerTransport({
     fallback?: () => Promise<MobileRemoteMediaFetchResult>,
     stream = opts?.stream ?? true,
   ) => {
+    const videoCompat = !isSharedTaskPeer(deviceId) ? opts?.videoCompat : undefined;
+    const reusable = !isSharedTaskPeer(deviceId) && opts?.reusable === true;
+    const cacheUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
     const peerPreview = opts?.preview
       ? parseFilePeerPreview(opts.preview)
       : opts?.thumbnail
@@ -1065,6 +1077,8 @@ export function createMobileMakerTransport({
           ...(metadataOnly && !isSharedTaskPeer(deviceId) ? { metadataOnly: true } : {}),
           ...(opts?.skipCache ? { skipCache: true } : {}),
           ...(thumbnail ? { thumbnail: true } : {}),
+          ...(videoCompat ? { videoCompat } : {}),
+          ...(reusable && !prepareOnly ? { reusable: true } : {}),
         },
       ]);
     };
@@ -1074,7 +1088,7 @@ export function createMobileMakerTransport({
         const active = () => fileIsCurrent() && !opts?.signal?.aborted;
         if (!active()) throw new Error('FILE_PEER_CANCELLED');
         const cache = await getFileCache().catch(() => null);
-        const local = await cache?.download(deviceId, url, result, downloadUrl, active, opts?.signal).catch(() => null);
+        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal).catch(() => null);
         if (!active()) {
           const uri = local && peerMediaUri(local);
           if (uri) releasePeerMedia(uri);
@@ -1127,13 +1141,13 @@ export function createMobileMakerTransport({
       () =>
         readDeviceFile({
           cacheFirst: stream || opts?.revalidate || opts?.skipCache || opts?.thumbnail || peerPreview || isSharedTaskPeer(deviceId) ? undefined : {
-            read: async () => (await getFileCache())?.readLatest(deviceId, url, () => fileIsCurrent() && !opts?.signal?.aborted) ?? null,
+            read: async () => (await getFileCache())?.readLatest(deviceId, cacheUrl, () => fileIsCurrent() && !opts?.signal?.aborted) ?? null,
             retain: async (result) => { await opts?.retainBackground?.(withDownload(result), fileIsCurrent); },
           },
           stream,
           peerStream: opts?.playback && !isSharedTaskPeer(deviceId) ? async metadata => {
             const { openPeerMediaStream } = await import("./peerMediaStream");
-            return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal);
+            return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal, videoCompat);
           } : undefined,
           inline: () => fetch(true),
           revalidate: () => fetch(true, true, false),
@@ -1144,14 +1158,14 @@ export function createMobileMakerTransport({
             read: async (metadata) => {
               const cache = await getFileCache();
               if (opts?.skipCache) {
-                await cache?.invalidate(deviceId, url);
+                await cache?.invalidate(deviceId, cacheUrl);
                 return null;
               }
-              return cache?.readInline(deviceId, url, metadata, () => isCurrent() && !opts?.signal?.aborted) ?? null;
+              return cache?.readInline(deviceId, cacheUrl, metadata, () => isCurrent() && !opts?.signal?.aborted) ?? null;
             },
             store: async (result) => {
               const cache = await getFileCache();
-              if (isCurrent() && !opts?.signal?.aborted) await cache?.storeInline(deviceId, url, result);
+              if (isCurrent() && !opts?.signal?.aborted) await cache?.storeInline(deviceId, cacheUrl, result);
             },
           },
           peerResultIsTransient: true,
@@ -1183,12 +1197,22 @@ export function createMobileMakerTransport({
                     opts?.skipCache ? { ...metadata, skipCache: true } : metadata,
                     opts?.onProgress,
                     peerPreview,
+                    videoCompat,
                   ),
                   (result) => ({ hit: result !== null }),
                 )
               : Promise.resolve(null),
-          fallback: () => {
-            try { opts?.onProgress?.(0, 0); } catch { }
+          fallback: (prepared) => {
+            if (!fallback || isSharedTaskPeer(deviceId)) {
+              try { opts?.onProgress?.(0, 0); } catch { }
+            }
+            if (!stream && !fallback && !peerPreview && !opts?.thumbnail && !videoCompat && !isScopedPeer(deviceId)
+              && opts?.onFileExportStart && prepared.supportsFileExport && validFileVersion(prepared.version)) {
+              return stage('upload', () => exportAbsoluteMediaFile(
+                request => call(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [request]),
+                url, prepared, fileIsCurrent, opts,
+              ), describeResult);
+            }
             return stage("upload", !isSharedTaskPeer(deviceId) && fallback ? fallback : () => fetch(false), describeResult);
           },
         }),
@@ -1214,10 +1238,13 @@ export function createMobileMakerTransport({
         firstMessage: expanded as unknown as Record<string, unknown>,
       }]);
     },
-    getCapabilities: (agentKind) => fetchAgentCapabilities(deviceId, agentKind, () => {
-      if (!isCurrent()) throw new Error("Capabilities read superseded");
-      return call("maker:get-capabilities", [agentKind]);
-    }),
+    getCapabilities: (agentKind) => {
+      if (!isCurrent()) return Promise.reject(new Error("Capabilities read superseded"));
+      return fetchAgentCapabilities(deviceId, agentKind, () => {
+        if (!isCurrent()) throw new Error("Capabilities read superseded");
+        return call("maker:get-capabilities", [agentKind]);
+      });
+    },
     listAvailableAgents: () => call('maker:list-available-agents', []),
     listPluginEngines: () =>
       call<unknown>("maker:list-plugin-engines", [])
@@ -1273,7 +1300,7 @@ export function createMobileMakerTransport({
     getSessionTree: (sessionId) => call("maker:get-session-tree", [sessionId]),
     navigateSessionTree: (sessionId, entryId, options) =>
       call("maker:navigate-session-tree", [sessionId, entryId, options]),
-    listProviders: (retainedModel) => call("maker:provider:list", providerPickerListArgs(retainedModel)),
+    listProviders: (retainedModel) => call("maker:provider:list", mobileProviderPickerListArgs(deviceId, retainedModel)),
     requestProviderModelsAutoRefresh: () =>
       call<unknown>("maker:provider:models-auto-refresh", ["model-selector-open"]).then(() => undefined),
     getSession: (sessionId) => call("local-db:sessions:get", [sessionId]),
@@ -1460,8 +1487,11 @@ export function createMobileMakerTransport({
     getNewMakerDefaults: (agentKind) =>
       call("maker:get-new-maker-defaults", [agentKind]),
     predictNextPrompt: (request) => call('maker:predict-prompt', [request]),
-    applyNewMakerWorktreePref: (worktreeEnabled) =>
-      call("maker:apply-new-maker-worktree-pref", [{ worktreeEnabled }]),
+    applyNewMakerWorktreePref: (worktreeEnabled, mode) =>
+      call("maker:apply-new-maker-worktree-pref", [{
+        worktreeEnabled,
+        ...(worktreeEnabled && mode === "on-demand" ? { worktreeMode: mode } : {}),
+      }]),
     getNewMakerWorktreeBranchPref: (baseRepo) =>
       call("maker:get-new-maker-worktree-branch-pref", [{ baseRepo }]),
     applyNewMakerWorktreeBranchPref: (baseRepo, sourceBranch) =>
@@ -1567,6 +1597,8 @@ export function createMobileMakerTransport({
         "notification:clear-session-attention",
         expectedCompletionToken ? [sessionId, intent, expectedCompletionToken] : [sessionId, intent],
       ),
+    markSessionUnread: (sessionId) =>
+      call("notification:mark-session-unread", [sessionId]),
     goal: {
       set: (input) => call("maker:goal:set", [input]),
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),
@@ -1691,8 +1723,10 @@ export function createMobileMakerTransport({
         call("maker:input:set-expanded", [sessionId, expanded]),
       setInteractionLock: (sessionId, lockId, locked) =>
         call("maker:input:set-interaction-lock", [sessionId, lockId, locked]),
-      setEditLock: (sessionId, clientId, locked) =>
-        call("maker:input:set-edit-lock", [sessionId, clientId, locked]),
+      setEditLock: (sessionId, clientId, locked, editLockId) =>
+        call("maker:input:set-edit-lock", editLockId
+          ? [sessionId, clientId, locked, { editLockId }]
+          : [sessionId, clientId, locked]),
       clearSession: (sessionId) =>
         call("maker:input:clear-session", [sessionId]),
     },
@@ -1716,9 +1750,27 @@ export function createMobileMakerTransport({
           });
         const referenceKey = JSON.stringify([referenceOwner, deviceId, workdir, relPath]);
         const knownUrl = fileReferences.get(referenceKey);
+        const videoCompat = !isSharedTaskPeer(deviceId) ? options?.videoCompat : undefined;
+        const exportOptions =
+          videoCompat || options?.stream === true || options?.skipCache
+            ? {
+                ...(videoCompat ? { videoCompat } : {}),
+                ...(options?.stream === true ? { reusable: true } : {}),
+                ...(options?.skipCache ? { skipCache: true } : {}),
+              }
+            : undefined;
         const fallback = () =>
-          exportDeviceFile(retryOp, workdir, relPath, signal, options?.onProgress);
-        const fetchOptions = { signal, beforeFetch: beforeInvoke, retainBackground: options?.retainBackground };
+          exportDeviceFile(retryOp, workdir, relPath, signal, options?.onProgress, exportOptions);
+        const fetchOptions: MobileRemoteMediaFetchOptions = {
+          signal,
+          beforeFetch: beforeInvoke,
+          retainBackground: options?.retainBackground,
+          ...(options?.onProgress ? { onProgress: options.onProgress } : {}),
+          ...(options?.playback ? { playback: true } : {}),
+          ...(videoCompat ? { videoCompat } : {}),
+          ...(options?.stream === true ? { reusable: true } : {}),
+          ...(options?.skipCache ? { skipCache: true } : {}),
+        };
         if (knownUrl && !isSharedTaskPeer(deviceId))
           return fetchMedia(knownUrl, fetchOptions, fallback, options?.stream ?? false);
         const caps = await retryOp<{ fileRead?: boolean }>({
@@ -1740,7 +1792,15 @@ export function createMobileMakerTransport({
         assertFileReadActive(signal);
         if (!reference.ok)
           throw new Error(reference.message ?? "FILE_READ_FAILED");
-        if (fileIsCurrent()) fileReferences.set(referenceKey, reference.url);
+        if (fileIsCurrent()) {
+          fileReferences.delete(referenceKey);
+          fileReferences.set(referenceKey, reference.url);
+          while (fileReferences.size > 512) {
+            const oldest = fileReferences.keys().next().value;
+            if (oldest === undefined) break;
+            fileReferences.delete(oldest);
+          }
+        }
         return fetchMedia(reference.url, fetchOptions, fallback, options?.stream ?? false);
       },
       caps: (workdir) =>
