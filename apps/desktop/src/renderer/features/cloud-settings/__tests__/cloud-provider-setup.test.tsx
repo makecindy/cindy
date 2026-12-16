@@ -371,7 +371,7 @@ describe('cloud provider setup while a keyed detection is running', () => {
       within(dialog).getByRole('button', { name: 'settings.providers.custom.fields.addModel' }),
     );
     fireEvent.click(
-      within(dialog).getByRole('button', { name: 'settings.providers.connection.saveProvider' }),
+      within(dialog).getByRole('button', { name: 'settings.providers.custom.save' }),
     );
     await waitFor(() => expect(stages.map((stage) => stage.kind)).toContain('custom-create'), {
       timeout: 3000,

@@ -221,12 +221,22 @@ interface RuntimeFields extends RuntimeFillDraft {
   videoApi?: ProviderVideoApi;
 }
 
-function followsDefaultConnection(agent: DialogAgentKind, value: RuntimeFields, source: RuntimeFields): boolean {
-  return value.baseUrl.trim() === source.baseUrl.trim() && value.apiKey === source.apiKey &&
-    JSON.stringify(value.headers) === JSON.stringify(source.headers) &&
-    JSON.stringify(value.models) === JSON.stringify(source.models) &&
-    value.wireProtocol === defaultWireFor(agent) && !value.requestPath && !value.modelsUrl &&
+function usesDefaultProtocol(agent: DialogAgentKind, value: RuntimeFields): boolean {
+  return value.wireProtocol === defaultWireFor(agent) && !value.requestPath && !value.modelsUrl &&
     !value.catalogPresetId && !value.piCatalogProviderId && !value.imageApi && !value.videoApi && !value.supportsImageGeneration;
+}
+
+function canUseDetectedConnection(agent: DialogAgentKind, value: RuntimeFields): boolean {
+  return usesDefaultProtocol(agent, value) && !value.baseUrl.trim() && !value.apiKey.trim() &&
+    !value.headers.some(header => header.name.trim() || header.value.trim()) &&
+    !value.models.some(model => model.id.trim());
+}
+
+function runtimeHeaders(runtime: RuntimeFields, auth: CustomProviderAuthMode) {
+  const headers = Object.fromEntries(runtime.headers
+    .filter(header => header.name.trim())
+    .map(header => [header.name.trim(), header.value.trim()]));
+  return auth === 'none' ? stripCredentialHeaders(headers) : headers;
 }
 
 function runtimeProbeFields(
@@ -280,7 +290,7 @@ function emptyRuntime(agent: DialogAgentKind): RuntimeFields {
     apiKey: '',
     wireProtocol: defaultWireFor(agent),
     models: [{ id: '', name: '' }],
-    headers: [{ name: '', value: '' }],
+    headers: [],
     modelsUrl: '',
     piCatalogProviderId: undefined,
     supportsImageGeneration: false,
@@ -315,7 +325,7 @@ function initRuntimes(initial?: CustomProviderConfig): Record<DialogAgentKind, R
         headers:
           rc.headers && Object.keys(rc.headers).length > 0
             ? Object.entries(rc.headers).map(([n, v]) => ({ name: n, value: v }))
-            : [{ name: '', value: '' }],
+            : [],
         modelsUrl: rc.modelsUrl ?? '',
         piCatalogProviderId: rc.piCatalogProviderId,
         catalogPresetId: rc.catalogPresetId,
@@ -456,7 +466,7 @@ export function ProviderConnectionDialog({
     notifySaved();
   }), [completeGuideConnection, dialog.close, notifySaved]);
   const editing = !!initial;
-  const simpleAdding = !editing && !!onDetected;
+  const detecting = !editing && !!onDetected;
   const [manualOpen, setManualOpen] = useState(false);
   const catalogModelsRef = useRef(catalogModels);
   const initialOAuth = initial?.auth?.method === 'oauth' ? initial.auth.oauth : undefined;
@@ -495,21 +505,15 @@ export function ProviderConnectionDialog({
   const [manualModelMode, setManualModelMode] = useState('inherit');
   const [rt, setRt] = useState<Record<DialogAgentKind, RuntimeFields>>(() => {
     const fields = initRuntimes(initial ?? draft?.config);
-    if (simpleAdding && !draft) for (const a of AGENTS) fields[a].headers = [];
     if (draft) {
       for (const a of AGENTS) fields[a].apiKey = draft.keys?.[a] ?? (a === draft.agent ? draft.apiKey : '');
-      if (simpleAdding) for (const a of AGENTS) if (!draft.config.runtimes[a]) {
-        const source = fields[draft.agent as DialogAgentKind];
-        fields[a] = { ...fields[a], baseUrl: source.baseUrl, apiKey: source.apiKey,
-          headers: source.headers, models: source.models };
-      }
     }
     return fields;
   });
   const [activeTab, setActiveTab] = useState<DialogAgentKind>(
     () =>
       draft?.agent ?? (focusAgent && VISIBLE_AGENTS.includes(focusAgent as DialogAgentKind) ? focusAgent as DialogAgentKind : null) ??
-      ((initial && VISIBLE_AGENTS.find((a) => initial.runtimes[a])) || (simpleAdding ? 'pi' : 'claude-code')),
+      ((initial && VISIBLE_AGENTS.find((a) => initial.runtimes[a])) || (detecting ? 'pi' : 'claude-code')),
   );
   const [hasKey, setHasKey] = useState<Record<DialogAgentKind, boolean>>({
     'claude-code': false,
@@ -519,20 +523,16 @@ export function ProviderConnectionDialog({
   const [saving, setSaving] = useState(false);
   const [imageGenerationReloadConfirmation, setImageGenerationReloadConfirmation] =
     useState<ImageGenerationReloadConfirmation | null>(null);
-  const [selectedAuthMode, setAuthModeState] = useState<CustomProviderAuthMode>(
-    initial?.auth?.method === 'oauth'
-      ? 'oauth'
-      : (initial ?? draft?.config)?.auth?.method === 'none'
-        ? 'none'
-        : 'apiKey',
+  const [selectedAuthMode, setAuthModeState] = useState<CustomProviderAuthMode | undefined>(
+    detecting ? draft?.config.auth?.method : initial?.auth?.method ?? 'apiKey',
   );
-  const authMode: CustomProviderAuthMode = simpleAdding && selectedAuthMode !== 'oauth'
-    ? rt[activeTab].baseUrl.trim() && Object.values(rt).every(fields =>
-        !fields.apiKey.trim() && !fields.headers.some(header => header.name.trim()) &&
-        (!fields.baseUrl.trim() || isLoopbackProviderUrl(fields.baseUrl.trim())) &&
-        (!fields.modelsUrl.trim() || isLoopbackProviderUrl(fields.modelsUrl.trim())))
+  const authMode = selectedAuthMode ?? (
+    AGENTS.some(agent => rt[agent].baseUrl.trim()) && Object.values(rt).every(fields =>
+      !fields.apiKey.trim() && !fields.headers.some(header => header.name.trim()) &&
+      (!fields.baseUrl.trim() || isLoopbackProviderUrl(fields.baseUrl.trim())) &&
+      (!fields.modelsUrl.trim() || isLoopbackProviderUrl(fields.modelsUrl.trim())))
       ? 'none' : 'apiKey'
-    : selectedAuthMode;
+  );
   const authModeRef = useRef(authMode);
   authModeRef.current = authMode;
   const setAuthMode = useCallback((mode: CustomProviderAuthMode) => {
@@ -749,21 +749,7 @@ export function ProviderConnectionDialog({
       fn: (prev: Record<DialogAgentKind, RuntimeFields>) => Record<DialogAgentKind, RuntimeFields>,
     ) => {
       setRt((prev) => {
-        const updated = { ...fn(prev) };
-        if (simpleAdding) {
-          const source = activeTab;
-          for (const agent of AGENTS) {
-            if (agent === source || !followsDefaultConnection(agent, prev[agent], prev[source])) continue;
-            const next = { ...updated[agent] };
-            for (const field of ['baseUrl', 'apiKey', 'headers', 'models'] as const) {
-              if (JSON.stringify(prev[agent][field]) === JSON.stringify(prev[source][field]) &&
-                  JSON.stringify(updated[agent][field]) === JSON.stringify(prev[agent][field])) {
-                Object.assign(next, { [field]: updated[source][field] });
-              }
-            }
-            updated[agent] = next;
-          }
-        }
+        const updated = fn(prev);
         const normalized = Object.fromEntries(
           AGENTS.map((agent) => [
             agent,
@@ -784,7 +770,7 @@ export function ProviderConnectionDialog({
         return normalized;
       });
     },
-    [rowId, simpleAdding, activeTab],
+    [rowId],
   );
 
   const loadedKeyRef = useRef<Record<DialogAgentKind, string>>({
@@ -962,7 +948,7 @@ export function ProviderConnectionDialog({
             headers:
               rc.headers && Object.keys(rc.headers).length > 0
                 ? Object.entries(rc.headers).map(([n, v]) => ({ name: n, value: v }))
-                : [{ name: '', value: '' }],
+                : [],
             modelsUrl: rc.modelsUrl ?? '',
             piCatalogProviderId: rc.piCatalogProviderId,
             catalogPresetId: p.id,
@@ -987,6 +973,8 @@ export function ProviderConnectionDialog({
   const detectionSignature = `${activeTab}:${providerModelFetchRequestSignature(rt[activeTab], authMode)}`;
   const detectionContext = useRef({ name, activeTab, onDetected, signature: detectionSignature });
   const previousDetectionSignatures = useRef(new Map<DialogAgentKind, string>());
+  const piProtocolChosen = useRef(draft?.piProtocolChosen ?? false);
+  const verifiedPiModels = useRef(new Set(draft?.verifiedPiModels));
   detectionContext.current = { name, activeTab, onDetected, signature: detectionSignature };
 
   const enterDetectedProvider = useCallback((preset: ProviderPreset) => {
@@ -994,20 +982,23 @@ export function ProviderConnectionDialog({
     const context = detectionContext.current;
     const sourceAgent = context.activeTab;
     const fields = rtRef.current[sourceAgent];
+    const authMethod = authModeRef.current === 'none' ? 'none' : 'apiKey';
     const agent = preset.runtimes[sourceAgent] ? sourceAgent : AGENTS.find(a =>
-      preset.runtimes[a] && followsDefaultConnection(a, rtRef.current[a], fields));
+      preset.runtimes[a] && canUseDetectedConnection(a, rtRef.current[a]));
     if (!agent) return;
     const runtimes: CustomProviderConfig['runtimes'] = {};
     const keys: Partial<Record<AgentKind, string>> = {};
     for (const a of AGENTS) {
-      const value = rtRef.current[a];
+      const runtime = rtRef.current[a];
+      const value = a === agent && a !== sourceAgent
+        ? { ...runtime, baseUrl: fields.baseUrl, apiKey: fields.apiKey, headers: fields.headers, models: fields.models }
+        : runtime;
       if (!value.baseUrl.trim()) continue;
-      const inherits = followsDefaultConnection(a, value, fields);
-      if (!preset.runtimes[a] && inherits) continue;
-      keys[a] = value.apiKey;
+      if (a === sourceAgent && !preset.runtimes[a] && usesDefaultProtocol(a, value)) continue;
+      if (authMethod === 'apiKey') keys[a] = value.apiKey;
       runtimes[a] = { baseUrl: value.baseUrl.trim(), models: value.models.filter(m => m.id.trim()),
         wireProtocol: customProviderWireProtocolForSave(a, value.wireProtocol, defaultWireFor(a)),
-        headers: Object.fromEntries(value.headers.filter(h => h.name.trim()).map(h => [h.name.trim(), h.value])),
+        headers: runtimeHeaders(value, authMethod),
         ...(value.requestPath ? { requestPath: value.requestPath } : {}),
         ...(value.modelsUrl.trim() ? { modelsUrl: value.modelsUrl.trim() } : {}),
         ...(value.catalogPresetId ? { catalogPresetId: value.catalogPresetId } : {}),
@@ -1017,15 +1008,14 @@ export function ProviderConnectionDialog({
         ...(a === 'codex' && value.supportsImageGeneration && canRuntimeUseNativeImageGeneration(value) ? { supportsImageGeneration: true } : {}),
       };
     }
-    const bound: ProviderPreset = { ...preset, authMethod: authModeRef.current === 'none' ? 'none' : 'apiKey',
+    const bound: ProviderPreset = { ...preset, authMethod,
       runtimes: Object.fromEntries(AGENTS.flatMap(a => {
         const runtime = preset.runtimes[a];
         if (!runtime) return [];
         const value = rtRef.current[a];
-        const independent = a !== sourceAgent && !followsDefaultConnection(a, value, fields);
-        if (independent) return [];
+        if (a !== sourceAgent && !canUseDetectedConnection(a, value)) return [];
         return [[a, { ...runtime,
-          headers: { ...runtime.headers, ...runtimes[a]?.headers },
+          headers: { ...runtime.headers, ...runtimes[agent]?.headers },
           ...(value.requestPath ? { requestPath: value.requestPath } : {}),
           ...(value.modelsUrl.trim() ? { modelsUrl: value.modelsUrl.trim() } : {}),
           ...(runtimes[a]?.supportsImageGeneration ? { supportsImageGeneration: true } : {}),
@@ -1036,13 +1026,14 @@ export function ProviderConnectionDialog({
     const cache = discoveryCache.current.get(sourceAgent);
     void (cache?.signature === context.signature ? cache.promise : Promise.resolve(undefined)).then(catalog => {
       if (detectionContext.current.signature !== context.signature || savingRef.current || childLayerRef.current || runtimeFillRef.current) return;
-      context.onDetected?.({ preset: bound, agent, apiKey: fields.apiKey, keys, catalog,
-        config: { id: 'draft', name: context.name, auth: { method: bound.authMethod ?? 'apiKey' }, runtimes } });
+      context.onDetected?.({ preset: bound, agent, apiKey: authMethod === 'apiKey' ? fields.apiKey : '', keys, catalog,
+        piProtocolChosen: piProtocolChosen.current, verifiedPiModels: [...verifiedPiModels.current],
+        config: { id: 'draft', name: context.name, auth: { method: authMethod }, runtimes } });
     });
   }, []);
 
   useEffect(() => {
-    if (editing || !onDetected || authMode === 'oauth' || saving || !dialog.open) return;
+    if (!detecting || authMode === 'oauth' || saving || !dialog.open) return;
     let live = true;
     const requestId = `detect-${Date.now()}-${++detectionRequestSequence}`;
     const agent = activeTab;
@@ -1059,7 +1050,7 @@ export function ProviderConnectionDialog({
     }
     setDetection(null);
     const timer = setTimeout(() => {
-      if (modelFetchInFlightRef.current || !fields.baseUrl.trim() || !areProviderRequestUrlsAllowed(authMode, fields.baseUrl)) return;
+      if (modelFetchInFlightRef.current || !fields.baseUrl.trim() || !areProviderRequestUrlsAllowed(authMode, fields.baseUrl, fields.modelsUrl)) return;
       if (draft?.catalog && discoveryCache.current.get(agent)?.signature === signature) {
         setDetection({ signature });
         return;
@@ -1067,15 +1058,15 @@ export function ProviderConnectionDialog({
       setDetection({ signature, pending: true });
       const all = [...presets, ...Object.values(OFFICIAL_API_PRESETS).filter(p => !presets.some(existing => existing.id === p.id))];
       const official = matchOfficialProviders(fields.baseUrl.trim(), all);
-      const headers = Object.fromEntries(fields.headers.filter(h => h.name.trim()).map(h => [h.name.trim(), h.value]));
-      const spec = { agent, baseUrl: fields.baseUrl.trim(), apiKey: fields.apiKey.trim() || null,
+      const headers = runtimeHeaders(fields, authMode);
+      const spec = { agent, baseUrl: fields.baseUrl.trim(), apiKey: authMode === 'apiKey' ? fields.apiKey.trim() || null : null,
         authMethod: authMode, headers, wireProtocol: fields.wireProtocol };
       const work = (async () => {
         if (official.length) {
           const preset = official.length === 1 ? bindAddPageProvider(official[0], spec.baseUrl) : undefined;
           if (!preset) return { preset, ambiguous: official.length > 1, catalog: undefined };
           const fetchAgent = preset.runtimes[agent] ? agent : AGENTS.find(a =>
-            preset.runtimes[a] && followsDefaultConnection(a, rtRef.current[a], fields));
+            preset.runtimes[a] && canUseDetectedConnection(a, rtRef.current[a]));
           if (!fetchAgent) return { preset: undefined, catalog: undefined };
           const runtime = preset.runtimes[fetchAgent]!;
           const catalog = await api.fetchProviderModels({ ...spec, agent: fetchAgent,
@@ -1111,7 +1102,7 @@ export function ProviderConnectionDialog({
           ] } }));
         }
         if (preset && !AGENTS.some(a => preset!.runtimes[a] &&
-            (a === agent || followsDefaultConnection(a, rtRef.current[a], rtRef.current[agent])))) preset = undefined;
+            (a === agent || canUseDetectedConnection(a, rtRef.current[a])))) preset = undefined;
         setDetection({ signature, preset, ambiguous, code: catalog && !catalog.ok ? (catalog.code ?? 'UNKNOWN') : undefined });
       });
     }, 400);
@@ -1120,7 +1111,7 @@ export function ProviderConnectionDialog({
       clearTimeout(timer);
       void api.detectProvider?.({ requestId, cancel: true }).catch(() => undefined);
     };
-  }, [detectionSignature, presets, editing, authMode, saving, dialog.open, !!onDetected, setRtSynced]);
+  }, [detectionSignature, presets, detecting, authMode, saving, dialog.open, setRtSynced]);
 
   useEffect(() => {
     if (!editing || !initial) {
@@ -1403,21 +1394,6 @@ export function ProviderConnectionDialog({
     });
   }, []);
 
-  const changeWireProtocol = useCallback(
-    (agent: DialogAgentKind, wireProtocol: ProviderWireProtocol) => {
-      setRtSynced((prev) => prev[agent].catalogPresetId || prev[agent].wireProtocol === wireProtocol ? prev : ({
-        ...prev,
-        [agent]: {
-          ...prev[agent],
-          wireProtocol,
-          requestPath: '',
-        },
-      }));
-      setTest((prev) => ({ ...prev, [agent]: IDLE_TEST }));
-    },
-    [setRtSynced],
-  );
-
   const f = rt[activeTab];
   const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab]);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
@@ -1455,6 +1431,24 @@ export function ProviderConnectionDialog({
   }, [activeTab, connectionSignature, dialog.open, cancelConnectionTest]);
   useEffect(() => () => cancelConnectionTest(), [cancelConnectionTest]);
 
+  function changeWireProtocol(agent: DialogAgentKind, wireProtocol: ProviderWireProtocol) {
+    if (rt[agent].catalogPresetId) return;
+    const verified = verifiedPiModels.current;
+    if (agent === 'pi') {
+      cancelConnectionTest();
+      piProtocolChosen.current = true;
+      verifiedPiModels.current = new Set();
+    }
+    patch(agent, runtime => ({
+      ...runtime,
+      wireProtocol,
+      requestPath: runtime.wireProtocol === wireProtocol ? runtime.requestPath : '',
+      models: agent === 'pi' && verified.size ? runtime.models.map(model =>
+        verified.has(model.id.trim()) && !model.route ? { ...model, api: undefined, piApi: undefined } : model,
+      ) : runtime.models,
+    }));
+  }
+
   const handleTest = useCallback(async () => {
     if (connectionTestRef.current || modelFetchInFlightRef.current || picker) return;
     const agent = activeTab;
@@ -1481,12 +1475,7 @@ export function ProviderConnectionDialog({
       toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
       return;
     }
-    const headers: Record<string, string> = {};
-    for (const h of rf.headers) {
-      const n = h.name.trim();
-      if (n) headers[n] = h.value.trim();
-    }
-    const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
+    const requestHeaders = runtimeHeaders(rf, authMode);
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
     const savedBaseline = savedBaselineFor(agent);
     const canSendApiKey =
@@ -1504,9 +1493,9 @@ export function ProviderConnectionDialog({
       connectionTestCanUseSaved(probeFields, savedBaseline, authMode),
     );
     const originalModel = draft?.config.runtimes[agent]?.models.find(model => model.id.trim() === firstModel);
-    const automatic = simpleAdding && agent === 'pi' && !rf.catalogPresetId && !rf.requestPath
+    const automatic = detecting && !piProtocolChosen.current && agent === 'pi' && !rf.catalogPresetId && !rf.requestPath
       && !originalModel?.api && !originalModel?.piApi && !originalModel?.route && !firstModelConfig?.route;
-    const cancellable = simpleAdding && agent === 'pi' && !rf.catalogPresetId
+    const cancellable = detecting && agent === 'pi' && !rf.catalogPresetId
       && (!probeRoute.api || ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(probeRoute.api));
     const requestId = cancellable ? 'connection-' + Date.now() + '-' + (++detectionRequestSequence) : undefined;
     if (requestId) {
@@ -1548,6 +1537,7 @@ export function ProviderConnectionDialog({
         return;
       }
       if (automatic && result.ok && result.selected) {
+        verifiedPiModels.current.add(firstModel);
         const selected = result.selected;
         const api = selected.wireProtocol === 'openai-chat' ? 'openai-completions' as const : selected.wireProtocol;
         setRtSynced(previous => ({ ...previous, [agent]: { ...previous[agent],
@@ -1577,7 +1567,7 @@ export function ProviderConnectionDialog({
         ...(useSaved ? {} : { modelId: firstModel }) } }));
       if (ipc?.message) toast.error(ipc.message);
     }
-  }, [activeTab, authMode, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
+  }, [activeTab, authMode, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, detecting, setRtSynced, picker, draft]);
 
   const anyFetching = fetchingModels['claude-code'] || fetchingModels.codex || fetchingModels.pi;
 
@@ -1608,12 +1598,7 @@ export function ProviderConnectionDialog({
       toast.error(t('settings.providers.custom.errors.baseUrlInvalid'));
       return;
     }
-    const headers: Record<string, string> = {};
-    for (const h of rf.headers) {
-      const n = h.name.trim();
-      if (n) headers[n] = h.value.trim();
-    }
-    const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
+    const requestHeaders = runtimeHeaders(rf, authMode);
     const savedBaseline = savedBaselineFor(agent);
     const canSendApiKey =
       authMode !== 'apiKey' ||
@@ -1904,8 +1889,6 @@ export function ProviderConnectionDialog({
     const keys: RuntimeKeys = {};
     for (const a of VISIBLE_AGENTS) {
       const rf = rt[a];
-      if (simpleAdding && activeTab === 'pi' && !rt.pi.catalogPresetId && a !== 'pi'
-        && (!draft?.config.runtimes[a] || followsDefaultConnection(a, rf, rt.pi))) continue;
       if (!rf.baseUrl.trim()) {
         if (
           runtimeHasUnsavedProtocolChoice(
@@ -1995,12 +1978,7 @@ export function ProviderConnectionDialog({
         );
         return;
       }
-      const headers: Record<string, string> = {};
-      for (const h of rf.headers) {
-        const n = h.name.trim();
-        if (n) headers[n] = h.value.trim();
-      }
-      const savedHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
+      const savedHeaders = runtimeHeaders(rf, authMode);
       const defaultProtocol = defaultWireFor(a);
       const savedWireProtocol = customProviderWireProtocolForSave(
         a,
@@ -2183,9 +2161,6 @@ export function ProviderConnectionDialog({
   }, [
     name,
     activeTab,
-    simpleAdding,
-    draft,
-    rowId,
     reportFieldError,
     keyHydrationReady,
     keySync,
@@ -2201,7 +2176,6 @@ export function ProviderConnectionDialog({
     matchesEndpointTemplate,
     onSaved,
     keyHydrationFailed,
-    showAdvanced,
     savedBaselineFor,
     t,
   ]);
@@ -2250,7 +2224,8 @@ export function ProviderConnectionDialog({
     authMode === 'apiKey' && detection.code === 'AUTH_INVALID';
   const detectionKeyMissing = detectionAuthFailed && !f.apiKey.trim();
 
-  const selectedModelCount = f.models.filter((model) => model.id.trim()).length;
+  const selectedModels = f.models.filter(model => model.id.trim());
+  const selectedModelCount = selectedModels.length;
   const storedModelFetchSummary = modelFetchSummary[activeTab];
   const activeModelFetchSummary = storedModelFetchSummary?.signature ===
     providerModelFetchRequestSignature(f, authMode) &&
@@ -2403,7 +2378,7 @@ export function ProviderConnectionDialog({
             {t('settings.providers.custom.dialog.desc')}
           </p>
 
-          {!editing && !simpleAdding && presets.length > 0 && (
+          {!editing && !detecting && presets.length > 0 && (
             <div className="flex flex-col gap-2">
               <FieldLabel>{t('settings.providers.custom.presets.label')}</FieldLabel>
               <PresetDropdown
@@ -2430,7 +2405,6 @@ export function ProviderConnectionDialog({
             <FormField
               id={fieldId('name')}
               label={t('settings.providers.custom.fields.name')}
-              className={simpleAdding ? '[&>div>p:last-child]:!min-h-4' : undefined}
               error={errorFor('name')}
               required
               reserveFeedback
@@ -2447,8 +2421,8 @@ export function ProviderConnectionDialog({
                 ) : (
                 <SettingsTextInput
                   {...control}
+                  data-settings-search-action="Name this custom provider connection"
                   surface="ivory"
-                  size={simpleAdding ? 'md' : undefined}
                   value={name}
                   onChange={setName}
                   placeholder={t('settings.providers.custom.fields.namePlaceholder')}
@@ -2459,7 +2433,7 @@ export function ProviderConnectionDialog({
           </div>
 
           {!initial?.auth?.native && <>
-          {!simpleAdding && <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             <FieldLabel>{t('settings.providers.custom.authMode.label')}</FieldLabel>
             <SegmentedControl
               data-settings-search-action="Choose how the custom provider authenticates"
@@ -2534,9 +2508,9 @@ export function ProviderConnectionDialog({
                 {t('settings.providers.custom.authMode.noneHelp')}
               </span>
             )}
-          </div>}
+          </div>
 
-          {!simpleAdding && <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             <FieldLabel>{t('settings.providers.custom.fields.protocols')}</FieldLabel>
             <SegmentedControl
               data-settings-search-action="Switch which runtime's endpoint, protocol and models are being edited"
@@ -2568,14 +2542,14 @@ export function ProviderConnectionDialog({
               })}
             />
             <span className="text-12 leading-snug text-[var(--text-tertiary)]">
-              {templateBound ? (boundPreset ? presetDisplayName(boundPreset, i18n.language) : name) : !editing && onDetected ? t('settings.providers.detection.hint') : activeTab === 'codex' ? (
+              {templateBound ? (boundPreset ? presetDisplayName(boundPreset, i18n.language) : name) : activeTab === 'codex' ? (
                 <>
                   <span>{t('settings.providers.custom.protocol.codexUpstream')}</span>
                   <span>{t(customProviderCodexWireProtocolOption(f.wireProtocol).labelKey)}</span>
                 </>
               ) : t(TAB_META[activeTab].helpKey)}
             </span>
-          </div>}
+          </div>
 
           <div
             className="flex flex-col gap-4 rounded-xl p-4"
@@ -2589,7 +2563,7 @@ export function ProviderConnectionDialog({
                 id={fieldId(`${activeTab}:baseUrl`)}
                 label={t('settings.providers.custom.fields.baseUrl')}
                 error={errorFor(`${activeTab}:baseUrl`)}
-                labelAction={!simpleAdding && !templateBound && (
+                labelAction={!templateBound && (
                   <Button data-settings-search-action="Open runtime fill for this connection draft"
                     ref={runtimeFillTriggerRef}
                     variant="secondary"
@@ -2603,13 +2577,13 @@ export function ProviderConnectionDialog({
                     {t('settings.providers.custom.runtimeFill.action')}
                   </Button>
                 )}
-                reserveFeedback={!simpleAdding}
+                reserveFeedback
               >
                 {(control) => (
                   <SettingsTextInput
                     {...control}
+                    data-settings-search-action="Enter the base URL for this runtime draft"
                     surface="ivory"
-                    size={simpleAdding ? 'md' : undefined}
                     value={displayedBaseUrl}
                     readOnly={fixedTemplateEndpoint}
                     onChange={(v) => {
@@ -2621,13 +2595,13 @@ export function ProviderConnectionDialog({
               </FormField>
             </div>
 
-            {(simpleAdding || authMode === 'apiKey') && (
+            {(!selectedAuthMode || authMode === 'apiKey') && (
               <div className="flex flex-col gap-1.5">
                 <FormField
                   id={fieldId(`${activeTab}:apiKey`)}
                   label={t('settings.providers.custom.fields.apiKey')}
                   error={errorFor(`${activeTab}:apiKey`) ?? (detectionAuthFailed && !detectionKeyMissing ? t('settings.providers.detection.authRejected') : undefined)}
-                  hint={detectionKeyMissing ? t('settings.providers.detection.keyRequired') : simpleAdding ? undefined : t('settings.providers.custom.fields.apiKeyHelp')}
+                  hint={detectionKeyMissing ? t('settings.providers.detection.keyRequired') : t('settings.providers.custom.fields.apiKeyHelp')}
                   labelAction={
                     activeKeyCanRemainSaved &&
                     f.apiKey.trim() && (
@@ -2650,7 +2624,6 @@ export function ProviderConnectionDialog({
                       data-settings-search-action="Enter the API key of the current provider draft"
                       key={activeTab}
                       surface="ivory"
-                      size={simpleAdding ? 'md' : undefined}
                       value={f.apiKey}
                       onChange={(v) => {
                         keyEditRevisionRef.current[activeTab] += 1;
@@ -2667,7 +2640,7 @@ export function ProviderConnectionDialog({
                         patch(activeTab, (x) => ({ ...x, apiKey: v }));
                       }}
                       placeholder={keyPlaceholder}
-                      mono={!simpleAdding}
+                      mono
                       secret
                     />
                   )}
@@ -2726,7 +2699,7 @@ export function ProviderConnectionDialog({
                   {authMode === 'oauth' ? (
                     <>
                       <span>{t('settings.providers.connection.modelCount', { count: selectedModelCount })}</span>
-                      {!simpleAdding && <span className="text-12">{t('settings.providers.connection.modelsAutomatic')}</span>}
+                      <span className="text-12">{t('settings.providers.connection.modelsAutomatic')}</span>
                     </>
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3 border-y border-[var(--border-default)] py-4">
@@ -2757,7 +2730,8 @@ export function ProviderConnectionDialog({
                       {t('settings.providers.connection.manualAdd')}
                     </button>
                   {manualOpen && <div id={fieldId('manual-fields')} className="flex flex-col gap-3 pl-5">
-                  {simpleAdding && f.models.filter(model => model.id.trim()).map(model => (
+                  {selectedModelCount > 0 && <div className="max-h-48 overflow-y-auto">
+                  {selectedModels.map(model => (
                     <div key={model.id} className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] py-2">
                       <span className="min-w-0 break-words text-[var(--text-primary)]">{model.id}</span>
                       <Button type="button" variant="secondary" size="sm" className="shrink-0"
@@ -2768,7 +2742,8 @@ export function ProviderConnectionDialog({
                       </Button>
                     </div>
                   ))}
-                  <FormField id={fieldId(`${activeTab}:manualModel`)} label={t(simpleAdding ? 'settings.providers.connection.manualId' : 'settings.providers.connection.manualModel')} error={errorFor(`${activeTab}:manualModel`)}>
+                  </div>}
+                  <FormField id={fieldId(`${activeTab}:manualModel`)} label={t('settings.providers.connection.manualId')} error={errorFor(`${activeTab}:manualModel`)}>
                         {(control) => (
                           <SettingsTextInput {...control} surface="ivory" value={manualModel}
                       onChange={setManualModel} />
@@ -2808,9 +2783,10 @@ export function ProviderConnectionDialog({
 
             <button
               type="button"
+              data-settings-search-action="Expand protocol, request header and media options for this runtime"
               onClick={() => setShowAdvanced(open => !open)}
               aria-expanded={showAdvanced}
-              aria-controls={fieldId('advanced-fields')}
+              aria-controls={showAdvanced ? fieldId('advanced-fields') : undefined}
               className="flex min-h-8 items-center gap-1 self-start text-13 font-medium text-[var(--settings-section-title)] rounded-full focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               <ChevronDown size={14} aria-hidden className={cn('transition-transform', showAdvanced && 'rotate-180')} />
@@ -2818,7 +2794,7 @@ export function ProviderConnectionDialog({
             </button>
             {showAdvanced && (
               <div id={fieldId('advanced-fields')} className="flex flex-col gap-4">
-            {(editing || !onDetected) && !templateBound && (
+            {!templateBound && (
               <div className="flex flex-col gap-1.5">
                 <FieldLabel>{t('settings.providers.custom.fields.wireProtocol')}</FieldLabel>
                 <div className="flex flex-wrap gap-1.5">
@@ -2872,7 +2848,7 @@ export function ProviderConnectionDialog({
               </div>
             )}
 
-            {(editing || !onDetected) && !templateBound && activeTab !== 'pi' && f.wireProtocol !== 'google-generative-ai' && (
+            {!templateBound && activeTab !== 'pi' && f.wireProtocol !== 'google-generative-ai' && (
               <div className="flex flex-col gap-1.5">
                 <FormField
                   id={fieldId(`${activeTab}:requestPath`)}
@@ -2898,7 +2874,7 @@ export function ProviderConnectionDialog({
               </div>
             )}
 
-                <div className={cn('flex flex-col gap-3', simpleAdding && 'border-t border-[var(--border-default)] pt-4')}>
+                <div className="flex flex-col gap-3 border-t border-[var(--border-default)] pt-4">
                   <div className="flex items-center gap-2">
                     <FieldLabel>{t('settings.providers.custom.fields.headers')}</FieldLabel>
                     {activeHeadersCanRemainSaved && (
@@ -3000,9 +2976,9 @@ export function ProviderConnectionDialog({
                   ))}
                   <Button data-settings-search-action="Add a custom request header row to this runtime draft"
                     variant="secondary"
-                    size={simpleAdding ? 'md' : 'sm'}
-                    tone={simpleAdding ? 'default' : 'quiet'}
-                    compact={!simpleAdding}
+                    size="sm"
+                    tone="quiet"
+                    compact
                     type="button"
                     id={fieldId(`${activeTab}:add-header`)}
                     onClick={() => {
@@ -3018,7 +2994,7 @@ export function ProviderConnectionDialog({
                   </Button>
                 </div>
 
-                {authMode !== 'oauth' && (!simpleAdding || f.models.some(model => model.mode === 'image_generation')) && (
+                {authMode !== 'oauth' && (
                   <div className="flex flex-col gap-1.5 border-t border-[var(--border-default)] pt-3">
                     <label className="flex cursor-pointer items-center gap-2 text-13 text-[var(--settings-section-title)]">
                       <Checkbox data-settings-search-action="Make this runtime the OpenAI Images connection of the provider draft"
@@ -3048,7 +3024,7 @@ export function ProviderConnectionDialog({
                   </div>
                 )}
 
-                {!simpleAdding && authMode !== 'oauth' && (
+                {authMode !== 'oauth' && (
                   <div className="flex flex-col gap-1.5 border-t border-[var(--border-default)] pt-3">
                     {([
                       ['xai-videos', 'video-api', t('settings.providers.custom.fields.xaiVideos'), t('settings.providers.custom.fields.xaiVideosHint')],
@@ -3087,7 +3063,7 @@ export function ProviderConnectionDialog({
                   </div>
                 )}
 
-                {!simpleAdding && canShowImageGenerationAdvanced && (
+                {canShowImageGenerationAdvanced && (
                   <div className="flex flex-col gap-2 border-t border-[var(--border-default)] pt-3">
                     <button
                       type="button"
@@ -3270,7 +3246,7 @@ export function ProviderConnectionDialog({
                     setTest(previous => ({ ...previous, [activeTab]: IDLE_TEST }));
                   }}>{t('settings.providers.custom.test.stop')}</Button>
                 )}
-                {!mediaOnly && simpleAdding && (
+                {!mediaOnly && (
                   <span className="w-full text-12 text-[var(--text-secondary)]">{t('settings.providers.custom.test.costHint')}</span>
                 )}
                 {!mediaOnly && test[activeTab].status === 'fail' && Boolean(test[activeTab].attempts?.length) && (
@@ -3306,15 +3282,16 @@ export function ProviderConnectionDialog({
           </Button>
           <Button
             ref={saveButtonRef}
-            variant={simpleAdding ? 'cta' : 'primary'}
+            data-settings-search-action="Save the custom provider connection and its configured runtimes"
+            variant="primary"
             size="lg"
             loading={saving}
             disabled={Object.values(test).some(value => value.status === 'testing')}
             onClick={() => void handleSave()}
-            palette={simpleAdding ? 'default' : 'confirmation'}
+            palette="confirmation"
             className="min-w-[96px]"
           >
-            {t(simpleAdding ? 'settings.providers.connection.saveProvider' : 'settings.providers.custom.save')}
+            {t('settings.providers.custom.save')}
           </Button>
         </div>
       </Dialog.Content>

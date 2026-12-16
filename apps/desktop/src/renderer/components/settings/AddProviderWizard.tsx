@@ -1332,6 +1332,7 @@ export function AddProviderWizard({
             ? {
                 ...existing,
                 checked: true,
+                explicitSelection: true,
                 agents: existing.agents.includes(agent)
                   ? existing.agents
                   : [...existing.agents, agent],
@@ -1339,6 +1340,7 @@ export function AddProviderWizard({
             : {
                 name: id,
                 checked: true,
+                explicitSelection: true,
                 recommended: false,
                 agents: [agent],
               },
@@ -2440,17 +2442,18 @@ export function AddProviderWizard({
                 const baseUrl = editedBase === detected.preset.runtimes[agent]?.baseUrl ? previous.baseUrl : editedBase;
                 const runtimes = { ...detected.config.runtimes };
                 const keys = { ...detected.keys };
-                for (const target of Object.keys(runtimes) as AgentKind[]) {
-                  const original = runtimes[target]!;
-                  const followsAddress = original.baseUrl === previous.baseUrl;
-                  const bound = sel.preset.runtimes[target];
-                  if (!bound) continue;
-                  const targetInput = bound ? presetRuntimeBaseUrl(sel.preset, target, presetBaseUrls) : undefined;
-                  const targetBase = targetInput && targetInput !== bound?.baseUrl ? targetInput
-                    : followsAddress ? baseUrl : original.baseUrl;
-                  const models = bound && picks.size ? [...picks]
-                    .filter(([, model]) => model.checked && model.agents.includes(target))
-                    .map(([id, model]) => {
+                for (const target of presetAgents) {
+                  const existing = runtimes[target];
+                  const bound = sel.preset.runtimes[target]!;
+                  const targetInput = presetRuntimeBaseUrl(sel.preset, target, presetBaseUrls);
+                  const edited = presetBaseUrls[target] !== undefined && targetInput !== bound.baseUrl;
+                  const selected = [...picks].filter(([, model]) => model.checked && model.agents.includes(target) &&
+                    (existing || model.explicitSelection || model.manualSpeech || model.realtime));
+                  if (!existing && !edited && !selected.length) continue;
+                  const original = existing ?? { ...presetConnectionRuntime(sel.preset, target, []), catalogPresetId: undefined };
+                  const targetBase = targetInput !== bound.baseUrl ? targetInput
+                    : original.baseUrl === previous.baseUrl ? baseUrl : original.baseUrl;
+                  const models = picks.size ? selected.map(([id, model]) => {
                       const saved = original.models.find(row => row.id === id);
                       const { defaultEnabled: _oldEnabled, discoveredCost: _oldCost, ...selectedModel }: Partial<ProviderRuntimeModelConfig> = saved ?? {};
                       return { ...(!selectedModel.interfaceId && !selectedModel.api && !selectedModel.piApi && !selectedModel.route
@@ -2468,7 +2471,7 @@ export function AddProviderWizard({
                     ...(models.some(model => model.interfaceId) ? { catalogPresetId: original.catalogPresetId ?? sel.preset.id } : {}),
                     models: modelsAfterProviderEndpointEdit(models, original.baseUrl, targetBase),
                   };
-                  if (target === agent || keys[target] === detected.apiKey) keys[target] = apiKey;
+                  if (target === agent || keys[target] === detected.apiKey || (!existing && apiKey)) keys[target] = apiKey;
                 }
                 onReturnCustom({ ...detected, apiKey,
                   catalog: apiKey === detected.apiKey && editedBase === detected.preset.runtimes[agent]?.baseUrl ? detected.catalog : undefined,

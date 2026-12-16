@@ -2302,11 +2302,11 @@ describe('identified provider handoff', () => {
     expect(keys['claude-code']).toBe('own-key');
     expect(vi.mocked(window.electronAPI.maker.fetchProviderModels).mock.calls.every(([request]) => request.baseUrl !== own.baseUrl)).toBe(true);
   });
-  it('returns selected models only to their own engine with its discovery metadata', async () => {
+  it.each([true, false])('returns the selected engine-only model and metadata (existing engine: %s)', async existing => {
     const onReturnCustom = vi.fn();
     const runtime = detected.preset.runtimes.pi;
     const handoff = { ...detected, preset: { ...detected.preset, runtimes: { pi: runtime, codex: { ...runtime } } },
-      config: { ...detected.config, runtimes: { pi: detected.config.runtimes.pi, codex: { ...detected.config.runtimes.pi } } },
+      config: existing ? { ...detected.config, runtimes: { pi: detected.config.runtimes.pi, codex: { ...detected.config.runtimes.pi } } } : detected.config,
     };
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true, models: [
       { id: 'codex-exclusive', name: 'Only Codex', discoveredMetadata: { contextWindow: 50000 } },
@@ -2319,18 +2319,22 @@ describe('identified provider handoff', () => {
     const runtimes = onReturnCustom.mock.calls[0][0].config.runtimes;
     expect(runtimes.pi.models.some((m: { id: string }) => m.id === 'codex-exclusive')).toBe(false);
     expect(runtimes.codex.models.find((m: { id: string }) => m.id === 'codex-exclusive')).toMatchObject({ discoveredMetadata: { contextWindow: 50000 } });
+    if (!existing) expect(onReturnCustom.mock.calls[0][0].keys.codex).toBe('fake-key');
   });
-  it('retains a non-active engine URL edited inside the identified wizard when returning', async () => {
+  it.each([true, false])('returns an edited secondary endpoint without populating untouched engines (existing engine: %s)', async existing => {
     const onReturnCustom = vi.fn();
     const codexUrl = 'https://relay.example/codex/v1';
     const handoff = { ...detected, preset: { ...detected.preset, runtimes: { ...detected.preset.runtimes,
       codex: { ...detected.preset.runtimes.pi, baseUrl: codexUrl },
-    } }, config: { ...detected.config, runtimes: { ...detected.config.runtimes, codex: { ...detected.config.runtimes.pi } } } };
+      'claude-code': { ...detected.preset.runtimes.pi, wireProtocol: 'anthropic-messages' as const },
+    } }, config: existing ? { ...detected.config, runtimes: { ...detected.config.runtimes, codex: { ...detected.config.runtimes.pi } } } : detected.config };
     render(<AddProviderWizard providers={[]} detected={handoff} onReturnCustom={onReturnCustom} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
     fireEvent.change(await screen.findByDisplayValue(codexUrl), { target: { value: 'https://edited.example/v1' } });
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
     expect(onReturnCustom.mock.calls[0][0].config.runtimes.codex.baseUrl).toBe('https://edited.example/v1');
     expect(onReturnCustom.mock.calls[0][0].config.runtimes.pi.baseUrl).toBe(detected.config.runtimes.pi.baseUrl);
+    expect(onReturnCustom.mock.calls[0][0].config.runtimes['claude-code']).toBeUndefined();
+    expect(onReturnCustom.mock.calls[0][0].keys['claude-code']).toBeUndefined();
   });
   it('returns shared URL/key edits without replacing an independent engine draft', async () => {
     const onReturnCustom = vi.fn();
