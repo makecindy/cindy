@@ -1321,6 +1321,7 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  restoreWorktreeTools?: true;
   imProjectQuery?: {
     requested: boolean;
     allowGroupHistory?: boolean;

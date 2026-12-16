@@ -28053,6 +28053,7 @@
       "ownTitle": "Rekan dengan model sendiri",
       "ownTitleWithRest_one": "Sahabat dengan model sendiri · {{count}} lainnya menggunakan model bawaan",
       "ownTitleWithRest_other": "Rekan dengan model sendiri · {{count}} lainnya memakai default",
+      "chooseDefaultFirst": "Pilih model default terlebih dahulu.",
       "addOwn": "Beri rekan model sendiri",
       "allFollow": "Semua rekan memakai model default.",
       "otherComputers": "Rekan di komputer lain",
