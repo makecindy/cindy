@@ -414,8 +414,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return Boolean(ownerId) && generation === ownerGeneration && adapter.getActiveOwnerId() === ownerId;
   }
 
-  function isRequestOwnerCurrent(ownerId: string, generation: number, localOwner?: DataOwnerGeneration): boolean {
-    return isOwnerGenerationCurrent(ownerId, generation) && (!localOwner || isDataOwnerGenerationCurrent(localOwner));
+  function isRequestOwnerCurrent(
+    ownerId: string, generation: number, localOwner?: DataOwnerGeneration, target?: DraftSyncTarget,
+  ): boolean {
+    if (!isOwnerGenerationCurrent(ownerId, generation) || (localOwner && !isDataOwnerGenerationCurrent(localOwner))) return false;
+    if (target?.kind !== 'local') return true;
+    const localKey = fromHostDraftSessionKey(target.sessionKey);
+    return isLocalProjection(localKey, scopedKey(localKey));
   }
 
   function attachmentSignature(
@@ -882,6 +887,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const event = parseComposerDraftChangedEvent(rawEvent);
     if (!event) return;
     if (!remoteDeviceId && window.electronAPI?.hostClientMode) {
+      if (event.op === 'setText' && event.draft === null && event.clearedAt !== undefined) event.op = 'clear';
       const localKey = fromHostDraftSessionKey(event.sessionKey);
       const key = scopedKey(localKey);
       if (!isLocalProjection(localKey, key)) return;
@@ -1854,7 +1860,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt,
       }, localOwner);
-      if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner) || inFlightTextByKey.get(key) !== edit) return;
+      if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) || inFlightTextByKey.get(key) !== edit) return;
       if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
       if (!res) return;
       if (target.kind === 'remote') {
@@ -1880,8 +1886,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     } catch (err) {
       if (target.kind === 'local' && missingHostDraftHandler(err) &&
-          isRequestOwnerCurrent(ownerAtStart, generation, localOwner) && isClearEpochCurrent(key, clearEpochAtStart)) {
-        if (isLocalProjection(localKey, key)) updateMissingHostDraft(key, textDoc);
+          isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) && isClearEpochCurrent(key, clearEpochAtStart)) {
+        updateMissingHostDraft(key, textDoc);
       }
       log.debug('pushText failed', { localKey, error: String(err) });
     } finally {
@@ -1968,7 +1974,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt: Date.now(),
       }, localOwner)
         .then((res) => {
-          if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
+          if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target)) return;
           if (!isClearEpochCurrent(key, clearEpochAtRequest)) return;
           if (!res) return;
           applyAttachmentResponse(localKey, target, res, 'removeAttachment');
@@ -2046,7 +2052,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt: Date.now(),
       }, localOwner)
         .then((res) => {
-          if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) return;
+          if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
           if (res) applyAttachmentResponse(localKey, target, res, 'addAttachment');
           const wasCancelled =
@@ -2090,7 +2096,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .catch((err) => {
           if (
             target.kind === 'local' &&
-            isRequestOwnerCurrent(ownerAtStart, generation, localOwner) &&
+            isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) &&
             isClearEpochCurrent(key, clearEpochAtStart) &&
             cancelledAddIdsByKey.get(key)?.has(file.id)
           ) {
@@ -2198,7 +2204,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: clearedAt,
       }, localOwner);
-      if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner)) {
+      if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target)) {
         batch.unconfirmed = true;
         return;
       }

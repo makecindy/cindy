@@ -1739,7 +1739,7 @@ describe('composerDraftSyncBridge', () => {
     expect(appliedCalls).toEqual([]);
   });
 
-  it.each(['reconnect', 'live', 'edited', 'older', 'older-first', 'other-window', 'remount'] as const)('reconciles a visible Host fallback with a clear: %s', async mode => {
+  it.each(['reconnect', 'live', 'edited', 'older', 'older-first', 'other-window', 'remount', 'empty push', 'older empty push'] as const)('reconciles a visible Host fallback with a clear: %s', async mode => {
     const sessionKey = 'local-visible';
     const fallback = await seedMissingHandlerDraft(sessionKey);
     const flushEditor = vi.fn();
@@ -1760,7 +1760,9 @@ describe('composerDraftSyncBridge', () => {
       bridge.stageLocalTextEdit(sessionKey, typed);
       pendingLocalTimerKeys.add(sessionKey);
     });
-    const clearedAt = mode === 'older' ? 1 : Date.now() + 1;
+    const emptyPush = mode === 'empty push' || mode === 'older empty push';
+    const older = mode === 'older' || mode === 'older empty push';
+    const clearedAt = older ? 1 : Date.now() + 1;
     if (mode === 'older-first') {
       localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 6, updatedAt: 1, clearedAt: 1 },
         { dataOwnerId: ownerId, ownerGeneration: 1 });
@@ -1771,15 +1773,16 @@ describe('composerDraftSyncBridge', () => {
         v: 1, text: typed, updatedAt: clearedAt + 1, missingHostHandler: true,
       })).toBe(true);
     }
-    if (mode === 'live' || mode === 'other-window') {
-      localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 7, updatedAt: clearedAt, clearedAt },
+    if (emptyPush || mode === 'live' || mode === 'other-window') {
+      localPushCb?.({ sessionKey, op: emptyPush ? 'setText' : 'clear', draft: null, revision: 7, updatedAt: clearedAt, clearedAt },
         { dataOwnerId: ownerId, ownerGeneration: 1 });
     } else {
       localList.mockResolvedValueOnce({ drafts: [], revision: 7, clearedBySessionKey: { [sessionKey]: clearedAt } });
       await reconnect(2);
     }
     if (mode === 'other-window') expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: typed }]);
-    expect(activeText.get(sessionKey)).toEqual(mode === 'edited' ? typed : mode === 'older' ? fallback : null);
+    if (emptyPush) expect(readMissingHostDrafts(ownerPrefix)).toHaveLength(older ? 1 : 0);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'edited' ? typed : older ? fallback : null);
     expect(localMutate).toHaveBeenCalledTimes(mode === 'remount' ? 2 : 1);
   });
 
@@ -2073,7 +2076,7 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(mode === 'cleared' ? undefined : text);
   });
 
-  it.each(['clear', 'setText', 'list'] as const)('isolates a handed-off draft from a local Host %s', async mode => {
+  it.each(['clear', 'setText', 'list', 'rejected write'] as const)('isolates a handed-off draft from a local Host %s', async mode => {
     const sessionKey = 'late-remote';
     const text = await seedMissingHandlerDraft(sessionKey);
     expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
@@ -2084,13 +2087,22 @@ describe('composerDraftSyncBridge', () => {
     await bridge.hydrateOwner(ownerId, ownerPrefix);
     connect();
     expect(activeText.get(sessionKey)).toEqual(text);
+    const pending = Promise.withResolvers<unknown>();
+    if (mode === 'rejected write') localMutate.mockReturnValueOnce(pending.promise);
+    const save = mode === 'rejected write' ? bridge.pushText(sessionKey, text) : undefined;
     device = 'mac-mini';
+    if (save) expect(writePersistedRemoteComposerDraft(ownerPrefix + sessionKey, {
+      v: 1, deviceId: device, sessionKey, text, updatedAt: Date.now() + 1, revision: 2,
+    })).toBe(true);
     bridge.resumeLegacyDrafts();
     await new Promise(resolve => setTimeout(resolve, 0));
     const updatedAt = Date.now() + 1;
     const before = appliedCalls.length;
     const draft = { sessionKey, text: 'local only', attachments: [], revision: 7, updatedAt };
-    if (mode === 'list') {
+    if (mode === 'rejected write') {
+      pending.resolve({ applied: false, draft, revision: 7 });
+      await save;
+    } else if (mode === 'list') {
       localList.mockResolvedValueOnce({ revision: 7, drafts: [], clearedBySessionKey: { [sessionKey]: updatedAt } });
       await reconnect(2);
     } else {
