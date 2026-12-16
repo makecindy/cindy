@@ -10,20 +10,27 @@ import { activeDataOwnerId } from '../ownerContext.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { createSshAccessTarget, type SshAccessTarget } from './sshAccessTargetCore.js';
 import { createNodeSshAccessSystem } from './sshAccessSystem.js';
+import { connectSshTunnelLoopback } from './sshTunnelLoopback.js';
+import { createSshTunnelTarget, type SshTunnelTarget } from './sshTunnelTarget.js';
 
 export interface DesktopSshAccessLinkPorts {
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void>;
+  revokeDevice(deviceId: string): Promise<void | string>;
   deviceName(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
   notifyChanged(): void;
 }
 
 let target: SshAccessTarget | null = null;
+let tunnels: SshTunnelTarget | null = null;
 
 export function currentSshAccessTarget(): SshAccessTarget | null {
   return target;
+}
+
+export function currentSshTunnelTarget(): SshTunnelTarget | null {
+  return tunnels;
 }
 
 export function createDesktopSshAccessTarget(link: DesktopSshAccessLinkPorts): SshAccessTarget {
@@ -53,5 +60,7 @@ export function createDesktopSshAccessTarget(link: DesktopSshAccessLinkPorts): S
     log,
     ...createNodeSshAccessSystem(process.platform),
   });
+  tunnels?.dispose();
+  tunnels = createSshTunnelTarget({ access: target, connect: connectSshTunnelLoopback, log: createLogger('ssh-tunnel') });
   return target;
 }

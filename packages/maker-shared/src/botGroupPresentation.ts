@@ -8,6 +8,9 @@ import { isPrHost } from './sessionPrRefs.js';
 import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
+  botGroupFollowedRootIds,
+  botGroupMessageHeadline,
+  type botGroupThreadMentionReads,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
   readBotGroupAssistantNotice,
@@ -24,6 +27,7 @@ import {
   type BotGroupPlanStepView,
   type BotGroupPlanView,
   type BotGroupReplyMode,
+  type BotGroupRoundView,
   type BotGroupSummary,
   type BotGroupThreadCodeRef,
   type BotGroupThreadRootKind,
@@ -297,6 +301,17 @@ export function sortBotGroupMembers(members: readonly BotGroupMemberView[]): Bot
     .map(entry => entry.member);
 }
 
+export function chatGroupTransferCandidates(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  const admins: BotGroupMemberView[] = [];
+  const others: BotGroupMemberView[] = [];
+  for (const member of members) {
+    if (member.actorKind !== 'human' || member.isSelf || member.role === 'owner' || !member.actorId) continue;
+    if (member.role === 'admin') admins.push(member);
+    else others.push(member);
+  }
+  return [...admins, ...others];
+}
+
 export function chatGroupMembership(group: Pick<BotGroupSummary, 'serverBacked' | 'members'>) {
   const self = group.members.find(member => member.isSelf === true);
   const owned = (member: BotGroupMemberView) => member.isOwned === true || member.isSelf === true;
@@ -304,7 +319,10 @@ export function chatGroupMembership(group: Pick<BotGroupSummary, 'serverBacked' 
   const manager = owner || (group.serverBacked === true && group.members.some(member => owned(member) && member.role === 'admin'));
   const otherOwner = group.members.some(member => member.isOwned === false && !member.isSelf && member.role === 'owner');
   const canLeave = group.serverBacked === true && !!self?.actorId && (!owner || otherOwner);
-  return { self, owner, manager, canLeave };
+  const transferCandidates = owner && !otherOwner ? chatGroupTransferCandidates(group.members) : [];
+  const mustTransferToLeave = owner && !otherOwner && !!self?.actorId && transferCandidates.length > 0;
+  const mustDissolveToLeave = owner && !otherOwner && transferCandidates.length === 0;
+  return { self, owner, manager, canLeave, transferCandidates, mustTransferToLeave, mustDissolveToLeave };
 }
 
 export function canMentionAllInBotGroup(
@@ -715,7 +733,10 @@ export type BotGroupErrorVariant =
   | 'topicPostForbidden'
   | 'threadShareForbidden'
   | 'topicRootDeleted'
-  | 'messageDeleteForbidden';
+  | 'messageDeleteForbidden'
+  | 'slowmodeLimited'
+  | 'topicLocked'
+  | 'topicLockForbidden';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -747,6 +768,9 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['THREAD_SHARE_FORBIDDEN', 'threadShareForbidden'],
   ['TOPIC_ROOT_DELETED', 'topicRootDeleted'],
   ['MESSAGE_DELETE_FORBIDDEN', 'messageDeleteForbidden'],
+  ['SLOWMODE_LIMITED', 'slowmodeLimited'],
+  ['TOPIC_LOCKED', 'topicLocked'],
+  ['TOPIC_LOCK_FORBIDDEN', 'topicLockForbidden'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {
@@ -1007,6 +1031,75 @@ export function isBotGroupThreadActionable(thread: BotGroupThreadSummary, openRo
   return thread.rootId !== openRootId
     && thread.unread.count > 0
     && (thread.unread.mentioned === true || thread.following === true);
+}
+
+export function botGroupThreadPreview(
+  thread: BotGroupThreadSummary,
+  filter: BotGroupThreadFilter,
+  reads?: ReturnType<typeof botGroupThreadMentionReads>,
+) {
+  let mention = filter === 'mine' && thread.unread.mentioned && thread.unread.count > 0
+    && thread.lastMention?.messageId.trim() ? thread.lastMention : null;
+  if (mention && reads?.read.has(mention.messageId)) {
+    const remaining = reads.unread.get(thread.rootId);
+    if (!remaining && thread.lastReply?.createdAt === mention.createdAt && thread.lastReply.text === mention.text) return null;
+    mention = remaining ?? null;
+  }
+  const message = mention ?? thread.lastReply;
+  if (!message) return null;
+  return {
+    authorName: message.authorName.trim(),
+    text: message.text.replace(/\s+/g, ' ').trim(),
+    focusMessageId: mention?.messageId,
+  };
+}
+
+export function runningBotGroupThreadIds(round: BotGroupRoundView | undefined): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (round?.status === 'running') {
+    for (const speaker of round.speakers) {
+      if (speaker.threadRootId && speaker.executionStatus === 'running' && !speaker.stopping) {
+        ids.add(speaker.threadRootId);
+      }
+    }
+  }
+  return ids;
+}
+
+export function includeRunningThreadRoots(
+  threads: readonly BotGroupThreadSummary[],
+  runningIds: ReadonlySet<string>,
+  messages: readonly BotGroupMessageView[] | undefined,
+  { selfActorId, threadReadSignature, followOverrides }: {
+    selfActorId?: string;
+    threadReadSignature?: string;
+    followOverrides?: ReadonlyMap<string, boolean>;
+  } = {},
+): readonly BotGroupThreadSummary[] {
+  if (!runningIds.size || !messages?.length) return threads;
+  const missing = new Set(runningIds);
+  for (const thread of threads) missing.delete(thread.rootId);
+  if (!missing.size) return threads;
+  const followed = botGroupFollowedRootIds(threadReadSignature);
+  const pending: BotGroupThreadSummary[] = [];
+  for (const root of messages) {
+    if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
+      || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
+    const title = botGroupMessageHeadline(root).trim();
+    const file = root.attachments?.[0];
+    pending.push({
+      rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,
+      rootText: title || file?.name || '',
+      rootKind: !title && file ? (file.category === 'image' ? 'image' : 'file') : undefined,
+      rootCreatedAt: root.createdAt, participated: root.isSelf === true,
+      following: followOverrides?.get(root.id) ?? (followed.has(root.id.toLowerCase()) || undefined),
+      mentionedMe: !!selfActorId && !root.isSelf && !root.mentions.all && root.mentions.botIds.includes(selfActorId),
+      replyCount: 0, unread: { count: 0, mentioned: false }, lastReply: null,
+    });
+    missing.delete(root.id);
+    if (!missing.size) break;
+  }
+  return pending.length ? [...threads, ...pending] : threads;
 }
 
 export function hasActionableGroupThreads(

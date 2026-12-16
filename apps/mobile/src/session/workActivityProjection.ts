@@ -1,7 +1,9 @@
 import {
+  MAX_LIVE_WORK_ACTIVITIES,
   buildWorkRhythm,
   mergeWorkPhaseSummaries,
   projectLiveWorkPreview,
+  projectRunningToolActivities,
   projectWorkActivities,
   summarizeWorkPhase,
   type ProjectableWorkChild,
@@ -12,6 +14,7 @@ import {
   type WorkActivityProjection,
   type WorkPhaseSummary,
 } from '@cindy/maker-shared/work-activity-projection';
+import type { DeferredHistoryWork, HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
@@ -94,6 +97,13 @@ function projectableChild(
       message: activityMessage(child.message, child.redacted),
     };
   }
+  if (child.type === 'work_group') {
+    return {
+      kind: 'group',
+      key: child.key,
+      childItems: child.children.map(projectableChild),
+    };
+  }
   return { kind: child.type, key: child.key };
 }
 
@@ -102,6 +112,39 @@ export function projectLiveMobileWorkActivities(
   isStreaming: boolean,
 ): MobileProjectedWorkActivity[] {
   return projectLiveWorkPreview(children.map(projectableChild), isStreaming).activities;
+}
+
+export function projectRunningMobileToolActivities(
+  children: readonly MobileWorkChildItem[],
+): MobileProjectedToolActivity[] {
+  return projectRunningToolActivities(children.map(projectableChild));
+}
+
+export function collectDeferredRunningMobileToolLines(
+  children: readonly MobileWorkChildItem[],
+  deferred?: DeferredHistoryWork,
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): Extract<HistoryWorkLine, { kind: 'tool' }>[] {
+  const seen = new Set<string>();
+  const running: Extract<HistoryWorkLine, { kind: 'tool' }>[] = [];
+  const pushLines = (source?: DeferredHistoryWork) => {
+    if (!source?.hasRunningTools || !source.lines?.length) return;
+    for (const line of source.lines) {
+      if (line.kind !== 'tool' || line.status !== 'running' || seen.has(line.key)) continue;
+      seen.add(line.key);
+      running.push(line);
+    }
+  };
+  pushLines(deferred);
+  const visit = (items: readonly MobileWorkChildItem[]) => {
+    for (const child of items) {
+      if (child.type !== 'work_group') continue;
+      pushLines(child.deferred);
+      visit(child.children);
+    }
+  };
+  visit(children);
+  return running.length > limit ? running.slice(-limit) : running;
 }
 
 export function projectMobileWorkActivities(

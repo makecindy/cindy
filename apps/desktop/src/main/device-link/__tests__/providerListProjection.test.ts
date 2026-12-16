@@ -662,14 +662,14 @@ describe('active runtime summary projection', () => {
   it('keeps only the canonical activity flags needed to clear stale mobile dots', () => {
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:list-active', [{
-        ...rows[0], activityPhase: 'running', activityAttention: false,
+        ...rows[0], activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '  正在运行工具  ',
       }, {
         ...rows[1], activityPhase: 'idle', activityAttention: false,
       }], false, [{ summary: true }],
     );
     expect(projected).toEqual([{
       sessionId: 'session-0', isTurnRunning: true,
-      activityPhase: 'running', activityAttention: false,
+      activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '正在运行工具',
     }, {
       sessionId: 'session-1', isTurnRunning: false,
       activityPhase: 'idle', activityAttention: false,
@@ -800,6 +800,7 @@ describe('schedule sidebar index tunnel cap', () => {
           preRunBlocked: true,
           preRunTransientQuiet: true,
           errorMsg: 'E'.repeat(2_000),
+          precheckContext: { script: 'check.mjs', failures: 2, code: 'HTTP 404' },
           prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
           missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
         },
@@ -817,6 +818,7 @@ describe('schedule sidebar index tunnel cap', () => {
           failureRecovered: true,
           failureKind: 'execution',
           errorMsg: 'stale recovered error'.repeat(100),
+          precheckContext: { script: 'stale.mjs', failures: 3 },
           prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 1, retryAt: 2_000 },
         },
         {
@@ -867,7 +869,9 @@ describe('schedule sidebar index tunnel cap', () => {
       finishedAt: 1_050,
       failureKind: 'precheck',
       preRunBlocked: true,
+      preRunTransientQuiet: true,
       errorMsg: 'E'.repeat(512),
+      precheckContext: { script: 'check.mjs', failures: 2, code: 'HTTP 404' },
       prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
       missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
     });

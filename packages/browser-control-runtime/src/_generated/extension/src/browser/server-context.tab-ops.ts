@@ -4,6 +4,7 @@
 /**
  * Browser tab listing, opening, labeling, and alias management for one profile.
  */
+import { assertWindowsChromeHandoff } from "../../../../shim/managed-chrome-ownership.js";
 import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";
 import { resolveCdpControlPolicy } from "./cdp-reachability-policy.js";
 import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
@@ -270,6 +271,12 @@ export function createProfileTabOps({
       return;
     }
 
+    const handoff = profileState.running.windowsHandoff;
+    const isCurrent = () => {
+      const current = getProfileState();
+      return current.running?.windowsHandoff === handoff && !current.reconcile;
+    };
+    await assertWindowsChromeHandoff(handoff, profile.name, isCurrent);
     const pageTabs = await listTabs()
       .then((tabs) => tabs.filter((tab) => (tab.type ?? "page") === "page"))
       .catch(() => [] as BrowserTab[]);
@@ -277,6 +284,7 @@ export function createProfileTabOps({
       return;
     }
 
+    await assertWindowsChromeHandoff(handoff, profile.name, isCurrent);
     const candidates = pageTabs.filter((tab) => tab.targetId !== keepTargetId);
     const excessCount = pageTabs.length - MANAGED_BROWSER_PAGE_TAB_LIMIT;
     for (const tab of candidates.slice(0, excessCount)) {

@@ -10,11 +10,13 @@ vi.mock('../../logger', () => ({
 
 import {
   lookup,
+  remoteMediaMemoryCounters,
   recordLocal,
   recordStream,
   retainStream,
   releaseStream,
   sweepIdleStreams,
+  sweepIdleLocalEntries,
   __resetForTests,
   __testing,
 } from '../remoteMediaCacheStore';
@@ -34,6 +36,19 @@ describe('lookup / record', () => {
     expect(lookup(D, 'xdt-image://s/a.png')).toBeUndefined();
     owner.key = 'owner:3';
     expect(lookup(D, 'xdt-image://s/a.png')).toBeUndefined();
+  });
+  it('counts cached payload and distinct backing stores without recording URLs or stream lengths', () => {
+    const page = Buffer.alloc(8192);
+    recordLocal(D, 'first', page.subarray(0, 3), 'image/png');
+    recordLocal(D, 'second', page.subarray(3, 5), 'image/png');
+    recordStream(D, 'remote', 'private', 'video/mp4', 9000);
+    expect(remoteMediaMemoryCounters()).toEqual({
+      remoteMediaLocalEntries: 2, remoteMediaPayloadBytes: 5, remoteMediaBackingBytes: 8192,
+    });
+    sweepIdleLocalEntries(Date.now() + __testing.STREAM_TTL_MS + 1);
+    expect(remoteMediaMemoryCounters()).toEqual({
+      remoteMediaLocalEntries: 0, remoteMediaPayloadBytes: 0, remoteMediaBackingBytes: 0,
+    });
   });
   it('recordLocal 后 lookup 命中(同 key),不同 origUrl 不串', () => {
     recordLocal(D, 'xdt-image://s/a.png', Buffer.from([1, 2, 3]), 'image/png');
@@ -99,6 +114,18 @@ describe('stream 数量上限 LRU', () => {
     expect(lookup(D, 'v1')).toBeDefined();
     expect(removeRemote).not.toHaveBeenCalled();
   });
+});
+
+it('only drops cold buffers from memory and leaves all remote stream objects alone', () => {
+  const stale = recordLocal(D, 'old', Buffer.from([1]), 'image/png');
+  const fresh = recordLocal(D, 'new', Buffer.from([2]), 'image/png');
+  const stream = recordStream(D, 'stream', 'oss/video', 'video/mp4', 1);
+  stale.lastAccess = stream.lastAccess = fresh.lastAccess - __testing.STREAM_TTL_MS - 1;
+  sweepIdleLocalEntries(fresh.lastAccess);
+  expect(lookup(D, 'old')).toBeUndefined();
+  expect(lookup(D, 'new')).toBe(fresh);
+  expect(lookup(D, 'stream')).toBe(stream);
+  expect(removeRemote).not.toHaveBeenCalled();
 });
 
 describe('sweepIdleStreams', () => {

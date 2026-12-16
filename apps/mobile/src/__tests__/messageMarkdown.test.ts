@@ -13,6 +13,7 @@ import {
   MOBILE_MARKDOWN_IMAGE_ALT_CHIP_MAX_UTF16_LENGTH,
   mobileMarkdownInlineImageSize,
   parseMobileMarkdown,
+  svgFenceBlocksAsCode,
   parseMobileMarkdownDocument,
   parseMobileMarkdownIncremental,
   parseMobileMarkdownInlines,
@@ -359,6 +360,34 @@ describe('messageMarkdown', () => {
         text: 'graph TD\nA --> B',
       },
     ]);
+  });
+
+  it('upgrades a closed svg fence to an svg block and keeps an open one as code', () => {
+    const body = '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+    expect(parseMobileMarkdown(['```svg', body, '```'].join('\n'))).toEqual([
+      { type: 'svg', key: 'svg:0:0', language: 'svg', text: body },
+    ]);
+    const open = parseMobileMarkdown(['```svg', body].join('\n'));
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ type: 'code', language: 'svg', text: body });
+    expect(parseMobileMarkdown(['```xml', body, '```'].join('\n'))[0]).toMatchObject({ type: 'code' });
+    expect(parseMobileMarkdown(body).some((block) => block.type === 'svg')).toBe(false);
+  });
+
+  it('turns svg blocks back into the code blocks they were before, including inside carousels', () => {
+    const body = '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+    const blocks = parseMobileMarkdown(['Intro', '', '```SVG', body, '```', '', '```js', 'x', '```'].join('\n'));
+    expect(svgFenceBlocksAsCode(blocks)).toEqual([
+      blocks[0],
+      { type: 'code', key: 'code:2:1', language: 'SVG', text: body },
+      blocks[2],
+    ]);
+    const plain = parseMobileMarkdown('just text');
+    expect(svgFenceBlocksAsCode(plain)).toBe(plain);
+    const [carousel] = parseMobileMarkdown(['```carousel', '```svg', body, '```', '---', 'two', '```'].join('\n'));
+    expect(carousel.type).toBe('carousel');
+    const [mapped] = svgFenceBlocksAsCode([carousel]);
+    expect(mapped.type === 'carousel' && mapped.slides[0][0]).toMatchObject({ type: 'code', language: 'svg', text: body });
   });
 
   it('parses headings, blockquotes and task list items', () => {
@@ -2220,4 +2249,32 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
   const rendered = prefix + item.inlines.map(i => i.type === 'image' ? i.alt : i.text).join('');
   expect(sliceRenderedSelection([rendered], prefix.length, rendered.length)).toBe('B😀C');
   expect(sliceRenderedSelection([rendered], 0, rendered.length)).toBe('\u2003◦ B😀C');
+});
+
+describe('streaming past a table', () => {
+  const table = '| A | B |\n|---|---|\n| 1 | 2 |\n';
+  it('reuses a completed table after an unambiguous line and preserves following list ranges', () => {
+    const old = parseMobileMarkdownIncremental(table + 'Notes\n- first');
+    const next = parseMobileMarkdownIncremental(old.source + '\n- second', old);
+    const full = parseMobileMarkdownDocument(next.source);
+    expect(next.blocks[0]).toBe(old.blocks[0]);
+    expect(next.blocks).toEqual(full.blocks);
+    expect(next.ranges).toEqual(full.ranges);
+    expect(next.parsedSourceUtf16Length).toBe(next.source.length - table.length);
+  });
+
+  it.each(['', 'another', 'another | cell', 'another\r'])('lets a partial line %s extend a table', line => {
+    const old = parseMobileMarkdownIncremental(table + line);
+    const text = old.source + ' | more |\n';
+    const next = parseMobileMarkdownIncremental(text, old);
+    expect(next.reusedBlockCount).toBe(0);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(text).blocks);
+  });
+
+  it('keeps parsing the table while an HTML comment continues beyond it', () => {
+    const old = parseMobileMarkdownIncremental(table + '| x | <!-- open |\ntext\nmore');
+    const next = parseMobileMarkdownIncremental(old.source + ' --> after', old);
+    expect(next.reusedBlockCount).toBe(0);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(next.source).blocks);
+  });
 });

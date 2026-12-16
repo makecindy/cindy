@@ -21,7 +21,8 @@ import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-grou
 import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
-import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -44,6 +45,7 @@ import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
 
 export function createHostSessionHandoff(ports: {
+  assertNewWork?(): void;
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
@@ -161,7 +163,7 @@ export function createHostSessionHandoff(ports: {
         companion?.assertCurrent();
       }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
       if (companion === null) copyLocalTaskActionDeliveryBaseline(deliveryGuard, guard);
-      return await ports.input.enqueue(id, { clientId, text: message }, {
+      const result = await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
         onFirstGroupInputAccepted,
         companion: companion !== null,
@@ -169,6 +171,7 @@ export function createHostSessionHandoff(ports: {
         taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
+      return result.ok && !result.queuedMessageId ? { ...result, queuedMessageId: clientId } : result;
     } catch (error) {
       if (queueAcceptanceStarted) throw error;
       if (isTaskActionRevoked(error))
@@ -259,13 +262,19 @@ export function createHostSessionHandoff(ports: {
       ports.assertProviderExecutionSupported('', execution.providerId);
       return execution;
     },
-    prepareWorktree: async (id, directory, baseRef) => {
+    prepareWorktree: async (id, directory, baseRef, signal) => {
       const assertOwner = captureOwner(true);
       const prepared = await prepareHandoffWorktree({
         getForSession, listAll, detectCwd: ports.worktree.detect, listBranches: ports.worktree.listBranches,
         suggestName: ports.worktree.suggestName, createId: () => id, ...hostHandoffSourceResolvers, resolveCommit: revParseCommit,
-        createWorktree: request => ports.worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed: assertOwner }),
-      }, undefined, directory, baseRef ? { sourceRef: baseRef } : undefined);
+        createWorktree: (request, opts) => ports.worktree.createWorktree(request, {
+          awaitFullCheckout: true,
+          assertWriteAllowed: assertOwner,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        }),
+      }, undefined, directory, baseRef || signal
+        ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(signal ? { signal } : {}) }
+        : undefined);
       return prepared.ok
         ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch,
           ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}) }
@@ -285,14 +294,22 @@ export function createHostSessionHandoff(ports: {
           ? { ok: true as const, baseRepo: res.baseRepo }
           : { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
       },
-      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir }: { sessionId: string; baseRepo: string; workingDir: string }) => {
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, signal }: {
+        sessionId: string;
+        baseRepo: string;
+        workingDir: string;
+        sourceRef?: string;
+        signal?: AbortSignal;
+      }) => {
         const outcome = await ports.provisioning!.beginProvisioning({
           sessionId,
           baseRepo,
           workingDir,
+          ...(sourceRef ? { sourceRef } : {}),
+          ...(signal ? { callerSignal: signal } : {}),
         });
         if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
-        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message };
+        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' as const };
       },
       rollbackUnsentSession: async (id: string) => {
@@ -302,6 +319,7 @@ export function createHostSessionHandoff(ports: {
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
+      ports.assertNewWork?.();
       await db.drizzle.insert(sessions).values(row).run();
     },
     broadcastCreated: ports.broadcastCreated,
@@ -322,7 +340,7 @@ export function createHostSessionHandoff(ports: {
       const available = ports.agents();
       const pluginEngineViews = listPluginEngineViews();
       const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
-      await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+      if (!request.snapshotOnly) await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
       const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
         providers: views,
         pluginEngines: pluginEngineViews,
@@ -335,7 +353,7 @@ export function createHostSessionHandoff(ports: {
         return { agentDeviceId: null, pluginEngines: allPluginEngines, ...routesPayload };
       }
       const pluginEngines = !request.agent ? allPluginEngines : [];
-      return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
+      return { agentDeviceId: null, ...deviceAvailableModelCatalog(visibleDiscoveryProviders(views, readHostModelVisibility), available, request.agent),
         ...(pluginEngines.length ? { pluginEngines } : {}),
         ...routesPayload };
     },

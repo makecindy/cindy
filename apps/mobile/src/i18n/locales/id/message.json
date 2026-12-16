@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Riwayat percakapan dibawa lengkap",
     "handoffCoverageCondensed": "Percakapan lama telah dikompres; catatan asli tetap ada",
     "handoffContentTitle": "Isi serah terima",
+    "resumedComplete": "Tugas dilanjutkan dengan riwayat terbaru",
+    "resumedCondensed": "Tugas dilanjutkan dengan ringkasan terbaru",
+    "workLogSize": "Catatan kerja · {{total}}",
     "sessionResumedPill": "Tugas asal dilanjutkan",
     "handoffContentDesc": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
     "handoffContentDescEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
@@ -338,6 +341,24 @@
     "you": "Kamu",
     "recentActivity": "Aktivitas terbaru"
   },
+  "svg": {
+    "viewSource": "Lihat kode sumber",
+    "viewImage": "Lihat gambar",
+    "copy": "Salin",
+    "copied": "Disalin",
+    "copyFailed": "Gagal menyalin",
+    "viewOriginal": "Lihat gambar asli",
+    "lossyHint": "Beberapa efek tidak ditampilkan. Lihat gambar asli.",
+    "unsupported": "Tidak dapat ditampilkan sebagai gambar",
+    "background": "Latar",
+    "backgroundLight": "Terang",
+    "backgroundDark": "Gelap",
+    "backgroundChecker": "Papan catur",
+    "fit": "Sesuaikan jendela",
+    "actualSize": "1:1",
+    "download": "Unduh",
+    "downloadFailed": "Gagal mengunduh"
+  },
   "actions": {
     "attachmentsPrefix": "Lampiran: {{names}}",
     "justNow": "Baru saja",
@@ -389,6 +410,7 @@
     "noRetryContent": "Tidak ada konten untuk dikirim ulang. Hapus error lalu masukkan lagi.",
     "piRestoreTimeoutQueued": "Waktu tunggu untuk melanjutkan tugas di Pi habis. Pesan Anda belum terkirim dan masih dalam antrean.",
     "piImageInputUnsupported": "Input gambar belum diaktifkan untuk model Pi saat ini. Beralih ke model yang mendukung gambar; kalau ini model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu buat tugas Pi baru.",
+    "modelImageInputUnsupported": "Input gambar tidak aktif untuk model saat ini. Beralih ke model yang mendukung gambar, atau aktifkan “Mendukung input gambar” di pengaturan model lalu coba lagi.",
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
     "aborting": "Menghentikan; pesan dalam antrean akan tetap di sini",
@@ -737,8 +759,8 @@
       "summaryWithProvider": "Cindy mengirim permintaanmu apa adanya, dan kebijakan keamanan atau konten bawaan {{provider}} memblokir responsnya. Ini bukan moderasi Cindy atau blokir plugin lokal.",
       "cause1": "Prompt, lampiran, atau konteks percakapan sebelumnya memicu pengklasifikasi keamanan penyedia.",
       "cause2": "Filter keamanan keluaran menghentikan model di tengah pembuatan.",
-      "action1": "Mencoba ulang prompt yang sama biasanya kena blokir yang sama; ubah atau hapus bagian pemicunya sebelum mengirim lagi.",
-      "action2": "Jika konteks sebelumnya penyebabnya, mulai tugas baru atau beralih ke model lain."
+      "action1": "Gunakan Ganti model & coba lagi untuk melanjutkan dengan model lain (model yang sama biasanya tetap memblokir), atau ubah kalimatmu sebelum mengirim lagi.",
+      "action2": "Jika peralihan otomatis Grup model aktif, pemblokiran keamanan otomatis beralih ke model lain sambil mempertahankan riwayat percakapan sebelumnya."
     },
     "overload": {
       "title": "Mengapa penyedia sibuk",

@@ -822,9 +822,8 @@ describe('feishu group lane adapter hooks', () => {
   });
 
   it('channelToolScopeFor: 作用域钉在触发消息所在的 chat / 话题, 用户身份只认 Main 校验过的 speaker / owner', () => {
-    expect(
-      adapter.channelToolScopeFor?.(groupEvent({ senderId: 'g/oc_g1/omt_t1', chatId: 'oc_g1', messageId: 'om_t1' })),
-    ).toEqual({
+    const scope = adapter.channelToolScopeFor?.(groupEvent({ senderId: 'g/oc_g1/omt_t1', chatId: 'oc_g1', messageId: 'om_t1' }));
+    expect(scope).toEqual({
       channel: 'feishu',
       im: fakeIm,
       botId: 'cli_abc',
@@ -836,7 +835,15 @@ describe('feishu group lane adapter hooks', () => {
       requesterIsOwner: true,
       triggerMessageId: 'om_t1',
       companion: false,
+      assertCurrent: expect.any(Function),
     });
+    expect(() => scope?.assertCurrent?.()).not.toThrow();
+    getOwnerOpenId.mockReturnValueOnce('ou_other');
+    expect(() => scope?.assertCurrent?.()).toThrow('FEISHU_OWNER_CHANGED');
+    getBotAppId.mockReturnValueOnce('cli_other');
+    expect(() => scope?.assertCurrent?.()).toThrow('FEISHU_BOT_CHANGED');
+    getStatus.mockReturnValueOnce({ kind: 'idle' });
+    expect(() => scope?.assertCurrent?.()).toThrow('FEISHU_CONNECTION_CHANGED');
     expect(
       adapter.channelToolScopeFor?.(
         groupEvent({ senderId: 'g/oc_g1', speaker: { id: 'ou_alice', name: 'Alice', isOwner: false } }),
@@ -850,6 +857,9 @@ describe('feishu group lane adapter hooks', () => {
         groupEvent({ senderId: 'ou_guest', chatId: 'oc_p2p_guest', speaker: { id: 'ou_guest', name: '', isOwner: false } }),
       ),
     ).toMatchObject({ chatKind: 'direct', chatId: 'oc_p2p_guest', requesterIsOwner: false });
+    expect(
+      adapter.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', chatId: '   ', speaker: undefined })),
+    ).toBeUndefined();
   });
 
   it('prepareAgentTurnText: 不再让辅助模型判无关并丢弃首页', async () => {

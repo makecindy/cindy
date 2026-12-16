@@ -1,6 +1,8 @@
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { forgetProjectRoot, forgetProjectRootIdentity, recordProjectRoot, withProjectRootLock } from '../../projectDirectoryStore.js';
+import { forgetProjectRoot, forgetProjectRootIdentity, recordProjectRoot, withProjectRootLock, withProjectRootPublication } from '../../projectDirectoryStore.js';
 import { stat } from 'node:fs/promises';
+import type Database from 'better-sqlite3';
+import { tx as runMemberTransaction } from '../worker/opHandlers/tx.js';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
@@ -74,36 +76,85 @@ export async function upsertRecentWorkdir(
   localPlatform: NodeJS.Platform = process.platform,
   client?: DbClient,
   preSend?: () => void,
+  onWriteDispatched?: () => void,
+  settlement?: {
+    directories: string[];
+    publish(commit: (finish: (db: Database.Database) => void) => void): Promise<void>;
+  },
 ): Promise<boolean> {
   const normalized = normalizeRecentWorkdirPath(path, localPlatform);
   if (!normalized) return false;
   try {
     const targetClient = client ?? getDbClient();
+    const markDispatched = () => {
+      onWriteDispatched?.();
+      onWriteDispatched = undefined;
+    };
+    const beforeSql = onWriteDispatched ? () => { preSend?.(); markDispatched(); } : preSend;
     const write = async () => {
       if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
         const input = {
           path: normalized,
           lastUsedAt: atMs,
         };
-        if (preSend) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, preSend);
+        if (beforeSql) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, beforeSql);
         else await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input);
       } else {
-        const db = drizzleForWrite(targetClient, preSend);
-        await db
+        const db = drizzleForWrite(targetClient, beforeSql);
+        const insert = db
           .insert(recentWorkdirs)
           .values({ path: normalized, lastUsedAt: atMs })
           .onConflictDoUpdate({
             target: recentWorkdirs.path,
             set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})` },
           });
+        if (onWriteDispatched && !targetClient.drizzleWithPreSend) {
+          beforeSql?.();
+          await insert.run();
+        } else await insert;
       }
     };
-    if (peekCommittedAppSession()?.dataOwnerId) {
+    if (settlement) {
+      if (!preSend) throw new Error('Missing registration admission');
+      const check = projectOwnerCheck(targetClient, preSend);
+      await withProjectRootLock(check, async () => {
+        const directories = new Set([normalized, ...settlement.directories]);
+        const roots: Awaited<ReturnType<typeof captureProjectRoot>>[] = [];
+        for (const dir of directories) {
+          check();
+          if (normalizeRecentWorkdirPath(dir, localPlatform) !== dir) throw new Error('Invalid project directory');
+          if (!await hasRecentWorkdir(dir, targetClient)) roots.push(await captureProjectRoot(dir));
+        }
+        await withProjectRootPublication(roots, check, async settleRoots => {
+          let committed = false;
+          await settlement.publish(finish => {
+            check();
+            if (committed || !targetClient.withMemberDatabase) throw new Error('Project transaction unavailable');
+            const withDb = targetClient.withMemberDatabase.bind(targetClient);
+            settleRoots(publish => withDb(db => db.transaction(() => {
+              for (const dir of directories) {
+                if (isCaseInsensitiveWindowsPath(dir, localPlatform)) {
+                  runMemberTransaction(db, { name: 'recentWorkdirs.mergeWindowsIdentity', args: { path: dir, lastUsedAt: atMs } });
+                } else {
+                  db.prepare('INSERT INTO recent_workdirs(path,last_used_at) VALUES (?,?) ON CONFLICT(path) DO UPDATE SET last_used_at=MAX(last_used_at,excluded.last_used_at)').run(dir, atMs);
+                }
+              }
+              check();
+              finish(db);
+              publish();
+            }).immediate()));
+            committed = true;
+          });
+          if (!committed) throw new Error('Project transaction was not committed');
+        });
+      });
+      try { check(); } catch { return true; }
+    } else if (peekCommittedAppSession()?.dataOwnerId) {
       const check = projectOwnerCheck(targetClient, preSend);
       await withProjectRootLock(check, async () => {
         const existing = await hasRecentWorkdir(normalized, targetClient);
         const root = existing ? null : await captureProjectRoot(normalized).catch(() => null);
-        const recorded = root ? await recordProjectRoot(root, check) : false;
+        const recorded = root ? await recordProjectRoot(root, check, onWriteDispatched && markDispatched) : false;
         try {
           check();
           await write();
@@ -125,7 +176,7 @@ export async function upsertRecentWorkdir(
   }
 }
 
-async function dirExists(path: string): Promise<boolean> {
+export async function dirExists(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
   } catch {
@@ -139,8 +190,8 @@ function recentWorkdirProjectIdentity(path: string, localPlatform: NodeJS.Platfo
   return isCaseInsensitiveWindowsPath(grouped, localPlatform) ? grouped.toLowerCase() : grouped;
 }
 
-export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
-  const hiddenProjects = new Set(loadSidebarSettingsSnapshot().hiddenProjectKeys
+export async function listRecentWorkdirs(client: DbClient = getDbClient(), hiddenKeys: readonly string[] = loadSidebarSettingsSnapshot().hiddenProjectKeys) {
+  const hiddenProjects = new Set(hiddenKeys
     .map(key => projectKeyComparisonKey(key, process.platform)));
   const db = client.drizzle;
   const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
@@ -203,6 +254,15 @@ export async function hasRecentWorkdir(
   return rows.length > 0;
 }
 
+interface RegistrationGeneration { removal?: { path: string; next: RegistrationGeneration } }
+const registrationGenerations = new WeakMap<DbClient, RegistrationGeneration>();
+
+export function registrationGeneration(client: DbClient): RegistrationGeneration {
+  const current = registrationGenerations.get(client) ?? {};
+  registrationGenerations.set(client, current);
+  return current;
+}
+
 export async function removeRecentWorkdir(
   rawPath: string,
   localPlatform: NodeJS.Platform = process.platform,
@@ -226,10 +286,19 @@ export async function removeRecentWorkdir(
     const result = (await remove.run()) as { changes?: number } | undefined;
     return { deleted: (result?.changes ?? 0) > 0, normalizedPath: normalized };
   };
-  if (!peekCommittedAppSession()?.dataOwnerId) return removeRow();
+  const removeRegistration = async () => {
+    const result = await removeRow();
+    if (result.deleted) {
+      const next = {};
+      registrationGeneration(client).removal = { path: normalized, next };
+      registrationGenerations.set(client, next);
+    }
+    return result;
+  };
+  if (!peekCommittedAppSession()?.dataOwnerId) return removeRegistration();
   const check = projectOwnerCheck(client, preSend);
   return withProjectRootLock(check, async () => {
-    const result = await removeRow();
+    const result = await removeRegistration();
     await forgetProjectRoot(normalized, check);
     return result;
   });

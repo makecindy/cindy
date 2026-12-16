@@ -134,19 +134,27 @@ export async function readPictureQr(
 }
 
 export async function isSecureInputTarget(target: { pid: number; point?: { x: number; y: number } }): Promise<boolean> {
-  if (process.platform !== 'darwin' || !Number.isSafeInteger(target.pid) || target.pid <= 0) return false;
+  if (process.platform !== 'darwin') return false;
+  if (!Number.isSafeInteger(target.pid) || target.pid <= 0) throw new Error('INPUT_HANDOFF_SECURE_PROBE_INVALID_PID');
   const point = target.point && Number.isFinite(target.point.x) && Number.isFinite(target.point.y)
     ? [target.point.x, target.point.y] : undefined;
-  try {
-    const result = (await runHelper({ op: 'secure', pid: target.pid, ...(point ? { point } : {}) }, 3000)) as { secure?: unknown };
-    return result?.secure === true;
-  } catch {
-    return false;
+  const result = await runHelper({ op: 'secure', pid: target.pid, ...(point ? { point } : {}) }, 3000);
+  if (result && typeof result === 'object') {
+    if ('error' in result) {
+      if (isWindowCaptureError(result.error)) throw new Error(`INPUT_HANDOFF_SECURE_PROBE_FAILED: ${result.error}`);
+    } else if ('secure' in result && typeof result.secure === 'boolean') {
+      return result.secure;
+    }
   }
+  throw new Error('INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE');
+}
+
+function isWindowCaptureError(error: unknown): error is WindowCaptureError {
+  return error === 'permission' || error === 'unavailable' || error === 'target_gone' || error === 'locked';
 }
 
 function captureError(error: unknown): WindowCaptureError {
-  return error === 'target_gone' || error === 'permission' || error === 'locked' ? error : 'unavailable';
+  return isWindowCaptureError(error) ? error : 'unavailable';
 }
 
 async function windowIdAt(pid: number, frame: number[], windowId?: number): Promise<number | { error: WindowCaptureError }> {

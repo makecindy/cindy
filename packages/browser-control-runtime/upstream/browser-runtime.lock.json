@@ -27,6 +27,14 @@
       "desc": "classify macOS Google Chrome Beta within the Chrome-only fallback"
     },
     {
+      "file": "extension/src/browser/chrome.executables.ts",
+      "desc": "prefer cached Playwright chrome-headless-shell on macOS when headless mode is requested to prevent Dock recent-apps pollution"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "resolve fresh Linux Xvfb display/XAUTHORITY env at pre-check and spawn time without caching stale endpoints"
+    },
+    {
       "file": "extension/src/browser/chrome.ts",
       "desc": "read the selected managed Chrome profile for silent macOS startup"
     },
@@ -44,7 +52,23 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
+      "desc": "handle Chromium Linux SetProcessTitleFromCommandLine collapsed /proc/<pid>/cmdline"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "require independent launch-time (pid, startTime) ownership proof in unresponsive recovery when Linux /proc/<pid>/cmdline is collapsed"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "share strict managedCommandHasExactArg matching with unresponsive-recovery processCommandHasArg so flat/collapsed cmdlines never substring-match sibling profiles"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
       "desc": "expose managed-profile PID lookup so the host can confirm process exit from the OS, not from CDP endpoint silence (a stalled Chrome stops answering while still alive)"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "clean up managed Chrome owner marker alongside Chromium singleton lock artifacts"
     },
     {
       "file": "extension/src/browser/chrome.ts",
@@ -63,12 +87,28 @@
       "desc": "carry the host launch guard across profile writes and every managed Chrome spawn"
     },
     {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "verify the Windows CDP listener after a clean launcher exit"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "pass effective headless mode into browser executable resolution so macOS headless launches prefer chrome-headless-shell"
+    },
+    {
       "file": "extension/src/browser/config.ts",
       "desc": "preserve narrow fake-IP SSRF allowances from the host config without enabling general private-network access"
     },
     {
       "file": "extension/src/browser/config.ts",
       "desc": "skip upstream auto-injected \"openclaw\"/\"user\" profiles when the host provides its own (avoids CDP port 18800 collision with the managed profile + never drives the user's Chrome)"
+    },
+    {
+      "file": "extension/src/browser/doctor.ts",
+      "desc": "report that discovery has not verified a browser launch"
+    },
+    {
+      "file": "extension/src/browser/local-dispatch.runtime.ts",
+      "desc": "verify adopted Windows Chrome before dispatching CDP operations"
     },
     {
       "file": "extension/src/browser/navigation-guard.ts",
@@ -123,8 +163,24 @@
       "desc": "carry the background-open intent from the neutral runtime into tab creation"
     },
     {
+      "file": "extension/src/browser/routes/utils.ts",
+      "desc": "share the route profile selector with ownership checks"
+    },
+    {
+      "file": "extension/src/browser/server-context.availability.ts",
+      "desc": "retain adopted Chrome identity if profile reconciliation cannot stop it"
+    },
+    {
+      "file": "extension/src/browser/server-context.availability.ts",
+      "desc": "register verified Windows Chrome before using the managed route"
+    },
+    {
       "file": "extension/src/browser/server-context.selection.ts",
       "desc": "keep the implicit first tab used by agent navigation in the background"
+    },
+    {
+      "file": "extension/src/browser/server-context.tab-ops.ts",
+      "desc": "recheck the adopted browser before asynchronous tab cleanup"
     },
     {
       "file": "extension/src/browser/server-context.tab-ops.ts",
@@ -148,7 +204,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "26b8b974b7dfa0183321568d09f54158dff4690608a493c8f40b087aaae49b29",
+  "contentHash": "08a3ca81c72e518b2c6886547d59d8f6c8611522e6327d040459db2b0fd73964",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

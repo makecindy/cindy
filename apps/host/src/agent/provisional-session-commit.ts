@@ -16,6 +16,12 @@ export interface HostTaskWriteAdmissionDeps {
 
 type TaskWriteCaller = { owner: HostIpcOwnerStamp; signal: AbortSignal };
 
+export function assertHostTaskOwner(deps: HostTaskWriteAdmissionDeps, owner: HostIpcOwnerStamp): void {
+  if (deps.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp())) {
+    throwIpcError('OWNER_CHANGED', 'Active account changed');
+  }
+}
+
 export function captureHostTaskWriteAdmission(
   deps: HostTaskWriteAdmissionDeps,
   { owner, signal }: { owner: HostIpcOwnerStamp; signal?: AbortSignal } = { owner: deps.readOwnerStamp() },
@@ -23,9 +29,7 @@ export function captureHostTaskWriteAdmission(
   const holdGeneration = deps.profileHoldGeneration();
   return () => {
     signal?.throwIfAborted();
-    if (deps.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp())) {
-      throwIpcError('OWNER_CHANGED', 'Active account changed');
-    }
+    assertHostTaskOwner(deps, owner);
     deps.assertWritable();
     if (holdGeneration !== deps.profileHoldGeneration()) {
       throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed while the request was waiting');

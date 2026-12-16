@@ -21,7 +21,7 @@ export function recordSessionAcpTurnUsage(
   event: Parameters<typeof recordUsage>[1],
   turnAssistantPersistId?: string,
 ) {
-  if (session.agentKind !== 'acp') return;
+  if (session.agentKind !== 'acp' || event.type === 'text' || event.type === 'thinking') return;
   const providerId = getSessionProvider(session.id);
   const key = acpHarnessKeyFromProviderId(providerId);
   recordUsage(session, event, turnAssistantPersistId, model => pluginTokenAttribution(providerId, model),

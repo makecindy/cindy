@@ -216,3 +216,30 @@ it('delivers plugin-engine-settings through the live preload bridge and rejects 
     { type: 'plugin-engine-settings', engineKey: '_root__cindy-antigravity-acp:agy' },
   ]);
 });
+
+it('delivers cindy://ask links through the live bridge and cold-start buffer and drops malformed payloads', () => {
+  const { received, deliver } = connect();
+  const url = 'cindy://ask?plugin=workforce-ai-analysis&namespace=xd&prompt=headcount%20summary';
+  const expected = {
+    type: 'ask',
+    plugin: 'workforce-ai-analysis',
+    namespace: 'xd',
+    prompt: 'headcount summary',
+  };
+  handleIncomingDeepLink(url, 'open-url');
+  expect(takePendingDeepLink()).toEqual(expected);
+  deliver({ type: 'ask', plugin: 'cindy-github', namespace: null, extra: 'drop' });
+  deliver({ type: 'ask' });
+  deliver({ type: 'ask', plugin: '../escape', prompt: 'hi' });
+  deliver({ type: 'ask', namespace: 'xd', prompt: 'hi' });
+  deliver({ type: 'ask', prompt: 'x'.repeat(2001) });
+  deliver({ type: 'ask', prompt: 'bad\x00char' });
+  expect(received).toEqual([
+    expected,
+    { type: 'ask', plugin: 'cindy-github', namespace: null },
+  ]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink(url, 'argv');
+  expect(takePendingDeepLink()).toEqual(expected);
+  expect(takePendingDeepLink()).toBeNull();
+});

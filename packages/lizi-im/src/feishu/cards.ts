@@ -1,21 +1,72 @@
-import type { InteractiveCardSpec, StreamingProcessRecord } from '../types.js';
+import type {
+  InteractiveCardSpec,
+  StreamingPlanSnapshot,
+  StreamingProcessRecord,
+} from '../types.js';
 import { collectXdtImageRefs } from '../xdtRefs.js';
 import { messages as transportMessages } from './messages.js';
-import { getScope } from './moduleScope.js';
 import { spaceReplyEmphasis } from './replyEmphasis.js';
-import { rewriteFeishuSessionLinks } from './sessionLinks.js';
 
-function resolveShareBaseUrl(explicit?: string | null): string | null {
-  if (explicit !== undefined) return explicit;
-  try {
-    return getScope().shareBaseUrl?.() ?? null;
-  } catch {
-    return null;
-  }
+function escapeFeishuHtmlText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function formatCardMarkdown(text: string, shareBaseUrl?: string | null): string {
-  return stripInlineCode(rewriteFeishuSessionLinks(text, resolveShareBaseUrl(shareBaseUrl)));
+function sanitizeFeishuPlanLine(text: string): string {
+  return stripSegmentInlineCode(text.replace(/`{3,}/g, "'''")).replace(/`/g, "'");
+}
+
+function escapeFeishuBoldText(text: string): string {
+  return escapeFeishuHtmlText(sanitizeFeishuPlanLine(text)).replace(/\*/g, '∗');
+}
+
+export function formatFeishuPlanMarkdown(plan: StreamingPlanSnapshot): string {
+  const lines: string[] = [];
+  if (plan.omittedBefore && plan.omittedBefore > 0 && plan.omittedBeforeLabel) {
+    lines.push(
+      `<font color='grey'>${escapeFeishuHtmlText(sanitizeFeishuPlanLine(plan.omittedBeforeLabel))}</font>`,
+    );
+  }
+  for (const item of plan.items) {
+    if (item.status === 'completed') {
+      lines.push(
+        `<font color='grey'>✓ ${escapeFeishuHtmlText(sanitizeFeishuPlanLine(item.content))}</font>`,
+      );
+    } else if (item.status === 'in_progress') {
+      lines.push(`◉ **${escapeFeishuBoldText(item.content)}**`);
+    } else {
+      lines.push(`○ ${escapeFeishuHtmlText(sanitizeFeishuPlanLine(item.content))}`);
+    }
+  }
+  if (plan.omittedAfter && plan.omittedAfter > 0 && plan.omittedAfterLabel) {
+    lines.push(
+      `<font color='grey'>${escapeFeishuHtmlText(sanitizeFeishuPlanLine(plan.omittedAfterLabel))}</font>`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function planPanelElement(plan: StreamingPlanSnapshot, expanded: boolean): unknown {
+  return {
+    tag: 'collapsible_panel',
+    expanded,
+    header: {
+      title: { tag: 'plain_text', content: plan.title },
+      background_color: 'grey',
+      vertical_align: 'center',
+      icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '16px 16px' },
+      icon_position: 'right',
+      icon_expanded_angle: -180,
+    },
+    border: { color: 'grey', corner_radius: '5px' },
+    vertical_spacing: '8px',
+    padding: '8px 12px 8px 12px',
+    elements: [
+      {
+        tag: 'markdown',
+        content: formatFeishuPlanMarkdown(plan),
+      },
+    ],
+  };
 }
 
 function stripInlineCode(text: string): string {
@@ -84,10 +135,7 @@ function chunkButtons<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
-export function buildInteractiveCardV1(
-  spec: InteractiveCardSpec,
-  shareBaseUrl?: string | null,
-): unknown {
+export function buildInteractiveCardV1(spec: InteractiveCardSpec): unknown {
   const elements: unknown[] = [];
   const list = spec.buttonLayout === 'list';
 
@@ -100,7 +148,7 @@ export function buildInteractiveCardV1(
   if (spec.body) {
     elements.push({
       tag: 'div',
-      text: { tag: 'lark_md', content: formatCardMarkdown(spec.body, shareBaseUrl) },
+      text: { tag: 'lark_md', content: stripInlineCode(spec.body) },
     });
   }
   if (spec.buttons.length > 0) {
@@ -132,18 +180,22 @@ export function buildInteractiveCardV1(
 export function buildMarkdownCardV2(
   text: string,
   footerNote?: string,
-  shareBaseUrl?: string | null,
+  plan?: StreamingPlanSnapshot | null,
 ): unknown {
-  const elements: unknown[] = [
-    {
+  const elements: unknown[] = [];
+  if (plan && plan.items.length > 0) {
+    elements.push(planPanelElement(plan, true));
+  }
+  if (text.trim().length > 0 || elements.length === 0) {
+    elements.push({
       tag: 'markdown',
-      content: formatCardMarkdown(spaceReplyEmphasis(text), shareBaseUrl),
-    },
-  ];
+      content: stripInlineCode(spaceReplyEmphasis(text)),
+    });
+  }
   if (footerNote) {
     elements.push({
       tag: 'markdown',
-      content: `<font color='grey'>${footerNote.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</font>`,
+      content: `<font color='grey'>${escapeFeishuHtmlText(footerNote)}</font>`,
       text_size: 'notation',
     });
   }
@@ -160,13 +212,12 @@ function mixedBodyElements(
   text: string,
   imageMap: Map<string, string>,
   appendImageKeys?: ReadonlyArray<string>,
-  shareBaseUrl?: string | null,
 ): unknown[] {
   const elements: unknown[] = [];
   let lastIdx = 0;
   for (const ref of collectXdtImageRefs(text)) {
     const before = text.slice(lastIdx, ref.start);
-    if (before) elements.push({ tag: 'markdown', content: formatCardMarkdown(before, shareBaseUrl) });
+    if (before) elements.push({ tag: 'markdown', content: stripInlineCode(before) });
     const { alt, url } = ref;
     const key = imageMap.get(url);
     if (key) {
@@ -184,7 +235,7 @@ function mixedBodyElements(
     lastIdx = ref.end;
   }
   const tail = text.slice(lastIdx);
-  if (tail) elements.push({ tag: 'markdown', content: formatCardMarkdown(tail, shareBaseUrl) });
+  if (tail) elements.push({ tag: 'markdown', content: stripInlineCode(tail) });
   if (appendImageKeys && appendImageKeys.length > 0) {
     for (const key of appendImageKeys) {
       elements.push({
@@ -197,10 +248,27 @@ function mixedBodyElements(
   return elements;
 }
 
-function processPanelElement(
-  process: StreamingProcessRecord,
-  shareBaseUrl?: string | null,
-): unknown {
+function processPanelElement(process: StreamingProcessRecord): unknown {
+  const elements: unknown[] = [];
+  const hasPlan = Boolean(process.plan && process.plan.items.length > 0);
+  const hasLines = process.lines.length > 0;
+  if (hasPlan && process.plan) {
+    elements.push({
+      tag: 'markdown',
+      content: formatFeishuPlanMarkdown(process.plan),
+      text_size: 'notation',
+    });
+    if (hasLines) {
+      elements.push({ tag: 'hr' });
+    }
+  }
+  if (hasLines || !hasPlan) {
+    elements.push({
+      tag: 'markdown',
+      content: stripInlineCode(process.lines.join('\n')),
+      text_size: 'notation',
+    });
+  }
   return {
     tag: 'collapsible_panel',
     expanded: false,
@@ -214,13 +282,7 @@ function processPanelElement(
     border: { color: 'grey', corner_radius: '5px' },
     vertical_spacing: '8px',
     padding: '8px 8px 8px 8px',
-    elements: [
-      {
-        tag: 'markdown',
-        content: formatCardMarkdown(process.lines.join('\n'), shareBaseUrl),
-        text_size: 'notation',
-      },
-    ],
+    elements,
   };
 }
 
@@ -229,20 +291,28 @@ export interface ReplyCardSpec {
   imageMap: Map<string, string> | null;
   appendImageKeys?: ReadonlyArray<string>;
   process?: StreamingProcessRecord;
+  plan?: StreamingPlanSnapshot;
   partNote?: string;
   footerNote?: string;
-  shareBaseUrl?: string | null;
 }
 
 export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
   const text = spaceReplyEmphasis(spec.text);
+  const hasImages = spec.imageMap !== null || Boolean(spec.appendImageKeys?.length);
   const body =
-    spec.imageMap === null && !spec.appendImageKeys?.length
-      ? [{ tag: 'markdown', content: formatCardMarkdown(text, spec.shareBaseUrl) }]
-      : mixedBodyElements(text, spec.imageMap ?? new Map(), spec.appendImageKeys, spec.shareBaseUrl);
-  if (body.length === 0) body.push({ tag: 'markdown', content: transportMessages.streaming.emptyReply });
+    !hasImages
+      ? text.trim().length > 0
+        ? [{ tag: 'markdown', content: stripInlineCode(text) }]
+        : []
+      : mixedBodyElements(text, spec.imageMap ?? new Map(), spec.appendImageKeys);
   const elements: unknown[] = [];
-  if (spec.process) elements.push(processPanelElement(spec.process, spec.shareBaseUrl));
+  const plan = spec.process ? spec.process.plan : spec.plan;
+  const hasPlan = !!plan?.items.length;
+  if (spec.process) elements.push(processPanelElement(spec.process));
+  else if (plan && hasPlan) elements.push(planPanelElement(plan, true));
+  if (body.length === 0 && !hasPlan) {
+    body.push({ tag: 'markdown', content: transportMessages.streaming.emptyReply });
+  }
   elements.push(...body);
   if (spec.partNote) {
     elements.push({
@@ -254,7 +324,7 @@ export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
   if (spec.footerNote) {
     elements.push({
       tag: 'markdown',
-      content: `<font color='grey'>${spec.footerNote.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</font>`,
+      content: `<font color='grey'>${escapeFeishuHtmlText(spec.footerNote)}</font>`,
       text_size: 'notation',
     });
   }

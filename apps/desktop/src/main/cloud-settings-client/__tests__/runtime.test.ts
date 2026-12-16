@@ -1,3 +1,4 @@
+import { CindyAuthClient } from '@cindy/auth-client';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { fixture } from './fixture';
@@ -37,6 +38,7 @@ vi.mock('../../authManager', () => ({
   },
 }));
 vi.mock('../../appSessionState', () => ({
+  onAppSessionInvalidated: () => () => {},
   isAppSessionBoundaryPending: () => mock.pending,
   peekCommittedAppSession: () => ({
     mode: mock.mode,
@@ -44,6 +46,7 @@ vi.mock('../../appSessionState', () => ({
     generation: mock.generation,
   }),
 }));
+vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'zh-CN', t: () => 'Cloud login' }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpointForRealm: () => mock.baseUrl }));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: (event: { trusted: boolean }) => {
@@ -176,8 +179,6 @@ it('makes no CIS request from any entry point while signed out', async () => {
     ['instanceList', {}],
     ['instanceCapacity', {}],
     ['instanceClaim', {}],
-    ['instanceInitialize', { deviceId }],
-    ['instanceLoginStart', { deviceId }],
     ['instanceRead', { deviceId }],
     ['instancePower', { deviceId, action: 'wake' }],
     ['instanceUpgrade', { deviceId, requestId: '00000000-0000-4000-8000-000000000000' }],
@@ -290,4 +291,123 @@ it('checks the owned login-required target without requesting maintenance or wak
   await expect(open(event, { deviceId: 'cloud-a' })).rejects.toThrow('CLOUD_SETTINGS_UNAVAILABLE');
   expect(mock.fetch).toHaveBeenCalledTimes(2);
   expect(mock.fetch.mock.calls.every(([url, init]) => String(url).endsWith('/manage/instances') && init?.method === 'GET')).toBe(true);
+});
+
+it('refuses window creation when the trusted opener navigates during target lookup', async () => {
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<Response>();
+  mock.fetch.mockImplementationOnce(() => { started.resolve(); return resume.promise; });
+  const opening = handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId: 'cloud-a' });
+  await started.promise;
+  sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  resume.resolve(Response.json({ instances: [{ instanceId: 'instance-a', deviceId: 'cloud-a', nameSequence: 1,
+    customLabel: null, status: { instanceId: 'instance-a', deviceId: 'cloud-a', desiredState: 'stopped', runtimeState: 'missing',
+      image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
+      latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true } }] }));
+  await expect(opening).rejects.toThrow('SCOPE_CHANGED');
+  expect(createWindow).not.toHaveBeenCalled();
+});
+
+it('blocks the native Auth request when its opener navigates before the SDK sends', async () => {
+  const child = Object.assign(new EventEmitter(), { id: 22, send: vi.fn(), isDestroyed: () => false });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: child, isDestroyed: () => false, isMinimized: () => false, isVisible: () => false,
+    isFullScreen: () => false, hide: vi.fn(), destroy: vi.fn(), setTitle: vi.fn(),
+  });
+  createWindow.mockReturnValueOnce(win as never);
+  const deviceId = 'cloud-a';
+  const target = { instanceId: 'instance-a', customLabel: null, deviceId, nameSequence: 1,
+    status: { instanceId: 'instance-a', deviceId, desiredState: 'running', runtimeState: 'missing',
+      image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
+      latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true, ownership: { orgSlug: null } } };
+  mock.fetch.mockImplementation(async url => {
+    if (String(url).endsWith('/manage/instances')) return Response.json({ instances: [target] });
+    throw new Error('unexpected dispatch');
+  });
+  const original = CindyAuthClient.prototype.getProviders;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const providers = vi.spyOn(CindyAuthClient.prototype, 'getProviders').mockImplementationOnce(async function (this: CindyAuthClient) {
+    entered.resolve();
+    await resume.promise;
+    return original.call(this);
+  });
+  try {
+    await handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId });
+    const childEvent = { sender: child, trusted: true };
+    const { generation } = await handler(CLOUD_LOGIN_WINDOW.ready)(childEvent, {}) as { generation: number };
+    const login = handler(CLOUD_LOGIN_WINDOW.start)(childEvent, { generation });
+    await entered.promise;
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    resume.resolve();
+    await expect(login).rejects.toThrow();
+    expect(mock.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/instance-login/api/manage/instances', '/instance-login/api/manage/instances',
+    ]);
+  } finally { resume.resolve(); providers.mockRestore(); }
+});
+
+it('advances login generation monotonically when closing and reopening the same window', async () => {
+  let pageState: { generation: number; target: { deviceId: string } | null } = { generation: -1, target: null };
+  let visible = false;
+  const child = Object.assign(new EventEmitter(), {
+    id: 23,
+    isDestroyed: () => false,
+    send: vi.fn((channel: string, payload: unknown) => {
+      if (channel === CLOUD_LOGIN_WINDOW.changed) {
+        const next = payload as typeof pageState;
+        if (next.generation >= pageState.generation) pageState = next;
+      }
+    }),
+  });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: child,
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => visible,
+    isFullScreen: () => false,
+    show: vi.fn(() => { visible = true; win.emit('show'); }),
+    focus: vi.fn(),
+    restore: vi.fn(),
+    hide: vi.fn(() => { visible = false; win.emit('hide'); }),
+    destroy: vi.fn(),
+    setTitle: vi.fn(),
+  });
+  createWindow.mockReturnValueOnce(win as never);
+  const deviceId = 'cloud-a';
+  const target = { instanceId: 'instance-a', customLabel: null, deviceId, nameSequence: 1,
+    status: { instanceId: 'instance-a', deviceId, desiredState: 'running', runtimeState: 'missing',
+      image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
+      latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true, ownership: { orgSlug: null } } };
+  mock.fetch.mockImplementation(async url => {
+    if (String(url).endsWith('/manage/instances')) return Response.json({ instances: [target] });
+    throw new Error(`unexpected dispatch ${String(url)}`);
+  });
+  const providers = vi.spyOn(CindyAuthClient.prototype, 'getProviders').mockResolvedValue({
+    region: 'cn', attribution: 'phone', phone: true, email: false, social: [],
+  });
+  try {
+    const childEvent = { sender: child, trusted: true };
+    await handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId });
+    const first = await handler(CLOUD_LOGIN_WINDOW.ready)(childEvent, {}) as typeof pageState;
+    await handler(CLOUD_LOGIN_WINDOW.presented)(childEvent, {});
+    expect(pageState.target?.deviceId).toBe(deviceId);
+    expect(pageState.generation).toBe(first.generation);
+
+    await handler(CLOUD_LOGIN_WINDOW.close)(childEvent, { generation: first.generation });
+    expect(pageState.target).toBeNull();
+    const closedGeneration = pageState.generation;
+    expect(closedGeneration).toBeGreaterThan(first.generation);
+
+    await handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId });
+    expect(createWindow).toHaveBeenCalledTimes(1);
+    expect(pageState.target?.deviceId).toBe(deviceId);
+    expect(pageState.generation).toBeGreaterThan(closedGeneration);
+
+    const started = await handler(CLOUD_LOGIN_WINDOW.start)(childEvent, { generation: pageState.generation }) as { handle: string };
+    expect(started.handle).toBeTruthy();
+
+    await handler(CLOUD_LOGIN_WINDOW.close)(childEvent, { generation: first.generation });
+    expect(pageState.target?.deviceId).toBe(deviceId);
+  } finally { providers.mockRestore(); }
 });

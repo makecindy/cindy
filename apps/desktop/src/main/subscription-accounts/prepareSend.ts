@@ -1,10 +1,11 @@
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readAccountBinding, readPool } from './store.js';
-import { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome } from './runtime.js';
+import { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome, isOrphanedCodexAccount } from './runtime.js';
 import { readTaskPoolAccount } from './taskAccount.js';
 import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyPoolMember } from './apiKeyMembers.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 
 interface PrepareAccountSendDeps {
   readSession(id: string): Promise<SessionRowSnapshot | null>;
@@ -40,7 +41,7 @@ export async function prepareSubscriptionAccountForSend(
       || latest.agentKind !== row.agentKind || latest.sdkSessionId !== row.sdkSessionId
       || latest.remoteHostId !== row.remoteHostId || latest.agentDeviceId !== row.agentDeviceId
       || latest.model !== row.model) throw new Error('The task route changed');
-    historyAccountId = home ? codexSubscriptionAccountForHistoryHome(home) : undefined;
+    historyAccountId = home ? codexSubscriptionAccountForHistoryHome(home, sessionId) : undefined;
   }
   const task = row && readTaskPoolAccount(sessionId, row, historyAccountId);
   if (!task || (task.previousProviderId && !deps.moveRoute)) return false;
@@ -51,23 +52,39 @@ export async function prepareSubscriptionAccountForSend(
     ?? (provider === 'openai' ? apiKeyPoolMember(task.accountId) : undefined);
   if (original && !original.paused) return false;
   if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
+  const orphan = row?.agentKind === 'codex' && row.providerId === 'openai' && task.providerId === 'openai'
+    && isOrphanedCodexAccount(sessionId, task.accountId);
+  if (orphan && await readModelGroupRoutedAccount(sessionId, 'openai')) return false;
   if (!(await subscriptionRouteAllowsModel(task.providerId, row!.model ?? undefined)))
     throw new Error('No subscription account is available');
   assertOwner();
 
-  const lease = await acquireSubscriptionAccount(task.providerId, row!.model ?? undefined, [], false, {
-    includeApiKeys: true, agent: row?.agentKind === 'pi' ? 'pi' : 'codex',
-  });
+  const lease = orphan
+    ? await acquireSubscriptionAccount('openai', row.model ?? undefined, [], false, {
+      agent: 'codex', resuming: false, planQuotaOnly: true, exclude: new Set([task.accountId]),
+    })
+    : await acquireSubscriptionAccount(task.providerId, row!.model ?? undefined, [], false, {
+      includeApiKeys: true, agent: row?.agentKind === 'pi' ? 'pi' : 'codex',
+    });
   if (!lease) throw new Error('No subscription account is available');
   try {
     const assertCurrent = () => {
       assertOwner();
       lease.assertDispatchable();
       const current = readTaskPoolAccount(sessionId, row!, historyAccountId);
-      if (current?.providerId !== task.providerId || current.accountId !== task.accountId)
+      if (current?.providerId !== task.providerId || current.accountId !== task.accountId
+        || (orphan && !isOrphanedCodexAccount(sessionId, task.accountId)))
         throw new Error('The task subscription account changed');
       if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
     };
+    if (orphan) {
+      assertCurrent();
+      const latest = await deps.readSession(sessionId);
+      assertOwner();
+      if (!latest || latest.status !== row.status || latest.providerId !== row.providerId
+        || latest.agentKind !== row.agentKind || latest.sdkSessionId !== row.sdkSessionId
+        || latest.remoteHostId || latest.agentDeviceId || latest.model !== row.model) throw new Error('The task route changed');
+    }
     assertCurrent();
     await deps.rebuild(sessionId, assertCurrent);
     assertCurrent();
@@ -77,7 +94,7 @@ export async function prepareSubscriptionAccountForSend(
       await deps.moveRoute!(sessionId, task.providerId, assertCurrent, task.previousProviderId);
       assertCurrent();
     }
-    await lease.bind([`task:${sessionId}`]);
+    await lease.bind([`task:${sessionId}`], orphan ? assertCurrent : undefined);
     lease.reserveForTask(sessionId);
     return true;
   } finally {

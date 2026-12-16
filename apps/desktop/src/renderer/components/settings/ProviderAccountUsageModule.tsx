@@ -58,13 +58,16 @@ const CARD_FOR_USAGE_KIND = {
   'zhipu-coding-plan-quota': 'zhipu',
 } as const satisfies Record<ProviderAccountUsageSnapshot['kind'], string>;
 
-export function ProviderAccountUsageModule({
-  provider,
-  reader,
-}: {
+interface ProviderAccountUsageModuleProps {
   provider?: ProviderView;
   reader?: Parameters<typeof useProviderAccountUsage>[4];
-}) {
+}
+
+export function ProviderAccountUsageModule(props: ProviderAccountUsageModuleProps) {
+  return <ProviderAccountUsageContent key={props.provider?.id} {...props} />;
+}
+
+function ProviderAccountUsageContent({ provider, reader }: ProviderAccountUsageModuleProps) {
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
@@ -92,8 +95,11 @@ export function ProviderAccountUsageModule({
     setBailianFailure(null);
     try {
       const result = await pageApi.maker.setBailianQuotaConnection({ providerId: provider.id, action, ...(confirmationId ? { confirmationId } : {}) });
-      if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
-      usage.refresh();
+      const refreshFromDisconnectEvent = bailian && action === 'disconnect' && pageApi.maker?.onBailianQuotaChanged;
+      if (!refreshFromDisconnectEvent) {
+        if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
+        usage.refresh();
+      }
     } catch {
       setBailianFailure('unknown');
     } finally { setBailianBusy(false); }

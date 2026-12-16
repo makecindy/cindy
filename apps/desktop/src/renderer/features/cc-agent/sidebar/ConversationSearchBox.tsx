@@ -123,6 +123,7 @@ import { remoteProjectsStore, useRemoteRecentWorkdirs } from '@/features/device-
 import { conversationSearchResultKey } from '@/lib/conversationSearchFanout';
 import {
   projectKeyComparisonKey,
+  projectSearchSessionIds,
   type ProjectNode as ProjectNodeData,
 } from '../lib/projectGrouping';
 import {
@@ -324,7 +325,7 @@ export function useConversationSearch({
     });
     let indexedSessionIds = selectedProjects
       .filter((project) => project.deviceLinkDeviceId == null)
-      .flatMap((project) => project.sessions.map((session) => session.id));
+      .flatMap((project) => projectSearchSessionIds(project));
     const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
     const lockedMatchesSelection =
       lockedProjectComparisonKey != null &&

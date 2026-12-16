@@ -7,7 +7,8 @@ import type { MobileUser } from '@/auth/AuthContext';
 const h = vi.hoisted(() => ({
   disk: new Map<string, string>(), push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), dismiss: vi.fn(), reset: vi.fn(), accountGeneration: 1,
   user: { id: 'account', passportId: 'passport', membershipKind: 'personal', orgId: null } as MobileUser,
-  sessions: [] as import('@/session/types').RemoteSession[], upsert: vi.fn(), get: vi.fn(), set: vi.fn(), routes: [] as Array<{ name: string; params?: unknown }>,
+  sessions: [] as import('@/session/types').RemoteSession[], sessionDevices: new Map<string, string>(),
+  upsert: vi.fn(), rebind: vi.fn(() => true), get: vi.fn(), set: vi.fn(), routes: [] as Array<{ name: string; params?: unknown }>,
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ dismissTo: h.dismissTo, dismiss: h.dismiss, replace: h.replace }), useNavigation: () => ({ reset: h.reset, getState: () => ({ key: 'test-stack', routeKeySeq: 10, stale: false, type: 'stack', routeNames: ['resources/[collectionId]', 'sessions/[sessionId]', 'devices/index'], routes: h.routes, index: h.routes.length - 1 }) }) }));
 vi.mock('react-native', () => ({ Keyboard: { dismiss() {} } }));
@@ -15,7 +16,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: h.user, accountGeneration: h.accountGeneration, initialized: true, isAuthenticated: true }) }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: h.get, setItem: h.set } }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => h.sessions, getSessionDeviceId: () => undefined, upsertDeviceSession: h.upsert } }));
+vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => h.sessions, getSessionDeviceId: (id: string) => h.sessionDevices.get(id), upsertDeviceSession: h.upsert, rebindCompanionSessionDevice: h.rebind } }));
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
 import { homeNavigationOwner, useHomeMode, useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { readHomeNavigationPreferences, saveHomeNavigationPreferences } from '@/session/homeViewPreferenceStore';
@@ -38,6 +39,16 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 describe('header/home shared navigation', () => {
+  it('forwards completion acknowledgement to the actual accepted host navigation', async () => {
+    let accept: (() => void) | undefined;
+    const opened = vi.fn();
+    await render((_href, onAccepted) => { accept = onAccepted; });
+    await act(async () => result.openTeammate(teammate, { onOpened: opened }));
+    expect(opened).not.toHaveBeenCalled();
+    expect(accept).toBeTypeOf('function');
+    act(() => accept!());
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
   it('keeps the startup gate idle while teammate navigation and home preferences change', async () => {
     const releaseSplash = vi.fn();
     let gateRenders = 0;
@@ -334,4 +345,27 @@ it('opens a disk-cached canonical chat without a task row, seeds presentation on
   await act(async () => result.openTeammate(linked));
   expect(h.upsert).toHaveBeenCalledTimes(1);
   expect(h.sessions[0].model).toBe('real-model');
+});
+
+it('rebinds a stale bot session from an old computer when opening the teammate on its new home computer', async () => {
+  const moved = {
+    ...teammate,
+    key: 'new-mini:writer',
+    host: { deviceId: 'new-mini', deviceName: 'New Mini' },
+    item: { ...teammate.item, links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'moved-chat' } }] },
+  };
+  h.sessions = [{
+    id: 'moved-chat', userId: h.user.id, source: 'bot', title: 'Writer', workingDir: null,
+    workspaceKind: 'dialogue', model: '', effort: '', permissionMode: 'ask', fastMode: false,
+    agentKind: 'cc', status: 'active', userSendAt: null, createdAt: '', updatedAt: '',
+    deviceLinkDeviceId: 'old-mac',
+  }];
+  h.sessionDevices.set('moved-chat', 'old-mac');
+  await render();
+  await act(async () => result.openTeammate(moved));
+  expect(h.rebind).toHaveBeenCalledExactlyOnceWith('new-mini', 'New Mini', expect.objectContaining({ id: 'moved-chat', source: 'bot' }));
+  expect(h.push).toHaveBeenCalledExactlyOnceWith({ pathname: '/sessions/[sessionId]', params: {
+    sessionId: 'moved-chat', deviceId: 'new-mini', deviceName: 'New Mini', resourceCollectionId: 'teammates', resourceId: 'writer', resourceKind: 'bot',
+  } });
+  h.sessionDevices.clear();
 });

@@ -1,3 +1,5 @@
+import { hostMaintenanceSources } from './maintenance-drain.ts';
+import { idleMaintenanceSources } from './test-support/maintenance-activity.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -523,4 +525,37 @@ test('window terminal replay returns the current PTY grid even for read-only rec
   assert.equal(next.resetRequired, false);
   assert.deepEqual(next.session, page.session);
   assert.equal(fs.existsSync(path.join(root, 'prefs.json')), false);
+});
+
+test('maintenance checks a window PTY at spawn, preserves existing PTYs and permits explicit close', async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'maintenance-terminal-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  let closed = false;
+  const term = createHostWindowTerminal({
+    currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    assertNewWork() { if (closed) throw Error('maintenance'); },
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs'), publish() {}, spawn: fake.spawn,
+  });
+  const call = (route: string, id: string) => term.invoke('/api/terminal/' + route, { id, cwd: root, owner: stamp('owner') });
+  await call('create', 'old');
+  const pending = call('create', 'new');
+  closed = true;
+  await assert.rejects(pending, /maintenance/);
+  assert.equal(term.service.maintenanceActiveCount(), 1);
+  const [pty] = fake.sessions.values();
+  assert.equal(pty!.killed, false);
+  await call('stop', 'old');
+  assert.equal(term.service.maintenanceActiveCount(), 0);
+  await assert.rejects(call('restart', 'old'), /maintenance/);
+  closed = false;
+  await call('create', 'dying');
+  const retiring = [...fake.sessions.values()].at(-1)!;
+  let kills = 0;
+  retiring.kill = () => { kills++; };
+  term.service.disposeScoped();
+  assert.equal(kills, 1);
+  assert.equal(hostMaintenanceSources({ ...idleMaintenanceSources(),
+    terminal: () => term.service.maintenanceActiveCount() }).terminal(), null);
+  retiring.exit(0);
 });

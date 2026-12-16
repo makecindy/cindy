@@ -323,7 +323,11 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
       localDb: {
         sessionImport: {
           scan: async () => ({
-            candidates: candidatesExhausted ? [] : candidates,
+            candidates: candidatesExhausted ? [] : [
+              { ...candidates[0], key: 'claude:offline', title: 'Offline', missingDir: null },
+              { ...candidates[0], key: 'claude:gone', title: 'Gone', missingDir: true },
+              ...candidates,
+            ],
             hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
             sources: [{ id: 'claude', label: 'Claude Code', count: 12 }],
             sourceErrors: [],

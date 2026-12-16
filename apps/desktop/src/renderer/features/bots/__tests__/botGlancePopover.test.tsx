@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
+import * as openBotGlanceTabModule from '@/features/right-sidebar/lib/openBotGlanceTab';
+import type { RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -194,5 +196,57 @@ describe('BotGlanceButton', () => {
     expect(rows()).toEqual(['PR title 4', 'file-3.pdf', 'PR title 2', 'file-1.pdf']);
     fireEvent.click(screen.getByText('bots.glance.showLess'));
     expect(rows()).toHaveLength(3);
+  });
+
+  it('ensures an overview glance tab when switching partners with an open right sidebar, and skips when collapsed', async () => {
+    const ensureSpy = vi.spyOn(openBotGlanceTabModule, 'ensureBotGlanceOverviewTab').mockResolvedValue(null);
+    try {
+      let collapsed = true;
+      let detached = false;
+      const listeners = new Set<() => void>();
+      const host: RightSidebarHostBridge = {
+        isCollapsed: () => collapsed,
+        subscribeCollapsed: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        isDetached: () => detached,
+        getVisibleTabId: () => null,
+        subscribeVisibleTab: () => () => undefined,
+        setAvailable: () => undefined,
+        setSessionId: () => undefined,
+        setWorkdir: () => undefined,
+      };
+      const partnerA: BotChatIdentity = { id: 'bot-a', name: 'Partner A', sessionId: 'chat-a' };
+      const partnerB: BotChatIdentity = { id: 'bot-b', name: 'Partner B', sessionId: 'chat-b' };
+
+      const view = render(<BotGlanceButton bot={partnerA} cloudHome={false} rightSidebarHost={host} />);
+      expect(ensureSpy).not.toHaveBeenCalled();
+
+      collapsed = false;
+      act(() => {
+        listeners.forEach((listener) => listener());
+      });
+      view.rerender(<BotGlanceButton bot={partnerA} cloudHome={false} rightSidebarHost={host} />);
+      await waitFor(() => expect(ensureSpy).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'chat-a',
+        bot: partnerA,
+      }));
+
+      view.rerender(<BotGlanceButton bot={partnerB} cloudHome={false} rightSidebarHost={host} />);
+      await waitFor(() => expect(ensureSpy).toHaveBeenCalledTimes(2));
+      expect(ensureSpy).toHaveBeenLastCalledWith({
+        sessionId: 'chat-b',
+        bot: partnerB,
+      });
+
+      detached = true;
+      view.rerender(<BotGlanceButton bot={partnerB} cloudHome={false} rightSidebarHost={host} />);
+      detached = false;
+      view.rerender(<BotGlanceButton bot={partnerB} cloudHome={false} rightSidebarHost={host} />);
+      await waitFor(() => expect(ensureSpy).toHaveBeenCalledTimes(3));
+    } finally {
+      ensureSpy.mockRestore();
+    }
   });
 });

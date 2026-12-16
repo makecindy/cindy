@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import i18next from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import {
@@ -8,18 +9,25 @@ import {
   MAKER_MEMORY_REMOTE_ACTION,
   MAKER_MEMORY_REMOTE_COLLECTION_ID,
 } from '@cindy/maker-shared/maker-memory-remote';
+import zhCNCommon from '@/i18n/locales/zh-CN';
 
 const h = vi.hoisted(() => ({
   alert: vi.fn(),
   invoke: vi.fn(),
   openLink: vi.fn(async () => {}),
+  language: 'en',
+  translate: null as ((key: string, values?: Record<string, string>) => string) | null,
 }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    i18n: { language: 'en' },
+    i18n: { language: h.language },
     t: (key: string, values?: Record<string, string>) =>
-      values?.title ? `${key}:${values.title}` : key,
+      h.translate
+        ? h.translate(key, values)
+        : values?.title
+          ? `${key}:${values.title}`
+          : key,
   }),
 }));
 
@@ -107,6 +115,8 @@ beforeEach(() => {
   h.invoke.mockReset();
   h.openLink.mockReset();
   h.openLink.mockResolvedValue(undefined);
+  h.language = 'en';
+  h.translate = null;
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -336,5 +346,68 @@ describe('MakerMemoryEntrySheet', () => {
     await settle();
 
     expect(host.textContent).toContain('devices.companionProfile.memoryMissing');
+  });
+
+  it('renders localized delete row and confirmation button labels from zh-CN resources', async () => {
+    const zhI18n = i18next.createInstance();
+    await zhI18n.init({
+      lng: 'zh-CN',
+      defaultNS: 'common',
+      ns: ['common'],
+      resources: { 'zh-CN': { common: zhCNCommon } },
+      interpolation: { escapeValue: false },
+      returnNull: false,
+    });
+    h.language = 'zh-CN';
+    h.translate = (key, values) => zhI18n.t(key, values);
+
+    const detail = {
+      filename: 'user_reply-style.md',
+      type: 'user' as const,
+      title: '回复风格偏好',
+      description: '回复风格偏好说明',
+      body: '保持简明直接。',
+      updatedAt: '2026-12-10T10:00:00.000Z',
+    };
+    const onClose = vi.fn();
+
+    h.invoke.mockResolvedValueOnce({
+      effects: [],
+      result: {
+        ok: true,
+        value: {
+          scopeKey: '__user__',
+          scope: { scopeKey: '__user__', kind: 'user', count: 1 },
+          detail,
+        },
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <MakerMemoryEntrySheet
+          visible
+          onClose={onClose}
+          deviceId="mac-studio"
+          online
+          target={{ filename: detail.filename, title: detail.title, scope: 'user' }}
+        />,
+      );
+    });
+    await settle();
+
+    const deleteButton = host.querySelector('[data-testid="makerMemory.delete"]') as HTMLButtonElement;
+    expect(deleteButton.textContent).toBe('删除');
+
+    await act(async () => deleteButton.click());
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    const [alertTitle, alertMessage, buttons] = h.alert.mock.calls[0]!;
+    expect(alertTitle).toBe('删除这条记忆？');
+    expect(alertMessage).toBe('Cindy 之后不会再参考「回复风格偏好」。');
+    expect(buttons).toMatchObject([
+      { text: '取消', style: 'cancel' },
+      { text: '删除', style: 'destructive' },
+    ]);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

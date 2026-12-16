@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   acquireConcurrencySlot,
@@ -15,9 +17,15 @@ import {
 } from '../run-ts7-typecheck.mjs';
 import {
   HEAP_LIMIT_MB,
+  checkDesktopShard,
   memoryReport,
   parseMemoryUsedMb,
 } from '../../apps/desktop/scripts/typecheck-shard.mjs';
+import {
+  DESKTOP_TYPECHECK_SHARDS,
+  resolveTypecheckShardConcurrency,
+  runDesktopTypecheckShards,
+} from '../../apps/desktop/scripts/typecheck-all.mjs';
 
 const tempDirs = [];
 function makeTempDir() {
@@ -41,6 +49,8 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
     assert.equal(resolveLocalConcurrency({ CINDY_TYPECHECK_CONCURRENCY: '0' }, 64 * GiB), 0);
     assert.equal(resolveLocalConcurrency({ CINDY_TYPECHECK_CONCURRENCY: '3' }, 16 * GiB), 3);
     assert.equal(resolveLocalConcurrency({ CI: 'true' }, 16 * GiB), 0);
+    assert.equal(resolveLocalConcurrency({ CI: '1' }, 16 * GiB), 0);
+    assert.equal(resolveLocalConcurrency({ CI: 'false' }, 16 * GiB), 1);
     assert.equal(resolveLocalConcurrency({ GITHUB_ACTIONS: 'true' }, 64 * GiB), 0);
   });
 
@@ -212,5 +222,122 @@ describe('acquireConcurrencySlot', () => {
     assert.equal(notices.length, 1);
     assert.match(notices[0], /desktop:main/);
     waiter.release();
+  });
+});
+
+describe('desktop parallel typecheck shard runner', () => {
+  it('rechecks imported exports after restoring older files and clears diagnostics after repair', async () => {
+    const env = { ...process.env, CI: 'false', GITHUB_ACTIONS: 'false', CINDY_TYPECHECK_CONCURRENCY: '1' };
+    const dir = makeTempDir();
+    const config = 'tsconfig.test.json';
+    fs.writeFileSync(path.join(dir, config), JSON.stringify({ files: ['src.ts', 'api.ts'], compilerOptions: { types: [], skipLibCheck: true } }));
+    const input = path.join(dir, 'src.ts');
+    const api = path.join(dir, 'api.ts');
+    const check = () => checkDesktopShard(dir, config, env);
+    fs.writeFileSync(input, 'import { answer } from "./api.js"; const value: number = answer;');
+    fs.writeFileSync(api, 'export const answer = 42;');
+    assert.equal((await check()).status, 0);
+    fs.writeFileSync(api, 'export const other = 42;');
+    fs.utimesSync(api, 1, 1);
+    const missing = await check();
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stdout, /TS2305/);
+    fs.writeFileSync(api, 'export const answer = "wrong";');
+    const changed = await check();
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stdout, /TS2322/);
+    fs.writeFileSync(api, 'export const answer = 47;');
+    assert.equal((await check()).status, 0);
+    const ci = await checkDesktopShard(dir, config, { ...env, CI: '1' });
+    assert.equal(ci.status, 0);
+    assert.doesNotMatch(ci.stdout, /^Files:\s+0\s*$/m);
+  });
+
+  it('covers every shard verified by check-typecheck-shards.mjs including tsconfig.main-tests-b.json', () => {
+    const desktopDir = fileURLToPath(new URL('../../apps/desktop', import.meta.url));
+    const checkRun = spawnSync(
+      process.execPath,
+      ['scripts/check-typecheck-shards.mjs'],
+      { cwd: desktopDir, encoding: 'utf8' },
+    );
+    assert.equal(checkRun.status, 0, checkRun.stderr);
+    const verifiedShards = [...checkRun.stdout.matchAll(/\[typecheck-shards\] (tsconfig\.[^\s:]+):/g)]
+      .map((match) => match[1]);
+    assert.ok(verifiedShards.includes('tsconfig.main-tests-b.json'));
+    assert.deepEqual([...DESKTOP_TYPECHECK_SHARDS].sort(), [...verifiedShards].sort());
+    for (const tsconfig of DESKTOP_TYPECHECK_SHARDS) {
+      assert.ok(fs.existsSync(path.join(desktopDir, tsconfig)), `missing ${tsconfig}`);
+    }
+
+    const desktopPkg = JSON.parse(
+      fs.readFileSync(path.join(desktopDir, 'package.json'), 'utf8'),
+    );
+    assert.equal(desktopPkg.scripts.typecheck, 'node scripts/typecheck-all.mjs');
+  });
+
+  it('resolves shard concurrency from memory budget, explicit overrides, and CI safety', () => {
+    const GiB = 1024 ** 3;
+    assert.equal(resolveTypecheckShardConcurrency({ env: {}, totalMemBytes: 16 * GiB }), 1);
+    assert.equal(resolveTypecheckShardConcurrency({ env: {}, totalMemBytes: 32 * GiB }), 1);
+    assert.equal(resolveTypecheckShardConcurrency({ env: {}, totalMemBytes: 64 * GiB }), 2);
+    assert.equal(
+      resolveTypecheckShardConcurrency({ env: { CINDY_TYPECHECK_CONCURRENCY: '3' }, totalMemBytes: 16 * GiB }),
+      3,
+    );
+    assert.equal(
+      resolveTypecheckShardConcurrency({ env: { CINDY_TYPECHECK_CONCURRENCY: '0' }, totalMemBytes: 64 * GiB }),
+      DESKTOP_TYPECHECK_SHARDS.length,
+    );
+    assert.equal(resolveTypecheckShardConcurrency({ env: { CI: 'true' }, totalMemBytes: 64 * GiB }), 1);
+    assert.equal(resolveTypecheckShardConcurrency({ env: { GITHUB_ACTIONS: 'true' }, totalMemBytes: 64 * GiB }), 1);
+  });
+
+  it('runs shards in parallel up to the concurrency bound and preserves order and exit status', async () => {
+    const shards = ['a.json', 'b.json', 'c.json', 'd.json'];
+    let active = 0;
+    let maxActive = 0;
+    const completed = [];
+    const releases = [];
+
+    const pending = runDesktopTypecheckShards({
+      shards,
+      concurrency: 2,
+      runShard: async (tsconfig) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => releases.push(() => resolve()));
+        active -= 1;
+        return {
+          status: tsconfig === 'c.json' ? 2 : 0,
+          signal: null,
+          stdout: `${tsconfig}\n`,
+          stderr: '',
+        };
+      },
+      onShardComplete: (result) => completed.push(result.tsconfig),
+    });
+
+    while (releases.length < 2) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(active, 2);
+    releases.shift()();
+    while (releases.length < 2) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(maxActive, 2);
+    while (releases.length > 0 || completed.length < shards.length) {
+      const release = releases.shift();
+      if (release) release();
+      else await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    const results = await pending;
+    assert.equal(maxActive, 2);
+    assert.deepEqual(
+      results.map((r) => [r.tsconfig, r.status]),
+      [
+        ['a.json', 0],
+        ['b.json', 0],
+        ['c.json', 2],
+        ['d.json', 0],
+      ],
+    );
   });
 });

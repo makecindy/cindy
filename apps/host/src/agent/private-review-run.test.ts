@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { getCleanBackupPath, tryRestoreWithFallback } from '../../../desktop/src/main/localDb/backup.js';
+import { reviewRunOwnerStatus } from '../../../desktop/src/main/reviewer/reviewRunRecovery.js';
+import { readReviewRunOwner } from '../../../desktop/src/shared/reviewRun.js';
 import { fixture, invocations, rows, source } from '../test-support/private-review-fixture.js';
 
 describe('private review runs', { concurrency: 2 }, () => {
@@ -114,8 +116,14 @@ describe('private review runs', { concurrency: 2 }, () => {
     const db = openDb();
     const h = actor('host', 'old', 'reserveNew');
     assert.deepEqual(await h.next(), { paused: 'reserveNew' });
+    const raw = db.prepare("SELECT json_extract(outcome, '$.owner') FROM review_start_receipts WHERE operation_id='old'").pluck().get();
+    const owner = readReviewRunOwner(JSON.parse(String(raw)));
+    assert.ok(owner);
+    const statusWithOccupiedPid = () => reviewRunOwnerStatus(owner, { instanceId: 'observer', processId: process.pid }, () => true);
+    assert.equal(await statusWithOccupiedPid(), 'alive');
     h.child.kill('SIGKILL');
     await h.exit;
+    assert.equal(await statusWithOccupiedPid(), 'ended');
     const settle = async () => assert.deepEqual(await recover('old'), { phase: 'interrupted', token: null });
     if (first === 'recover') await settle();
     const d = actor('desktop', 'new', 'card-created');

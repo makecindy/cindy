@@ -22,7 +22,7 @@ import {
   relayStatusHint,
   relayStatusLabel,
 } from '@/device-link/remoteStatus';
-import { i18n } from '@/i18n';
+import { ensureLocaleResources, i18n } from '@/i18n';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
 
 beforeAll(async () => {
@@ -144,6 +144,7 @@ describe('remoteStatus', () => {
   });
 
   it('only uses a known computer name in remote guidance', () => {
+    ensureLocaleResources('ja');
     const otherLocaleLabel = i18n.getResource('ja', 'common', 'devices.cloudCompanion.unknownDevice');
     expect(typeof otherLocaleLabel).toBe('string');
     for (const label of [null, '  ', ' fixture-host ', 'another computer', otherLocaleLabel]) {

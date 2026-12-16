@@ -15,6 +15,7 @@ export interface ProvidersSnapshot {
   ownerGeneration: number;
   providers: ProviderView[];
   providerOrder: string[];
+  byokReadUnavailable?: boolean;
   disabledProviders?: Record<string, boolean>;
   hiddenProviders?: Record<string, boolean>;
 }
@@ -72,6 +73,7 @@ export async function loadProvidersSnapshot(): Promise<ProvidersSnapshot> {
     dataOwnerId: result.dataOwnerId,
     ownerGeneration: result.ownerGeneration,
     providers: result.providers,
+    ...(result.byokReadUnavailable ? { byokReadUnavailable: true } : {}),
     providerOrder: result.providerOrder,
     disabledProviders: result.disabledProviders,
     hiddenProviders: result.hiddenProviders,

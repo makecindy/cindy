@@ -16,6 +16,7 @@ export interface ConcurrentInstanceScanDeps {
   selfPid(): number;
   isPidAlive(pid: number): boolean;
   readProcessIdentity?(pid: number): ProcessIdentitySnapshot | null;
+  samePhysicalDirectory?(left: string, right: string): Promise<boolean>;
   unlink?(file: string): Promise<void>;
 }
 
@@ -292,7 +293,8 @@ export async function findConcurrentLiveInstancePids(
     if (candidate === null || candidate.pid === selfPid) continue;
     if (
       candidate.userDataDir !== undefined &&
-      !isSameUserDataDir(candidate.userDataDir, userDataDir, process.platform)
+      !isSameUserDataDir(candidate.userDataDir, userDataDir, process.platform) &&
+      !(await deps.samePhysicalDirectory?.(candidate.userDataDir, userDataDir))
     ) {
       continue;
     }

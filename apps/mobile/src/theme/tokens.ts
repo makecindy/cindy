@@ -730,6 +730,7 @@ export const textStyles = {
 } as const;
 
 export const iconSize = {
+  xxs: 10,
   xs: 12,
   sm: 14,
   md: 16,

@@ -11,8 +11,12 @@ import {
   noteInteractionRouteSteer,
   type InteractionHandler,
 } from '../interactionRouter';
-import { beginUnattendedTurn } from '../../mcp-integrations/unattendedTurn';
-import { takeUnattendedPlanReviewDeclines } from '../../mcp-integrations/unattendedTurn';
+import {
+  beginUnattendedTurn,
+  takeUnattendedPermissionBlocks,
+  takeUnattendedPlanReviewDeclines,
+} from '../../mcp-integrations/unattendedTurn';
+import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout';
 
 function permission(requestId: string): InteractionRequest {
   return {
@@ -172,6 +176,127 @@ describe('session interaction router', () => {
       expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
     } finally {
       release();
+    }
+  });
+
+  it('fast-fails subsequent permissions in an unattended turn once permission approval is blocked', async () => {
+    const noRouteHost = makeSession();
+    const releaseNoRoute = beginUnattendedTurn(noRouteHost.session.id);
+    try {
+      await expect(requestHostInteraction(noRouteHost.session, {
+        kind: 'permission',
+        requestId: 'nr-1',
+        toolName: 'Read',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'no_interaction_route' });
+      await expect(requestHostInteraction(noRouteHost.session, {
+        kind: 'permission',
+        requestId: 'nr-2',
+        toolName: 'Write',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'unattended_permission_blocked' });
+      expect(takeUnattendedPermissionBlocks(noRouteHost.session.id)).toEqual({
+        count: 2,
+        tools: ['Read', 'Write'],
+      });
+    } finally {
+      releaseNoRoute();
+    }
+
+    const timeoutHost = makeSession();
+    const desktop = vi.fn<InteractionHandler>(async () => ({
+      kind: 'permission',
+      behavior: 'deny',
+      reason: 'timeout',
+    }));
+    installDesktopInteractionHandler(timeoutHost.session, desktop);
+    const releaseTimeout = beginUnattendedTurn(timeoutHost.session.id);
+    try {
+      await expect(requestHostInteraction(timeoutHost.session, {
+        kind: 'permission',
+        requestId: 'to-1',
+        toolName: 'Shell',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
+      await expect(requestHostInteraction(timeoutHost.session, {
+        kind: 'permission',
+        requestId: 'to-2',
+        toolName: 'mcp__cindy__ghost_call',
+        input: {},
+      } as InteractionRequest, new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'unattended_permission_blocked' });
+      expect(desktop).toHaveBeenCalledTimes(1);
+      expect(takeUnattendedPermissionBlocks(timeoutHost.session.id)).toEqual({
+        count: 2,
+        tools: ['Shell', 'mcp__cindy__ghost_call'],
+      });
+    } finally {
+      releaseTimeout();
+    }
+
+    const desktopAllow = vi.fn<InteractionHandler>(async () => ({ kind: 'permission', behavior: 'allow' }));
+    installDesktopInteractionHandler(timeoutHost.session, desktopAllow);
+    const releaseFresh = beginUnattendedTurn(timeoutHost.session.id);
+    try {
+      await expect(requestHostInteraction(timeoutHost.session, permission('fresh-1'), new AbortController().signal))
+        .resolves.toEqual({ kind: 'permission', behavior: 'allow' });
+      expect(desktopAllow).toHaveBeenCalledTimes(1);
+      expect(takeUnattendedPermissionBlocks(timeoutHost.session.id)).toEqual({ count: 0, tools: [] });
+    } finally {
+      releaseFresh();
+    }
+  });
+
+  it('uses a shorter 2-minute timeout for unattended permission prompts vs 10 minutes interactive', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = new Map<string, PendingInteractionTimeoutEntry>();
+      const makeEntry = (sessionId: string, requestId: string) => {
+        let resolved: InteractionDecision | undefined;
+        const entry: PendingInteractionTimeoutEntry = {
+          sessionId,
+          kind: 'permission',
+          request: permission(requestId),
+          resolve: (decision) => { resolved = decision; },
+        };
+        pending.set(requestId, entry);
+        return { entry, getResolved: () => resolved };
+      };
+      const deps = {
+        getPending: (id: string) => pending.get(id),
+        isExecutionPaused: () => false,
+        clearPending: (id: string) => {
+          const item = pending.get(id) ?? null;
+          pending.delete(id);
+          return item;
+        },
+        dismiss: vi.fn(),
+        publishTimeout: vi.fn(),
+        onInteractionTimedOut: vi.fn(),
+      };
+
+      const interactive = makeEntry('interactive-sess', 'req-interactive');
+      schedulePendingInteractionTimeout('req-interactive', interactive.entry, deps);
+
+      const release = beginUnattendedTurn('unattended-sess');
+      const unattended = makeEntry('unattended-sess', 'req-unattended');
+      try {
+        schedulePendingInteractionTimeout('req-unattended', unattended.entry, deps);
+      } finally {
+        release();
+      }
+
+      await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+      expect(unattended.getResolved()).toEqual({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
+      expect(interactive.getResolved()).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(8 * 60 * 1000);
+      expect(interactive.getResolved()).toEqual({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
+    } finally {
+      vi.useRealTimers();
     }
   });
 

@@ -12,12 +12,14 @@ import {
   it,
   vi,
 } from "vitest";
+import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
 import type { ConversationShareSvgHandle } from "@/session/ConversationShareSvg";
 import type { ConversationShareMessage } from "@/session/conversationShareWebViewHtml";
 import { lightColors, darkColors } from "@/theme/tokens";
 
 const native = vi.hoisted(() => ({
   os: "ios",
+  snapshot: vi.fn<(source: string, image: { uri: string; width: number; height: number } | null) => void>(),
   density: 1,
   nextId: 0,
   svgLoads: new Map<number, () => void>(),
@@ -27,7 +29,20 @@ const native = vi.hoisted(() => ({
   queryCache: vi.fn(),
   capture: vi.fn(),
 }));
-vi.mock("@/theme", () => ({ typeScale: { body: 15 } }));
+vi.mock("@/session/conversationShareSvgLayout", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/session/conversationShareSvgLayout")>();
+  return {
+    ...actual,
+    buildConversationShareSvgLayout: vi.fn(actual.buildConversationShareSvgLayout),
+  };
+});
+vi.mock("@/session/mermaidWebView", () => ({
+  MermaidDiagramWebView: ({ onSnapshot }: { onSnapshot: typeof native.snapshot }) => {
+    native.snapshot.mockImplementation(onSnapshot);
+    return null;
+  },
+}));
+vi.mock("@/theme", () => ({ monoFont: "monospace", typeScale: { body: 15 } }));
 vi.mock("react-native", async () => {
   const { createElement, useLayoutEffect } = await import("react");
   const uri = (source: string | { uri: string }) =>
@@ -175,6 +190,7 @@ let ref: ReturnType<typeof createRef<ConversationShareSvgHandle>>;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.mocked(buildConversationShareSvgLayout).mockClear();
   native.os = "ios";
   native.density = 1;
   native.svgLoads.clear();
@@ -249,6 +265,46 @@ async function start() {
 }
 
 describe("SVG export lifecycle", () => {
+  it.each(["ios", "android"])("uses the discovery layout for the first %s render only while inputs match", async (os) => {
+    native.os = os;
+    const messages: readonly ConversationShareMessage[] = [
+      { clientId: "first", kind: "assistant", body: "first layout content" },
+    ];
+    await act(async () => render(390, false, messages));
+    const build = vi.mocked(buildConversationShareSvgLayout);
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(host.textContent?.replaceAll("\u00a0", " ")).toContain("first layout content");
+    expect(host.querySelector<HTMLElement>('[data-svg="true"]')!.dataset.width).toBe("780");
+
+    build.mockClear();
+    await act(async () => render(320, true, [
+      { clientId: "second", kind: "assistant", body: "next layout content" },
+    ]));
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(host.textContent?.replaceAll("\u00a0", " ")).toContain("next layout content");
+    expect(host.textContent?.replaceAll("\u00a0", " ")).not.toContain("first layout content");
+    expect(host.querySelector<HTMLElement>('[data-svg="true"]')!.dataset.width).toBe("640");
+  });
+
+  it("waits for the selected diagram to decode and reuses it for repeated blocks", async () => {
+    native.os = "android";
+    const source = "graph LR\nA-->B";
+    const block = ["```mermaid", source, "```"].join("\n");
+    await act(async () => render(390, false, [
+      { clientId: "graph", kind: "assistant", body: [block, block].join("\n\n") },
+    ]));
+    const { result } = await start();
+    await act(async () => { for (const load of native.imageLoads.values()) load(); });
+    expect(native.barrier).toBeUndefined();
+    await act(async () => native.snapshot(source, { uri: good, width: 210, height: 70 }));
+    expect(native.barrier).toBeUndefined();
+    await act(async () => native.imageLoads.get(good)!());
+    expect(svgNodes(good)).toHaveLength(2);
+    expect(host.textContent).not.toContain("A-->B");
+    await act(async () => native.barrier!());
+    await expect(result).resolves.toBe("png");
+  });
+
   it("keeps a tall Android conversation below the physical bitmap limit", async () => {
     native.os = "android";
     native.density = 3;

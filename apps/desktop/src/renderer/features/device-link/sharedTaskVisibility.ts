@@ -1,8 +1,13 @@
 import {
   isDeterministicRemoteRefusalError,
+  isScopedPeer,
+  isTransientPeerUnreachableError,
+  REMOTE_DISABLED_COOLDOWN_MAX_PEERS,
   RemoteDisabledPeerCooldown,
   sharedTaskHostPeer,
+  type PresenceSnapshot,
   type SharedTaskListItem,
+  type SharedTaskOwnedItem,
 } from '@cindy/device-link';
 import { filterCindyMakeSharedTasks } from '@cindy/maker-shared/cindy-make-feature';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -17,8 +22,12 @@ import { revokedDevicesStore } from './revokedDevicesStore';
 const log = createLogger('SharedTaskVisibility');
 
 const MAX_CONFIRMED_SOURCE_ENTRIES = 512;
+const MAX_CLOSED_OWNED_SHARES = 512;
 const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
+const unavailablePresenceHosts = new Set<string>();
 const confirmedSessionSources = new Map<string, string | null>();
+const closedOwnedShares = new Set<string>();
+const closureListeners = new Set<() => void>();
 const recoveryListeners = new Set<(hostDeviceId: string | null) => void>();
 let cooldownOwnerScopeKey: string | null = null;
 
@@ -28,9 +37,41 @@ function ensureCooldownOwnerScope(): RemoteDisabledPeerCooldown {
   if (cooldownOwnerScopeKey !== key) {
     cooldownOwnerScopeKey = key;
     remoteDisabledCooldown.clear();
+    unavailablePresenceHosts.clear();
     confirmedSessionSources.clear();
+    closedOwnedShares.clear();
   }
   return remoteDisabledCooldown;
+}
+
+function ownedShareKey(item: SharedTaskOwnedItem): string {
+  return [item.ownerAccountId, item.hostDeviceId, item.sessionId, item.sharedTaskId].join('\u0000');
+}
+
+export function excludeClosedOwnedShares(items: SharedTaskOwnedItem[]): SharedTaskOwnedItem[] {
+  ensureCooldownOwnerScope();
+  return items.filter(item => !closedOwnedShares.has(ownedShareKey(item)));
+}
+
+export function recordOwnedShareClosures(items: readonly SharedTaskOwnedItem[]): void {
+  ensureCooldownOwnerScope();
+  let changed = false;
+  for (const item of items) {
+    const key = ownedShareKey(item);
+    if (closedOwnedShares.has(key)) continue;
+    if (closedOwnedShares.size >= MAX_CLOSED_OWNED_SHARES) {
+      const oldest = closedOwnedShares.values().next().value;
+      if (oldest !== undefined) closedOwnedShares.delete(oldest);
+    }
+    closedOwnedShares.add(key);
+    changed = true;
+  }
+  if (changed) for (const listener of closureListeners) listener();
+}
+
+export function subscribeOwnedShareClosure(listener: () => void): () => void {
+  closureListeners.add(listener);
+  return () => { closureListeners.delete(listener); };
 }
 
 function sourceCacheKey(peer: string, sessionId: string): string {
@@ -78,8 +119,8 @@ export function recordSharedTaskPeerRemoteDisabled(peer: string): void {
   ensureCooldownOwnerScope().recordDisabled(peer);
 }
 
-export function noteSharedTaskPeerPresenceDisabled(peer: string): void {
-  ensureCooldownOwnerScope().notePresenceDisabled(peer);
+export function recordSharedTaskPeerUnreachable(peer: string): void {
+  ensureCooldownOwnerScope().recordUnreachable(peer);
 }
 
 export function clearSharedTaskPeerRemoteDisabled(peer: string): boolean {
@@ -90,6 +131,24 @@ export function clearSharedTaskHostRemoteDisabled(hostDeviceId: string): boolean
   const cleared = ensureCooldownOwnerScope().clearHostDevice(hostDeviceId);
   if (cleared) notifyRecovery(hostDeviceId);
   return cleared;
+}
+
+export function handleSharedTaskHostPresence({ deviceId, online, remoteControlEnabled }: Pick<PresenceSnapshot, 'deviceId' | 'online' | 'remoteControlEnabled'>): void {
+  if (isScopedPeer(deviceId)) return;
+  const gate = ensureCooldownOwnerScope();
+  if (online !== true || remoteControlEnabled === false) {
+    if (!unavailablePresenceHosts.has(deviceId)) {
+      if (unavailablePresenceHosts.size >= REMOTE_DISABLED_COOLDOWN_MAX_PEERS) {
+        const oldest = unavailablePresenceHosts.values().next().value;
+        if (oldest !== undefined) unavailablePresenceHosts.delete(oldest);
+      }
+      unavailablePresenceHosts.add(deviceId);
+    }
+    if (online === true) gate.notePresenceDisabled(deviceId);
+    return;
+  }
+  const recovered = unavailablePresenceHosts.delete(deviceId);
+  if (gate.clearHostDevice(deviceId, { includeUnreachable: recovered })) notifyRecovery(deviceId);
 }
 
 export function clearAllSharedTaskRemoteDisabled(): void {
@@ -179,8 +238,9 @@ export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { loc
         }
         return session;
       } catch (error) {
-        if (isCurrent() && isDeterministicRemoteRefusalError(error)) {
-          recordSharedTaskPeerRemoteDisabled(peer);
+        if (isCurrent()) {
+          if (isDeterministicRemoteRefusalError(error)) recordSharedTaskPeerRemoteDisabled(peer);
+          else if (isTransientPeerUnreachableError(error)) recordSharedTaskPeerUnreachable(peer);
         }
         throw error;
       }

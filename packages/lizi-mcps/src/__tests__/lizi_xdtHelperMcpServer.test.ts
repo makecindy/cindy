@@ -1066,7 +1066,7 @@ describe("cindy_helper MCP server", () => {
         "list_tools",
       ]);
       const matchingEntries = topLevelTools.tools.filter((tool) => tool.description?.includes("send_to_session"));
-      expect(matchingEntries.map((tool) => tool.name)).toEqual(["list_tools"]);
+      expect(matchingEntries.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
       expect(matchingEntries[0].description).toContain("仅本机");
       const list = async (args: Record<string, string>) => parsePayload(
         await client.callTool({ name: "list_tools", arguments: args }),
@@ -1175,6 +1175,7 @@ describe("cindy_helper MCP server", () => {
         title: undefined,
         useWorktree: undefined,
         workingDir: undefined,
+        signal: expect.any(AbortSignal),
       });
       restricted = true;
       const restrictedEntries = await client.listTools();
@@ -1352,6 +1353,7 @@ describe("cindy_helper MCP server", () => {
     const server = createXdtHelperMcpServer(
       {
         sessionControl: {
+          controlSession: vi.fn(),
           updateQueuedMessage: vi.fn(async ({ queuedMessageId }) => ({
             ok: true as const,
             queuedMessageId,
@@ -1437,6 +1439,7 @@ describe("cindy_helper MCP server", () => {
       );
       const names = (discovered.tools as Array<{ name: string }>).map((tool) => tool.name);
       expect(names).toEqual(expect.arrayContaining([
+        "control_session",
         "update_session_queued_message",
         "cancel_session_queued_message",
         "steer_session_queued_message",
@@ -1446,6 +1449,15 @@ describe("cindy_helper MCP server", () => {
         "get_session_runtime",
         "set_session_runtime",
       ]));
+      const detail = parsePayload(await client.callTool({
+        name: "list_tools", arguments: { name: "control_session" },
+      }));
+      expect(detail.tool).toMatchObject({
+        description: expect.stringMatching(/compact.*Pi.*instructions/),
+        inputSchema: { properties: {
+          instructions: { description: expect.stringMatching(/compact.*Pi.*Codex.*省略/) },
+        } },
+      });
     } finally {
       await client.close();
       await server.close();
@@ -2640,6 +2652,7 @@ describe('cindy_helper groups progressive tools', () => {
           message_id: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          as_teammate: true,
         }),
       ).toMatchObject({
         ok: true,
@@ -2648,6 +2661,7 @@ describe('cindy_helper groups progressive tools', () => {
           messageId: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          asTeammate: true,
         },
       });
 
@@ -2768,6 +2782,133 @@ describe('cindy_helper groups progressive tools', () => {
         };
         expect(res.items[0]?.key, `query=${query}`).toBe('groups.messages');
       }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("wires live runtime into list_session_queue and scopes queued context on send_to_session receipts", async () => {
+    const listSessionQueue = vi.fn(async () => ({
+      ok: true as const,
+      messages: [
+        {
+          queuedMessageId: "q-0",
+          position: 0,
+          source: "user" as const,
+          sourceLabel: null,
+          enqueuedAtMs: 1000,
+          content: "earlier pending task",
+          consuming: false,
+        },
+        {
+          queuedMessageId: "q-1",
+          position: 1,
+          source: "session" as const,
+          sourceLabel: "caller",
+          enqueuedAtMs: 2000,
+          content: "latest handoff",
+          consuming: false,
+        },
+      ],
+    }));
+    const getSessionRuntime = vi.fn(async ({ targetSessionId }: { targetSessionId: string }) => ({
+      ok: true as const,
+      runtime: {
+        sessionId: targetSessionId,
+        phase: "running" as const,
+        startedAtMs: 1000,
+        lastActivityAtMs: 2000,
+        currentActionSummary: "正在运行测试",
+        attention: false,
+        workflow: null,
+        turnGeneration: 1,
+        gracefulStopState: "none" as const,
+        source: "live" as const,
+      },
+    }));
+    const sendToSession = vi.fn(async ({ targetSessionId }: { targetSessionId?: string }) => ({
+      ok: true as const,
+      targetSessionId: targetSessionId ?? "allowed-target",
+      agentKind: "codex" as const,
+      wakeKind: "queued" as const,
+      queuedMessageId: "q-1",
+      targetTitle: "Target",
+      targetLastUserSendAt: null,
+    }));
+    const server = createXdtHelperMcpServer(
+      {
+        history: {
+          resolveSessionScope: async () => ({ ok: true as const, sessionIds: ["allowed-target"] }),
+          listWorkdirs: vi.fn(),
+          listSessions: vi.fn(),
+          getMessages: vi.fn(),
+          searchChatHistory: vi.fn(),
+        },
+        sessionQueue: {
+          listSessionQueue,
+          listSessionQueuedCounts: vi.fn(),
+        },
+        sessionControl: {
+          updateQueuedMessage: vi.fn(),
+          cancelQueuedMessage: vi.fn(),
+          steerQueuedMessage: vi.fn(),
+          moveQueuedMessage: vi.fn(),
+          holdQueuedMessage: vi.fn(),
+          releaseQueueHold: vi.fn(),
+          steerSession: vi.fn(),
+          stopSessionTurn: vi.fn(),
+          getSessionRuntime,
+          setSessionRuntime: vi.fn(),
+        },
+        sendToSession,
+      },
+      { agentKind: "codex", workingDir: "/repo", sessionId: "caller" },
+    );
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "queue-context-test", version: "0.0.0" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const queueRes = parsePayload(await client.callTool({
+        name: "call_tool",
+        arguments: { name: "list_session_queue", args: { session_id: "allowed-target" } },
+      }));
+      expect(queueRes).toMatchObject({
+        ok: true,
+        phase: "running",
+        active: true,
+        current_action_summary: "正在运行测试",
+        queued_count: 2,
+      });
+
+      const allowedSend = parsePayload(await client.callTool({
+        name: "call_tool",
+        arguments: { name: "send_to_session", args: { target_session_id: "allowed-target", message: "latest handoff" } },
+      }));
+      expect(allowedSend).toMatchObject({
+        ok: true,
+        wake_kind: "queued",
+        queued_message_id: "q-1",
+        queue_position: 1,
+        queued_count: 2,
+        other_queued_messages: [
+          { queued_message_id: "q-0", position: 0, source: "user", starts: "earlier pending task", consuming: false },
+        ],
+      });
+
+      listSessionQueue.mockClear();
+      const deniedSend = parsePayload(await client.callTool({
+        name: "call_tool",
+        arguments: { name: "send_to_session", args: { target_session_id: "out-of-scope-target", message: "latest handoff" } },
+      }));
+      expect(deniedSend).toMatchObject({
+        ok: true,
+        wake_kind: "queued",
+        queued_message_id: "q-1",
+      });
+      expect(deniedSend).not.toHaveProperty("other_queued_messages");
+      expect(listSessionQueue).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await server.close();

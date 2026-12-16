@@ -439,5 +439,193 @@ describe('Chat Server membership notices', () => {
     expect(changed.mock.calls.some(([event]) => event.change === 'list')).toBe(false);
     expect((await service.getGroup(roomId)).ok).toBe(true);
   });
+  it('auto-hides a dissolved group from the initiator list and tolerates secondary hide failure', async () => {
+    lifecycle();
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({
+      ok: true,
+      listState: { conversationId: roomId, hidden: true, revision: 1 },
+    });
+    expect(fixture.handle).toHaveBeenCalledWith(`/conversations/${roomId}/dissolve`, 'POST', expect.objectContaining({ expectedRevision: 1 }));
+    expect(fixture.handle).toHaveBeenCalledWith(`/conversations/${roomId}/list-state`, 'POST', expect.objectContaining({ hidden: true }));
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [] });
+  });
+  it('uses atomic hideFromList on dissolve when server advertises groupDissolveHide', async () => {
+    lifecycle();
+    const previous = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return {
+        body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1, conversationListStateVersion: 1, groupDissolveHide: 1 } },
+      };
+      if (route.endsWith('/dissolve') && method === 'POST') {
+        return {
+          body: {
+            revision: 2,
+            dissolvedAt: '2026-10-15T00:00:00Z',
+            dissolvedBy: selfId,
+            listState: { conversationId: roomId, hidden: true, revision: 3 },
+          },
+        };
+      }
+      return previous(route, method, body);
+    });
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({
+      ok: true,
+      listState: { conversationId: roomId, hidden: true, revision: 3 },
+    });
+    expect(fixture.handle).toHaveBeenCalledWith(`/conversations/${roomId}/dissolve`, 'POST', expect.objectContaining({
+      expectedRevision: 1,
+      hideFromList: true,
+    }));
+    expect(fixture.handle.mock.calls.some(([route]) => route.endsWith('/list-state'))).toBe(false);
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [] });
+  });
+  it('transfers ownership and leaves in one step with serial fallback for older servers', async () => {
+    lifecycle();
+    const peerId = '55555555-5555-4555-8555-555555555555';
+    const previous = fixture.handle.getMockImplementation()!;
+    const steps: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.endsWith('/snapshot')) {
+        const res = previous(route, method, body);
+        res.body.members = [
+          { id: selfId, kind: 'human', name: 'Me', ownerActorId: selfId, state: 'joined', role: 'owner' },
+          { id: peerId, kind: 'human', name: 'Peer', ownerActorId: peerId, state: 'joined', role: 'admin' },
+        ];
+        return res;
+      }
+      if (route === `/conversations/${roomId}/transfer` && method === 'POST') {
+        steps.push(`transfer:${(body as { actorId?: string }).actorId}`);
+        return { body: {} };
+      }
+      if (route === `/conversations/${roomId}/members` && method === 'POST') {
+        steps.push(`leave:${(body as { actorId?: string; action?: string }).actorId}:${(body as { action?: string }).action}`);
+        return { body: {} };
+      }
+      return previous(route, method, body);
+    });
+    expect(await service.chatServer!.manage({
+      groupId: roomId,
+      action: { type: 'member', actorId: selfId, action: 'leave', transferToActorId: peerId },
+    })).toMatchObject({ ok: true });
+    expect(steps).toEqual([`transfer:${peerId}`, `leave:${selfId}:leave`]);
+  });
+  it('uses atomic transferOwnerTo on leave when server advertises groupOwnerTransferLeave', async () => {
+    lifecycle();
+    const peerId = '55555555-5555-4555-8555-555555555555';
+    const previous = fixture.handle.getMockImplementation()!;
+    const steps: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return {
+        body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1, conversationListStateVersion: 1, groupOwnerTransferLeave: 1 } },
+      };
+      if (route.endsWith('/snapshot')) {
+        const res = previous(route, method, body);
+        res.body.members = [
+          { id: selfId, kind: 'human', name: 'Me', ownerActorId: selfId, state: 'joined', role: 'owner' },
+          { id: peerId, kind: 'human', name: 'Peer', ownerActorId: peerId, state: 'joined', role: 'admin' },
+        ];
+        return res;
+      }
+      if (route === `/conversations/${roomId}/transfer` && method === 'POST') {
+        steps.push('transfer');
+        return { body: {} };
+      }
+      if (route === `/conversations/${roomId}/members` && method === 'POST') {
+        const b = body as { actorId?: string; action?: string; transferOwnerTo?: string };
+        steps.push(`atomic:${b.actorId}:${b.action}:${b.transferOwnerTo}`);
+        return { body: { actorId: selfId, state: 'left', ownerId: peerId } };
+      }
+      return previous(route, method, body);
+    });
+    expect(await service.chatServer!.manage({
+      groupId: roomId,
+      action: { type: 'member', actorId: selfId, action: 'leave', transferToActorId: peerId },
+    })).toMatchObject({ ok: true });
+    expect(steps).toEqual([`atomic:${selfId}:leave:${peerId}`]);
+  });
+  it('reconciles detached rooms on reconnect and unsubscribes rooms left while offline', async () => {
+    lifecycle();
+    let remoteRooms: unknown[] = [{
+      id: roomId, kind: 'group', name: 'Room', state: 'joined', archived: false, dissolved_at: null,
+      response_mode: 'all', speaking_mode: 'auto', revision: 1, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
+    }];
+    const previous = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.startsWith('/conversations?')) return { body: remoteRooms };
+      return previous(route, method, body);
+    });
+    await service.listGroups();
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    remoteRooms = [];
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'unsubscribe', scope: `conversation:${roomId}` }));
+  });
+  it.each([false, true])('preserves a room subscribed during a stale list read (tracked=%s)', async tracked => {
+    lifecycle();
+    const archiveGroupLanes = vi.fn(async () => {});
+    service.dispose();
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      listActiveCloudGroupLaneRoomIds: async () => tracked ? [roomId] : [],
+      archiveGroupLanes,
+    } as unknown as BotGroupChatServiceDeps);
+    const listStarted = Promise.withResolvers<void>();
+    const staleList = Promise.withResolvers<{ body: unknown[] }>();
+    const previous = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.startsWith('/conversations?')) {
+        listStarted.resolve();
+        return staleList.promise;
+      }
+      return previous(route, method, body);
+    });
+    const listing = service.listGroups();
+    await listStarted.promise;
+    const group = await service.getGroup(roomId);
+    expect(group.ok, group.ok ? undefined : group.message).toBe(true);
+    staleList.resolve({ body: [] });
+    expect(await listing).toMatchObject({ ok: true, groups: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archiveGroupLanes).not.toHaveBeenCalled();
+  });
+
+  it('abandons detached room cleanup when the owner changes during a history write', async () => {
+    lifecycle();
+    let current = true;
+    const clearing = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    const archiveGroupLanes = vi.fn(async () => {});
+    service.dispose();
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      captureOwnerScope: () => ({ account: 'first' }),
+      isOwnerScopeCurrent: () => current,
+      archiveGroupLanes,
+      chatHistoryStore: () => ({
+        read: async () => undefined,
+        write: async (_room: string, state: unknown) => {
+          if (state === null) {
+            clearing.resolve();
+            await finishWrite.promise;
+          }
+        },
+      }),
+    } as unknown as BotGroupChatServiceDeps);
+    const dissolving = service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } });
+    expect(await Promise.race([clearing.promise.then(() => true), dissolving])).toBe(true);
+    current = false;
+    finishWrite.resolve();
+    await dissolving;
+    expect(archiveGroupLanes).not.toHaveBeenCalled();
+  });
+
+  it('disconnects cleanly on dispose without mutating cloud group membership', async () => {
+    lifecycle();
+    await service.listGroups();
+    fixture.handle.mockClear();
+    service.dispose();
+    expect(fixture.handle).not.toHaveBeenCalled();
+  });
 
 });

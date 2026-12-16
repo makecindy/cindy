@@ -93,6 +93,32 @@ export function stripDesktopDevRegionArgs(argv) {
   return result;
 }
 
+const ELECTRON_FORGE_COMMAND_RE = /^electron-forge(?:\.(?:cmd|exe|ps1|js|mjs|cjs))?$/i;
+
+function isElectronForgeCommand(command) {
+  if (typeof command !== "string" || !command) return false;
+  return ELECTRON_FORGE_COMMAND_RE.test(path.basename(command.replace(/\\/g, "/")));
+}
+
+export function normalizeElectronForgeStartArgs(command, argv) {
+  const stripped = stripDesktopDevRegionArgs(argv);
+  if (!isElectronForgeCommand(command) || stripped[0] !== "start") {
+    return stripped;
+  }
+  const separatorIndex = stripped.indexOf("--");
+  if (separatorIndex === -1) return stripped;
+
+  let afterDuplicates = separatorIndex + 1;
+  while (stripped[afterDuplicates] === "--") {
+    afterDuplicates += 1;
+  }
+  if (afterDuplicates === separatorIndex + 1) return stripped;
+  return [
+    ...stripped.slice(0, separatorIndex + 1),
+    ...stripped.slice(afterDuplicates),
+  ];
+}
+
 export function resolveDesktopDevStartupConfig({
   argv,
   env = process.env,

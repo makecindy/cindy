@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight, Timer } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer, resolveRemoteText } from '@cindy/device-link';
 import { ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName, resolveOrcaDispatchTargets, type OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
@@ -267,6 +267,55 @@ export function SessionOriginBanner({
   );
 }
 
+export function AutomationRequestPill({
+  label,
+  expanded,
+  idText,
+  onToggle,
+  onToggleId,
+}: {
+  label: string;
+  expanded: boolean;
+  idText?: string;
+  onToggle: () => void;
+  onToggleId?: () => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const pillFill = useWallpaperPillFill();
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+
+  return (
+    <Pressable
+      accessibilityHint={idText || undefined}
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      accessibilityState={{ expanded }}
+      hitSlop={ROW_HIT_SLOP}
+      onLongPress={onToggleId}
+      onPress={onToggle}
+      style={({ pressed }) => [
+        styles.automationTrigger,
+        pillFill && styles.automationTriggerWallpaper,
+        pillFill,
+        pressed && styles.pressed,
+      ]}
+      testID="message.automationRequestPill"
+    >
+      <Timer
+        color={colors.textTertiary}
+        size={iconSize.xs}
+        strokeWidth={iconStroke.thin}
+        style={styles.icon}
+      />
+      <Text numberOfLines={1} style={styles.automationLabel}>
+        {label}
+      </Text>
+      <Chevron color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} style={styles.icon} />
+    </Pressable>
+  );
+}
+
 export function CompanionTaskLetterPill({
   senderSessionId,
   senderTitle,
@@ -481,6 +530,26 @@ const makeStyles = (colors: ThemeColors) =>
       flexShrink: 1,
       fontSize: typeScale.footnote,
       fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.caption,
+    },
+    automationTrigger: {
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      flexDirection: 'row',
+      gap: 4,
+      maxWidth: '100%',
+      minHeight: 20,
+      minWidth: 0,
+    },
+    automationTriggerWallpaper: {
+      borderRadius: radius.micro,
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+    },
+    automationLabel: {
+      color: colors.textTertiary,
+      flexShrink: 1,
+      fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
     icon: {

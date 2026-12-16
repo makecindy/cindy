@@ -13,6 +13,7 @@ import { noteUserForegroundInteraction } from "@/platform/appForegroundState";
 type OutsideTapListener = {
   contains: (x: number, y: number) => boolean;
   onOutsideTap: () => void;
+  phase?: "tap" | "touch-start";
 };
 
 type Subscribe = (listener: OutsideTapListener) => () => void;
@@ -72,6 +73,16 @@ export function OutsideTapProvider({ children }: { children: ReactNode }) {
                 at: timestamp,
                 moved: touches.length > 1,
               };
+            if (touches.length <= 1) {
+              for (const listener of [...listeners.current]) {
+                if (
+                  listener.phase === "touch-start" &&
+                  !listener.contains(pageX, pageY)
+                ) {
+                  listener.onOutsideTap();
+                }
+              }
+            }
           }}
           onTouchMove={(event: GestureResponderEvent) => {
             const start = touch.current;
@@ -89,7 +100,12 @@ export function OutsideTapProvider({ children }: { children: ReactNode }) {
             )
               return;
             for (const listener of [...listeners.current]) {
-              if (!listener.contains(start.x, start.y)) listener.onOutsideTap();
+              if (
+                listener.phase !== "touch-start" &&
+                !listener.contains(start.x, start.y)
+              ) {
+                listener.onOutsideTap();
+              }
             }
           }}
           onTouchCancel={() => {
@@ -130,8 +146,27 @@ export function useOutsideTap(
   useEffect(() => {
     if (!active) return;
     return subscribe({
+      phase: "tap",
       contains: (x, y) => latest.current.contains(x, y),
       onOutsideTap: () => latest.current.onOutsideTap(),
+    });
+  }, [active, subscribe]);
+}
+
+export function useOutsideTouchStart(
+  active: boolean,
+  contains: OutsideTapListener["contains"],
+  onOutsideTouch: () => void,
+) {
+  const subscribe = useContext(OutsideTapContext);
+  const latest = useRef({ contains, onOutsideTouch });
+  latest.current = { contains, onOutsideTouch };
+  useEffect(() => {
+    if (!active) return;
+    return subscribe({
+      phase: "touch-start",
+      contains: (x, y) => latest.current.contains(x, y),
+      onOutsideTap: () => latest.current.onOutsideTouch(),
     });
   }, [active, subscribe]);
 }

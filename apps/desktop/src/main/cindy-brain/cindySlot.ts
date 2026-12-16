@@ -1,4 +1,5 @@
 import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
+import type { DecisionModelExecution } from '../../shared/decisionModels.js';
 import type { PluginMediaRequestContext } from '../model-access/pluginMediaRequest.js';
 import { EvaluationError } from '../cindy-evaluate/errors.js';
 import type { EvaluationContext } from '../cindy-evaluate/service.js';
@@ -181,7 +182,7 @@ export interface CindySlotDeps {
   };
 }
 
-type GhostEvaluationModelRow = {
+type GhostEvaluationModelRow = Partial<DecisionModelExecution> & {
   id: string;
   provider_id: string;
   name: string;
@@ -458,7 +459,8 @@ export class GhostCindySlot {
           ...(m.subscription !== undefined ? { subscription: m.subscription } : {}),
           ...(m.agent_device_id ? { agentDeviceId: m.agent_device_id } : {}),
           ...(m.device_name ? { deviceName: m.device_name } : {}),
-          ...(m.shared !== undefined ? { shared: m.shared } : {}) })) } as GhostPipeModelResult;
+          ...(m.shared !== undefined ? { shared: m.shared } : {}),
+          ...(m.execution_mode && m.capabilities ? { execution_mode: m.execution_mode, capabilities: m.capabilities } : {}) })) } as GhostPipeModelResult;
         const { estimated_cost, provider_id, agent_device_id, ...rest } = result;
         return { ...rest, ok: true, model: String(result.model),
           ...(typeof provider_id === 'string' ? { providerId: provider_id } : {}),

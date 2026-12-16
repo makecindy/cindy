@@ -105,7 +105,7 @@ it('returns immediately from ensureSynced while a forced refresh is in flight, a
 const hiddenRoom = { id, name: 'Project group', kind: 'group', state: 'joined', archived: false, list_hidden: true, list_revision: 2 };
 const recoveryPath = '/conversations?limit=100&includeHidden=true';
 
-it('only lists currently joined, active, personally hidden groups and skips a stale hidden projection', async () => {
+it('lists currently joined personally hidden groups including dissolved rooms and skips plain archived and stale projections', async () => {
   const list = createConversationListState();
   const nextId = (n: number) => id.slice(0, -1) + n;
   const request = vi.fn().mockResolvedValue([
@@ -117,7 +117,10 @@ it('only lists currently joined, active, personally hidden groups and skips a st
     { ...hiddenRoom, id: nextId(6) },
   ]);
   list.merge({ conversationId: nextId(6), hidden: false, revision: 3 });
-  expect(await list.listHiddenGroups(request)).toEqual([{ id, name: 'Project group', revision: 2 }]);
+  expect(await list.listHiddenGroups(request)).toEqual([
+    { id, name: 'Project group', revision: 2 },
+    { id: nextId(5), name: 'Project group', revision: 2, dissolvedAt: '2026-12-08T00:00:00Z' },
+  ]);
   expect(request).toHaveBeenCalledExactlyOnceWith(recoveryPath);
   expect(list.hidden(nextId(6))).toBe(false);
 });

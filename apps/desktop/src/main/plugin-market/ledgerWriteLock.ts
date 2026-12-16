@@ -6,12 +6,12 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 const waitLimitMs = 3_000;
 
-class LedgerBusy extends Error {}
+export class LedgerBusy extends Error {}
 
-function openLedgerLock(mainFile: string): DatabaseSync {
-  const root = path.dirname(mainFile);
+function openLock(file: string): DatabaseSync {
+  const root = path.dirname(file);
   if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  return new DatabaseSync(path.join(root, 'ledger-write-lock.sqlite'));
+  return new DatabaseSync(file);
 }
 
 function begin(db: DatabaseSync): Disposable {
@@ -25,10 +25,10 @@ function begin(db: DatabaseSync): Disposable {
   return { [Symbol.dispose]: () => db.close() };
 }
 
-export function acquireLedgerWriteLock(mainFile: string): Disposable {
-  const db = openLedgerLock(mainFile);
+export function acquireSqliteWriteLock(file: string, wait = true): Disposable {
+  const db = openLock(file);
   try {
-    if (!process.versions.electron) db.exec('PRAGMA busy_timeout = 3000');
+    if (wait && !process.versions.electron) db.exec('PRAGMA busy_timeout = 3000');
     return begin(db);
   } catch (error) {
     db.close();
@@ -50,13 +50,21 @@ export async function retryLedgerAdmission<T>(attempt: () => T | Promise<T>): Pr
   }
 }
 
-export async function acquireLedgerWriteLockAsync(mainFile: string, check: () => void): Promise<Disposable> {
+export async function acquireSqliteWriteLockAsync(file: string, check: () => void): Promise<Disposable> {
   check();
-  const db = openLedgerLock(mainFile);
+  const db = openLock(file);
   try {
     return await retryLedgerAdmission(() => { check(); return begin(db); });
   } catch (error) {
     db.close();
     throw error;
   }
+}
+
+export function acquireLedgerWriteLock(mainFile: string): Disposable {
+  return acquireSqliteWriteLock(path.join(path.dirname(mainFile), 'ledger-write-lock.sqlite'));
+}
+
+export function acquireLedgerWriteLockAsync(mainFile: string, check: () => void): Promise<Disposable> {
+  return acquireSqliteWriteLockAsync(path.join(path.dirname(mainFile), 'ledger-write-lock.sqlite'), check);
 }

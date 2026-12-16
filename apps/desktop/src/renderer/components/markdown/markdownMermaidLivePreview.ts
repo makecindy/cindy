@@ -12,6 +12,7 @@ import {
 } from '@codemirror/view';
 import i18n from 'i18next';
 
+import { renderMermaidDiagram } from '@/lib/mermaidDiagram';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import {
@@ -22,41 +23,8 @@ import {
 
 const log = createLogger('MermaidLivePreview');
 
-type MermaidModule = typeof import('mermaid')['default'];
-
-let mermaidPromise: Promise<MermaidModule> | null = null;
-function loadMermaid(): Promise<MermaidModule> {
-  if (mermaidPromise) return mermaidPromise;
-  mermaidPromise = import('mermaid').then((mod) => mod.default);
-  return mermaidPromise;
-}
-
 function isDarkMode(): boolean {
   return document.documentElement.classList.contains('dark');
-}
-
-let initializedTheme: 'dark' | 'default' | null = null;
-async function ensureMermaid(): Promise<MermaidModule> {
-  const m = await loadMermaid();
-  const theme: 'dark' | 'default' = isDarkMode() ? 'dark' : 'default';
-  if (initializedTheme !== theme) {
-    m.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      fontFamily: 'inherit',
-      theme,
-      flowchart: { useMaxWidth: false },
-      sequence: { useMaxWidth: false },
-      class: { useMaxWidth: false },
-      state: { useMaxWidth: false },
-      er: { useMaxWidth: false },
-      gantt: { useMaxWidth: false },
-      journey: { useMaxWidth: false },
-      pie: { useMaxWidth: false },
-    });
-    initializedTheme = theme;
-  }
-  return m;
 }
 
 const MAX_CACHE_ENTRIES = 64;
@@ -259,20 +227,18 @@ class MermaidWidget extends WidgetType {
       );
       return;
     }
-    let svg: string;
+    let svg: string | null;
     try {
-      const m = await ensureMermaid();
-      await m.parse(trimmed);
       const id = `cm-mmd-${Math.random().toString(36).slice(2, 10)}`;
-      ({ svg } = await m.render(id, trimmed));
+      svg = await renderMermaidDiagram(id, trimmed, isDarkMode(), () => !root.isConnected);
     } catch (err) {
-      log.error('render failed', err);
       if (!root.isConnected) return;
+      log.error('render failed', err);
       const msg = err instanceof Error ? err.message : String(err);
       this.surfaceError(root, placeholder, msg);
       return;
     }
-    if (!root.isConnected) return;
+    if (!root.isConnected || svg === null) return;
     setCacheEntry(cacheKey, svg);
     const svgEl = parseSvg(svg);
     if (!svgEl) {

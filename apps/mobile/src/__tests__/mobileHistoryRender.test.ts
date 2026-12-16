@@ -371,6 +371,19 @@ describe('remote history preserves original folding', () => {
     }
   });
 
+  it('matches shifted rows by key when earlier messages appear during a reply', () => {
+    const question = row(2, 'user', 'Next question');
+    const live = { ...row(3, 'assistant', 'First token'), agentMeta: { isStreaming: true } };
+    const previous = buildMobileMessageRenderItems([question, live], { isSessionStreaming: true });
+    const next = buildMobileMessageRenderItems([
+      row(0, 'user', 'Earlier question'), row(1, 'assistant', 'Earlier answer'),
+      question, { ...live, content: 'First token and second token' },
+    ], { isSessionStreaming: true });
+    const items = reconcileMobileMessageRenderItems(previous, next);
+    expect(items[2]).toBe(previous[0]);
+    expect(items[3]).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
+  });
+
   it('reuses ready-history bodies across deltas and rebuilds edited or localized history', async () => {
     let reads = 0;
     const old = row(0, 'user', 'Earlier question');
@@ -391,9 +404,13 @@ describe('remote history preserves original folding', () => {
       return result;
     };
     const first = render(live);
+    const historyKey = first.items[0]!.key;
+    const readHistoryKey = vi.fn(() => historyKey);
+    Object.defineProperty(first.items[0]!, 'key', { get: readHistoryKey, enumerable: true });
     reads = 0;
     const next = render({ ...live, content: 'First token and second token' });
     expect(reads).toBe(0);
+    expect(readHistoryKey).not.toHaveBeenCalled();
     expect(next.items[0]).toBe(first.items[0]);
     expect(next.items.at(-1)).toMatchObject({ type: 'message', message: { body: 'First token and second token' } });
     render(live, 'zh-CN');
@@ -908,4 +925,85 @@ it('relocates an async ask_user when streaming prefix cache spans its reply', ()
     .filter((item) => item.type === 'message')
     .map((item) => item.type === 'message' ? `${item.message.kind}:${item.message.source.clientId}` : '');
   expect(afterIds).toEqual(['user:u0', 'assistant:a0', 'user:u1', 'ask_user:ask1', 'assistant:stream']);
+});
+
+
+it('does not close a running root turn when expanding subagent user details', async () => {
+  const report = { ...row(1, 'assistant', '## Summary\n\n- First result\n- Second result'), agentMeta: { turnCompleted: true } };
+  const agent = { ...call(2, 'Agent', 'agent-1'), content: { toolName: 'Agent', toolUseId: 'agent-1', input: { description: 'Inspect' } } };
+  const rows = [
+    row(0, 'user', 'Investigate'),
+    report,
+    agent,
+    { ...row(3, 'user', 'Child request'), agentMeta: { parentUuid: 'agent-1' } },
+    { ...row(4, 'assistant', 'Child progress'), agentMeta: { parentUuid: 'agent-1', isStreaming: true } },
+  ];
+  const { view, details, render } = harness(rows, true, true);
+  const finalKeys = (items: readonly MobileMessageRenderItem[]): string[] => items.flatMap(item => {
+    if (item.type === 'message') return item.message.isTurnFinalAssistant ? [item.message.key] : [];
+    if (item.type === 'work_group') return finalKeys(item.children);
+    if (item.type === 'subagent_group') return finalKeys(item.childItems);
+    return [];
+  });
+  try {
+    await view.refresh();
+    const collapsed = render();
+    expect(finalKeys(collapsed)).toEqual([]);
+    expect(details).not.toHaveBeenCalled();
+    const card = collapsed.find(item => item.type === 'subagent_group');
+    if (card?.type !== 'subagent_group' || !card.deferred) throw new Error('Missing deferred subagent');
+    card.deferred.toggle();
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(card.deferred!.key!)?.complete).toBe(true));
+    expect(finalKeys(buildMobileMessageRenderItems(rows, { isSessionStreaming: true }))).toEqual([]);
+    expect(finalKeys(render())).toEqual([]);
+  } finally {
+    view.setActive(false);
+  }
+});
+
+it('propagates hasRunningTools and host workLines onto reopened folded work groups before details load', async () => {
+  const bgTool = {
+    ...row(1, 'tool_use', { toolUseId: 'bg-1', toolName: 'Bash', input: { command: 'grep -rn timeout .' } }),
+    toolUseId: 'bg-1',
+  };
+  const answer = row(2, 'assistant', '我已经先给出结论。');
+  const rows: RemoteMessage[] = [row(0, 'user', 'check'), bgTool, answer];
+  const projected = projectHistoryView(rows, true);
+  const work = projected[1];
+  if (work?.type !== 'work') throw new Error('Expected work item');
+  work.summary.lines = [{
+    kind: 'tool',
+    key: 'm1',
+    toolName: 'Bash',
+    descriptor: { kind: 'command', toolName: 'Bash', command: 'grep -rn timeout .' },
+    status: 'running',
+  }];
+
+  const details = vi.fn(async () => ({ version: 1 as const, messages: [], nextCursor: null, hasMore: false }));
+  const view = new HistoryViewController<RemoteMessage>({
+    page: async () => ({ version: 1, items: projected, nextCursor: null, hasMore: false }),
+    details,
+    expanded: async () => {},
+  });
+  view.setActive(true);
+  try {
+    await view.refresh();
+    const items = buildMobileHistoryRenderItems({
+      view,
+      snapshot: view.getSnapshot(),
+      messages: [],
+      streaming: true,
+      sessionId: 's1',
+    });
+    const group = items[1];
+    expect(group?.type).toBe('work_group');
+    if (group?.type !== 'work_group') throw new Error('Expected work_group');
+    expect(group.isStreaming).toBe(false);
+    expect(group.hasRunningTools).toBe(true);
+    expect(group.deferred?.hasRunningTools).toBe(true);
+    expect(group.deferred?.lines?.map((line) => line.key)).toEqual(['m1']);
+    expect(details).not.toHaveBeenCalled();
+  } finally {
+    view.setActive(false);
+  }
 });

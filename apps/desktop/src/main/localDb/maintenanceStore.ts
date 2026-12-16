@@ -41,8 +41,10 @@ export interface DbSlimmingRequestRecord {
   beforeBytes: number;
   backupEnabled: boolean;
   backupDirectory?: string;
+  backupDirectoryIdentity?: string;
   phase: DbSlimmingRequestPhase;
   rollbackFailureReason?: DbSlimmingFailureReason;
+  displacedRollbackVerified?: true;
 }
 
 export class InvalidDbSlimmingRequestMarkerError extends Error {
@@ -83,8 +85,8 @@ function dbSlimmingBackupIndexPath(userDataDir: string): string {
   return path.join(userDataDir, BACKUP_INDEX_FILE_NAME);
 }
 
-export function readDbSlimmingRequest(userDataDir: string): DbSlimmingRequestRecord | null {
-  const raw = readAtomicFileSync(dbSlimmingRequestPath(userDataDir));
+export function readDbSlimmingRequest(userDataDir: string, repair = true): DbSlimmingRequestRecord | null {
+  const raw = readAtomicFileSync(dbSlimmingRequestPath(userDataDir), { repair });
   if (raw === null) return null;
   let value: unknown;
   try {
@@ -101,8 +103,9 @@ export function readDbSlimmingRequest(userDataDir: string): DbSlimmingRequestRec
 export function writeDbSlimmingRequest(
   userDataDir: string,
   request: DbSlimmingRequestRecord,
+  beforeWrite?: () => void,
 ): void {
-  atomicWriteFileSync(dbSlimmingRequestPath(userDataDir), JSON.stringify(request));
+  atomicWriteFileSync(dbSlimmingRequestPath(userDataDir), JSON.stringify(request), { beforeWrite, durable: !!beforeWrite });
 }
 
 export function clearDbSlimmingRequest(userDataDir: string): boolean {
@@ -123,8 +126,8 @@ export function writeDbSlimmingResult(userDataDir: string, result: DbSlimmingRes
   atomicWriteFileSync(dbSlimmingResultPath(userDataDir), JSON.stringify(result));
 }
 
-export function clearDbSlimmingResult(userDataDir: string): boolean {
-  return removeAtomicMarker(dbSlimmingResultPath(userDataDir));
+export function clearDbSlimmingResult(userDataDir: string, beforeWrite?: () => void): boolean {
+  return removeAtomicMarker(dbSlimmingResultPath(userDataDir), beforeWrite);
 }
 
 export function publicDbSlimmingResult(record: DbSlimmingResultRecord): DbSlimmingResult {
@@ -196,9 +199,10 @@ function removeBackupFamily(filePath: string): boolean {
   }
 }
 
-function removeAtomicMarker(filePath: string): boolean {
+function removeAtomicMarker(filePath: string, beforeWrite?: () => void): boolean {
   for (const candidate of [filePath, `${filePath}.bak`]) {
     for (let attempt = 0; ; attempt += 1) {
+      beforeWrite?.();
       try {
         fs.rmSync(candidate, { force: true });
         break;

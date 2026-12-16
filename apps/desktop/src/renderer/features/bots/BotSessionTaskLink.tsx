@@ -8,7 +8,7 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { projectSidebarSessionActivity } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -21,7 +21,9 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { BotCollaborationMeta } from '../../../shared/botCollaboration';
 import type { BotDelegationView } from '../../../shared/botDelegation';
 import { useBotDelegationRecord } from './botDelegationHistory';
-import { canonicalBotSession } from './botSessionOwners';
+import { canonicalBotSession, pickRemoteBotForSession } from './botSessionOwners';
+import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
+import { useCompanionCloud } from './companionCloudStore';
 import { useBotProfiles } from './botStore';
 import { useRemoteBots } from './useRemoteBots';
 
@@ -55,14 +57,16 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
   const rows = useMemo(() => (session ? [session] : []), [session]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(rows, running);
   const attention = useSessionAttentionKind(targetId ?? '');
+  const parentSessionId = sessionId ?? card.parentSessionId ?? null;
+  const sourceDevice = useRemoteSessionDeviceId(parentSessionId ?? undefined);
+  const targetDevice = useRemoteSessionDeviceId(targetId ?? undefined);
+  const originConflict = Boolean(targetDevice && targetDevice !== sourceDevice);
   useEffect(() => {
     setSession(null);
     if (!targetId) return;
     let alive = true;
     const owner = getDataOwnerGeneration();
-    const sourceDeviceId = remoteProjectsStore.getSessionDeviceId(
-      sessionId ?? card.parentSessionId ?? '',
-    );
+    const sourceDeviceId = remoteProjectsStore.getSessionDeviceId(parentSessionId ?? '');
     const existingOrigin = remoteProjectsStore.getSessionDeviceId(targetId);
     if (existingOrigin && existingOrigin !== sourceDeviceId) return;
     if (sourceDeviceId) remoteProjectsStore.pinSessionOrigin(sourceDeviceId, targetId);
@@ -116,7 +120,7 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
       offRemote();
       offReset();
     };
-  }, [targetId, sessionId, card.parentSessionId]);
+  }, [targetId, parentSessionId]);
   const currentActivity = session
     ? projectSidebarSessionActivity({
         interruption: session,
@@ -132,20 +136,15 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
         hasAttentionNotification: Boolean(attention),
       })
     : null;
-  const sourceDevice = remoteProjectsStore.getSessionDeviceId(
-    sessionId ?? card.parentSessionId ?? '',
-  );
-  const targetDevice = targetId ? remoteProjectsStore.getSessionDeviceId(targetId) : undefined;
-  const originConflict = Boolean(targetDevice && targetDevice !== sourceDevice);
   const live = session?.deviceLinkDeviceId ? remoteActivity : activity;
   const rightSidebarHost = useRightSidebarHost();
   const navigationMode = useSessionNavigationMode();
   const localBots = useBotProfiles();
+  const cloud = useCompanionCloud();
   const remoteBots = useRemoteBots();
-  const parentSessionId = sessionId ?? card.parentSessionId ?? null;
   const parentPartner = useMemo(() => {
     if (!parentSessionId) return null;
-    const localMatch = localBots.find((b) => canonicalBotSession(b)?.id === parentSessionId);
+    const localMatch = withoutShadowedBots(localBots, cloud).find((b) => canonicalBotSession(b)?.id === parentSessionId);
     if (localMatch) {
       return {
         id: localMatch.id,
@@ -155,7 +154,11 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
         avatarColor: localMatch.avatarColor,
       };
     }
-    const remoteMatch = remoteBots.find((b) => b.sessionId === parentSessionId);
+    const remoteMatch = pickRemoteBotForSession(
+      cloudRemoteBots(cloud, remoteBots),
+      parentSessionId,
+      sourceDevice,
+    );
     if (remoteMatch) {
       return {
         id: remoteMatch.id,
@@ -168,7 +171,7 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
       };
     }
     return null;
-  }, [localBots, parentSessionId, remoteBots]);
+  }, [cloud, localBots, parentSessionId, remoteBots, sourceDevice]);
 
   const open = useCallback(() => {
     if (!targetId || originConflict) return;
@@ -193,7 +196,7 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
         sessionId: parentSessionId,
         bot: parentPartner,
         selectedTaskId: targetId,
-        selectedTaskDeviceId: session?.deviceLinkDeviceId ?? sourceDevice ?? null,
+        selectedTaskDeviceId: session ? session.deviceLinkDeviceId ?? null : sourceDevice ?? null,
         userInitiated: true,
       });
       return;

@@ -50,6 +50,9 @@ export function chatErrorKey(code: string) {
   if (code === 'THREAD_SHARE_FORBIDDEN') return 'bots.groupChat.errors.threadShareForbidden';
   if (code === 'TOPIC_ROOT_DELETED') return 'bots.groupChat.errors.topicRootDeleted';
   if (code === 'MESSAGE_DELETE_FORBIDDEN') return 'bots.groupChat.errors.messageDeleteForbidden';
+  if (code === 'SLOWMODE_LIMITED') return 'bots.groupChat.errors.slowmodeLimited';
+  if (code === 'TOPIC_LOCKED') return 'bots.groupChat.errors.topicLocked';
+  if (code === 'TOPIC_LOCK_FORBIDDEN') return 'bots.groupChat.errors.topicLockForbidden';
   if (code === 'MENTION_UNAVAILABLE') return 'bots.groupChat.errors.mentionUnavailable';
   if (code === 'SHARE_UNAVAILABLE') return key('thread.shareUnavailable');
   if (code === 'LIFECYCLE_UNAVAILABLE') return 'bots.groupChat.lifecycle.unavailable';

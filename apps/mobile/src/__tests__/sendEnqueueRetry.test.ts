@@ -9,7 +9,7 @@ describe('send enqueue weak-network retry ordering', () => {
   const extractRetryLoops = (): string[] => {
     const loops: string[] = [];
     for (let from = source.indexOf(LOOP_MARKER); from > -1; from = source.indexOf(LOOP_MARKER, from + 1)) {
-      const endMatch = /remoteSessionStore\.setInputProjectionIfCurrent\(\s*[^,]+,\s*projection,\s*projectionEpochAtRequestStart,\s*projectionRemoteEpochAtRequestStart,\s*queued\.clientId,\s*\);/.exec(source.slice(from));
+      const endMatch = /remoteSessionStore\.setInputProjectionIfCurrent\(\s*[^,]+,\s*projection,\s*projectionEpochAtRequestStart,\s*\{\s*expectedRemoteEpoch:\s*projectionRemoteEpochAtRequestStart,\s*acceptedClientId:\s*queued\.clientId,\s*source:\s*\{\s*deviceId,\s*connectionEpoch\s*\}\s*\},\s*\);/.exec(source.slice(from));
       expect(endMatch).not.toBeNull();
       loops.push(source.slice(from, from + (endMatch?.index ?? 0)));
     }

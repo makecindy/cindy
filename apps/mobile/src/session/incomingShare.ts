@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ResolvedSharePayload, SharePayload } from 'expo-sharing';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -49,7 +49,7 @@ const INCOMING_SHARE_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 
 let currentBatch: IncomingShareBatch | null = null;
 let unassignedBatchesSnapshot: readonly IncomingShareBatch[] = [];
-const pendingBatches: IncomingShareBatch[] = [];
+const pendingBatches: Array<IncomingShareBatch & { cleanupOwner?: symbol }> = [];
 const listeners = new Set<() => void>();
 let unsubscribeOwner: (() => void) | undefined;
 let rejectedNativeSnapshots = new WeakMap<IncomingShareNative, string | null>();
@@ -385,6 +385,60 @@ export function selectIncomingShareDestination(id: string, destination: string, 
   return true;
 }
 
+export function useIncomingShareRouteHandoff(routeKey: string, taskDestination: string, resourceDestination: string) {
+  const owners = useMemo(() => ({ original: Symbol(), task: Symbol(), resource: Symbol() }), []);
+  const handoff = useMemo(() => ({
+    routeKey,
+    owners,
+    composer: null as { deviceId: string; sessionId: string; hasUnsentWork(): boolean } | null,
+    mounted: false,
+    retain(batch: IncomingShareBatch) {
+      const current = pendingBatches.find(item => item === batch);
+      if (current) current.cleanupOwner ??= owners.original;
+    },
+    claim(batch: IncomingShareBatch) {
+      const current = pendingBatches.find(item => item === batch);
+      if (current) delete current.cleanupOwner;
+    },
+  }), [owners, routeKey]);
+  const releaseExcept = useCallback((task?: string, resource?: string) => {
+    for (const batch of [...pendingBatches]) {
+      if (batch.cleanupOwner !== owners.original && batch.cleanupOwner !== owners.task && batch.cleanupOwner !== owners.resource) continue;
+      if (batch.destination !== task && batch.destination !== resource) {
+        abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination);
+      }
+    }
+  }, [owners]);
+  useLayoutEffect(() => {
+    handoff.mounted = true;
+    releaseExcept(taskDestination, resourceDestination);
+    return () => { handoff.mounted = false; };
+  }, [handoff, taskDestination, resourceDestination, releaseExcept]);
+  useEffect(() => () => releaseExcept(), [releaseExcept]);
+  return handoff;
+}
+
+export function retargetIncomingShareDestination(
+  fromDestinations: readonly string[],
+  toDestination: string,
+  cleanupOwner?: symbol,
+): boolean {
+  if (!toDestination || fromDestinations.length === 0 || getMobileAuthOwner().switching) return false;
+  const sources = new Set(fromDestinations);
+  let changed = false;
+  for (let index = 0; index < pendingBatches.length; index += 1) {
+    const batch = pendingBatches[index]!;
+    if (!batch.destination || batch.destination === toDestination || !isMobileAuthOwnerCurrent(batch.owner)) continue;
+    if (!sources.has(batch.destination) && (!cleanupOwner || batch.cleanupOwner !== cleanupOwner)) continue;
+    pendingBatches[index] = { ...batch, destination: toDestination, cleanupOwner };
+    changed = true;
+  }
+  if (!changed) return false;
+  refreshCurrentBatch();
+  emit();
+  return true;
+}
+
 export function incomingShareText(payloads: readonly ResolvedSharePayload[]): string {
   return payloads.filter(payload => payload.shareType === 'text' || payload.shareType === 'url')
     .map(payload => payload.value).filter(value => value.trim()).join('\n\n');
@@ -500,10 +554,12 @@ export function discardIncomingShareBatch(id: string): boolean {
 export function abandonIncomingShareBatch(
   id: string,
   expectedPayloads?: IncomingShareBatch['payloads'],
+  expectedDestination?: string,
 ): boolean {
   if (getMobileAuthOwner().switching) return false;
   const index = pendingBatches.findIndex((item) => item.id === id
-    && (!expectedPayloads || item.payloads === expectedPayloads));
+    && (!expectedPayloads || item.payloads === expectedPayloads)
+    && (!expectedDestination || item.destination === expectedDestination));
   if (index < 0) return false;
   const batch = pendingBatches[index]!;
   if (!batch.destination || !batch.owner.accountKey || !isMobileAuthOwnerCurrent(batch.owner)) return false;

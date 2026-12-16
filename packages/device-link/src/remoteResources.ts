@@ -1,4 +1,5 @@
 export const REMOTE_RESOURCE_PROTOCOL_VERSION = 1;
+export const COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE = 'companion-delete-keep-project';
 
 export const REMOTE_RESOURCE_MANIFEST_CHANNEL = 'maker:remote-resources:manifest';
 export const REMOTE_RESOURCE_LIST_CHANNEL = 'maker:remote-resources:list';
@@ -55,11 +56,13 @@ export interface RemoteResourceDisplay {
   subtitle?: RemoteText;
   preview?: RemoteText;
   generation?: { phase: string; startedAt: number | null };
-  teammateActivity?: { phase: string };
+  teammateActivity?: { phase: string; hasPendingChoice?: boolean };
   timestamp?: number;
   lastReplyAt?: number;
   lastReadAt?: number;
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };
+  pinned?: boolean;
+  pinnedAt?: number;
   avatar?: RemoteResourceAvatar;
   status?: RemoteResourceStatus;
   badges?: RemoteResourceBadge[];

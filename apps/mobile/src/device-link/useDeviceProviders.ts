@@ -6,7 +6,7 @@ import type { ProviderPickerModel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
 import { connectionRecoverySyncRetryDelayMs, formatRemoteError, isAutoRecoveringRemoteError } from './remoteStatus';
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkPeerRecovery } from './deviceLinkStateStore';
 import {
   fetchDeviceProviders,
   needsRetainedProviderModel,
@@ -20,6 +20,8 @@ import {
   markDeviceFetchEpoch,
   isDeviceProvidersUnsupportedError,
   isDeviceProvidersVisibilityNotReadyError,
+  isRemoteProviderAutoRefreshEligibleDevice,
+  requestRemoteProviderModelsAutoRefresh,
   subscribeDeviceProviders,
   subscribeDeviceProvidersGen,
   subscribeDeviceProvidersError,
@@ -35,6 +37,7 @@ export { evictDeviceProviders } from './deviceProvidersCache';
 
 export interface UseDeviceProvidersResult {
   providers: ProviderView[];
+  mobileBoundByok?: DeviceProvidersPayload['mobileBoundByok'];
   retainedCatalog?: RetainedProviderCatalog;
   pendingCatalog?: RetainedProviderCatalog;
   modelVisibilityOverrides?: Record<string, boolean>;
@@ -61,13 +64,20 @@ export function useDeviceProviders(
 ): UseDeviceProvidersResult {
   const deviceId = enabled ? rawDeviceId : undefined;
   const maker = useMobileMakerTransport(deviceId ?? '');
-  const { connectionEpoch, status, recoveringDeviceIds } = useDeviceLink(deviceId);
-  const recovering = !!deviceId && recoveringDeviceIds.has(deviceId);
+  const { connectionEpoch, status, recovering } = useDeviceLinkPeerRecovery(deviceId);
   const canRereadOnEviction = useRef(true);
   canRereadOnEviction.current = status === 'online' && !recovering;
-  const [payload, setPayload] = useState<DeviceProvidersPayload>(
-    deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
-  );
+  const [payloadState, setPayloadState] = useState<{
+    deviceId: string | undefined;
+    payload: DeviceProvidersPayload;
+  }>(() => ({
+    deviceId,
+    payload: deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
+  }));
+  const setPayload = (next: DeviceProvidersPayload) => setPayloadState({ deviceId, payload: next });
+  const payload = payloadState.deviceId === deviceId
+    ? payloadState.payload
+    : (deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorDeviceId, setErrorDeviceId] = useState<string | null>(null);
@@ -127,6 +137,7 @@ export function useDeviceProviders(
       setReadyFor(null);
       if (reason === 'fresh-invalidate') {
         setStaleDeviceId(null);
+        setLoading(false);
         return;
       }
       if (reason === 'stale') {
@@ -177,7 +188,7 @@ export function useDeviceProviders(
     if (cached && reconnected) {
       setPayload(cached);
       setStaleDeviceId(null);
-      setLoading(true);
+      setLoading(false);
       setReadyFor(null);
       const requestGen = getDeviceProvidersGen(deviceId);
       fetchDeviceProvidersFresh(deviceId, () => maker.listProviders())
@@ -266,8 +277,28 @@ export function useDeviceProviders(
       .finally(() => {
         if (!cancelled && getDeviceProvidersGen(deviceId) === requestGen) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setLoading(false);
+    };
   }, [catalogGeneration, deviceId, maker, pickerOpen, recovering, staleDeviceId, status]);
+
+  useEffect(() => {
+    if (
+      !isRemoteProviderAutoRefreshEligibleDevice(deviceId) ||
+      !pickerOpen ||
+      status !== 'online' ||
+      recovering ||
+      !maker.requestProviderModelsAutoRefresh
+    ) {
+      return;
+    }
+    void requestRemoteProviderModelsAutoRefresh(
+      deviceId,
+      connectionEpoch,
+      () => maker.requestProviderModelsAutoRefresh!(),
+    );
+  }, [connectionEpoch, deviceId, maker, pickerOpen, recovering, status]);
 
   const ready = deviceId !== undefined && readyFor === deviceId && readyGen === getDeviceProvidersGen(deviceId);
   const retained = useRetainedProviderModel(deviceId, maker, ready ? payload : undefined, retainedModel, pickerOpen);
@@ -276,6 +307,8 @@ export function useDeviceProviders(
     [payload, retained.catalog, pending.catalog]);
   return {
     providers: display.providers,
+    mobileBoundByok: ready && getDeviceFetchEpoch(deviceId) === connectionEpoch && status === 'online' && !recovering
+      ? display.mobileBoundByok : undefined,
     modelVisibilityOverrides: display.modelVisibilityOverrides,
     retainedCatalog: retained.catalog,
     pendingCatalog: pending.catalog,
@@ -291,8 +324,8 @@ export function useRetainedProviderModel(
   route: ProviderPickerModel | undefined, pickerOpen = false,
   projectProviders?: (providers: readonly ProviderView[]) => ProviderView[],
 ) {
-  const { status, recoveringDeviceIds } = useDeviceLink(deviceId);
-  const peerReady = !!deviceId && status === 'online' && !recoveringDeviceIds.has(deviceId);
+  const { status, recovering } = useDeviceLinkPeerRecovery(deviceId);
+  const peerReady = !!deviceId && status === 'online' && !recovering;
   const agent = route?.agent;
   const modelId = route?.modelId;
   const providerId = route?.providerId;

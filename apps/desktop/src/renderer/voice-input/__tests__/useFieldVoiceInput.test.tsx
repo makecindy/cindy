@@ -82,6 +82,7 @@ vi.mock('@/voice-input/captureSession', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ ...mocks.owner }),
   isDataOwnerGenerationCurrent: (owner: typeof mocks.owner) => owner.generation === mocks.owner.generation,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
 
@@ -799,7 +800,11 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       disconnect: ReturnType<typeof vi.fn>;
       onended: (() => void) | null;
     }> = [];
-    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+    const parameter = {
+      setValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      setValueCurveAtTime: vi.fn(),
+    };
     const audioContextCtor = vi.fn(function () {
       const ctx = {
         state: 'running',

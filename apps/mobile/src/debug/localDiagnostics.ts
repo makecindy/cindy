@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { AppState } from "react-native";
+import { getEffectiveAppState, subscribeAppForegroundState } from "../platform/appForegroundState";
 import { mobileDebugLog, setMobileDebugSink } from "./mobileDebugLog";
 import { serializeMobileDebugRecord } from "./mobileDebugRecord";
 import {
@@ -44,11 +45,34 @@ let writes = Promise.resolve();
 let flushing = false;
 let sharing = false;
 let clearedInterruptedUploads = false;
-let debugBatch = "";
+let debugBatch: string[] = [];
 let debugBytes = 0;
 let dropped = 0;
 const MAX_PENDING_BYTES = 512 * 1024;
 const JANK_METRICS_EVERY_TICKS = 15;
+const SNAPSHOT_PERSIST_INTERVAL_MS = 30_000;
+let lastSnapshotPersistAt = -Infinity;
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 function updateDebugSink(): void {
   setMobileDebugSink(
@@ -57,12 +81,12 @@ function updateDebugSink(): void {
           if (scope === "device-link" || scope === "lifecycle")
             recordDiagnostic(...args);
           const line = serializeMobileDebugRecord(level, scope, args);
-          const bytes = new TextEncoder().encode(line).byteLength;
+          const bytes = utf8ByteLength(line);
           if (debugBytes + bytes > MAX_PENDING_BYTES) {
             dropped++;
             return;
           }
-          debugBatch += line;
+          debugBatch.push(line);
           debugBytes += bytes;
         }
       : undefined,
@@ -117,6 +141,7 @@ export function hydrateDiagnostics(): Promise<void> {
     persistedCardOpenedAt = cardOpenedAt;
     persistedCardRequestId = cardRequestId;
     persistedAutoCloseAt = autoCloseAt;
+    lastSnapshotPersistAt = Date.now();
     updateDebugSink();
   })());
 }
@@ -140,26 +165,36 @@ export function recordDiagnostic(...args: unknown[]): void {
   dirty = true;
 }
 
-export function flushDiagnostics(): Promise<void> {
-  if (flushing) return writes.then(flushDiagnostics);
+function flushDiagnosticsInternal(forceSnapshot: boolean): Promise<void> {
+  if (flushing) return writes.then(() => flushDiagnosticsInternal(forceSnapshot));
   const retained = retainedEvents(events);
   if (retained.length !== events.length) {
     events = retained;
     dirty = true;
   }
-  if (!ready || (!dirty && !debugBatch && !dropped)) return writes;
-  const needsSnapshotWrite = dirty;
-  dirty = false;
+  const now = Date.now();
+  const metadataDirty =
+    override !== persistedOverride ||
+    cardOpenedAt !== persistedCardOpenedAt ||
+    cardRequestId !== persistedCardRequestId ||
+    autoCloseAt !== persistedAutoCloseAt;
+  const snapshotDue =
+    now < lastSnapshotPersistAt ||
+    now - lastSnapshotPersistAt >= SNAPSHOT_PERSIST_INTERVAL_MS;
+  const needsSnapshotWrite =
+    dirty && (forceSnapshot || metadataDirty || snapshotDue);
+  if (!ready || (!needsSnapshotWrite && debugBatch.length === 0 && !dropped)) return writes;
+  if (needsSnapshotWrite) dirty = false;
   flushing = true;
   const batch =
-    debugBatch +
+    (debugBatch.length > 0 ? debugBatch.join("") : "") +
     (dropped
       ? serializeMobileDebugRecord("warn", "performance", [
           "debug records lost (buffer or storage)",
           { dropped },
         ])
       : "");
-  debugBatch = "";
+  debugBatch = [];
   debugBytes = 0;
   dropped = 0;
   const snapshotOverride = override;
@@ -183,6 +218,7 @@ export function flushDiagnostics(): Promise<void> {
         persistedCardOpenedAt = snapshotOpenedAt;
         persistedCardRequestId = snapshotRequestId;
         persistedAutoCloseAt = snapshotCloseAt;
+        lastSnapshotPersistAt = Date.now();
         snapshotPersisted = true;
       }
     }
@@ -195,6 +231,10 @@ export function flushDiagnostics(): Promise<void> {
       flushing = false;
     });
   return pending;
+}
+
+export function flushDiagnostics(): Promise<void> {
+  return flushDiagnosticsInternal(true);
 }
 
 export function diagnosticCardOpenedAt(requestId: string): number | undefined {
@@ -249,7 +289,7 @@ function expireCardRecording(): void {
 export async function clearDiagnostics(): Promise<void> {
   await hydrateDiagnostics();
   events = [];
-  debugBatch = "";
+  debugBatch = [];
   debugBytes = 0;
   dropped = 0;
   dirty = true;
@@ -293,7 +333,7 @@ export function startLocalDiagnostics(): () => void {
   };
   prune();
   let stopped = false;
-  let state = AppState.currentState;
+  let state = getEffectiveAppState();
   let lastTick = performance.now();
   let lastWallTick = Date.now();
   let lifecycleAt = lastTick;
@@ -307,7 +347,7 @@ export function startLocalDiagnostics(): () => void {
     if (!stopped)
       mobileDebugLog("info", "lifecycle", "app started", { appState: state });
   });
-  const listener = AppState.addEventListener("change", (next) => {
+  const listener = subscribeAppForegroundState((next) => {
     if (next === "active") { prune(); expireCardRecording(); }
     state = next;
     lastTick = performance.now();
@@ -315,7 +355,7 @@ export function startLocalDiagnostics(): () => void {
     lifecycleAt = lastTick;
     lastRenderSnapshot = undefined;
     uiProbe?.reset();
-    lastLoopSample = lastTick;
+    syncLoopSampler();
     mobileDebugLog("info", "lifecycle", `app ${next}`);
     void flushDiagnostics().catch(() => {});
   });
@@ -355,7 +395,24 @@ export function startLocalDiagnostics(): () => void {
       mobileDebugLog("debug", "performance", "jank metrics", takeJankMetrics());
       mobileDebugLog("debug", "performance", "sync work metrics", takeSyncWorkMetrics());
     }
-    void flushDiagnostics().catch(() => {});
+    void flushDiagnosticsInternal(false).catch(() => {});
+  };
+  const stopLoopSampler = () => {
+    if (loopTimer !== undefined) clearInterval(loopTimer);
+    loopTimer = undefined;
+  };
+  const syncLoopSampler = () => {
+    if (state !== "active" || timer === undefined) {
+      stopLoopSampler();
+      return;
+    }
+    lastLoopSample = performance.now();
+    if (loopTimer !== undefined) return;
+    loopTimer = setInterval(() => {
+      const sampledAt = performance.now();
+      recordLoopLag(Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS));
+      lastLoopSample = sampledAt;
+    }, LOOP_LAG_SAMPLE_MS);
   };
   const syncProbe = () => {
     setJankMetricsEnabled(enabled && !stopped);
@@ -363,8 +420,7 @@ export function startLocalDiagnostics(): () => void {
       setRuntimeHealthSource(null);
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
-      if (loopTimer !== undefined) clearInterval(loopTimer);
-      loopTimer = undefined;
+      stopLoopSampler();
       uiProbe = null;
     } else if (timer === undefined) {
       setRuntimeHealthSource(readRuntimeHealthMetrics);
@@ -372,12 +428,7 @@ export function startLocalDiagnostics(): () => void {
       lastWallTick = Date.now();
       lastRenderSnapshot = undefined;
       timer = setInterval(tick, 2000);
-      lastLoopSample = lastTick;
-      loopTimer = setInterval(() => {
-        const sampledAt = performance.now();
-        if (state === "active") recordLoopLag(Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS));
-        lastLoopSample = sampledAt;
-      }, LOOP_LAG_SAMPLE_MS);
+      syncLoopSampler();
       const ping = createWorkletUiPing();
       uiProbe = ping && createUiThreadProbe({
         ping,

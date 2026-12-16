@@ -1124,7 +1124,7 @@ describe('Harness filter persistence', () => {
 describe('creator filter selection and owner persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
-  it('starts at all, selects one or several, and returns to all when the last choice is removed', () => {
+  it('defaults to all, migrates legacy v2 none to all, and persists explicit hide-none and selections', () => {
     expect(loadCreators(OWNER_ID)).toBe('all');
     expect(nextCreatorsAfterToggle('all', 'a')).toEqual(['a']);
     expect(nextCreatorsAfterToggle(['a'], 'b')).toEqual(['a', 'b']);
@@ -1137,6 +1137,10 @@ describe('creator filter selection and owner persistence', () => {
     expect(loadCreators(OWNER_ID)).toBe('none');
     expect(nextCreatorsAfterToggle('none', 'a')).toEqual(['a']);
     persistCreators('all', OWNER_ID);
+    expect(loadCreators(OWNER_ID)).toBe('all');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify({ version: 2, value: 'none' }));
+    expect(loadCreators(OWNER_ID)).toBe('all');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify('none'));
     expect(loadCreators(OWNER_ID)).toBe('all');
   });
   it('recovers from an invalid saved choice', () => {

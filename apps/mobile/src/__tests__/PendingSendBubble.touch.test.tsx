@@ -51,7 +51,7 @@ vi.mock('react-native', async () => {
     return createElement(tag, { 'data-testid': props.testID, onClick: props.disabled ? undefined : props.onPress }, props.children);
   };
   class AnimatedValue { setValue() {} interpolate() { return 0; } }
-  return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: view('progress'), ScrollView: view('div'),
+  return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), TextInput: view('textarea'), Pressable: view('button'), ActivityIndicator: view('progress'), ScrollView: view('div'),
     Platform: { OS: 'ios' }, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Animated: { View: view('div'), Value: AnimatedValue, timing: () => ({ start() {}, stop() {} }) },
@@ -66,7 +66,7 @@ vi.mock('@react-native-menu/menu', async () => {
   } };
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
-vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
+vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pencil: () => null, RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
@@ -84,7 +84,7 @@ vi.mock('@/session/SentInlineAtomBody', async () => {
   };
 });
 vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null,
-  useSentAttachmentThumbsVersion: () => 0 }));
+  useSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key === 'message.queue.deliveryUnconfirmed'
     || key === 'message.queue.recheckDelivery'
@@ -133,10 +133,11 @@ function show(
   selectedClientId: string | null = null,
   viewerDeviceId: string | null = null,
   busy = false,
+  onSaveMaintenanceDraft?: PendingSendBubbleActions['onSaveMaintenanceDraft'],
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
-    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy };
+    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy, onSaveMaintenanceDraft };
   act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
@@ -146,6 +147,25 @@ function touch(type: 'Start' | 'Move' | 'End' | 'Cancel', x = 0, y = 0, count = 
   const handler = handlers.get('pendingSend.body.a')?.[`onTouch${type}`] as ((e: GestureResponderEvent) => void) | undefined;
   act(() => handler?.({ nativeEvent: { pageX: x, pageY: y, touches: Array(count).fill({}) } } as unknown as GestureResponderEvent));
 }
+
+it('edits the original maintenance-refused message without sending it', async () => {
+  const record: DurableOutboxRecord = { version: 1, accountId: 'alice', deviceId: 'mac', createdAt: 1,
+    state: 'failed', error: '[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later', uploads: [],
+    item: buildOutboxItem({ clientId: 'a', sessionId: 's', text: 'original', permissionModeAtSend: 'ask',
+      readyAttachments: [], claimedUploads: [] }) };
+  const save = vi.fn().mockResolvedValue(true);
+  show({ phase: 'failed', maintenanceDraft: record }, null, null, false, save);
+  const click = (key: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-testid="pendingSend.${key}.a"]`)!.click());
+  click('maintenanceEdit');
+  const input = handlers.get('pendingSend.maintenanceText.a')!;
+  expect(input.value).toBe('original');
+  act(() => (input.onChangeText as (text: string) => void)('edited'));
+  click('outboxRetry');
+  expect(retryOutbox).not.toHaveBeenCalled();
+  await act(async () => { click('maintenanceEdit'); });
+  expect(save).toHaveBeenCalledWith(record, 'edited');
+  expect(retryOutbox).not.toHaveBeenCalled();
+});
 
 it('shows a localized reason for a stored Expo Android DNS failure', async () => {
   const previousLanguage = i18n.language;
@@ -616,6 +636,21 @@ it('shows the source label above the bubble and announces it with the queued mes
   show();
   expect(host.querySelector('[data-testid="pendingSend.source.a"]')).toBeNull();
   expect(handlers.get('pendingSend.queueStatus.a')?.accessibilityLabel).toBe('message.queue.queuedMessageLabel');
+});
+
+it('keeps cancellation available when a queued message has a stranded edit lock', () => {
+  const presentation = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 2,
+    projection: { ...EMPTY_INPUT_PROJECTION, queueEditLocks: ['a'] },
+  });
+  show({ actions: presentation.actions, hint: presentation.hint });
+  const menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['remove']);
+  const choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'remove' } }));
+  expect(remove).toHaveBeenCalledExactlyOnceWith('a');
+  expect(edit).not.toHaveBeenCalled();
+  expect(steer).not.toHaveBeenCalled();
 });
 
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {

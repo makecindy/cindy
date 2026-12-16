@@ -56,7 +56,12 @@ const deps = {
   fillModelGroups: fillBotModelGroupRoutes,
 };
 const settings = createBotRemoteSettingsResource({ ...deps,
-  lifecycle: (botId, action, confirmName, guard) => runRegisteredBotLifecycleAction({ botId, action, confirmName, keepTaskHistory: true, worktreeDisposition: 'retain' }, guard),
+  lifecycle: (botId, action, options, guard) => runRegisteredBotLifecycleAction({
+    botId,
+    action,
+    ...(options?.confirmName !== undefined ? { confirmName: options.confirmName } : {}),
+    ...(action === 'delete' ? { keepLocalProject: options?.keepLocalProject === true } : {}),
+  }, guard),
 });
 const getEditor = createBotRemoteEditors({ ...deps,
   projects: {

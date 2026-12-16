@@ -14,9 +14,7 @@ export const COMPANION_CLOUD_TARGETS_CHANNEL = 'maker:companion-cloud:targets';
 export const COMPANION_CLOUD_HAND_OVER_CHANNEL = 'maker:companion-cloud:hand-over';
 export const COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS = 7 * 60_000;
 
-export const COMPANION_CLOUD_MERGE_CHANNEL = 'maker:companion-cloud:merge';
 export const COMPANION_CLOUD_MERGE_LEDGER_CHANNEL = 'maker:companion-cloud:merge-ledger:v1';
-export const COMPANION_CLOUD_MERGE_TIMEOUT_MS = 10 * 60_000;
 
 export const COMPANION_CLOUD_FLUSH_CHANNEL = 'maker:companion-cloud:flush';
 

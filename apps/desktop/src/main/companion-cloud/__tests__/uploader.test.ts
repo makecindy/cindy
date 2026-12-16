@@ -31,6 +31,43 @@ function setup(server: Array<{ key: string; value: unknown; revision: number }> 
 }
 
 describe('companion profile uploader', () => {
+  it('does not retry a superseded preference write and accepts a fresh upload afterwards', async () => {
+    const old = memory('a.md', 'old local memory');
+    const newer = memory('a.md', 'new cloud memory');
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let held = true;
+    const { api, calls } = fakeApi(async (_route, method) => {
+      if (method === 'GET') return [{ ...newer, revision: 2 }];
+      if (held) {
+        held = false;
+        entered.resolve();
+        await release.promise;
+      }
+      throw rejection(409, 'REVISION_CONFLICT', { revision: 2 });
+    });
+    const { state } = memoryState();
+    state.update('bot', 'actor', entry => {
+      entry.prefsSeeded = true;
+      entry.prefs[old.key] = { hash: canonicalHash(memory('a.md', 'baseline').value), revision: 1, local: true };
+    });
+    let values = [old];
+    const confirmHome = vi.fn(async () => true);
+    const uploader = createCompanionUploader({ api, state, confirmHome, readValues: async () => values });
+    const uploading = uploader.syncBot('bot', 'actor');
+    const rejected = expect(uploading).rejects.toThrow('COMPANION_CHANGED');
+    await entered.promise;
+    uploader.invalidate('bot');
+    release.resolve();
+    await rejected;
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(1);
+    expect(confirmHome).not.toHaveBeenCalled();
+    expect(state.bot('bot')?.prefs[old.key]?.revision).toBe(1);
+    values = [newer];
+    await uploader.syncBot('bot', 'actor');
+    expect(state.bot('bot')?.prefs[old.key]).toMatchObject({ revision: 2, hash: canonicalHash(newer.value) });
+  });
+
   it('uploads only changed values, as the companion actor', async () => {
     const t = setup();
     t.setValues([profile('soul v1'), memory('a.md', 'alpha')]);
@@ -334,6 +371,31 @@ describe('companion store', () => {
     const posts = () => calls.filter(call => call.method === 'POST').map(call => `${call.route} ${(call.data as { key?: string }).key ?? ''}`);
     return { api, store, uploader, state, prefs, entries, transfer, log, posts, setValues: (next: CompanionPreferenceValue[]) => { values = next; } };
   }
+
+  it('does not seal a superseded blob upload and accepts a fresh upload afterwards', async () => {
+    const t = storeSetup();
+    const row = memory('huge.md', 'x'.repeat(STORE_INLINE_MAX_BYTES + 1));
+    t.setValues([row]);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const put = t.transfer.putBlob.getMockImplementation()!;
+    t.transfer.putBlob.mockImplementation(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return put(...args);
+    });
+    const uploading = t.uploader.syncBot('bot', 'actor');
+    const rejected = expect(uploading).rejects.toThrow('COMPANION_CHANGED');
+    await entered.promise;
+    t.uploader.invalidate('bot');
+    release.resolve();
+    await rejected;
+    expect(t.posts()).not.toContain('/companion-store/blob/complete ');
+    expect(t.state.bot('bot')?.stored?.[row.key]).toBeUndefined();
+    await t.uploader.syncBot('bot', 'actor');
+    expect(t.posts()).toContain('/companion-store/blob/complete ');
+    expect(t.state.bot('bot')?.stored?.[row.key]).toMatchObject({ local: true });
+  });
 
   it.each(['preference', 'store'] as const)('preserves a late customization in %s', async destination => {
     const config = botProjectMemoryReview({ botId: 'bot', displayName: 'Mia', title: '{{name}} · Review memory',
