@@ -1,7 +1,7 @@
 import { readLocalWorkerCreationSelection } from '../../../state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 // @vitest-environment jsdom
-import { rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
+import { reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
 import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../newTaskTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
@@ -268,8 +268,7 @@ function model(id: string, efforts = ['high'], defaultEffort = 'high') {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
-    key === 'orca.teamView.fillInitialTask' ? `${key} ${values?.task}`
-      : key === 'orca.teamView.memberPermissionLabel' || key === 'orca.createWorker.permissionFollowingDefault'
+    key === 'orca.teamView.memberPermissionLabel' || key === 'orca.createWorker.permissionFollowingDefault'
       ? `${key} ${values?.mode}`
       : (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
 }));
@@ -1290,7 +1289,25 @@ describe('CreateWorkerPopover', () => {
     await expectModel(pickedModel.id);
     expect(permission()).toBe('auto');
     expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' }).value).toBe('');
+    const inheritedText = 'orca.teamView.inheritedRoleSettings';
+    const inherited = () => screen.queryByText(inheritedText);
+    expect(screen.getAllByText(inheritedText)).toHaveLength(1);
+    expect(inherited()?.parentElement?.textContent).toContain('orca.rolePill.modelLabel');
+    await userEvent.hover(inherited()!);
+    const inheritedTip = await screen.findByRole('tooltip');
+    expect(inheritedTip.textContent).toContain('orca.createWorker.effortLabel');
+    expect(inheritedTip.textContent).toContain('orca.teamView.permission');
+    await userEvent.hover(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
+    expect(await screen.findByRole('radio', { name: 'orca.createWorker.templates.tester.name' })).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    expect(inherited()).toBeTruthy();
     fireEvent.click(screen.getByTestId('pick-medium-effort'));
+    await userEvent.hover(inherited()!);
+    const remainingTip = await screen.findByRole('tooltip');
+    expect(remainingTip.textContent).not.toContain('orca.createWorker.effortLabel');
+    expect(remainingTip.textContent).toContain('orca.teamView.permission');
+    await userEvent.hover(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }));
     expect(getProviderModelEffort('codex', 'xd', pickedModel.id)).toBeUndefined();
     view.unmount();
 
@@ -1298,6 +1315,7 @@ describe('CreateWorkerPopover', () => {
     await pick('orca.createWorker.templates.reviewer.name');
     await expectModel(localModel.id);
     expect(permission()).not.toBe('auto');
+    expect(inherited()).toBeNull();
     single.unmount();
 
     render(<CreateWorkerPopover {...props} />);
@@ -1307,8 +1325,12 @@ describe('CreateWorkerPopover', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
     await pick();
     await expectModel(pickedModel.id);
+    expect(inherited()?.parentElement?.textContent).toContain('orca.rolePill.modelLabel');
+    fireEvent.click(screen.getByTestId('edit-active-fast'));
     fireEvent.click(screen.getByTestId('pick-home-codex'));
     await expectModel(localModel.id);
+    expect(inherited()?.parentElement?.textContent).toContain('orca.teamView.permission');
+    await waitFor(() => expect(inherited()).toBeTruthy());
     await userEvent.click(await screen.findByRole('button', { name: /Mac mini.*deviceOnline/ }));
     const computer = within(await screen.findByRole('region', { name: 'Mac mini' }));
     const add = computer.getByRole('button', { name: /orca.teamView.addToComputer/ });
@@ -1316,6 +1338,9 @@ describe('CreateWorkerPopover', () => {
     await pick();
     await expectModel(remoteModel.id);
     expect(permission()).toBe('auto');
+    expect(inherited()?.parentElement?.textContent).toContain('orca.teamView.permission');
+    fireEvent.click(screen.getByTestId('permission-selector'));
+    expect(inherited()).toBeNull();
 
     const scope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), owner)!;
     const remembered = readWorkerTeamDraftMemory(scope).roleSettings?.get(role);
@@ -1329,13 +1354,65 @@ describe('CreateWorkerPopover', () => {
     ]);
     expect(submit.mock.calls[0][0].slice(0, 2).map(member => member.form.effort)).toEqual(['low', 'medium']);
     expect(submit.mock.calls[0][0].slice(0, 2).map(member => member.form.initialTask)).toEqual(['First member only', '']);
-    for (const member of submit.mock.calls[0][0]) expect(member.form).not.toHaveProperty('pendingModelMemoryEdits');
+    for (const member of submit.mock.calls[0][0]) {
+      expect(member.form).not.toHaveProperty('pendingModelMemoryEdits');
+      expect(member.form).not.toHaveProperty('teamRoleSources');
+    }
     expect(getProviderModelEffort('codex', 'xd', pickedModel.id)).toBeUndefined();
     await finish();
     expect(getProviderModelEffort('codex', 'xd', pickedModel.id)).toBe('medium');
     expect(readWorkerRolePrefs(readWorkerCreationPrefs(), owner).memory[role]?.modelSelectionByHost?.[
       workerModelSelectionScope(owner, 'local')
     ]).toMatchObject({ model: localModel.id });
+  });
+
+  it('keeps role source labels scoped to the device snapshot and clears a catalog fallback', async () => {
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    onTestFinished(() => {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    });
+    const owner = 'team-role-source-snapshots';
+    const local = model('codex/local-role', ['medium'], 'medium');
+    const remote = model('codex/remote-role', ['low'], 'low');
+    setUpNewTaskFavorites(owner);
+    mocks.modelsByAgent.codex = [local, remote];
+    mocks.capabilitiesByAgent.codex = { availableModels: [local, remote] };
+    Object.assign(window.electronAPI.localDb.orcaWorkflows, {
+      listExecutionDevices: async () => ({ devices: [{ deviceId: 'mac-mini', name: 'Mac mini', supported: true }] }),
+      getCollaborationSettings: async () => ({
+        workerHardLimit: 5, workerSoftLimit: 3, remoteWorkerModel: { agent: 'codex', model: remote.id, effort: 'low' },
+      }),
+    });
+    const scope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), owner)!;
+    const { result } = renderHook(() => useWorkerTeamDraftMemory(scope));
+    const localChoice = { ...createWorkerDraft(false), selectedRole: 'reviewer', model: local.id,
+      modelSelectionChosen: true, effort: 'high' as const, permissionChosen: true, selectedWorkerPermissionMode: 'auto' as const };
+    const localScope = workerModelSelectionScope(owner, 'local');
+    const withModel = rememberTeamRoleEdit(undefined, localChoice, localScope, 'model');
+    act(() => result.current[1](memory => ({ ...memory,
+      roleSettings: rememberTeamRoleEdit(withModel, localChoice, localScope, 'permission'),
+    })));
+    render(<CreateWorkerPopover open forceInitialTeamMode executionDevicesEnabled projectSelectionEnabled={false}
+      leadModel={{ agent: 'codex', model: local.id }} onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: { draftKey: owner }, onSubmit: vi.fn() }} />);
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.templates.reviewer.name' }));
+    const values = () => readWorkerTeamDraftMemory(scope).draft?.members[0]?.values;
+    await waitFor(() => expect(values()?.effort).toBe('medium'));
+    expect(values()?.teamRoleSources).toEqual(['model', 'fast', 'permission']);
+    const selectComputer = async (name: string | RegExp) => {
+      const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+      fireEvent.keyDown(picker, { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('option', { name }));
+    };
+    await selectComputer(/Mac mini/);
+    await waitFor(() => expect(values()?.model).toBe(remote.id));
+    expect(values()?.teamRoleSources).toEqual(['permission']);
+    await selectComputer('orca.createWorker.thisComputer');
+    await waitFor(() => expect(values()?.model).toBe(local.id));
+    expect(values()?.effort).toBe('medium');
+    expect(values()?.teamRoleSources).toEqual(['model', 'fast', 'permission']);
   });
 
   it.each(['single', 'team'] as const)('uses the remote role model before the collaboration default in %s creation', async mode => {
@@ -1698,25 +1775,33 @@ describe('CreateWorkerPopover', () => {
     const canvas = within(screen.getByTestId('worker-team-canvas'));
     const reviewer = canvas.getByRole('button', { name: role('reviewer') });
     expect(reviewer.getAttribute('title')).toBeNull();
-    const fill = () => screen.queryByRole('button', { name: `orca.teamView.fillInitialTask ${remembered}` });
-    fireEvent.click(fill()!);
+    const fill = () => screen.queryByRole('button', { name: 'orca.teamView.fillInitialTask' });
+    const append = () => screen.queryByRole('button', { name: 'orca.teamView.appendInitialTask' });
+    const fillButton = fill()!;
+    expect(fillButton.hasAttribute('title')).toBe(false);
+    await userEvent.hover(fillButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(remembered);
+    expect(instruction().value).toBe('');
+    await userEvent.hover(instruction());
+    fireEvent.click(fillButton);
+    expect(document.activeElement).toBe(instruction());
     expect(instruction().value).toBe(remembered);
     expect(within(reviewer).getByText(remembered)).toBeTruthy();
     expect(reviewer.getAttribute('title')).toBe(remembered);
-    expect(fill()).toBeNull();
+    expect(append()).toBeNull();
     fireEvent.change(instruction(), { target: { value: `  ${remembered}\n  ` } });
-    expect(fill()).toBeNull();
+    expect(append()).toBeNull();
     fireEvent.change(instruction(), { target: { value: 'Keep the existing task.' } });
-    expect(fill()).toBeTruthy();
-    fireEvent.click(fill()!);
+    expect(fill()).toBeNull();
+    fireEvent.click(append()!);
     const appended = `Keep the existing task.\n${remembered}`;
     expect(instruction().value).toBe(appended);
-    expect(fill()).toBeNull();
+    expect(append()).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.changeRole' }));
     await pickRole('tester');
     expect(instruction().value).toBe(appended);
-    expect(screen.getByRole('button', { name: 'orca.teamView.fillInitialTask orca.createWorker.templates.tester.task' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'orca.teamView.appendInitialTask' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
     const developer = canvas.getByRole('button', { name: role('developer') });
     fireEvent.click(developer);
@@ -1825,7 +1910,7 @@ describe('CreateWorkerPopover', () => {
     const task = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
     expect(task.value).toBe('');
     expect(task.placeholder).toBe('orca.createWorker.templates.reviewer.example');
-    fireEvent.click(screen.getByRole('button', { name: `orca.teamView.fillInitialTask ${remembered}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.fillInitialTask' }));
     expect(task.value).toBe(remembered);
     const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
     await waitFor(() => expect(submit.disabled).toBe(false));
@@ -4702,7 +4787,7 @@ describe('CreateWorkerPopover', () => {
         } },
       });
       await act(async () => remoteRoles.resolve(toRemoteWorkerRoles(hostPrefs, owner)));
-      expect(await screen.findByRole('button', { name: 'orca.teamView.fillInitialTask Review the deployment' })).toBeTruthy();
+      expect(await screen.findByRole('button', { name: 'orca.teamView.fillInitialTask' })).toBeTruthy();
       expect(task().value).toBe('');
       expect(screen.getByTestId('model-selector').dataset.effort).toBe('low');
     });
@@ -4817,7 +4902,7 @@ describe('CreateWorkerPopover', () => {
       expect(selector.dataset.currentProvider).toBe('xd');
       expect(selector.dataset.effort).toBe('low');
       expect(task().value).toBe(mode === 'single' ? instruction : '');
-      if (mode === 'team') expect(screen.getByRole('button', { name: `orca.teamView.fillInitialTask ${instruction}` })).toBeTruthy();
+      if (mode === 'team') expect(screen.getByRole('button', { name: 'orca.teamView.fillInitialTask' })).toBeTruthy();
       expect(screen.getByTestId('permission-selector').dataset.mode).toBe('auto');
       expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker-roles:get')).toHaveLength(1);
     });
@@ -5475,7 +5560,7 @@ describe('CreateWorkerPopover', () => {
     await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
     if (!inherited) {
       await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
-      await user.click(screen.getByRole('button', { name: 'orca.teamView.fillInitialTask Review the release notes' }));
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.fillInitialTask' }));
       await user.clear(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }));
       const selector = screen.getByTestId('permission-selector');
       await waitFor(() => expect(selector.dataset.mode).toBe('auto'));
@@ -9372,6 +9457,24 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     });
     expect(screen.getByTestId('model-selector').textContent).toBe('gpt-5.4');
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('keeps provenance only for role settings still applied to the current draft', () => {
+    const defaults = createWorkerDraft(false);
+    const selected = { ...defaults, selectedRole: 'reviewer', modelSelectionChosen: true, effort: 'high' as const,
+      permissionChosen: true, selectedWorkerPermissionMode: 'auto' as const };
+    const models = rememberTeamRoleEdit(undefined, selected, 'local', 'model');
+    const memory = rememberTeamRoleEdit(models, selected, 'local', 'permission');
+    const inherited = { ...defaults, ...teamRoleDraftDefaults(memory, 'reviewer', 'local', true) };
+    expect(inherited.teamRoleSources).toEqual(['model', 'effort', 'fast', 'permission']);
+    expect(teamRoleDraftDefaults(memory, 'reviewer', 'remote', true).teamRoleSources).toEqual(['permission']);
+    expect(teamRoleDraftDefaults(memory, 'tester', 'local', true).teamRoleSources).toBeUndefined();
+    expect(reconcileTeamRoleSources(inherited, { ...inherited, executionDeviceId: 'remote' }).teamRoleSources).toEqual(['permission']);
+    expect(reconcileTeamRoleSources(inherited, { ...inherited, selectedBotKey: 'local:bot' }).teamRoleSources).toBeUndefined();
+    const fallback = reconcileTeamRoleSources(inherited, { ...inherited, effort: 'medium' });
+    expect(fallback.teamRoleSources).toEqual(['model', 'fast', 'permission']);
+    expect(reconcileTeamRoleSources(fallback, { ...fallback, model: 'replacement', fast: true }).teamRoleSources).toEqual(['permission']);
+    expect(reconcileTeamRoleSources(inherited, { ...inherited, permissionChosen: false }).teamRoleSources).toEqual(['model', 'effort', 'fast']);
   });
 
   it('uses the saved team and role route effort for a member on the same computer', () => {
