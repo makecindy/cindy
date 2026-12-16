@@ -602,6 +602,7 @@ class HomeSyncScopeSupersededError extends Error {
 
 export interface MobileHomeProps {
   active?: boolean;
+  searchPaused?: boolean;
   width?: number;
   currentSessionId?: string;
   highlightSidebarSelection?: boolean;
@@ -645,7 +646,7 @@ export function MobileHome(props: MobileHomeProps) {
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, searchPaused = false, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
   const ownedSharedTasks = useSharedTasks();
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
@@ -2706,6 +2707,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const indexedSearch = useConversationSearch({
     enabled: true,
+    paused: Platform.OS === 'android' && (!active || !screenFocused || searchPaused),
     retainedState: viewSession,
     origins: searchOrigins,
     projects: deviceIdentityCacheReady ? searchProjects : undefined,

@@ -317,6 +317,28 @@ describe('shared Home drawer host', () => {
     await act(async () => render(400));
     expect(native.home?.width).toBe(400);
   });
+  it('pauses Android search only when the drawer closes, not when persistent layout becomes possible', async () => {
+    native.platform = 'android';
+    native.residentAvailable = false;
+    native.sharedAvailable = false;
+    native.window = { width: 840, height: 420 };
+    const render = (persistent = false, open = true) => act(async () => root.render(
+      <SessionListDrawer {...props} persistent={persistent} open={open} />,
+    ));
+    await render();
+    expect(native.home?.searchPaused).toBe(false);
+
+    native.window = { width: 840, height: 530 };
+    await render();
+    expect(native.home?.searchPaused).toBe(false);
+
+    await render(false, false);
+    expect(native.home?.searchPaused).toBe(true);
+
+    await render(true);
+    expect(native.home?.searchPaused).toBe(false);
+  });
+
   it('keeps the departing column mounted on blur and pauses its work', async () => {
     const render = (focused: boolean) => root.render(
       <SessionTaskDrawerProvider enabled focused={focused} windowHeight={900} topInset={0} floatingWidth={400}
