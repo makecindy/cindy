@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiffPanelShell } from '@/components/diff-panel/DiffPanelShell';
 import { SettingsView } from '../SettingsView';
+import '../VoiceInputSection';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import type { VoiceSpeakerFilterStatus } from '../../../../shared/voiceSpeakerFilter';
 import { getAgentIslandSoundSettings, setAgentIslandEnabled, setAgentIslandSoundSettings } from '@/hooks/useAgentIslandSettings';

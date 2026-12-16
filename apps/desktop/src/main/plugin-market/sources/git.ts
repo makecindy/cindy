@@ -256,6 +256,12 @@ export async function currentRevision(
   return stdout.trim();
 }
 
+export async function isCleanMarketCheckout(cwd: string, executor: GitExecutor = defaultExecutor): Promise<boolean> {
+  const { stdout } = await executor(['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status',
+    '--porcelain=v1', '--ignored', '--untracked-files=all', '--ignore-submodules=none'], { cwd, timeoutMs: 10_000 });
+  return stdout.length === 0;
+}
+
 export async function hasBranchConditionalConfig(
   executor: GitExecutor = defaultExecutor,
   cwd?: string,

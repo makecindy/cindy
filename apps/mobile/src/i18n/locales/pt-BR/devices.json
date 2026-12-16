@@ -137,10 +137,31 @@
       "recheckA11y": "Verificar atualizações novamente",
       "checkFailed": "Não foi possível verificar atualizações.",
       "listBadgeA11y": "Atualizar Cindy em {{name}} para {{version}}",
+      "noAvailableNow": "Nenhuma atualização instalável no canal atual",
+      "verifiedAt": "Verificado em {{time}}",
+      "checkAgain": "Verificar atualizações",
+      "unsupported": "Este computador não oferece suporte à verificação remota de atualizações.",
+      "legacyChannel": "Este computador não conseguiu verificar a versão mais recente no canal atual.",
+      "downloadedTitle": "Versão {{version}} baixada",
+      "computerOffline": "O computador está offline. Verifique novamente assim que ele reconectar.",
+      "restartUnverified": "Não foi possível verificar a versão após reiniciar. Verifique novamente quando o computador reconectar.",
+      "installUnverified": "O Cindy não conseguiu confirmar a instalação. Verifique no computador de destino se há uma solicitação do sistema ou instalação manual necessária.",
+      "idleInstall": "Instalar atualizações durante a inatividade",
+      "windowStart": "Hora de início",
+      "anyTime": "A qualquer hora ociosa",
+      "windowDuration": "Duração",
+      "windowHours_one": "{{count}} hora",
+      "windowHours_many": "{{count}} horas",
+      "windowHours_other": "{{count}} horas",
+      "desktopTimeZone": "Fuso horário do computador: {{zone}}",
+      "savingPolicy": "Salvando e verificando no computador…",
+      "policyUnverified": "Não foi possível confirmar as configurações salvas. Verifique o computador e tente novamente.",
       "confirm": {
         "title": "Atualizar o Cindy em “{{name}}”?",
         "description": "O Cindy será atualizado de {{from}} para {{to}} e reiniciado nesse dispositivo. A conexão remota cairá brevemente.",
         "busyWarning": "Há tarefas ou processos em segundo plano em execução nesse dispositivo. As tarefas de conversa elegíveis continuarão automaticamente após reiniciar, enquanto comandos em segundo plano e gerações em andamento serão encerrados.",
+        "interruptionHint": "A reinicialização pode interromper o trabalho. Comandos em segundo plano e gerações em andamento podem parar.",
+        "localPermissionHint": "Se o sistema solicitar permissão, alguém precisará confirmá-la no computador de destino.",
         "linuxPermissionHint": "Instalações gerenciadas do Linux podem solicitar senha do sistema no computador de destino.",
         "windowsPermissionHint": "Instalações em pasta protegida podem solicitar permissão do sistema no computador de destino.",
         "action": "Atualizar agora"
@@ -222,6 +243,19 @@
         "handheld": "Portátil"
       },
       "defaultDetectedHint": "Padrão · {{label}} detectado"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Ativar o Agent-Net neste computador",
+      "enableDescription": "“{{name}}” ainda usa o Device Link legado. Ative o Agent-Net para conexões criptografadas mais rápidas.",
+      "enableManualDescription": "“{{name}}” ainda usa o Device Link legado. Abra Configurações → Conexão remota nesse computador para ativar o Agent-Net.",
+      "updateTitle": "Atualize o Cindy para usar o Agent-Net",
+      "updateDescription": "“{{name}}” está em uma versão antiga com Device Link. Atualize o Cindy nesse computador para ativar o Agent-Net.",
+      "openSettings": "Abrir configurações do Agent-Net no computador",
+      "openSettingsShort": "Abrir",
+      "opening": "Abrindo…",
+      "openedOnComputer": "Configurações de Conexão remota abertas em “{{name}}”.",
+      "openFailed": "Não foi possível abrir as configurações. Abra Configurações → Conexão remota no computador.",
+      "dismiss": "Dispensar"
     }
   },
   "common": {
@@ -281,9 +315,15 @@
         "never": "Nunca esteve online",
         "unknown": "Horário da última conexão desconhecido",
         "justNow": "Online agora mesmo",
-        "minutesAgo": "Online há {{count}} minutos",
-        "hoursAgo": "Online há {{count}} horas",
-        "daysAgo": "Online há {{count}} dias",
+        "minutesAgo_one": "Online há {{count}} minuto",
+        "minutesAgo_other": "Online há {{count}} minutos",
+        "minutesAgo_many": "Online há {{count}} minutos",
+        "hoursAgo_one": "Online há {{count}} hora",
+        "hoursAgo_other": "Online há {{count}} horas",
+        "hoursAgo_many": "Online há {{count}} horas",
+        "daysAgo_one": "Online há {{count}} dia",
+        "daysAgo_other": "Online há {{count}} dias",
+        "daysAgo_many": "Online há {{count}} dias",
         "onDate": "Última vez online em {{date}}"
       }
     },
@@ -694,7 +734,9 @@
         "pendingSync": "Sincronização pendente",
         "pendingArchiveSync": "Será arquivada quando o computador ficar online",
         "offlineCompleteRejectedDirty": "“{{title}}” voltou para Pendentes: há alterações não confirmadas no Worktree que exigem confirmação antes de arquivar.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}” voltou para Pendentes: houve nova atividade no computador enquanto estava offline.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” continua aberta porque há novas atividades.",
+        "offlineNewActivityCount": "{{count}} tarefas continuam abertas porque há novas atividades.",
+        "offlineChangesSkipped": "As alterações em {{count}} tarefas não foram sincronizadas. Confira a caixa de entrada.",
         "offlineCompleteRejectedRunning": "“{{title}}” voltou para Pendentes: a tarefa está em execução.",
         "offlineCompleteRejectedAttached": "“{{title}}” voltou para Pendentes: a tarefa está vinculada ou compartilhada e não foi arquivada automaticamente.",
         "offlineCompleteRejectedPreflight": "“{{title}}” voltou para Pendentes: não foi possível verificar o Worktree antes de arquivar."
@@ -1054,7 +1096,11 @@
     "mrCount_other": "{{count}} MRs",
     "prMrCount_other": "{{count}} PRs",
     "mrCount_many": "{{count}} MRs",
-    "prMrCount_many": "{{count}} PRs"
+    "prMrCount_many": "{{count}} PRs",
+    "pin": "Fixar no topo",
+    "unpin": "Desafixar",
+    "pinned": "Fixadas",
+    "pinFailed": "Não foi possível alterar a fixação do amigo."
   },
   "companionProfile": {
     "avatar": "Avatar",
@@ -1140,7 +1186,10 @@
       "discord": "Discord"
     },
     "voice": "Chamada de voz",
-    "wallpaper": "Papel de parede"
+    "wallpaper": "Papel de parede",
+    "keepLocalProject": "Manter pasta do projeto local e automações",
+    "deleteDescriptionPurge": "Remove {{name}}, desconecta chats em grupo e canais de IM externos e limpa a pasta local, automações, histórico e worktrees. Esta ação não pode ser desfeita.",
+    "deleteDescriptionKeepProject": "Remove {{name}} e desconecta chats em grupo e canais de IM externos, mantendo a pasta local, os arquivos e as automações como projeto comum."
   },
   "companionImport": {
     "title": "Importar um amigo",
@@ -1255,7 +1304,7 @@
     "switchFailed": "Não é possível alterar o computador principal agora. Tente novamente mais tarde.",
     "skillTargetOutdated": "“{{device}}” não pode receber Skills com conteúdo acima de 64 KB. {{name}} continua funcionando no computador original. Escolha outro computador.",
     "skillTargetOutdated_skill": "“{{device}}” não pode receber o Skill “{{slug}}”. O conteúdo tem {{bodyBytes, number}} bytes e ultrapassa o limite de 64 KB. {{name}} continua funcionando no computador original. Escolha outro computador.",
-    "unknownDevice": "outro computador",
+    "unknownDevice": "Computador sem nome",
     "runsOn": "Executado em “{{device}}”",
     "homeTitle": "Computador principal",
     "moveTo": "Mover para “{{device}}”",
@@ -1279,7 +1328,12 @@
     "switchConflict": "O computador principal de {{name}} já mudou, por isso a transferência não foi feita",
     "homeOutdated": "O computador principal “{{device}}” executa uma versão mais antiga do Cindy. Atualize-a ou altere o computador principal por lá",
     "homeUnreachable": "Não é possível acessar “{{device}}”. Ele precisa estar online com “Permitir que dispositivos da mesma conta controlem esta máquina” ativado",
-    "sendUnreachable": "Sua mensagem não chegou ao computador principal “{{device}}”; ele pode estar offline. Você pode continuar em outro computador."
+    "sendUnreachable": "Sua mensagem não chegou ao computador principal “{{device}}”; ele pode estar offline. Você pode continuar em outro computador.",
+    "deleteAction": "Excluir amigo",
+    "deleteTitle": "Excluir “{{name}}”?",
+    "deleteConfirm": "Excluir amigo",
+    "deleteDescriptionPurge": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele limpará em segundo plano a pasta local, automações, histórico e worktrees.",
+    "deleteDescriptionKeepProject": "Remove {{name}} imediatamente e desconecta chats em grupo e canais de IM externos. Quando o computador original ficar online novamente, ele manterá em segundo plano a pasta local, os arquivos e as automações como projeto comum."
   },
   "sessionImport": {
     "search": "Buscar tarefas ou pastas",
@@ -1298,6 +1352,7 @@
       "disk-full": "Não foi possível importar: espaço em disco insuficiente",
       "native-unloadable": "Não foi possível importar: o histórico original não pode ser carregado"
     },
+    "folderUnconfirmed": "Estado da pasta ainda não confirmado",
     "folderMissing": "Pasta não encontrada",
     "retry": "Tentar novamente",
     "done": "Concluído",

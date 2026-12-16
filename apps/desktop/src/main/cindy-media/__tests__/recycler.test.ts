@@ -315,6 +315,27 @@ it('scopes automatic remote-file cleanup to its own unpinned cache, rechecking n
 });
 
 describe('shared outbox blob protection', () => {
+  it('keeps a blob referenced by another owner draft until its tombstone is committed', async () => {
+    const { createComposerDraftStore } = await import('../../maker-host/composerDraftsCore.js');
+    const { withOutboxMediaLock, assertOutboxMediaAvailable } = await import('../outboxProtection.js');
+    const { ownerScopedPath } = await import('../../dataOwnerPath.js');
+    const blob = await seedBlob('shared-draft', { ageMs: OLD });
+    const { url } = await blobStore.writeBlob({ buffer: Buffer.from('shared-draft'), mimeType: 'image/png' });
+    const store = createComposerDraftStore({ resolveProfileRoot: () => tmpUserData, resolveOwnerScope: () => 'other',
+      resolveFilePath: () => ownerScopedPath(tmpUserData, 'other', 'composer-drafts.json'),
+      withMediaLock: withOutboxMediaLock, assertMediaAvailable: assertOutboxMediaAvailable });
+    const attachment = { id: 'photo', name: 'photo.png', category: 'image', mimeType: 'image/png', ext: '.png', size: 12, mediaUrl: url };
+    const add = () => store.mutate({ op: 'addAttachment', sessionKey: 'task', attachment }, { caller: 'local' });
+    const clean = () => recycler.deleteZeroRefBlobs({ hashes: [blob.hash], live: new Set() }, db);
+    await add();
+    expect((await clean()).deleted).toBe(0);
+    expect(fs.readFileSync(blobPath(blob.hash, blob.ext))).toEqual(Buffer.from('shared-draft'));
+    await store.clearForLifecycle('task', 'sent');
+    expect((await clean()).deleted).toBe(1);
+    await expect(add()).rejects.toThrow('attachment is unavailable');
+    expect((await store.listSnapshot()).drafts).toEqual([]);
+  });
+
   it.each(['zero-ref', 'cache'] as const)('%s retains the other account’s committed bytes until removal succeeds', async mode => {
     const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
     const { withOutboxMediaLock, assertOutboxMediaAvailable } = await import('../outboxProtection.js');

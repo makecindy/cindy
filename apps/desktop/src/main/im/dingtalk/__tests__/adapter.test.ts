@@ -157,6 +157,56 @@ describe('dingtalk teammate-owned connection', () => {
     expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!)).toBe(false);
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!)).toBe(false);
   });
+
+  it('scopes channelToolScopeFor to verified owner identity and invalidates on connection or owner changes', () => {
+    let owner = 'owner-1';
+    let status: { kind: 'connected'; appId: string } | { kind: 'idle' } = { kind: 'connected', appId: 'ding-app' };
+    let companion: string | null = null;
+    let eventCurrent = true;
+    const adapter = buildDingTalkAdapter(
+      { getOwnerUserId: () => owner, getStatus: () => status } as unknown as DingTalkIM,
+      CONFIG,
+      { companionBotId: () => companion },
+    );
+    const dmOwner = adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'owner-1', chatId: 'conv-dm', contextId: 'ding-app', messageId: 'm1',
+      text: 'hi', attachments: [], unsupported: [],
+      assertCurrent: () => { if (!eventCurrent) throw new Error('STALE'); },
+    });
+    expect(dmOwner).toEqual({
+      channel: 'dingtalk', botId: 'ding-app', laneUserId: 'owner-1', chatId: 'conv-dm', chatKind: 'direct',
+      requesterIsOwner: true, companion: false, assertCurrent: expect.any(Function),
+    });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'stranger', chatId: 'conv-guest', contextId: 'ding-app', messageId: 'm2',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'direct', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'g/conv-1', chatId: 'conv-1', contextId: 'ding-app', messageId: 'm3',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'g/conv-1', chatId: 'conv-1', contextId: 'ding-app', messageId: 'm4',
+      text: 'hi', attachments: [], unsupported: [], speaker: { id: 'owner-1', name: 'Owner', isOwner: true },
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: true });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: '   ', chatId: '   ', contextId: 'ding-app', messageId: 'm5',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toBeUndefined();
+
+    expect(() => dmOwner?.assertCurrent?.()).not.toThrow();
+    owner = 'owner-2';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_OWNER_CHANGED');
+    owner = 'owner-1';
+    status = { kind: 'idle' };
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_CONNECTION_CHANGED');
+    status = { kind: 'connected', appId: 'ding-app' };
+    companion = 'bot-mia';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_SCOPE_COMPANION_CHANGED');
+    companion = null;
+    eventCurrent = false;
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('STALE');
+  });
 });
 
 describe('dingtalk group window', () => {

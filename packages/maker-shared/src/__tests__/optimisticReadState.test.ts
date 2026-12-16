@@ -252,15 +252,22 @@ describe('Device-Link remote attention suppression & pending read queue', () => 
     const listener = vi.fn();
     const unsub = queue.subscribe(listener);
 
-    queue.enqueueAttention('dev-1', 'sess-1', 'passive', 1);
-    queue.enqueueAttention('dev-1', 'sess-1', 'explicit', 1);
+    queue.enqueueAttention('dev-1', 'sess-1', 'passive', 1, 1, 'tok-1');
+    queue.enqueueAttention('dev-1', 'sess-1', 'explicit', 1, 2);
     expect(queue.getPendingAttention('dev-1')).toEqual([
-      expect.objectContaining({ deviceId: 'dev-1', sessionId: 'sess-1', intent: 'explicit', incomingEpoch: 1 }),
+      expect.objectContaining({
+        deviceId: 'dev-1',
+        sessionId: 'sess-1',
+        intent: 'explicit',
+        incomingEpoch: 1,
+        expectedCompletionToken: 'tok-1',
+      }),
     ]);
     queue.enqueueAttention('dev-1', 'sess-1', 'passive', 2);
     expect(queue.getPendingAttention('dev-1')).toEqual([
       expect.objectContaining({ deviceId: 'dev-1', sessionId: 'sess-1', intent: 'passive', incomingEpoch: 2 }),
     ]);
+    expect(queue.getPendingAttention('dev-1')[0]?.expectedCompletionToken).toBeUndefined();
     queue.enqueueAttention('dev-1', 'sess-1', 'explicit', 1);
 
     queue.markScheduleRunsRead('dev-1', 'sess-1', ['run-1', 'run-2'], {

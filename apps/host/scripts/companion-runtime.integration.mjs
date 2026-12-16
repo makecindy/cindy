@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
+  COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
   PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL,
   remoteInputRefusal } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
@@ -24,6 +24,7 @@ import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } 
 import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { botProjectMemoryReview } from '../../desktop/src/main/maker-ipc/botProjectMode.ts';
 import { botProfileDir } from '../../desktop/src/main/maker-ipc/botProfileFolder.ts';
+import { withBotProfileLocks } from '../../desktop/src/main/maker-ipc/botProfileLock.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
@@ -33,6 +34,8 @@ import { createHostCompanionEntry } from '../src/agent/companion-entry.ts';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile,
   subscribeHostCompanionAuth } from '../src/agent/companion-assembly.ts';
 import { createHostCompanionStart } from '../src/agent/companion-start.ts';
+import { createHostToolService } from '../src/agent/host-tools.ts';
+import { createHostConfirmations } from '../src/host-confirmations.ts';
 import { createHostMakerLifecycleHooks } from '../src/agent/runtime.ts';
 import { createHostStartOptions } from '../src/agent/start-options.ts';
 import { createHostModelContext } from '../src/agent/model-context.ts';
@@ -53,6 +56,7 @@ import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
+import { writeProjectsRootDirectory } from '../../desktop/src/main/projects-root-settings.ts';
 
 const until = async (check, reason, timeoutMs = 5000) => {
   const end = Date.now() + timeoutMs;
@@ -134,6 +138,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   const accountPreferences = new Map();
   const accountPreferenceReads = [];
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [], imported = new Map();
+  let roomHistory = [];
   const mirrorWrites = [];
   const automation = { id: 'fixture-daily', name: 'Fixture [daily](https://example.invalid)', cronExpr: '0 9 * * *',
     prompt: 'Document a fixture', preRunHook: { command: 'exit 2' },
@@ -187,7 +192,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     if (route === '/me') {
       meReads++;
       return { actor: { id: 'fixture-owner' }, deviceId: deviceMismatch ? 'different-device' : 'node-fixture',
-        capabilities: { companionHome: true, directRoomClaim: true } };
+        capabilities: { companionHome: true, directRoomClaim: true, companionDeleteDisposition: 1 } };
     }
     if (route === '/actors') {
       if (rejectDate) throw transientRead();
@@ -202,6 +207,12 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       const moved = Object.hasOwn(body, 'homeDeviceId') && actor.homeDeviceId !== body.homeDeviceId;
       if (moved) actor.homeDeviceId = body.homeDeviceId;
       if (body.disabled === true) actor.disabled = true;
+      if (body.disabled === false) {
+        actor.disabled = false;
+        actor.deleteDisposition = null;
+      } else if (body.deleteDisposition === 'purge' || body.deleteDisposition === 'keep_project') {
+        actor.deleteDisposition = body.deleteDisposition;
+      }
       if (body.disabled === true) await pushDuringRetirement('patch');
       if (moved) {
         patchCount++;
@@ -217,7 +228,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     }
     const preferenceStore = actorId === undefined ? accountPreferences : preferences;
     if (route.startsWith('/preferences') && method === 'GET') {
-      if (actorId === undefined && route.includes('companion.deleted.v1')) await pushDuringRetirement('marker');
+      if (actorId === undefined && route.includes('companion.deleted.v2')) await pushDuringRetirement('marker');
       if (actorId === undefined) accountPreferenceReads.push(route);
       else assert.equal(actorId, actor.id);
       return [...preferenceStore.values()];
@@ -250,7 +261,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       return { id, authorId: id === 'invalid-source' ? 'different-human' : 'fixture-owner',
         content: [{ type: 'text', text: `Synthetic input ${id}` }] };
     }
-    if (route.startsWith(`/conversations/${roomId}/messages?`)) return [];
+    if (route.startsWith(`/conversations/${roomId}/messages?`) || route.startsWith(`/conversations/${roomId}/search?`)) return roomHistory;
     if (route.startsWith(`/conversations/${roomId}/executions/`) && method === 'POST') {
       if (body.action === 'complete') {
         const execution = executions.find(row => route.endsWith(`/${row.id}`));
@@ -544,6 +555,64 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db,
     moveHome: async target => { actor.homeDeviceId = target; entry.invalidate(); await runtime.refresh(); },
   });
+  await t.test('the Node Host history tools read cloud-only companion messages with caller isolation', async () => {
+    const message = { id: 'cloud-only-message', seq: '1', authorId: actor.id,
+      createdAt: '2020-01-01T00:00:00Z', content: [{ type: 'text', text: 'room history fixture' }] };
+    roomHistory = [message];
+    const ownerCurrent = () => current && !isAppSessionBoundaryPending();
+    let guest = false;
+    const tools = createHostToolService({
+      profileDir: home, ownerId: owner, current: ownerCurrent,
+      owner: () => ({ dataOwnerId: owner, ownerGeneration: 1 }),
+      getSession: id => maker.getSession(id), getGhost: () => null,
+      confirmations: createHostConfirmations({ current: ownerCurrent }), t: key => key,
+      taskActions: { input: () => ({ key: 'fixture-input', ownerInput: !guest, boundary: 'input' }) },
+      companionHistory: {
+        getRuntime: botId => assembly.runtime()?.historyRuntime(botId) ?? null,
+        isCallerBlocked: () => guest,
+      },
+    });
+    const mcp = tools.providers.find(provider => provider.name === 'cindy_helper')
+      .toHostTools({ sessionId: canonical, agentKind: harness, workingDir: home });
+    const call = async (name, args) => JSON.parse((await mcp.call(name, args)).content[0].text);
+    try {
+      const search = { query: 'room history fixture', session_ids: [canonical], roles: [] };
+      const get = { session_ids: [canonical], roles: [] };
+      const matches = await call('search_chat_history', search);
+      assert.equal(matches.ok, true, JSON.stringify(matches));
+      assert.deepEqual(matches.hits, []);
+      assert.deepEqual(matches.cloud_hits.map(hit => [hit.messageId, hit.sessionId]), [[message.id, canonical]]);
+      const page = await call('get_chat_history', get);
+      assert.equal(page.ok, true, JSON.stringify(page));
+      assert.deepEqual(page.messages.map(row => row.id), [`cloud:${message.id}`]);
+
+      homeClock += 60_001;
+      assert.equal(runtime.canRun(actor.externalId), false);
+      const staleSearch = await call('search_chat_history', search);
+      assert.equal(staleSearch.cloud_incomplete, true);
+      assert.equal(staleSearch.cloud_hits, undefined);
+      const staleRead = await call('get_chat_history', get);
+      assert.equal(staleRead.cloud_incomplete, true);
+      assert.deepEqual(staleRead.messages, []);
+
+      guest = true;
+      const guestSearch = await call('search_chat_history', search);
+      assert.equal(guestSearch.cloud_hits, undefined);
+      assert.equal(guestSearch.cloud_incomplete, undefined);
+      const guestRead = await call('get_chat_history', get);
+      assert.deepEqual(guestRead.messages, []);
+      assert.equal(guestRead.cloud_incomplete, undefined);
+      guest = false;
+      await runtime.refresh();
+      const refreshedRead = await call('get_chat_history', get);
+      assert.deepEqual(refreshedRead.messages.map(row => row.id), [`cloud:${message.id}`]);
+      assert.equal(refreshedRead.cloud_incomplete, undefined);
+    } finally {
+      roomHistory = [];
+      await mcp.close();
+      await tools.close();
+    }
+  });
   const mirrored = text => [...imported.values()].filter(row => row.content?.[0]?.text === text).length;
   const persistWithoutPush = (clientId, text) => persistMessage(canonical, {
     clientId, role: 'assistant', createdAt: Date.now(), content: { text },
@@ -641,7 +710,11 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   assert.deepEqual(await invoke(COMPANION_CLOUD_HAND_OVER_CHANNEL, [actor.externalId, 'next-device']), { ok: false, code: 'BUSY' });
   assert.deepEqual(await invoke(COMPANION_CLOUD_FLUSH_CHANNEL, [actor.externalId]), { ok: false, code: 'BUSY' });
   const sideEffectsBeforeMerge = [imported.size, preferences.size, patchCount];
-  assert.deepEqual(await invoke(COMPANION_CLOUD_MERGE_CHANNEL, [actor.externalId, ['other-copy']]), { ok: false, code: 'HOME_OUTDATED' });
+  for (const channel of ['maker:companion-cloud:merge', 'maker:companion-cloud:merge-cindy']) {
+    const reply = await desktop.invoke('node-fixture', { channel, args: [actor.externalId, ['other-copy']] });
+    assert.equal(reply.ok, false);
+    assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  }
   assert.deepEqual([imported.size, preferences.size, patchCount], sideEffectsBeforeMerge);
   assert.equal(patchCount, 0);
   homeClock += 60_001;
@@ -1024,8 +1097,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const blankTask = { status: 'deleted', source: 'bot' };
-  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
+  const blankTask = { status: 'deleted', source: 'desktop' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'deleted', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
     assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
@@ -1103,15 +1176,15 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       await retireAtDesktop();
       changed(actorChanged);
       await assertClean(id, fixture);
-      assert.deepEqual(taskHistory(fixture.taskId), history);
-      assert.deepEqual((await loadAgentInputQueueSnapshotState(fixture.taskId)).items, unsent,
-        'ordinary archive keeps the previously retained unsent messages');
+      assert.deepEqual(taskHistory(fixture.taskId), [], 'default purge clears companion chat history');
+      assert.deepEqual((await loadAgentInputQueueSnapshotState(fixture.taskId)).items, [],
+        'default purge clears queued and unsent messages');
       assert.equal(lateInput?.ok, false, JSON.stringify(lateInput));
       assert.equal(remoteInputRefusal(lateInput.error?.message ?? ''), 'taskInactive');
       assert.ok(!(await loadAgentInputQueueSnapshotState(projectTaskId)).items.some(item => item.clientId === 'late-project-input'));
       assert.ok(!sent.some(item => item.id === projectTaskId));
       assert.equal(maker.getSession(projectTaskId), null);
-      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'archived', source: 'desktop' });
+      assert.deepEqual(fixture.task.get(projectTaskId), { status: 'deleted', source: 'desktop' });
     } finally {
       afterRuntimeClosed = undefined;
       setSessionRouteLockImplementation(null);
@@ -1132,11 +1205,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     const fixture = await installDeletionFixture(id);
     const action = await readDeletionAction(id);
     assert.equal((await phone.invoke('node-fixture', {
-      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: id } }],
+      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: {} }],
     }, 3500)).ok, false, 'another controller cannot use the deletion grant');
-    assert.equal((await desktop.invoke('node-fixture', {
-      channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: 'wrong name' } }],
-    }, 3500)).ok, false);
     assert.equal(actor.disabled, undefined);
     await input.setInteractionLock(fixture.taskId, 'retire-queue', true);
     const item = { clientId: 'retire-pending-input', text: 'Do not dispatch after retirement', durableDelivery: true };
@@ -1147,7 +1217,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     const granted = await readDeletionAction(id);
     retirementPush = { timing, active: false, started: Promise.withResolvers(), proceed: Promise.withResolvers() };
     try {
-      const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: { confirmName: id } }]);
+      const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: {} }]);
       assert.ok(receipt.effects.some(effect => effect.kind === 'refresh-collection'));
       assert.equal(receipt.effects.find(effect => effect.kind === 'toast')?.message.fallback, 'Buddy deleted');
       assert.equal(actor.disabled, true);
@@ -1254,20 +1324,53 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     assert.equal(accountPreferenceReads.length, markerReads, 'merging does not even need a deletion-marker lookup');
   });
 
-  await t.test('a mismatched deletion marker leaves the disabled Host copy archived', async () => {
-    const id = 'mismatched-deletion';
+  await t.test('a legacy deletion marker without disposition leaves the disabled Host copy archived', async () => {
+    const id = 'legacy-deletion';
     const fixture = await installDeletionFixture(id);
     const key = `companion.deleted.v1:${actor.id}`;
-    accountPreferences.set(key, { key, value: 'other-actor', revision: 1 });
+    const dispositionKey = `companion.deletion-disposition.v1:${actor.id}`;
+    accountPreferences.set(key, { key, value: actor.id, revision: 1 });
     await request(`/actors/${actor.id}`, undefined, 'PATCH', {
       disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'node-fixture',
     });
     changed(actorChanged);
-    await until(() => accountPreferenceReads.includes(`/preferences?key=${encodeURIComponent(key)}`), 'Host did not verify the marker');
+    await until(() => accountPreferenceReads.includes(`/preferences?key=${encodeURIComponent(dispositionKey)}`), 'Host did not check the legacy disposition');
     assert.equal(profileRow(id)?.status, 'archived');
     assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'active', source: 'bot' });
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
     await lstat(fixture.definitionPath);
+  });
+
+  await writeProjectsRootDirectory(path.join(home, 'retained-projects'));
+  const waitForRetainedCopyCleanup = async (id, reason) => {
+    await until(() => !profileRow(id), reason);
+    await withBotProfileLocks([id], () =>
+      assert.rejects(lstat(botProfileDir(ownerScopedUserDataPath(), id)), { code: 'ENOENT' }));
+  };
+
+  await t.test('converges an offline-deleted Host companion using actor.deleteDisposition without preference lookup', async () => {
+    const id = 'offline-keep-project';
+    const fixture = await installDeletionFixture(id);
+    const markerReadsBefore = accountPreferenceReads.length;
+    await request(`/actors/${actor.id}`, undefined, 'PATCH', {
+      disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project',
+    });
+    changed([{ type: 'actor.changed', entityId: actor.id, data: { homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' } }]);
+    await waitForRetainedCopyCleanup(id, 'Host did not converge offline-deleted companion using actor.deleteDisposition');
+    assert.equal(accountPreferenceReads.length, markerReadsBefore, 'actor.deleteDisposition avoids querying preference markers');
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId), 'keep_project preserves project automation schedule');
+  });
+
+  await t.test('converges keep_project on an older server using only the v2 deletion marker', async () => {
+    const id = 'offline-keep-project-old-server';
+    const fixture = await installDeletionFixture(id);
+    const key = `companion.deleted.v2:${actor.id}`;
+    accountPreferences.set(key, { key, value: { actorId: actor.id, disposition: 'keep_project' }, revision: 1 });
+    await request(`/actors/${actor.id}`, undefined, 'PATCH', { disabled: true, homeDeviceId: null });
+    changed(actorChanged);
+    await waitForRetainedCopyCleanup(id, 'Host did not converge keep_project using the v2 deletion marker');
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
+    assert.equal(accountPreferences.has(`companion.deleted.v1:${actor.id}`), false);
   });
 }
 

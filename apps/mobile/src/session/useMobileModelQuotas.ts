@@ -27,10 +27,9 @@ import {
   usePluginEngineCacheVersion,
   type MobilePluginEngine,
 } from "./pluginEngines";
-import {
-  useDeviceLink,
-  subscribeRemoteSubscriptionAccountsChanged,
-} from "@/device-link/DeviceLinkContext";
+import { subscribeRemoteSubscriptionAccountsChanged } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkPeerConnection } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import type { BalanceAccountUsage } from "@cindy/maker-shared/mixed-balance";
 import {
   capacityPlanLabel,
@@ -317,7 +316,8 @@ export function useMobileModelQuotas(
 ) {
   const pluginEngineQuotas = useMobilePluginEngineQuotas(scope, visible, pluginEngines);
   const deviceId = useMemo(() => parseScopeDeviceId(scope), [scope]);
-  const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
+  const { invoke } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId || undefined);
   const quotaKey = useCallback(
     (targetDeviceId: string, providerId: string) =>
       targetDeviceId === deviceId
@@ -938,7 +938,8 @@ function useMobilePluginEngineQuotas(
   engines: readonly MobilePluginEngine[] | undefined,
 ): Readonly<Record<string, GhostHarnessUsage>> {
   const deviceId = useMemo(() => parseScopeDeviceId(scope), [scope]);
-  const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
+  const { invoke } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId || undefined);
   const pluginCacheVersion = usePluginEngineCacheVersion();
   const unknownRemoteDevices = useMemo(() => {
     void pluginCacheVersion;

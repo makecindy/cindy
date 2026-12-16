@@ -65,6 +65,7 @@ export type VoiceCallSender = number | string;
 export type VoiceCallStartOptions = {
   skipLocalAudioGate?: boolean;
   locale?: string;
+  allowProviderShare?: boolean;
 };
 
 type Call = {
@@ -132,10 +133,10 @@ export class VoiceConversationService {
       hasDictation(): boolean;
       readCompletedReply?(sessionId: string, messageId: string): Promise<string>;
       assertCompanion(botId: string, sessionId: string): Promise<void>;
-      assertSession?(sessionId: string): Promise<void>;
+      assertSession?(sessionId: string, allowProviderShare?: boolean): Promise<void>;
       models(): VoiceConversationModel[];
       createDialogue?(
-        selection: VoiceConversationStart,
+        selection: VoiceConversationStart & { allowProviderShare?: boolean },
         emit: (record: import('@cindy/maker-core').VoiceCallRecord) => void,
         nativeResult?: (taskId: string, text: string) => void,
         nativeProgress?: (
@@ -229,13 +230,13 @@ export class VoiceConversationService {
     });
   }
 
-  private async assertTarget(botId: string | undefined, sessionId: string): Promise<void> {
+  private async assertTarget(botId: string | undefined, sessionId: string, allowProviderShare?: boolean): Promise<void> {
     if (botId) {
       await this.deps.assertCompanion(botId, sessionId);
       return;
     }
     if (this.deps.assertSession) {
-      await this.deps.assertSession(sessionId);
+      await this.deps.assertSession(sessionId, allowProviderShare);
       return;
     }
     throw new Error('invalid_session');
@@ -356,10 +357,11 @@ export class VoiceConversationService {
       if (this.call !== call || this.deps.owner() !== owner) throw new Error('call_ended');
     };
     try {
-      await this.assertTarget(selection.botId, selection.sessionId);
+      const allowProviderShare = typeof sender === 'number' || options?.allowProviderShare === true;
+      await this.assertTarget(selection.botId, selection.sessionId, allowProviderShare);
       assertCurrent();
       call.dialogue = this.deps.createDialogue?.(
-        selection,
+        { ...selection, allowProviderShare },
         (record) => {
           if (this.call === call && this.deps.owner() === owner)
             this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });

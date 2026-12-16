@@ -157,18 +157,17 @@ export interface RemoteCollabEnableParams {
 
 async function prepareRemoteCollabEnable(p: RemoteCollabEnableParams) {
   const capabilities = await readRemoteCollabCapabilities(p.deviceId, p.options);
-  const deferDelegateTask =
-    p.options.deferDelegateTask === true
-    && capabilities.supportsDeferredOrcaUiAssignment === true;
+  const supportsDeferredAssignment = capabilities.supportsDeferredOrcaUiAssignment === true;
+  const deferDelegateTask = p.options.deferDelegateTask === true && supportsDeferredAssignment;
   const options = { ...p.options };
   options.delegateTask = buildDraftWorkerInitialTask(options.delegateTask, p.pendingLeadInput);
   if (!deferDelegateTask) delete options.deferDelegateTask;
-  return { options, deferDelegateTask };
+  return { options, deferDelegateTask, supportsDeferredAssignment };
 }
 
-export async function requestRemoteCollabForSession(p: RemoteCollabEnableParams, beforeWrite: () => void) {
-  const { options } = await prepareRemoteCollabEnable(p);
-  beforeWrite();
+export async function requestRemoteCollabForSession(p: RemoteCollabEnableParams, beforeWrite: (supportsDeferredAssignment: boolean) => void) {
+  const { options, supportsDeferredAssignment } = await prepareRemoteCollabEnable(p);
+  beforeWrite(supportsDeferredAssignment);
   return makerApiForDevice(p.deviceId).enableOrca(p.leadSessionId, options);
 }
 

@@ -1,4 +1,6 @@
+import type { WorkerModelMemoryEdit } from './workerModelMemory';
 import type { PluginEngineSelection, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
+import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { Effort } from '@/lib/userPreferences.types';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
@@ -12,7 +14,7 @@ import {
   type WorkerRolePrefs,
   type WorkerSavedModelRoute,
 } from '@/state/workerCreationPrefs';
-import { isExpandedModelGroupId } from '../../../shared/modelGroups';
+import { isExpandedModelGroupId, isModelGroupTaskEffort } from '../../../shared/modelGroups';
 import {
   DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   resolveOrcaWorkerPermissionMode,
@@ -40,6 +42,8 @@ export interface WorkerDraftValues {
   customRole: string;
   selectedBotKey: string | null;
   initialTask: string;
+  initialTaskEdited?: true;
+  awaitingRolePreferences?: true;
   carrySourceContext: boolean;
   executionDeviceId: string | null;
   remoteDirMode: 'dialogue' | 'path';
@@ -47,6 +51,7 @@ export interface WorkerDraftValues {
   project: WorkerProjectDraft;
   selectedWorkerPermissionMode: OrcaWorkerPermissionMode;
   permissionChosen: boolean;
+  restorePermissionDefault?: boolean;
   agent: 'claude-code' | 'codex' | 'pi';
   model: string;
   effort: Effort;
@@ -55,15 +60,26 @@ export interface WorkerDraftValues {
   agentDeviceId: string | null;
   modelGroup: string | null;
   modelGroupOrigin: WorkerModelOrigin;
+  routeTaskEffort?: string | null;
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
+  modelSettingsEdited?: true;
+  pendingModelMemoryEdits?: readonly WorkerModelMemoryEdit[];
   modelSelectionChosen: boolean;
   restoredModelSelection: boolean;
+}
+
+export interface WorkerFavoriteProjectIssue {
+  field: 'project' | 'directoryUnchecked' | 'worktree';
+  value: string;
+  source?: 'save';
 }
 
 export interface WorkerMemberDraft {
   readonly id: string;
   values: WorkerDraftValues;
+  favoriteProject?: { directory: string; projectPath: string };
+  favoriteProjectIssues?: readonly WorkerFavoriteProjectIssue[];
 }
 
 export interface CreateWorkerForm {
@@ -73,6 +89,7 @@ export interface CreateWorkerForm {
   agent: WorkerDraftValues['agent'] | 'acp';
   model: string;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
   effort?: Effort | PluginEngineEffort;
   fast?: boolean | 'ultrafast';
   providerId: string | null;
@@ -127,7 +144,22 @@ export function createWorkerDraft(carrySourceContext: boolean): WorkerDraftValue
   };
 }
 
+export function remoteWorkerModelDraft(choice: OrcaRemoteWorkerDefault): Partial<WorkerDraftValues> {
+  const route = choice.agent === 'acp'
+    ? { ...choice, agentDeviceId: null }
+    : { ...choice, agentDeviceId: null, providerId: null, effort: choice.effort ?? '', fast: false };
+  return { ...workerDraftFromSavedModel(route), modelSelectionChosen: false, restoredModelSelection: true };
+}
+
+export function savedWorkerRouteTaskEffort(
+  selection: { modelGroup?: string; routeTaskEffort?: string | null; effort?: string },
+): string | null {
+  const effort = selection.routeTaskEffort === undefined ? selection.effort : selection.routeTaskEffort;
+  return selection.modelGroup && isModelGroupTaskEffort(effort) ? effort : null;
+}
+
 export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Partial<WorkerDraftValues> {
+  const routeTaskEffort = savedWorkerRouteTaskEffort(selection);
   if (isWorkerPluginEngineSelection(selection)) {
     return {
       pluginEngine: {
@@ -140,6 +172,7 @@ export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Par
       agentDeviceId: selection.agentDeviceId,
       modelGroup: selection.modelGroup ?? null,
       modelGroupOrigin: selection.modelGroup ? 'restored' : null,
+      routeTaskEffort,
     };
   }
   if (isWorkerModelGroupSelection(selection)) {
@@ -149,6 +182,7 @@ export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Par
       agentDeviceId: null,
       modelGroup: selection.modelGroup,
       modelGroupOrigin: 'restored',
+      routeTaskEffort,
     };
   }
   return {
@@ -156,6 +190,7 @@ export function workerDraftFromSavedModel(selection: WorkerSavedModelRoute): Par
     pluginEngineOrigin: null,
     modelGroup: selection.modelGroup ?? null,
     modelGroupOrigin: selection.modelGroup ? 'restored' : null,
+    routeTaskEffort,
     agent: selection.agent,
     model: selection.model,
     effort: selection.effort,
@@ -201,6 +236,7 @@ export function workerDraftFromLeadModel(
       pluginEngineOrigin: null,
       modelGroup: leadCustomRoute,
       modelGroupOrigin: 'lead',
+      routeTaskEffort: null,
     };
   }
   const pluginEngine = lead.agent === 'acp' && pluginEnginesAllowed && lead.providerId && lead.model
@@ -219,6 +255,7 @@ export function workerDraftFromLeadModel(
     pluginEngineOrigin: pluginEngine ? 'lead' : null,
     modelGroup,
     modelGroupOrigin: modelGroup ? 'lead' : null,
+    routeTaskEffort: null,
   };
 }
 
@@ -226,7 +263,7 @@ export interface WorkerDraftSeed {
   stored: WorkerCreationPrefs;
   roles: WorkerRolePrefs;
   prefsFromHost: boolean;
-  role?: string;
+  role?: string | null;
 }
 
 export function restoreWorkerDraft(
@@ -238,54 +275,58 @@ export function restoreWorkerDraft(
     modelSelectionScope: string;
     dataOwnerId: Parameters<typeof workerPermissionOverride>[1];
     leadDefaultsFullAccess: boolean;
-    companionLaunchContext: { messageCount: number; initialDraft?: string } | null | undefined;
+    executionDeviceId: string | null;
+    remoteWorkerModel?: OrcaRemoteWorkerDefault;
     defaultTaskFor: (role: string | null, roles: WorkerRolePrefs) => string;
   },
 ): {
   values: Partial<WorkerDraftValues> & Pick<WorkerDraftValues, 'modelSelectionChosen' | 'restoredModelSelection'>;
+  modelValues: Partial<WorkerDraftValues>;
+  hasRoleModel: boolean;
+  followsRemoteDefault: boolean;
   appliedLeadModel: boolean;
 } {
-  const role = selectedRole ?? listedWorkerRoles(roles)[0] ?? null;
+  const role = selectedRole === undefined ? listedWorkerRoles(roles)[0] ?? null : selectedRole;
   const roleMemory = role === null ? undefined : workerRoleMemory(roles, role);
-  const savedModel = context.sshRemote
-    ? undefined
-    : roleMemory?.modelSelectionByHost?.[context.modelSelectionScope]
-      ?? stored.modelSelectionByHost?.[context.modelSelectionScope];
+  const roleModel = context.sshRemote ? undefined : roleMemory?.modelSelectionByHost?.[context.modelSelectionScope];
+  const remoteDefault = !context.sshRemote && context.executionDeviceId && !roleModel
+    ? context.remoteWorkerModel : undefined;
+  const savedModel = context.sshRemote || remoteDefault ? undefined : roleModel ?? stored.modelSelectionByHost?.[context.modelSelectionScope];
   const leadModel = context.leadModel;
   const prefs = stored[stored.lastAgent];
-  const modelValues: Partial<WorkerDraftValues> = savedModel
-    ? workerDraftFromSavedModel(savedModel)
-    : leadModel
-      ? workerDraftFromLeadModel(leadModel, context)
-      : {
-          pluginEngine: null,
-          pluginEngineOrigin: null,
-          modelGroup: null,
-          modelGroupOrigin: null,
-          agent: stored.lastAgent,
-          model: prefs.model,
-          effort: prefs.effort,
-          fast: prefs.fast,
-          agentDeviceId: context.leadLocation,
-          providerSource: (context.leadDeviceId && !prefsFromHost) || context.leadLocation ? null : prefs.providerId,
-        };
+  const fallbackModel: Partial<WorkerDraftValues> = {
+    pluginEngine: null,
+    pluginEngineOrigin: null,
+    modelGroup: null,
+    modelGroupOrigin: null,
+    agent: stored.lastAgent,
+    model: prefs.model,
+    effort: prefs.effort,
+    fast: prefs.fast,
+    agentDeviceId: context.leadLocation,
+    providerSource: context.executionDeviceId || (context.leadDeviceId && !prefsFromHost) || context.leadLocation ? null : prefs.providerId,
+  };
+  const modelValues = remoteDefault ? { ...fallbackModel, ...remoteWorkerModelDraft(remoteDefault) }
+    : savedModel ? { ...fallbackModel, ...workerDraftFromSavedModel(savedModel) }
+    : leadModel ? workerDraftFromLeadModel(leadModel, context) : fallbackModel;
   const rememberedMode = context.leadDeviceId && prefsFromHost
     ? stored.workerPermissionMode : workerPermissionOverride(stored, context.dataOwnerId);
-  const launch = context.companionLaunchContext;
   return {
     values: {
       ...modelValues,
       modelSelectionChosen: !!savedModel,
-      restoredModelSelection: !!savedModel,
+      restoredModelSelection: !!savedModel || !!remoteDefault,
       selectedRole: role,
       customRole: '',
-      carrySourceContext: Boolean(launch && launch.messageCount > 0),
-      initialTask: launch ? launch.initialDraft?.trim() ?? '' : context.defaultTaskFor(role, roles),
+      initialTask: context.defaultTaskFor(role, roles),
       selectedWorkerPermissionMode: context.leadDefaultsFullAccess
         ? 'bypassPermissions'
         : roleMemory?.permission ?? resolveOrcaWorkerPermissionMode(rememberedMode),
     },
-    appliedLeadModel: !savedModel && !!leadModel,
+    modelValues,
+    hasRoleModel: !!roleModel,
+    followsRemoteDefault: !!remoteDefault,
+    appliedLeadModel: !remoteDefault && !savedModel && !!leadModel,
   };
 }
 
@@ -297,6 +338,16 @@ export function resolveWorkerDraftRole(
   return companion
     ? (companion.name.trim().slice(0, 32) || 'teammate')
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
+}
+
+export function clearRemovedWorkerRole(
+  draft: WorkerDraftValues,
+  role: string,
+  builtinRoleName: (role: string) => string,
+): WorkerDraftValues {
+  if (draft.selectedRole === role) return { ...draft, selectedRole: null, customRole: '' };
+  if (resolveCustomWorkerRole(draft.customRole, builtinRoleName) === role) return { ...draft, customRole: '' };
+  return draft;
 }
 
 export function isAbsoluteRemoteDir(value: string): boolean {
@@ -393,12 +444,15 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
         }
       : {}),
   };
+  const taskEffort = draft.routeTaskEffort ?? null;
+  const routeTaskEffort = !usingCompanionDefaults && (taskEffort === null || isModelGroupTaskEffort(taskEffort))
+    ? { routeTaskEffort: taskEffort } : {};
   if (activePluginEngine) {
     return {
       ...shared,
       agent: 'acp',
       model: activePluginEngine.modelId,
-      ...(attachedSourceRoute ? { modelGroup: attachedSourceRoute } : {}),
+      ...(attachedSourceRoute ? { modelGroup: attachedSourceRoute, ...routeTaskEffort } : {}),
       ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
       providerId: activePluginEngine.engine.providerId,
       ...(agentLocationSelectable ? { agentDeviceId: activePluginEngine.engine.deviceId ?? null } : {}),
@@ -408,7 +462,7 @@ export function buildWorkerRequest(draft: WorkerDraftValues, context: WorkerRequ
     ...shared,
     agent: draft.agent,
     model: usingCompanionDefaults ? '' : draft.model,
-    ...(draft.modelGroup ? { modelGroup: draft.modelGroup } : {}),
+    ...(draft.modelGroup ? { modelGroup: draft.modelGroup, ...routeTaskEffort } : {}),
     effort: usingCompanionDefaults ? undefined : submitEffort,
     fast: usingCompanionDefaults ? undefined : (currentModelSupportsFast ? draft.fast : undefined),
     providerId: usingCompanionDefaults ? null : submitProviderId,

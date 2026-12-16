@@ -67,13 +67,21 @@ export function enqueueMobileRemoteAttentionReplay(
   intent: RemoteAttentionReadIntent,
   incomingEpoch?: number,
   receiptVersion?: number,
+  expectedCompletionToken?: string,
 ): void {
   if (!deviceId || !sessionId) return;
   const currentEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
   if (!isMobileRemoteAttentionReceiptCurrent(sessionId, incomingEpoch ?? currentEpoch, receiptVersion)) return;
   trackedDevices.add(deviceId);
   if (activeReplaysByDevice.has(deviceId)) replayNeededByDevice.add(deviceId);
-  remoteReadQueue.enqueueAttention(deviceId, sessionId, intent, currentEpoch, receiptVersion);
+  remoteReadQueue.enqueueAttention(
+    deviceId,
+    sessionId,
+    intent,
+    currentEpoch,
+    receiptVersion,
+    expectedCompletionToken,
+  );
   for (const listener of queuedReadListeners) listener(deviceId);
 }
 
@@ -341,7 +349,9 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
         await invoke(
           deviceId,
           'notification:clear-session-attention',
-          [entry.sessionId, entry.intent],
+          entry.expectedCompletionToken
+            ? [entry.sessionId, entry.intent, entry.expectedCompletionToken]
+            : [entry.sessionId, entry.intent],
           {
             preSend: () => {
               if (!valid()) throw new Error('OWNER_CHANGED');

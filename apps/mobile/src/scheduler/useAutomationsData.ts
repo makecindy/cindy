@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   DELETE_PREVIEW_RUN_LIMIT,
@@ -410,10 +411,14 @@ export function useAutomationsData(focused: boolean) {
       }
 
       try {
-        await openLink(deviceId);
-        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
-        const maker = makeTransport(deviceId);
-        const raw = await maker.schedule.list(undefined, { summaryOnly: true });
+        const raw = await withTransientRemoteRetry(async () => {
+          await openLink(deviceId);
+          const maker = makeTransport(deviceId);
+          return maker.schedule.list(undefined, { summaryOnly: true });
+        }, {
+          maxAttempts: 3,
+          shouldRetry: () => isCurrent() && deviceLoadGenRef.current.get(deviceId) === nextGen,
+        });
         if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
         const schedules = normalizeScheduleList(raw);
         setByDevice((prev) => ({
@@ -427,6 +432,7 @@ export function useAutomationsData(focused: boolean) {
         }));
       } catch (err) {
         if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        fetchedEpochByDeviceRef.current.delete(deviceId);
         setByDevice((prev) => ({
           ...prev,
           [deviceId]: {

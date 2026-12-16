@@ -324,6 +324,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     connect(peer: string): Promise<boolean> { return socket?.connectSession?.(peer) ?? Promise.resolve(false); },
     route(peer: string) { return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null }; },
     relayStalled(peer: string): void { socket?.relayStalled?.(peer); },
+    directStalled(peer: string): void { socket?.directStalled?.(peer); },
     shouldUseLegacyPeer(peer: string): boolean { return socket?.knowsPeer(peer) === false; },
     shouldProbeLegacyPeer(peer: string): boolean { return !!socket?.knowsPeer(peer) && !socket.supports(peer); },
     prepareTransportStatement: loadMember,

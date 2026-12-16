@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, type AriaRole, type ReactNode } from 'react
 import Sortable, { type SortableEvent } from 'sortablejs';
 
 let externalAbortRequested = false;
+let lastSortEndedAt = Number.NEGATIVE_INFINITY;
+export function isSortableSettling(now: number, settleMs: number): boolean {
+  return Sortable.active != null || now - lastSortEndedAt < settleMs;
+}
+
 export function isSortableCancellationRequested(): boolean {
   return externalAbortRequested;
 }
@@ -123,6 +128,7 @@ export function SortableList<T>({
         onDragActiveChangeRef.current?.(true);
       },
       onEnd: (evt: SortableEvent) => {
+        lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(false);
 

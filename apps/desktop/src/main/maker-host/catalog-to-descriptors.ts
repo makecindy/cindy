@@ -46,6 +46,9 @@ function toDescriptor(m: CatalogModel, isPiGateway = false): ModelDescriptor {
   const supportsImageInput = m.supportsImageInput ??
     (isPiGateway && inputModalities?.length === 0 ? undefined : inputModalities?.includes('image'));
   if (supportsImageInput !== undefined) d.supportsImageInput = supportsImageInput;
+  const supportsAudioInput = m.supportsAudioInput ??
+    (isPiGateway && inputModalities?.length === 0 ? undefined : inputModalities?.includes('audio'));
+  if (supportsAudioInput !== undefined) d.supportsAudioInput = supportsAudioInput;
   return d;
 }
 
@@ -185,6 +188,23 @@ export function resolveModelMaxOutputTokens(
   if (!provider || provider.routing[agent]?.disabled === true) return null;
   const value = provider.models[agent]?.find((entry) => entry.id === modelId)?.maxOutput;
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+export function resolveModelSupportsAudioInput(
+  catalog: Pick<Catalog, 'providers'>,
+  agent: AgentKind,
+  providerId: string | null | undefined,
+  modelId: string,
+): boolean | null {
+  const source = providerId?.trim();
+  if (!source) return null;
+  const provider = catalog.providers.find((entry) => entry.id === source);
+  if (!provider || provider.routing[agent]?.disabled === true) return null;
+  const model = (provider.models[agent] ?? []).find((entry) => entry.id === modelId);
+  if (!model) return null;
+  if (model.supportsAudioInput !== undefined) return model.supportsAudioInput;
+  if (model.modalities?.input) return model.modalities.input.includes('audio');
+  return null;
 }
 
 export function refreshCatalogDerivedModels(

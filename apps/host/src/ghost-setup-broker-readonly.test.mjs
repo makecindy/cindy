@@ -127,6 +127,7 @@ async function fixture(t) {
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-broker', entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
   });

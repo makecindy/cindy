@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { agentKindForSession, leadingSlashInvocation, slashCommandDisplayLabel } from './composerPalette';
 import { lookupMobileSkillInvocation } from './newSession';
@@ -90,6 +91,12 @@ export const EMPTY_INPUT_PROJECTION: InputProjection = Object.freeze({
   continuationInFlightProjectionCapability: 'unknown',
 });
 
+export function confirmedQueueClientIds(projection: InputProjection, deviceId: string, connectionEpoch: number) {
+  const receipt = projection.queueReceipt;
+  return receipt?.deviceId === deviceId && receipt.connectionEpoch === connectionEpoch
+    ? new Set(receipt.clientIds) : undefined;
+}
+
 export function normalizeInputProjection(value: unknown, fallbackSessionId = ''): InputProjection {
   const record = readRecord(value);
   const pendingQueue = readQueuedMessages(record?.pendingQueue);
@@ -120,6 +127,10 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
     queueAbortPending: record?.queueAbortPending === true,
     error: readString(record?.error),
     errorReason: readString(record?.errorReason),
+    ...(record?.errorReason === ACP_ACTION_REQUIRED_REASON
+      ? { actionRequired: readAcpActionRequiredDetails(record.actionRequired) } : {}),
+    ...(readString(record?.errorInstanceId) ? { errorInstanceId: readString(record?.errorInstanceId) } : {}),
+    ...(readString(record?.errorPersistId) ? { errorPersistId: readString(record?.errorPersistId) } : {}),
     ...(record?.reconnectHandoff === 'disabled' || record?.reconnectHandoff === 'exhausted'
       ? { reconnectHandoff: record.reconnectHandoff } : {}),
     toolLoop: parseMobileToolLoopErrorDetails(record?.toolLoop),

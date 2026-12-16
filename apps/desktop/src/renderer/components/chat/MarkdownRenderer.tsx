@@ -90,7 +90,16 @@ import {
   isDeepLinkProtocol,
   isDeepLinkUrl,
 } from '../../../shared/deepLinkSchemes';
-import { rewriteToRemoteMediaOrigin, REMOTE_MEDIA_SCHEME, type RemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import {
+  extractMediaPathQuery,
+  isRemoteMediaUrl,
+  parseRemoteMediaUrl,
+  rewriteToRemoteMediaOrigin,
+  toRemoteMediaManualRetryUrl,
+  toRemoteMediaPreviewUrl,
+  type RemoteMediaOrigin,
+} from '../../../shared/remoteMediaUrl';
+import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
@@ -640,7 +649,11 @@ export function markdownImageAddress(
 }
 
 function imageFallbackName(src: string | undefined): string {
-  const name = src?.split(/[\\/]/).pop() ?? 'image';
+  if (!src) return 'image';
+  const target = parseRemoteMediaUrl(src)?.origUrl ?? src;
+  const queryPath = extractMediaPathQuery(target);
+  const raw = queryPath ?? target.split(/[?#]/)[0];
+  const name = raw.split(/[\\/]/).pop() || 'image';
   try {
     return decodeURIComponent(name);
   } catch {
@@ -668,8 +681,15 @@ function LightboxImage({
   [key: string]: unknown;
 }) {
   const { t } = useTranslation();
-  const { status: imageStatus, onError, canRetry, retry } = useImageLoadFailure(src, streaming);
-  const isRemoteSrc = typeof src === 'string' && src.startsWith(`${REMOTE_MEDIA_SCHEME}:`);
+  const isRemoteSrc = isRemoteMediaUrl(src);
+  const remoteRetry = useRemoteMediaErrorRetry(src ?? '', !streaming);
+  const localFailure = useImageLoadFailure(isRemoteSrc ? undefined : src, streaming);
+  const imageStatus = isRemoteSrc
+    ? (remoteRetry.errored ? (streaming ? 'loading' : 'unavailable') : null)
+    : localFailure.status;
+  const onError = isRemoteSrc ? remoteRetry.onLoadError : localFailure.onError;
+  const canRetry = isRemoteSrc ? (!streaming && remoteRetry.errored) : localFailure.canRetry;
+  const retry = isRemoteSrc ? remoteRetry.retry : localFailure.retry;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
 
   const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(src ?? '');
@@ -710,6 +730,12 @@ function LightboxImage({
     await copyImage();
   }
 
+  const previewSrc = isRemoteSrc && src ? toRemoteMediaPreviewUrl(src) : src;
+  const inlineSrc =
+    isRemoteSrc && previewSrc && remoteRetry.manualRetryToken
+      ? toRemoteMediaManualRetryUrl(previewSrc, remoteRetry.manualRetryToken)
+      : previewSrc;
+
   return (
     <>
       <button
@@ -730,7 +756,7 @@ function LightboxImage({
         }}
       >
         <ChatLoadingImage
-          src={src}
+          src={inlineSrc}
           alt={alt ?? ''}
           style={{
             maxWidth: documentPreview ? '100%' : 'min(100%, 50vw, 480px)',

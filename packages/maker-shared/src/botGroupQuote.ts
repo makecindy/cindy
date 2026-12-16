@@ -67,8 +67,12 @@ export function botGroupQuoteFromMessage(message: Pick<BotGroupMessageView,
   };
 }
 
-export function isBotGroupMessageQuotable(message: Pick<BotGroupMessageView, 'kind' | 'deleted' | 'threadRootId' | 'authorKind' | 'threadShare'>): boolean {
-  return message.kind === 'message' && message.deleted !== true && !message.threadRootId && message.authorKind !== 'system' && !message.threadShare;
+export function isBotGroupQuoteSource(message: { id: string; threadRootId?: string | null }, rootId?: string | null): boolean {
+  return rootId ? (message.threadRootId ?? message.id) === rootId : !message.threadRootId;
+}
+
+export function isBotGroupMessageQuotable(message: Pick<BotGroupMessageView, 'id' | 'kind' | 'deleted' | 'threadRootId' | 'authorKind' | 'threadShare'>, rootId?: string): boolean {
+  return message.kind === 'message' && message.deleted !== true && isBotGroupQuoteSource(message, rootId) && message.authorKind !== 'system' && !message.threadShare;
 }
 
 function fallbackText(quote: BotGroupQuoteView): string {
@@ -155,8 +159,9 @@ export type BotGroupQuoteDisplay =
 export function resolveBotGroupQuote(
   quote: BotGroupQuoteView,
   loaded: readonly Pick<BotGroupMessageView, 'id' | 'deleted' | 'threadRootId' | 'authorName' | 'content' | 'attachments' | 'task'>[],
+  rootId?: string | null,
 ): BotGroupQuoteDisplay {
-  const original = loaded.find((message) => message.id === quote.messageId && !message.threadRootId);
+  const original = loaded.find((message) => message.id === quote.messageId && isBotGroupQuoteSource(message, rootId));
   if (quote.originalDeleted) return { state: 'deleted', authorName: original?.authorName || quote.authorName };
   if (!original) return { state: 'snapshot', authorName: quote.authorName, excerpt: quote.excerpt,
     attachmentCount: quote.attachmentCount, attachmentName: quote.attachmentName };

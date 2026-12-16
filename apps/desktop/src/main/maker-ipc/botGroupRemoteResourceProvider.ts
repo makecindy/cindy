@@ -33,7 +33,14 @@ export async function botGroupMembersVisibleRemotely(memberBotIds: readonly stri
 }
 
 let registered = false;
+let activeService: (() => BotGroupChatService | null) | null = null;
+export async function readBotGroupProjectDir(groupId: string): Promise<string | null> {
+  const detail = await activeService?.()?.getGroup(groupId).catch(() => null);
+  return detail && detail.ok ? detail.group.projectDir ?? null : null;
+}
+
 export function registerBotGroupRemoteResourceProvider(service: () => BotGroupChatService | null): void {
+  activeService = service;
   if (registered) return;
   registered = true;
   remoteResourceRegistry.register(createProvider(service, {
@@ -43,7 +50,6 @@ export function registerBotGroupRemoteResourceProvider(service: () => BotGroupCh
     },
     remoteVisibility,
     readPosition,
-    markFailureRead: (key, at) => markBotReadPositions({ [key]: at }),
     markRead: (groupId, at) => markBotReadPositions({ [`group:${groupId}`]: at }),
   }));
 }

@@ -1,5 +1,6 @@
+import type { HandoffAccess } from './ghostHandoffCommandsCore.js';
 import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -11,7 +12,7 @@ import {
   type GhostHandoffFile,
 } from '../../shared/ghost.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
-import { readToLength } from '../utils/readBoundedFile.js';
+import { readBoundedHandleRange, readToLength } from '../utils/readBoundedFile.js';
 
 const TMP = '.tmp';
 const STALE_TMP_MS = 60 * 60_000;
@@ -106,7 +107,7 @@ export class GhostHandoffStore {
 
   private async readMeta(dir: string, id: string): Promise<Meta | null> {
     try {
-      const entry = await fs.lstat(path.join(dir, id));
+      const entry = await fs.lstat(path.join(dir, id), { bigint: true });
       if (!entry.isDirectory()) return null;
       const handle = await fs.open(path.join(dir, id, META), constants.O_RDONLY | NO_FOLLOW);
       let meta: Meta;
@@ -127,15 +128,29 @@ export class GhostHandoffStore {
   }
 
   private async payloadIntact(dir: string, meta: Meta): Promise<boolean> {
-    const stat = await fs.lstat(path.join(dir, meta.id, meta.file)).catch(() => null);
-    return !!stat?.isFile() && stat.size === meta.size;
+    const stat = await fs.lstat(path.join(dir, meta.id, meta.file), { bigint: true }).catch(() => null);
+    return !!stat?.isFile() && stat.size === BigInt(meta.size);
   }
 
-  private async remove(dir: string, id: string): Promise<boolean> {
-    const doomed = path.join(dir, TMP, `del-${randomUUID()}`);
+  private async remove(dir: string, id: string, assertWritable?: () => void): Promise<boolean> {
+    const entry = path.join(dir, id);
+    const staging = path.join(dir, TMP);
+    const doomed = path.join(staging, `del-${randomUUID()}`);
     try {
-      await fs.mkdir(path.join(dir, TMP), { recursive: true, mode: 0o700 });
-      await fs.rename(path.join(dir, id), doomed);
+      if (assertWritable) {
+        assertWritable();
+        if (!await fs.lstat(entry, { bigint: true }).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return undefined;
+        })) return false;
+        assertWritable();
+        mkdirSync(staging, { recursive: true, mode: 0o700 });
+        assertWritable();
+        renameSync(entry, doomed);
+      } else {
+        await fs.mkdir(staging, { recursive: true, mode: 0o700 });
+        await fs.rename(entry, doomed);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
@@ -144,11 +159,12 @@ export class GhostHandoffStore {
     return true;
   }
 
-  async list(instance: string, root = this.currentRoot()): Promise<GhostHandoffFile[]> {
-    return this.listDir(this.instanceDir(instance, root));
+  async list(instance: string, root = this.currentRoot(), access?: HandoffAccess): Promise<GhostHandoffFile[]> {
+    return this.listDir(this.instanceDir(instance, root), access);
   }
 
-  private async listDir(dir: string): Promise<GhostHandoffFile[]> {
+  private async listDir(dir: string, access?: HandoffAccess): Promise<GhostHandoffFile[]> {
+    access?.assertCurrent();
     let names: string[];
     try {
       names = await fs.readdir(dir);
@@ -159,11 +175,14 @@ export class GhostHandoffStore {
     const files: GhostHandoffFile[] = [];
     for (const id of names) {
       if (!ID_RE.test(id)) continue;
+      access?.assertCurrent();
       const meta = await this.readMeta(dir, id);
       if (!meta || meta.expiresAt <= this.now() || !(await this.payloadIntact(dir, meta))) {
-        await this.remove(dir, id).catch(() => {});
+        if (!access) await this.remove(dir, id).catch(() => {});
+        else if (access.assertWritable) await this.remove(dir, id, access.assertWritable);
       } else files.push(toFile(meta));
     }
+    access?.assertCurrent();
     return files.sort((a, b) => b.createdAt - a.createdAt);
   }
 
@@ -201,7 +220,7 @@ export class GhostHandoffStore {
 
   async folder(instance: string): Promise<string | null> {
     const dir = this.instanceDir(instance);
-    const stat = await fs.lstat(dir).catch(() => null);
+    const stat = await fs.lstat(dir, { bigint: true }).catch(() => null);
     return stat?.isDirectory() ? dir : null;
   }
 
@@ -295,9 +314,31 @@ export class GhostHandoffStore {
     if (!opened) return null;
     try {
       const bytes = await readToLength(opened.file, opened.info.size);
-      const after = await opened.file.stat();
-      if (bytes.byteLength !== opened.info.size || after.size !== opened.info.size) return 'changed';
+      const after = await opened.file.stat({ bigint: true });
+      if (bytes.byteLength !== opened.info.size || after.size !== BigInt(opened.info.size)) return 'changed';
       return { bytes, name: opened.info.name, mimeType: opened.info.mimeType };
+    } finally {
+      await opened.file.close();
+    }
+  }
+
+  async readRange(
+    instance: string,
+    ref: string,
+    offset: number,
+    length?: number,
+    maxBytes?: number,
+  ): Promise<{ bytes: Buffer; totalSize: number; name: string; mimeType: string } | 'changed' | 'range_invalid' | 'too_large' | null> {
+    if (!Number.isSafeInteger(offset) || offset < 0 ||
+        (length !== undefined && (!Number.isSafeInteger(length) || length < 1))) {
+      return 'range_invalid';
+    }
+    const opened = await this.open(instance, ref);
+    if (!opened) return null;
+    try {
+      const result = await readBoundedHandleRange(opened.file, opened.info.size, offset, length, maxBytes);
+      if (typeof result === 'string') return result;
+      return { bytes: result.bytes, totalSize: result.totalSize, name: opened.info.name, mimeType: opened.info.mimeType };
     } finally {
       await opened.file.close();
     }
@@ -344,11 +385,11 @@ export class GhostHandoffStore {
     }
   }
 
-  async delete(instance: string, ref: string, root = this.deps.root()): Promise<boolean> {
+  async delete(instance: string, ref: string, root = this.deps.root(), assertWritable?: () => void): Promise<boolean> {
     const id = GHOST_HANDOFF_REF_RE.exec(ref)?.[1];
     if (!id) return false;
     const dir = this.instanceDir(instance, root);
-    return this.exclusive(instance, () => this.remove(dir, id));
+    return this.exclusive(instance, () => this.remove(dir, id, assertWritable));
   }
 
   async removeInstance(instance: string, assertCurrent?: () => void): Promise<void> {
@@ -375,8 +416,8 @@ export class GhostHandoffStore {
         const tmp = path.join(dir, TMP);
         for (const name of await fs.readdir(tmp).catch(() => [] as string[])) {
           const target = path.join(tmp, name);
-          const stat = await fs.lstat(target).catch(() => null);
-          if (stat && (name.startsWith('del-') || this.now() - stat.mtimeMs > STALE_TMP_MS)) {
+          const stat = await fs.lstat(target, { bigint: true }).catch(() => null);
+          if (stat && (name.startsWith('del-') || this.now() - Number(stat.mtimeMs) > STALE_TMP_MS)) {
             await fs.rm(target, { recursive: true, force: true }).catch(() => {});
           }
         }

@@ -14,6 +14,7 @@ import {
   bindTaskActionInput,
   captureTaskActionGuard,
   captureTaskActionDeliveryGuard,
+  captureTaskActionSyncGuard,
   combineInputGuards,
   preserveLocalTaskActionDeliveryGuard,
   hasTaskActionAuthorization,
@@ -80,9 +81,9 @@ export type SessionStopResult =
     }
   | Failure<'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'>;
 
-export type SessionRuntimePendingProjection =
-  | PendingSessionRuntimeMutation
-  | { generation: number; source: 'user'; profile: SessionRuntimeProfile };
+export type SessionRuntimePendingProjection<Kind extends EngineKind = EngineKind> =
+  | (Omit<PendingSessionRuntimeMutation, 'profile'> & { profile: ToolRuntimeProfile<Kind> })
+  | { generation: number; source: 'agent' | 'user'; profile: ToolRuntimeProfile<Kind> };
 
 export interface SessionRuntimeRouteSource {
   kind: 'local' | 'device' | 'share';
@@ -117,7 +118,7 @@ export type SessionRuntimeSetResult<Kind extends EngineKind = AgentKind> =
       effectiveBoundary?: 'next_send';
       generation: number;
       effectiveProfile: ToolRuntimeProfile<Kind>;
-      pendingMutation: SessionRuntimePendingProjection | null;
+      pendingMutation: SessionRuntimePendingProjection<Kind> | null;
       permissionMode?: PermissionMode;
       modelGroup?: string;
       detached?: boolean;
@@ -180,6 +181,7 @@ export interface SessionControlServiceDeps {
     instructions?: string;
     beforeMutation: () => Promise<void>;
     beforeDelivery?: TaskActionDeliveryGuard;
+    assertCompactAuthority?(): void;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
   isPluginEngineTask(sessionId: string): Promise<boolean>;
@@ -195,7 +197,7 @@ export interface SessionControlServiceDeps {
     preserveModelGroupBinding?: boolean;
     builtinSourceOnly?: true;
     patch: {
-      harness?: AgentKind;
+      harness?: EngineKind;
       agentDeviceId?: string | null;
       model?: string;
       modelGroup?: string;
@@ -319,6 +321,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       const plugin = params.remotePluginCaller ?? deps.getPluginCaller?.();
       await assertTaskActionCurrent();
       const actionGuard = captureTaskActionGuard();
+      const syncGuard = params.action === 'compact' ? captureTaskActionSyncGuard() : undefined;
       const deliveryGuard = captureTaskActionDeliveryGuard();
       const beforeMutation = async () => { await params.beforeMutation?.(); await actionGuard?.(); plugin?.assertCurrent(); };
       const beforeDelivery: TaskActionDeliveryGuard | undefined = deliveryGuard
@@ -349,6 +352,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
           ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
           beforeMutation,
           beforeDelivery,
+          ...(params.action === 'compact' ? { assertCompactAuthority: () => { syncGuard?.(); plugin?.assertCurrent(); } } : {}),
         });
       } catch (error) {
         const code = error instanceof Error && error.name === 'NotSupportedError' && params.action === 'compact'
@@ -675,7 +679,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       preserveModelGroupBinding?: boolean;
       builtinSourceOnly?: true;
       patch: {
-        harness?: AgentKind;
+        harness?: EngineKind;
         agentDeviceId?: string | null;
         model?: string;
         modelGroup?: string | null;
@@ -712,11 +716,12 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         return { ok: true, status: 'applied', generation: after.runtimeGeneration,
           effectiveProfile: after.effectiveProfile, pendingMutation: after.pendingMutation, detached };
       }
-      const switchesOffPluginEngine = !params.builtinSourceOnly && params.patch.permissionMode === undefined
-        && (params.patch.harness !== undefined || (typeof params.patch.modelGroup === 'string' && params.patch.modelGroup.trim().length > 0));
-      if (!switchesOffPluginEngine && await deps.isPluginEngineTask(params.targetSessionId)) {
-        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
-          message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
+      if (params.builtinSourceOnly && (params.patch.harness === 'acp' || await deps.isPluginEngineTask(params.targetSessionId))) {
+        return {
+          ok: false,
+          errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'Plugin engines are unavailable for this built-in runtime control.',
+        };
       }
       const runtimeParams = { ...params, patch: params.patch as Omit<typeof params.patch, 'modelGroup'> & { modelGroup?: string } };
       if (runtimeParams.patch.permissionMode !== undefined) {

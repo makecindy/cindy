@@ -17,17 +17,23 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
+    '/api/right-sidebar-tabs/list',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
-    '/api/model-groups/switch-offer', '/api/model-groups/decisions',
+    '/api/model-groups/switch-offer', '/api/model-groups/decisions', '/api/model-groups/settings-read',
   ]),
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
+    '/api/browser-backend/get-state',
     '/api/ghosts/mirrors', '/api/ghosts/composer-list',
     '/api/terminal/list', '/api/terminal/read',
   ]),
-  desktopControl: Object.freeze(['/api/plugin-engines/refresh', '/api/notifications/clear-session-attention']),
+  desktopControl: Object.freeze([
+    '/api/plugin-engines/refresh',
+    '/api/notifications/clear-session-attention',
+    '/api/notifications/mark-session-unread',
+    '/api/notifications/list-manual-unread',
+  ]),
   trustedStop: Object.freeze(['/api/terminal/stop', '/api/terminal/dispose', '/api/terminal/shutdown']),
   stop: Object.freeze(['/api/input/stop']),
   answer: Object.freeze(['/api/interactions/respond', '/api/ghosts/confirm/resolve', '/api/ghosts/install-consent/resolve']),
@@ -127,8 +133,12 @@ export function createHostService(deps) {
     }
 
     for (const [action, handler] of Object.entries(HOST_BROWSER_SETTINGS_ACTIONS)) {
-      if (pathname === `/api/browser-backend/${action}`)
+      if (pathname === `/api/browser-backend/${action}`) {
+        if (!context || context.trustedNativeClient !== true) {
+          throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
         return { status: 200, body: await deps.browserBackend(handler, body) };
+      }
     }
 
     for (const action of ['list', 'ensure-singleton', 'upsert', 'close', 'setActive', 'reorder']) {
@@ -291,7 +301,16 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.ackInterrupted(body.sessionId) };
     }
     if (url.pathname === '/api/notifications/clear-session-attention') {
-        return { status: 200, body: await deps.clearSessionAttention(body.sessionId, body.intent) };
+        return {
+          status: 200,
+          body: await deps.clearSessionAttention(body.sessionId, body.intent, body.expectedCompletionToken),
+        };
+    }
+    if (url.pathname === '/api/notifications/mark-session-unread') {
+        return { status: 200, body: await deps.markSessionUnread(body.sessionId) };
+    }
+    if (url.pathname === '/api/notifications/list-manual-unread') {
+        return { status: 200, body: await deps.listManualUnread() };
     }
     if (url.pathname === '/api/messages/dismiss-error') {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
@@ -413,6 +432,40 @@ export function createHostService(deps) {
     if (url.pathname === '/api/model-groups/set') {
         return { status: 200, body: await deps.modelGroups.set(body.config ?? body) };
     }
+    if (url.pathname === '/api/model-groups/settings-read') {
+        return { status: 200, body: await deps.modelGroups.readForSettings() };
+    }
+    if (url.pathname === '/api/model-groups/settings-save') {
+        if (typeof body?.revision !== 'string' || !body.revision) return { status: 400, body: { error: 'invalid_model_groups_revision' } };
+        const ingressOwner = deps.readOwnerStamp?.() ?? null;
+        const ingressHoldGeneration = deps.profileHoldGeneration?.();
+        const assertCurrent = () => {
+          const currentHold = deps.profileHold?.();
+          if (currentHold) throw holdError(currentHold);
+          if (ingressHoldGeneration !== undefined && deps.profileHoldGeneration?.() !== ingressHoldGeneration) {
+            throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed during smart routing save');
+          }
+          if (ingressOwner) {
+            const currentOwner = deps.readOwnerStamp?.() ?? null;
+            if (
+              !currentOwner
+              || currentOwner.dataOwnerId !== ingressOwner.dataOwnerId
+              || currentOwner.ownerGeneration !== ingressOwner.ownerGeneration
+            ) {
+              throwIpcError('OWNER_CHANGED', 'the instance account changed');
+            }
+          }
+          if (deps.isOwnerReady && !deps.isOwnerReady()) {
+            throwIpcError('OWNER_CHANGED', 'the instance account is changing');
+          }
+          context.assertCurrent?.();
+        };
+        assertCurrent();
+        return { status: 200, body: await deps.modelGroups.saveForSettings(body.update, {
+          expectedRevision: body.revision,
+          assertCurrent,
+        }) };
+    }
     if (url.pathname === '/api/model-groups/resolve') {
         return { status: 200, body: await deps.modelGroups.resolve(body) };
     }
@@ -436,6 +489,18 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/model-groups/decisions') {
         return { status: 200, body: await deps.modelGroups.decisions() };
+    }
+    if (url.pathname === '/api/model-groups/alignment-plan') {
+        return { status: 200, body: await deps.modelGroups.alignmentPlan(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-apply') {
+        return { status: 200, body: await deps.modelGroups.alignmentApply(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-undo') {
+        return { status: 200, body: await deps.modelGroups.alignmentUndo(body) };
+    }
+    if (url.pathname === '/api/model-groups/alignment-pending') {
+        return { status: 200, body: await deps.modelGroups.alignmentPending(body) };
     }
     if (url.pathname === '/api/agents') {
         return { status: 200, body: await deps.agents() };
@@ -493,7 +558,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.updateText(String(body.sessionId ?? ''), String(body.clientId ?? ''), body.newText, body.opts) };
     }
     if (url.pathname === '/api/input/move') {
-        return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0)) };
+        return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0), body.opts) };
     }
     if (url.pathname === '/api/input/set-hold') {
         return { status: 200, body: await deps.input.setHold(String(body.sessionId ?? ''),

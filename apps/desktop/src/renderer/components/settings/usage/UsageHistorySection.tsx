@@ -187,25 +187,24 @@ export function UsageHistorySection(): React.JSX.Element {
             ...(range.startsWith('day:') && selectedDay ? [{ value: range, label: rangeLabel }] : []),
           ]}
         />
-        <label className="flex min-w-0 items-center gap-2 text-13 text-[var(--text-secondary-mid)]">
-          {t('usageHistory.range.date')}
-          <Input data-setting-id={usageHistorySettings.usage.id}
-            type="date"
-            size="md"
-            className="w-[180px] max-w-full"
-            value={selectedDay ?? ''}
-            max={history?.todayKey}
-            disabled={!history?.todayKey}
-            onChange={(day) => {
-              if (!history?.todayKey) return;
-              if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day <= history.todayKey) {
-                handleDayClick(day);
-              } else if (!day) {
-                setRange('30d');
-              }
-            }}
-          />
-        </label>
+        <Input
+          data-setting-id={usageHistorySettings.usage.id}
+          type="date"
+          aria-label={t('usageHistory.range.date')}
+          size="md"
+          className="w-[180px] max-w-full"
+          value={selectedDay ?? ''}
+          max={history?.todayKey}
+          disabled={!history?.todayKey}
+          onChange={(day) => {
+            if (!history?.todayKey) return;
+            if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day <= history.todayKey) {
+              handleDayClick(day);
+            } else if (!day) {
+              setRange('30d');
+            }
+          }}
+        />
         </div>
       </div>
 

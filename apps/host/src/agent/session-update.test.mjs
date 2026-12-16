@@ -48,7 +48,7 @@ import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconcile
 import { setModelWithWindowConfirmation } from '../../../desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts';
 import { bindTaskRestoreRetention, createHostTaskRestore } from './task-restore.ts';
 import { taskManagementStore } from '../../../desktop/src/main/task-management/store.ts';
-import { ARCHIVE_CANDIDATE_SELECT, taskArchiveKeepReason } from '../../../desktop/src/main/task-management/eligibility.ts';
+import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL, taskArchiveKeepReason } from '../../../desktop/src/main/task-management/eligibility.ts';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
@@ -113,7 +113,7 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -515,7 +515,7 @@ function closeFixture(t) {
     resolveConfiguredContextWindow: () => null, readStoredSessionContextWindowBudget: () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -1331,7 +1331,15 @@ test('soft delete receipts settle through the Host and Device Link without repla
 });
 
 test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {
-  const f = await fixture(t);
+  const binding = { selection: { type: 'route', id: 'fixture' }, routeName: 'Fixture', autoSwitch: true };
+  let projectedBinding = binding;
+  const f = await fixture(t, {
+    modelGroups: readTask => ({
+      projectBinding: () => projectedBinding,
+      readBeforeSendSessionRow: readTask,
+      evaluateTurnRouting: async () => ({ action: 'keep', reason: 'no-alternative' }),
+    }),
+  });
   const id = 'host-sched-clear';
   await f.task(id);
   f.runtime(id, { usage: { contextWindow: 200_000 } });
@@ -1345,10 +1353,12 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
     fastMode: false,
   });
   await f.database.drizzle.update(sessions).set({ scheduledModelBaseline: remoteBaseline }).where(eq(sessions.id, id));
+  assert.deepEqual(f.selection.sessionRuntimeProjector(await f.row(id)).modelGroupBinding, binding);
 
   await f.update(id, { model: 'small' });
   assert.equal(intentOf(f)?.agentDeviceId, null, 'staged intent overrides the projected remote device');
 
+  projectedBinding = null;
   f.events.length = 0;
   await f.selection.applyPendingAgentSwitch(id);
   assert.equal((await f.row(id)).scheduledModelBaseline, null, 'landing clears scheduledModelBaseline');
@@ -1357,6 +1367,9 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
   const serialized = JSON.parse(JSON.stringify(routePatches.at(-1).patch));
   assert.equal(serialized.agentDeviceId, null);
   assert.equal(serialized.model, 'small');
+  assert.equal(serialized.modelGroupBinding, null);
+  assert.equal(serialized.modelGroupCurrentBinding, null);
+  assert.equal(Object.hasOwn(f.selection.sessionRuntimeProjector(await f.row(id)), 'modelGroupBinding'), false);
 });
 
 test('Host smart-route recovery normalizes an offline scheduled baseline permission for the landed engine', { timeout: 30_000 }, async t => {
@@ -1502,4 +1515,19 @@ test('pin: pinning through /sessions/update asks for the card summary once, unpi
   await f.update('pin-a', { pinnedAt: new Date(6000).toISOString() });
   assert.deepEqual(pinned, ['pin-a', 'pin-a']);
   assert.equal((await f.row('pin-a')).pinnedAt, 6000);
+});
+
+
+test('idle archive protects Slack Hook sessions with a desktop source at scan and commit', async t => {
+  const f = await fixture(t);
+  const id = 'idle-slack-hook';
+  await archivedTask(f, id, { status: 'active' });
+  await f.database.drizzle.update(sessions).set({ lastActivityAt: 1, source: 'desktop', imChannel: null })
+    .where(eq(sessions.id, id));
+  const guard = () => f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, Date.now()]);
+  assert.ok(await guard());
+  await f.database.drizzle.update(sessions).set({ imChannel: 'slack' }).where(eq(sessions.id, id));
+  const row = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.ok(row.attached);
+  assert.ok(!await guard());
 });

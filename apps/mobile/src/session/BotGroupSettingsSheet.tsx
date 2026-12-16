@@ -14,6 +14,8 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import { isActiveBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { useAuth } from '@/auth/AuthContext';
+import { hideCachedChatRooms } from '@/device-link/remoteResourceCache';
+import { useChatClient } from '@/chat/useChatServer';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowOptionButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -30,6 +32,8 @@ import { useHostTeammates } from './useHostTeammates';
 import { BotGroupMenu } from './BotGroupMenu';
 import { useBotGroupSettingsManagement } from './useBotGroupSettingsManagement';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
+import { homeNavigationOwner } from './useHomeMode';
+import { unpinMobileBotGroup } from './teammatePinStore';
 
 type Busy = 'name' | 'members' | 'replyMode' | 'speakingMode' | 'delete' | null;
 type Act = (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
@@ -51,29 +55,55 @@ type SettingsProps = {
   onRefresh?(): void;
 };
 
+const CLOUD_ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function BotGroupSettingsSheet(props: SettingsProps) {
   const { accountGeneration } = useAuth();
+  const chat = useChatClient();
   const key = `${accountGeneration}:${props.group.id}`;
   if (!props.group.serverBacked) return <BotGroupSettingsContent key={key} {...props} />;
-  return props.readOnly ? <DirectGroupSettings key={key} {...props} />
+  const directCloud = props.readOnly || (chat.enabled && CLOUD_ROOM_ID.test(props.group.id));
+  return directCloud ? <DirectGroupSettings key={key} {...props} cloudOverride={!props.readOnly} />
     : <ChatGroupSettingsSheet key={key} {...props} />;
 }
 
-function DirectGroupSettings(props: SettingsProps) {
+function DirectGroupSettings({ cloudOverride, ...props }: SettingsProps & { cloudOverride: boolean }) {
+  const chat = useChatClient();
   const management = useBotGroupSettingsManagement(props.group, props.visible);
   const group = management.group ? { ...management.group, round: props.group.round } : management.shown;
   const lookup = useBotGroupIdentities('');
   const refreshing = { ...management, act: async (...args: Parameters<typeof management.act>) => {
     const receipt = await management.act(...args); props.onRefresh?.(); return receipt;
   } };
-  return <ChatGroupSettingsSheet {...props} group={group} management={refreshing}
+  const directAct: Act = async (action, input) => {
+    if (cloudOverride && chat.enabled && (action === 'leave' || action === 'dissolve' || action === 'hide')) {
+      const { randomUUID } = await import('expo-crypto');
+      const operationId = randomUUID();
+      if (action === 'hide') {
+        await chat.client.hide(props.group.id, operationId);
+      } else if (action === 'leave') {
+        const transferToActorId = typeof input?.transferToActorId === 'string' && input.transferToActorId ? input.transferToActorId : undefined;
+        await chat.client.leave(props.group.id, operationId, transferToActorId);
+      } else {
+        await chat.client.dissolve(props.group.id, input?.expectedRevision ?? group.revision, operationId);
+      }
+      void hideCachedChatRooms(chat.userId, chat.realm, [props.group.id]);
+      props.onDeleted();
+      props.onRefresh?.();
+      return { effects: [] };
+    }
+    const receipt = await props.act(action, input);
+    props.onRefresh?.();
+    return receipt;
+  };
+  return <ChatGroupSettingsSheet {...props} online={cloudOverride ? chat.enabled : props.online} group={group} management={refreshing}
     identityFor={(id, name) => lookup(id, name, group.members.find(member => member.botId === id))}
-    act={async (action, input) => { const receipt = await props.act(action, input); props.onRefresh?.(); return receipt; }} />;
+    act={directAct} />;
 }
 
 function BotGroupSettingsContent({ visible, group, host, identityFor, online, act, onClose, onClosed, onDeleted, readOnly = false }: SettingsProps) {
   const { t, i18n } = useTranslation();
-  const { accountGeneration } = useAuth();
+  const { user, accountGeneration } = useAuth();
   const scope = useMemo(() => ({ accountGeneration, groupId: group.id, deviceId: host.deviceId, visible }),
     [accountGeneration, group.id, host.deviceId, visible]);
   const active = useRef<typeof scope | null>(scope); active.current = scope;
@@ -143,7 +173,10 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
       destructive: true,
     });
     if (!confirmed) return;
-    if (await run('delete', 'delete', {}, 'groupChat.settings.deleteFailed')) onDeleted();
+    if (await run('delete', 'delete', {}, 'groupChat.settings.deleteFailed')) {
+      void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+      onDeleted();
+    }
   };
 
   const error = (section: Exclude<Busy, null>) => errors[section]

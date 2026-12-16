@@ -68,6 +68,7 @@ export function createCachedRemoteMediaQueue(
     resolve: async (media, opts, hooks) => {
       const deps = current();
       const bareDiskSource = deps.diskSource(media.url);
+      const videoDiskSource = media.videoCompat ? `compat=${media.videoCompat}\u0000${bareDiskSource}` : bareDiskSource;
       const diskSource = (media.thumbnail ? 'thumb\u0000' : '') + bareDiskSource;
       const diskCache = await sharedRemoteMediaDiskCache().catch(() => null);
       if (media.kind === 'image' && !opts?.skipCache && diskCache) {
@@ -105,19 +106,28 @@ export function createCachedRemoteMediaQueue(
           return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
         } } : {}),
         ...(diskCache ? { retainLocalVideo: async (video: MobileResolvedRemoteMedia) => {
-          const stored = await diskCache.store(bareDiskSource, video.url, video.mimeType, video.size);
-          const copy = stored ? await diskCache.lookup(bareDiskSource) : null;
+          const stored = await diskCache.store(videoDiskSource, video.url, video.mimeType, video.size);
+          const copy = stored ? await diskCache.lookup(videoDiskSource) : null;
           if (!copy) throw new Error('VIDEO_CACHE_FAILED');
           return { ...video, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES,
-            protectLocalFile: () => diskCache.protect(bareDiskSource) };
+            protectLocalFile: () => diskCache.protect(videoDiskSource) };
         } } : {}),
         presignGet: (ossKey) => deps.apiFetch<MobileRemoteMediaPresignResult>(
           '/api/device-link/media/presign-get',
           { baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'POST', body: { key: ossKey } },
         ),
-      }, { ...opts, ...(media.thumbnail ? { thumbnail: true } : {}) });
+      }, {
+        ...opts,
+        ...(media.thumbnail ? { thumbnail: true } : {}),
+        ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
+      });
       if (resolved.inlineBase64 && diskCache) {
-        return cacheInlineRemoteMedia(media.kind, resolved, diskCache, diskSource);
+        return cacheInlineRemoteMedia(
+          media.kind,
+          resolved,
+          diskCache,
+          media.kind === 'video' ? videoDiskSource : diskSource,
+        );
       }
       if (media.kind === 'image' && resolved.previewable && diskCache && !retainedImage) {
         const targetDiskSource = resolved.preview ? diskSource : bareDiskSource;

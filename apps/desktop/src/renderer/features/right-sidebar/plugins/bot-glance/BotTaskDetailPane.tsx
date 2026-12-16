@@ -63,6 +63,7 @@ import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   clearSessionAttention,
   clearSystemSessionAttention,
+  registerActiveViewedSession,
   useSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 import * as sessionService from '@/lib/sessionService';
@@ -156,7 +157,13 @@ export function BotTaskDetailPane({
   const committedTitleRef = useRef(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
-  const selectedAttentionKind = useSessionAttentionKind(selectedTaskId);
+  const effectiveDeviceId =
+    taskItem?.session.deviceLinkDeviceId ?? selectedTaskDeviceId ?? null;
+  const isRemoteHost = Boolean(
+    effectiveDeviceId && (!localDeviceId || effectiveDeviceId !== localDeviceId),
+  );
+  const viewedDeviceId = isRemoteHost ? effectiveDeviceId : undefined;
+  const selectedAttentionKind = useSessionAttentionKind(selectedTaskId, viewedDeviceId);
   const status: BotTaskVisualStatus = taskItem ? taskItem.status : 'pending';
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
@@ -166,11 +173,6 @@ export function BotTaskDetailPane({
   const handlePartnerTaskAction = usePartnerInboxTaskAction();
   const toggleInboxArchive = useBotInboxArchive();
 
-  const effectiveDeviceId =
-    taskItem?.session.deviceLinkDeviceId ?? selectedTaskDeviceId ?? null;
-  const isRemoteHost = Boolean(
-    effectiveDeviceId && (!localDeviceId || effectiveDeviceId !== localDeviceId),
-  );
   const taskOriginKey = selectedTaskId ? `${effectiveDeviceId ?? ''}:${selectedTaskId}` : '';
   const activeTaskKey = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -210,12 +212,28 @@ export function BotTaskDetailPane({
 
   useEffect(() => {
     if (!viewVisible || !selectedTaskId) return;
+    return registerActiveViewedSession(selectedTaskId, viewedDeviceId);
+  }, [selectedTaskId, viewVisible, viewedDeviceId]);
+
+  useEffect(() => {
+    if (!viewVisible || !selectedTaskId) return;
     if (status === 'awaiting' || status === 'error' || status === 'running') return;
     if (selectedAttentionKind !== 'done' && taskItem?.attention !== 'done') return;
-    if (!clearSessionAttention(selectedTaskId, { intent: 'passive' }) && isRemoteHost) {
-      clearSystemSessionAttention(selectedTaskId);
+    if (
+      !clearSessionAttention(selectedTaskId, { intent: 'passive', deviceId: viewedDeviceId }) &&
+      isRemoteHost
+    ) {
+      clearSystemSessionAttention(selectedTaskId, 'passive', viewedDeviceId);
     }
-  }, [isRemoteHost, selectedAttentionKind, selectedTaskId, status, taskItem?.attention, viewVisible]);
+  }, [
+    isRemoteHost,
+    selectedAttentionKind,
+    selectedTaskId,
+    status,
+    taskItem?.attention,
+    viewVisible,
+    viewedDeviceId,
+  ]);
 
   useEffect(() => {
     if (!viewVisible || status === 'awaiting') return;
@@ -406,13 +424,14 @@ export function BotTaskDetailPane({
       : status === 'awaiting'
         ? t('bots.avatarStatus.awaiting')
         : status === 'running'
-          ? t('ccAgent.sidebar.inbox.working')
+          ? t('bots.workspace.inProgress')
           : status === 'snoozed'
             ? t('ccAgent.sidebar.inbox.snoozed')
             : status === 'pending'
-              ? t('ccAgent.sidebar.inbox.inbox')
-              : t('ccAgent.sidebar.inbox.archived');
+              ? (taskItem.unreadDone ? t('bots.glance.unread') : null)
+              : t('bots.workspace.done');
 
+  const showInboxActions = taskItem?.bucket !== 'working';
   const canSnoozeTask = Boolean(
     taskItem?.session &&
       taskItem.session.status === 'active' &&
@@ -462,7 +481,7 @@ export function BotTaskDetailPane({
               disabled={Boolean(taskItem?.session.remoteHostId || isRemoteHost)}
             />
 
-            {canSnoozeTask && taskItem?.session ? (
+            {showInboxActions && canSnoozeTask && taskItem?.session ? (
               <BotTaskDetailSnoozeButton
                 key={taskOriginKey}
                 session={taskItem.session}
@@ -470,7 +489,7 @@ export function BotTaskDetailPane({
               />
             ) : null}
 
-            {canCompleteOrRestore && taskItem?.session ? (
+            {showInboxActions && canCompleteOrRestore && taskItem?.session ? (
               <Tip text={completeOrRestoreLabel}>
                 <button
                   type="button"
@@ -738,6 +757,7 @@ export function BotTaskDetailPane({
           <CCAgentSessionView
             key={selectedTaskId}
             sessionIdProp={selectedTaskId}
+            sessionSnapshotProp={taskItem?.session ?? null}
             compact
             compactToolbar
             embeddedDetail

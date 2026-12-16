@@ -17,7 +17,7 @@ import { buildPluginMessage } from '../../../shared/pluginMessage.js';
 import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
 import { MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import { captureAgentRequest } from '../forwardedRequest.js';
-import { restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
@@ -39,6 +39,7 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
   let running = false, delivered!: () => void;
   const accepted = new Promise<void>(resolve => { delivered = resolve; });
   const inputCoordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (_id, _message, _opts, sendOpts) => {
       const persisted = sendOpts.persistUserMessage!;
       history.push({ clientId: persisted.clientId, role: 'user', content: persisted.content, createdAt: 2,
@@ -90,6 +91,7 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
   let review!: ReturnType<typeof createPluginTaskReviewResolver>;
   const bindings = {
     createPluginTargetReviewLoader, createPluginTaskReviewResolver,
+    reviewOrcaLead: (resolve: typeof review) => resolve,
     orcaWorkerApproval: createOrcaWorkerApprovalContext({ readInput: () => null, captureTargetScope: () => () => null }),
     setAutoReviewContextResolver: (resolver: typeof review) => { review = resolver; },
     getCurrentDbClientSnapshot: () => owner, drainPersistQueue: vi.fn(), assertPluginTargetQueuedDelivery: vi.fn(),
@@ -207,7 +209,7 @@ it('restores human authorization for both live and cold internal delegated sends
     const options=source.slice(start,source.indexOf('onAccepted: persistUserMessage',start));
     expect(options).toContain('params.autoReviewUserText');
     expect(options).toContain('[AUTO_REVIEW_SOURCE_CONTENT]:');
-    expect(options).toContain('restoreAutoReviewUserIntent(await readAutoReviewHistory(targetSessionId))');
+    expect(options).toContain('restoreDelegatedAutoReviewIntent(await readAutoReviewHistory(targetSessionId))');
   }
 });
 
@@ -424,8 +426,9 @@ it('aborts both internal delegated entry points when authorization history canno
   for (const target of ['live', 'session']) {
     const start = source.lastIndexOf(`sendUserMessageWithAwaitedGitBaseline(${target}, message, clientId, {`);
     const options = source.slice(start, source.indexOf('onAccepted: persistUserMessage', start));
-    const expression = options.slice(options.indexOf('restoreAutoReviewUserIntent('), options.indexOf('),', options.indexOf('restoreAutoReviewUserIntent(')) + 1);
-    const evaluate = new Function('readAutoReviewHistory', 'restoreAutoReviewUserIntent', 'targetSessionId', `return (async () => ${expression})();`);
+    const restoreStart = options.indexOf('restoreDelegatedAutoReviewIntent(');
+    const expression = options.slice(restoreStart, options.indexOf('),', restoreStart) + 1);
+    const evaluate = new Function('readAutoReviewHistory', 'restoreDelegatedAutoReviewIntent', 'targetSessionId', `return (async () => ${expression})();`);
     const restore = vi.fn();
     await expect(evaluate(async () => { throw new Error('unavailable'); }, restore, 'task')).rejects.toThrow('unavailable');
     expect(restore).not.toHaveBeenCalled();

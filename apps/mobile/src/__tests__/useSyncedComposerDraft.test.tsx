@@ -118,6 +118,31 @@ describe('useSyncedComposerDraft', () => {
     };
   }
 
+  it('keeps unsent edits during transport rebind and accepts subsequent live changes on the new link', async () => {
+    const sessionKey = 'companion-main';
+    let text = 'unsent on phone';
+    const draft = { sessionKey, text: 'outdated', attachments: [], revision: 2, updatedAt: 1000 };
+    const invoke = vi.fn(async () => ({ sessionKey, draft, revision: 2 }));
+    const hook = mountHook({
+      deviceId: 'retired', sessionKey, connected: false, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => [],
+      onApplyRemoteText: next => { text = next; },
+      onApplyRemoteAttachments: vi.fn(), onRemoteCleared: () => { text = ''; },
+    });
+    hook.rerender({ deviceId: 'current', connected: true, preserveLocalDraftOnRebind: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(invoke).toHaveBeenCalledWith('current', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+    expect(text).toBe('unsent on phone');
+    const event: ComposerDraftChangedEvent = {
+      sessionKey, op: 'setText', revision: 3, updatedAt: 2000,
+      draft: { ...draft, text: 'new edit', revision: 3, updatedAt: 2000 },
+    };
+    act(() => emitPush('retired', event));
+    expect(text).toBe('unsent on phone');
+    act(() => emitPush('current', event));
+    expect(text).toBe('new edit');
+  });
+
   it('hydrates remote draft, preserves local typing on remote attachment add, and tracks presence', async () => {
     let text = '';
     let attachments: RemoteSerializedAttachment[] = [];

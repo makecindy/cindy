@@ -1579,3 +1579,47 @@ describe('#6479 bounded resume projection', () => {
     });
   }
 });
+
+describe('guest run closed while its session registration is pending', () => {
+  it('does not start event delivery for a handle closed during guest session registration', async () => {
+    const started: Started[] = [];
+    let eventStreams = 0;
+    const host = makeHost(started, {
+      events: () => {
+        eventStreams += 1;
+        return { async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> {} };
+      },
+    });
+    const guestIndex = path.join(runsRoot, 'guest-sessions.json');
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      return { promise, resolve };
+    };
+    const registrationBlocked = deferred();
+    const releaseRegistration = deferred();
+    const rename = fsp.rename.bind(fsp);
+    let blocked = false;
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === guestIndex && started.length > 0 && !blocked) {
+        blocked = true;
+        registrationBlocked.resolve();
+        await releaseRegistration.promise;
+      }
+      return rename(from, to);
+    });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('closing-registration') } });
+      await registrationBlocked.promise;
+      expect(started).toHaveLength(1);
+      await host.handle(GUEST, { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+      releaseRegistration.resolve();
+      await host.dispose();
+      expect(eventStreams).toBe(0);
+    } finally {
+      releaseRegistration.resolve();
+      renameSpy.mockRestore();
+      await host.dispose();
+    }
+  });
+});

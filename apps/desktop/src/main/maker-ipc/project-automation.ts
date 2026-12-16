@@ -2,6 +2,8 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
 
 import { createLogger } from '../logger.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { projectAutomationConsents } from '../localDb/schema.js';
 import { projectAutomationConsentToCamel } from '../localDb/mapper.js';
@@ -62,6 +64,16 @@ export function attachProjectAutomationEventListeners(loader: ProjectAutomationL
 export function registerProjectAutomationIpc(
   getReadyLoader: () => Promise<ProjectAutomationLoader>,
 ): void {
+  async function currentLoader() {
+    const owner = activeOwnerScopeKey();
+    const db = getCurrentDbClientSnapshot();
+    if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Account is changing');
+    const loader = await getReadyLoader();
+    if (activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db || isAppSessionBoundaryPending()) {
+      throwIpcError('PRECONDITION_FAILED', 'Account changed before project automation');
+    }
+    return loader;
+  }
   log.info('registering maker:project-automation:* IPC handlers');
   for (const ch of PROJECT_AUTOMATION_INVOKE_CHANNELS) ipcMain.removeHandler(ch);
 
@@ -72,7 +84,7 @@ export function registerProjectAutomationIpc(
       const workingDir = requireString(body.workingDir, 'workingDir');
       try {
         const approvedHash = body.approvedHash === undefined ? undefined : requireString(body.approvedHash, 'approvedHash');
-        const loader = await getReadyLoader();
+        const loader = await currentLoader();
         return await loader.reconcile(workingDir, approvedHash);
       } catch (err) {
         rewrapProjectAutomationError(err);
@@ -82,7 +94,7 @@ export function registerProjectAutomationIpc(
 
   ipcMain.handle(MAKER_INVOKE.PROJECT_AUTOMATION_PENDING_IMPORTS, async () => {
     try {
-      const loader = await getReadyLoader();
+      const loader = await currentLoader();
       return await loader.listPendingImports();
     } catch (err) {
       rewrapProjectAutomationError(err);
@@ -124,7 +136,7 @@ export function registerProjectAutomationIpc(
       const workingDir = requireString(body.workingDir, 'workingDir');
       const config = requireObject(body.config, 'config') as unknown as ProjectScheduleConfig;
       try {
-        const loader = await getReadyLoader();
+        const loader = await currentLoader();
         return await loader.upsertSchedule(workingDir, config);
       } catch (err) {
         rewrapProjectAutomationError(err);
@@ -139,7 +151,7 @@ export function registerProjectAutomationIpc(
       const workingDir = requireString(body.workingDir, 'workingDir');
       const id = requireString(body.id, 'id');
       try {
-        const loader = await getReadyLoader();
+        const loader = await currentLoader();
         return await loader.removeSchedule(workingDir, id);
       } catch (err) {
         rewrapProjectAutomationError(err);

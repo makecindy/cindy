@@ -56,11 +56,38 @@ export interface GroupBotProjectOption {
   name: string;
 }
 
+export interface GroupBotProfileFallback {
+  agentKind: GroupBotModelAgentKind;
+  model: string;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+  effort?: string | null;
+}
+
+export function extractGroupBotProfileFallback(capabilities: unknown): GroupBotProfileFallback | undefined {
+  if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) return undefined;
+  const caps = capabilities as Record<string, unknown>;
+  const primary = Array.isArray(caps.modelChain) && caps.modelChain[0] && typeof caps.modelChain[0] === 'object' && !Array.isArray(caps.modelChain[0])
+    ? (caps.modelChain[0] as Record<string, unknown>)
+    : null;
+  const source = primary ?? caps;
+  const harness = source.harness;
+  const agentKind: GroupBotModelAgentKind = harness === 'codex' || harness === 'pi' || harness === 'acp' ? harness : 'claude-code';
+  return {
+    agentKind,
+    model: typeof source.model === 'string' ? source.model : '',
+    providerId: typeof source.providerId === 'string' ? source.providerId : null,
+    agentDeviceId: typeof source.agentDeviceId === 'string' ? source.agentDeviceId : null,
+    effort: typeof source.effort === 'string' ? source.effort : null,
+  };
+}
+
 export interface GroupBotSettingsView {
   settings: GroupBotSettings;
   runtime: GroupBotRuntimeState;
   effectiveProjectDir: string | null;
   availableProjects: GroupBotProjectOption[];
+  botProfile?: GroupBotProfileFallback;
 }
 
 export type GroupBotSettingsPatch = Partial<GroupBotSettings>;

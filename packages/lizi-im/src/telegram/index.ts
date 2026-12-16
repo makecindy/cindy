@@ -405,7 +405,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     await this.connect(token);
   }
 
-  async goOffline(): Promise<void> {
+  async goOffline(_expectedAppId?: string, check?: () => void): Promise<void> {
+    check?.();
     if (!this.host.secrets.isAvailable()) {
       this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return;
@@ -433,11 +434,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.groupMediaPool.clear();
     this.mergedSiblingIdsByTrigger.clear();
     await this.stopPolling();
+    check?.();
     if (!this.botId) this.botId = botIdFromToken(token);
     this.setStatus({ kind: 'offline', appId: this.botContextId });
   }
 
-  async goOnline(): Promise<boolean> {
+  async goOnline(check?: () => void): Promise<boolean> {
+    check?.();
     const tokenResult = this.secretReadResult(this.secretKey(TOKEN_SECRET_KEY));
     if (tokenResult.kind === 'error') {
       this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
@@ -456,7 +459,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.configVersion += 1;
     this.questionRespondents.clear();
     await this.stopPolling();
-    return this.connect(token);
+    check?.();
+    return this.connect(token, true, check);
   }
 
   private secretReadResult(name: string): IMSecretReadResult {
@@ -653,11 +657,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.activateConnection(candidate.api, candidate.me);
     const generation = this.configVersion;
     void this.sendOwnerNoticeWithTimeout(owner, 'linked', OWNER_NOTICE_TIMEOUT_MS,
-      () => this.configVersion === generation && this.ownerUserId === owner);
+      () => this.configVersion === generation && this.ownerUserId === owner, assertCommit);
     return this.getConfigState();
   }
 
-  async disconnect(): Promise<{ status: IMStatus }> {
+  async disconnect(check?: () => void): Promise<{ status: IMStatus }> {
+    check?.();
     this.configVersion += 1;
     this.questionRespondents.clear();
     const disconnectedOwnerUserId = this.ownerUserId;
@@ -686,9 +691,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       disconnectedOwnerUserId,
       'disconnected',
       OWNER_NOTICE_TIMEOUT_MS,
-      () => !this.ownerUserId,
+      () => !this.ownerUserId, check,
     );
     await this.stopPolling();
+    check?.();
     this.setStatus({ kind: 'idle' });
     return { status: this.status };
   }
@@ -1505,17 +1511,20 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return this.botId ? String(this.botId) : '';
   }
 
-  private async connect(token: string, autoRetry = true): Promise<boolean> {
-    return (await this.connectAttempt(token, autoRetry)) === 'connected';
+  private async connect(token: string, autoRetry = true, check?: () => void): Promise<boolean> {
+    check?.();
+    return (await this.connectAttempt(token, autoRetry, check)) === 'connected';
   }
 
   private async connectAttempt(
     token: string,
     autoRetry: boolean,
+    check?: () => void,
   ): Promise<'connected' | 'failed' | 'timed-out'> {
     const generation = this.configVersion;
     this.setStatus({ kind: 'connecting' });
-    const probe = await this.probeCredentials(token);
+    const probe = await this.probeCredentials(token, check);
+    check?.();
     if (this.configVersion !== generation || this.disposing) return 'failed';
     if (!probe.ok) {
       this.setStatus(probe.status);
@@ -1523,7 +1532,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         this.connectionRetry.schedule(() => {
           if (this.configVersion !== generation || this.disposing) return;
           if (this.offlineFlagState() !== 'absent') return;
-          void this.connect(token);
+          void this.connect(token, true, check).catch(() => {});
         }, { minimumDelayMs: probe.retryDelayMs });
       }
       return probe.timedOut ? 'timed-out' : 'failed';
@@ -3078,6 +3087,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     phase: OwnerNoticePhase,
     timeoutMs: number,
     isCurrent?: () => boolean,
+    assertWritable?: () => void,
   ): Promise<boolean> {
     if (!userId || !this.api) return false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -3086,7 +3096,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         (async () => {
           if (isCurrent && !isCurrent()) return false;
           const text = this.resolveOwnerNoticeText(phase);
-          await this.callSend('sendMessage', { chat_id: userId, text });
+          await this.callSend('sendMessage', { chat_id: userId, text }, assertWritable);
           return true;
         })().catch((err) => {
           const msg = err instanceof Error ? err.message : String(err);

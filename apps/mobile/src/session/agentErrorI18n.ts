@@ -1,9 +1,14 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  formatAcpActionRequiredMessage,
+  readAcpActionRequiredDetails,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -24,6 +29,7 @@ import {
   isMobileOverloadError,
   isMobileQuotaExhaustedError,
   isMobileStreamInterruptedError,
+  mobileRequestBudgetGuidance,
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
 } from './chatErrorExplain';
@@ -46,11 +52,13 @@ function isRequestContextOverflow(message: string, reason: unknown): boolean {
 }
 
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
+  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === UPSTREAM_SERVER_ERROR_REASON || reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isAcpTransientExecutorStepErrorMessage(message, reasonStr)
     || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
@@ -63,6 +71,7 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
+  if (reason === ACP_ACTION_REQUIRED_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
@@ -122,14 +131,28 @@ export function localizeAgentError(
     providerId?: string | null;
     providerName?: string | null;
     retry?: boolean;
+    actionRequired?: unknown;
+    pluginEngineName?: string;
   },
 ): string | null {
+  if (reason === ACP_ACTION_REQUIRED_REASON) {
+    return formatAcpActionRequiredMessage(
+      message,
+      readAcpActionRequiredDetails(providerCtx?.actionRequired),
+      i18n.resolvedLanguage ?? i18n.language,
+      providerCtx?.pluginEngineName ?? i18n.t('models.pluginEngines.genericName'),
+    );
+  }
   const companionGuidance = companionModelRequiredGuidance(message);
   if (companionGuidance) return companionGuidance;
+  if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
+  const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
+  if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
+  if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     return provider
       ? i18n.t('session.tail.providerSafetyRefusalWithProvider', { provider })

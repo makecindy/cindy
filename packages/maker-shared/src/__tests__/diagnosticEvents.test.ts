@@ -358,10 +358,25 @@ describe('error code classifiers', () => {
   it('classifies media upload errors', () => {
     expect(classifyMediaUploadErrorCode({ code: 'QUOTA_EXCEEDED', status: 403 })).toBe('UPLOAD_MEDIA_QUOTA');
     expect(classifyMediaUploadErrorCode({ code: 'AGENT_NET_MEDIA_PEER_UNAVAILABLE' })).toBe('UPLOAD_PEER_UNAVAILABLE');
+    expect(classifyMediaUploadErrorCode({ code: 'AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED' })).toBe('UPLOAD_PEER_UNAVAILABLE');
     expect(classifyMediaUploadErrorCode({ status: 413 })).toBe('UPLOAD_TOO_LARGE');
     expect(classifyMediaUploadErrorCode({ status: 401 })).toBe('UPLOAD_UNAUTHORIZED');
     expect(classifyMediaUploadErrorCode({ status: 429 })).toBe('UPLOAD_RATE_LIMITED');
     expect(classifyMediaUploadErrorCode({ name: 'TimeoutError', message: 'x' })).toBe('UPLOAD_TIMEOUT');
+    expect(classifyMediaUploadErrorCode({ code: 'NSURLError:-1001', message: '附件上传超时' })).toBe('UPLOAD_TIMEOUT');
+    expect(classifyMediaUploadErrorCode({
+      message: '附件上传超时，请重试',
+      retryable: true,
+      retryableReason: 'REQUEST_TIMEOUT',
+      cause: { code: 'NSURLError:-1001', message: 'The request timed out.' },
+    })).toBe('UPLOAD_TIMEOUT');
+    expect(classifyMediaUploadErrorCode({
+      message: '附件上传失败：网络不稳定，请重试',
+      retryable: true,
+      retryableReason: 'NETWORK_UNAVAILABLE',
+      cause: { code: 'NSURLError:-1009', message: 'The Internet connection appears to be offline.' },
+    })).toBe('UPLOAD_NETWORK_ERROR');
+    expect(classifyMediaUploadErrorCode({ code: 'MEDIA_OFFSET_MISMATCH' })).toBe('UPLOAD_NETWORK_ERROR');
     expect(classifyMediaUploadErrorCode({ message: 'SignatureDoesNotMatch' })).toBe('UPLOAD_STORAGE_REJECTED');
     expect(classifyMediaUploadErrorCode({ status: 503 })).toBe('UPLOAD_STORAGE_REJECTED');
     expect(classifyMediaUploadErrorCode(new TypeError('Network request failed'))).toBe('UPLOAD_NETWORK_ERROR');
@@ -494,6 +509,18 @@ describe('StructuredDiagnosticsReporter', () => {
     expect(queued.accountScope).toBe('acct-a');
     expect(queued.buildVersion).toBe('2.4.0 (100)');
     expect(queued.clientSessionId).toBe(reporter.getClientSessionId());
+  });
+
+  it('separates phases, channels and reasons while retaining sanitized detail', async () => {
+    const { reporter } = createHarness();
+    await reporter.start();
+    for (const [phase, channel, reason] of [
+      ['pending', 'subscribe', 'IPC_ERROR'], ['projection', 'subscribe', 'IPC_ERROR'],
+      ['projection', 'invoke', 'IPC_ERROR'], ['projection', 'invoke', 'NOT_FOUND'],
+    ]) reporter.record({ category: 'sync-error', level: 'warn', code: 'SYNC_FAILED', meta: { phase, channel, reason } });
+    expect(reporter.peekQueue().map(({ event }) => event.meta?.reason)).toEqual([
+      'IPC_ERROR', 'IPC_ERROR', 'IPC_ERROR', 'NOT_FOUND',
+    ]);
   });
 
   it('merges same-signature events within 10s and keeps meta bounded', async () => {

@@ -132,6 +132,21 @@ it('checks account-scoped plugin reads before any other window dispatch', () => 
     + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
 });
 
+it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
+  const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
+  const proxyEnd = bootstrap.indexOf('claimProxiedChannels(ipcMain,', proxyStart);
+  assert.ok(proxyStart > 0 && proxyEnd > proxyStart);
+  const proxyBlock = bootstrap.slice(proxyStart, proxyEnd);
+  expect(proxyBlock).toContain("if (entry.channel === 'cindy-media:chat-attachments-clear')");
+  expect(proxyBlock).toContain('runHostChatAttachmentsClear(args, {');
+  expect(proxyBlock).toContain('projectWindowOwnerStamp()');
+  expect(proxyBlock).toContain('ipcProxy.invoke(entry, [], document)');
+  expect(proxyBlock).not.toContain('getActiveAppSession().dataOwnerId');
+  const embeddedStart = bootstrap.indexOf("ipcMain.handle('cindy-media:chat-attachments-clear'");
+  expect(embeddedStart).toBeGreaterThan(proxyEnd);
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -208,14 +223,19 @@ describe('Host main.ts wiring', () => {
   });
 
   it('builds every Cindy auth client on hostAuthFetch', () => {
-    for (const [file, count] of [['main.ts', 3], ['login-cli.mjs', 1]] as const) {
+    for (const [file, count] of [['main.ts', 2], ['login-cli.mjs', 1]] as const) {
       const source = read(path.join(hostSrc, file));
-      const profileReads = file === 'main.ts' ? 1 : 0;
       assert.equal(source.split('new CindyAuthClient(').length - 1, count, file);
-      assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count - profileReads, file);
-      assert.equal(source.split("fetch: (input, init) => hostAuthFetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),").length - 1, profileReads, file);
+      assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count, file);
       assert.equal(source.includes('globalThis.fetch'), false, file);
     }
+    const main = read(path.join(hostSrc, 'main.ts'));
+    assert.ok(main.includes("import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';"));
+    assert.match(main, /return readHostAccountUser\(\{[\s\S]*?\n    fetch: hostAuthFetch,\n  \}\);/);
+    const account = read(path.join(hostSrc, 'auth/resolve-account-user.ts'));
+    assert.equal(account.split('new runtime.CindyAuthClient(').length - 1, 1);
+    assert.equal(account.split("fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),").length - 1, 1);
+    assert.equal(account.includes('globalThis.fetch'), false);
     const helper = read(path.join(hostSrc, 'auth-fetch.mjs'));
     assert.ok(helper.includes('export const hostAuthFetch = hostOutbound.outboundFetch;'));
   });

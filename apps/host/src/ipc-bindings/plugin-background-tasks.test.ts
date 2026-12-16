@@ -87,6 +87,7 @@ test('native background task list preserves instance ownership across SQL, runti
   t.after(() => service.dispose());
   const token = 'fixture-token', instanceId = 'fixture-host';
   const route = createHostIpcRoute({ entries: HOST_IPC_FAMILIES.ghosts, instanceId, bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: () => owner, assertWritable: assert.fail, captureReplyScope: () => () => true });
   const headers = { [HOST_INSTANCE_HEADER]: instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) };
   for (const [caller, trustedNativeClient] of [['device-link:peer', true], ['local-api:web', false]] as const) {

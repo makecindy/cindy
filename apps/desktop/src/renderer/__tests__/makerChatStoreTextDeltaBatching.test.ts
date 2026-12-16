@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
@@ -286,6 +287,7 @@ function installElectronBridge(): void {
   const w = globalThis as unknown as { window: Record<string, unknown> };
   w.window = {
     electronAPI: {
+      remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
       maker: {
         input,
         onInputProjection: (cb: (data: unknown) => void) => {
@@ -3282,6 +3284,26 @@ describe('makerChatStore text delta batching', () => {
     );
   });
 
+  it('restores a plugin engine reading of zero over the cached usage when reopening a task', async () => {
+    emitStatus({ status: 'Done', isRunning: false, contextTokens: 400, contextWindow: 800 });
+    vi.mocked(sessionService.get).mockResolvedValue({
+      agentKind: 'acp', contextTokens: 0, contextWindow: 500,
+    } as unknown as Awaited<ReturnType<typeof sessionService.get>>);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 0, contextWindow: 500 });
+  });
+
+  it('keeps the newer live plugin reading when the reopen request finishes late', async () => {
+    let resolve!: (row: Awaited<ReturnType<typeof sessionService.get>>) => void;
+    vi.mocked(sessionService.get).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    emitStatus({ status: 'running', isRunning: true, contextTokens: 123, contextWindow: 800 });
+    resolve({ agentKind: 'acp', contextTokens: 0, contextWindow: 500 } as unknown as Awaited<ReturnType<typeof sessionService.get>>);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 123, contextWindow: 800 });
+  });
+
   it('accepts valid lower context snapshots on Done status', () => {
     emitStatus({
       status: 'Done',
@@ -3692,6 +3714,10 @@ describe('makerChatStore text delta batching', () => {
     expect(input.retryLastError).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).toHaveBeenCalledOnce();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toContain('LiteLLM_VerificationTokenTable');
+    expect(errorBannerLog).toHaveBeenCalledWith(
+      'SDK error surfaced to user',
+      expect.stringContaining('LiteLLM_VerificationTokenTable'),
+    );
   });
 
   it('deferred persist IPC 回执只绑定 persistId，写失败时离开视图也不清 live error', async () => {
@@ -4323,6 +4349,50 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
       error: 'write failed', queuePaused: true, errorPersistId: null, errorInstanceId: undefined,
     });
+  });
+
+  it('keeps ACP quota attribution only for the matching Host error instance', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = 'Individual quota reached.';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const usageResetAt = 1_900_000_000_000;
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error',
+      data: { isTerminal: true, message, reason: 'acp-usage-limit', providerId, usageResetAt,
+        errorInstanceId: 'first', hostProjectionVersion: version(1) } } });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }), errorInstanceId: 'first',
+      errorPersistId: 'row-a', hostProjectionVersion: version(2) });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      errorReason: 'acp-usage-limit', errorSourceProviderId: providerId, usageLimitRecovery: { resetAtMs: usageResetAt },
+    });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }), errorInstanceId: 'second',
+      errorReason: 'acp-usage-limit', errorPersistId: 'row-b', hostProjectionVersion: version(3) });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      errorSourceProviderId: undefined, usageLimitRecovery: { resetAtMs: null },
+    });
+  });
+
+  it.each(['structured', 'relative'] as const)('retains the original %s ACP quota hint after a Device Link projection', (reset) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    vi.setSystemTime(Date.UTC(2026, 11, 10, 12));
+    const message = 'Individual quota reached. Try again in 1h';
+    const reason = 'acp-usage-limit';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const errorInstanceId = 'remote-error';
+    const resetAtMs = Date.now() + (reset === 'structured' ? 2 : 1) * 3_600_000;
+    const expected = { errorSourceProviderId: providerId, usageLimitRecovery: { resetAtMs } };
+    const send = (channel: string, payload: unknown) => onRemotePush?.({ deviceId: 'device-1', channel, payload });
+    send('maker:event', { sessionId: SESSION_ID, event: { type: 'error', data: {
+      isTerminal: true, message, reason, providerId, errorInstanceId,
+      ...(reset === 'structured' ? { usageResetAt: resetAtMs } : {}),
+    } } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorInstanceId).toBeUndefined();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
+
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    send('maker:input:projection', { ...projection(SESSION_ID, { error: message, errorReason: reason }), errorInstanceId });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
   });
 
   async function closeSameTextErrorBeforeItPersists(
@@ -5259,6 +5329,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
 
     expect(
       deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue'),
@@ -6099,6 +6170,123 @@ describe('makerChatStore text delta batching', () => {
     expect(restore).not.toHaveBeenCalled();
   });
 
+  describe.each([
+    ['sendMessage', 'maker:input:enqueue'],
+    ['steerMessage', 'maker:input:steer'],
+  ] as const)('%s companion image history', (send, channel) => {
+    it.each([
+      'local rebind', 'remote migration', 'reconnect', 'cached PNG', 'unknown clear boundary', 'scoped peer',
+    ] as const)('uses the expected image reference and delivery guard for %s', async (scenario) => {
+      const deviceId = scenario === 'scoped peer'
+        ? sharedTaskHostPeer('test-share', 'companion-host')
+        : 'companion-host';
+      const session = {
+        id: SESSION_ID,
+        title: 'Companion chat',
+        status: 'active',
+        source: 'bot',
+        agentKind: 'acp',
+        ...(scenario === 'unknown clear boundary' ? {} : { clearedAt: null }),
+      } as unknown as Session;
+      remoteProjectsStore.setDeviceSessions(deviceId, 'Companion host', [session]);
+      remoteProjectsStore.markCompanionSessionOrigin(deviceId, SESSION_ID);
+      if (send === 'steerMessage') {
+        makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+          sessionId: SESSION_ID,
+          status: 'running',
+          tokenUsage: 0,
+          contextTokens: 0,
+          contextWindow: 0,
+          isRunning: true,
+        });
+      }
+      const cachedUrl = 'cindy-media://blobs/cached.png';
+      const stagedUrl = 'cindy-media://blobs/staged.png';
+      const png: AttachedFile = {
+        id: 'pasted-companion-image',
+        name: 'clipboard.png',
+        path: 'clipboard://paste-123',
+        ext: '.png',
+        size: 67,
+        category: 'image',
+        mimeType: 'image/png',
+        ...(scenario === 'remote migration' ? {
+          url: cachedUrl, remoteTargetDeviceId: deviceId, remoteMediaUrl: stagedUrl,
+        } : scenario === 'cached PNG' ? {
+          url: cachedUrl,
+        } : {
+          base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNIAAAAYgBhsZh58gAAAABJRU5ErkJggg==',
+        }),
+      };
+      let queued: AgentInputQueuedMessage | undefined;
+      deviceLinkInvoke.mockImplementation(async (_, name, args) => {
+        if (name === channel) {
+          queued = args[1] as AgentInputQueuedMessage;
+          return name === 'maker:input:steer' || projection(SESSION_ID, { pendingQueue: [queued] });
+        }
+        if (name === 'maker:input:get-projection') return projection(SESSION_ID);
+        throw new Error(`unexpected remote channel: ${name}`);
+      });
+
+      const onRemoteOptimisticFailure = vi.fn();
+      const release = makerChatStore.beginRemoteOptimisticComposerTransition(
+        SESSION_ID, [png], onRemoteOptimisticFailure,
+      );
+      let online = true;
+      try {
+        if (scenario === 'remote migration') {
+          expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-host', 'New host', session)).toBe(true);
+          expect(remoteProjectsStore.getSessionDeviceId(SESSION_ID)).toBe('new-host');
+        } else if (scenario === 'reconnect') {
+          online = false;
+          remoteProjectsStore.markDeviceDisconnected(deviceId);
+          remoteProjectsStore.claimLocalCompanionSessionOrigin(SESSION_ID);
+        } else {
+          remoteProjectsStore.claimLocalCompanionSessionOrigin(SESSION_ID);
+          expect(remoteProjectsStore.getSessionDeviceId(SESSION_ID)).toBeUndefined();
+        }
+
+        const beforeEnqueue = async () => {
+          if (!online) throw new Error('[DEVICE_LINK_NOT_CONNECTED] preflight deferred');
+          return true;
+        };
+        await expect(makerChatStore[send](
+          SESSION_ID, 'Pasted PNG', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR,
+          [png], undefined, { onRemoteOptimisticFailure, beforeEnqueue },
+        )).resolves.toBe(true);
+        await flushPromises();
+
+        if (scenario === 'unknown clear boundary') {
+          expect(deviceLinkInvoke).toHaveBeenCalledWith(deviceId, 'maker:input:get-projection', [SESSION_ID]);
+          expect(deviceLinkInvoke.mock.calls.some(([, name]) => name === channel)).toBe(false);
+          return;
+        }
+        if (scenario === 'reconnect') {
+          expect(queued).toBeUndefined();
+          online = true;
+          onPresenceChanged?.({ deviceId, online: true });
+          await flushPromises();
+        }
+        expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toEqual([
+          [deviceId, channel, expect.arrayContaining([SESSION_ID, expect.any(Object)])],
+        ]);
+        const expectedRef = scenario === 'remote migration' ? stagedUrl : png.url ?? `clipboard://${png.id}`;
+        expect(queued?.files).toMatchObject([{
+          id: png.id,
+          ...(png.url ? { url: expectedRef } : {
+            base64: png.base64,
+            path: scenario === 'scoped peer' ? png.path : expectedRef,
+          }),
+        }]);
+        expect(JSON.parse(queued!.persistedContent).images).toEqual(
+          scenario === 'scoped peer' ? [] : [{ url: expectedRef, mimeType: png.mimeType, originalName: png.name }],
+        );
+      } finally {
+        release();
+      }
+    });
+  });
+
   it.each(['send', 'steer'] as const)(
     'restores a pre-registration %s transition before owner-boundary refs retire and rejects its late continuation',
     async (deliveryMode) => {
@@ -6195,6 +6383,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(steer).resolves.toBe(true);
 
     expect(deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:steer')).toBe(
       false,
@@ -7363,6 +7552,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
     const optimisticSnapshot = makerChatStore.getSnapshot(SESSION_ID);
     expect([
       ...optimisticSnapshot.messages,
@@ -7375,7 +7565,7 @@ describe('makerChatStore text delta batching', () => {
     resolvePreflight(true);
 
     await expect(send).resolves.toBe(true);
-    expect(enqueueCalls).toBe(1);
+    await vi.waitFor(() => expect(enqueueCalls).toBe(1));
   });
 
   it('does not LRU-evict a remote optimistic message while its annotation is materializing', async () => {
@@ -7733,6 +7923,7 @@ describe('makerChatStore text delta batching', () => {
       undefined,
       { beforeEnqueue: () => preflight },
     );
+    await expect(send).resolves.toBe(true);
     makerChatStore.clearSession(SESSION_ID);
     await flushPromises();
     resolvePreflight(true);

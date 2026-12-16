@@ -1229,5 +1229,7 @@ export function readAgentInputTailRecovery(value: unknown): AgentInputTailRecove
 
 export function readExpectedTailRecoveryId(opts: unknown): string | null | undefined {
   if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return undefined;
-  return readTailRecoveryId((opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId) ?? null;
+  const value = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  if (value === undefined) return undefined;
+  return readTailRecoveryId(value) ?? null;
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
 
 import esCommon from "@/i18n/locales/es";
@@ -15,6 +15,10 @@ import zhTWCommon from "@/i18n/locales/zh-TW";
 import lzhHantCommon from "@/i18n/locales/zh-Hant-x-lzh";
 import lzhHansCommon from "@/i18n/locales/zh-Hans-x-lzh";
 import { SUPPORTED_LOCALES } from "@/i18n/locale";
+import {
+  KNOWN_BOT_GROUP_ALL_BOTS_LABELS,
+  KNOWN_BOT_GROUP_ALL_LABELS,
+} from "@/session/botGroupMentions";
 
 const CATALOGS: Record<string, unknown> = {
   en: enCommon,
@@ -122,6 +126,50 @@ describe("mobile i18n catalog parity", () => {
       expect(placeholdersOf(value), `${locale}:${key} 占位符不一致`).toEqual(
         placeholdersOf(en.get(key) ?? en.get(`${canonicalKey(key)}_other`)!),
       );
+    }
+  });
+
+  it.each(locales)(
+    "%s resolves peerUpdate.windowHours for count=1 and count=2 without English fallback under Hermes plural rules",
+    async (locale) => {
+      vi.stubGlobal("Intl", { ...Intl, PluralRules: undefined });
+      try {
+        const instance = createInstance();
+        await instance.init({
+          lng: locale,
+          fallbackLng: "en",
+          resources: {
+            en: { translation: CATALOGS.en as object },
+            [locale]: { translation: CATALOGS[locale] as object },
+          },
+        });
+        const one = instance.t("devices.management.peerUpdate.windowHours", { count: 1 });
+        const two = instance.t("devices.management.peerUpdate.windowHours", { count: 2 });
+        const expectedOne = flat.get(locale)!.get("devices.management.peerUpdate.windowHours_one")!.replace("{{count}}", "1");
+        const expectedTwo = flat.get(locale)!.get("devices.management.peerUpdate.windowHours_other")!.replace("{{count}}", "2");
+        expect(one).toBe(expectedOne);
+        expect(two).toBe(expectedTwo);
+        if (locale !== "en") {
+          expect(one).not.toBe("1 hour");
+          expect(two).not.toBe("2 hours");
+        }
+        if (locale === "zh-CN") {
+          expect(one).toBe("1 小时");
+          expect(two).toBe("2 小时");
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("keeps static broadcast mention label tables in sync with every locale catalog", () => {
+    const allLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_LABELS);
+    const allBotsLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_BOTS_LABELS);
+    for (const locale of locales) {
+      const catalog = flat.get(locale)!;
+      expect(allLabels.has(catalog.get("groupChat.mention.all")!), locale).toBe(true);
+      expect(allBotsLabels.has(catalog.get("groupChat.mention.allBots")!), locale).toBe(true);
     }
   });
 });
