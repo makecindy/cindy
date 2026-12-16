@@ -7468,6 +7468,7 @@ const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
 type MakerEventPayload = {
   sessionId?: string;
+  sdkSessionIdPersisted?: boolean;
   event?: {
     type: string;
     data: unknown;
@@ -8294,12 +8295,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     flushPendingTextDelta(sessionId, deferNotification || isLiveStatusRefreshFrame);
 
     if (event.type === 'session_id') {
+      const persisted = payload.sdkSessionIdPersisted === true;
+      if (persisted && (ingress.remoteDeviceId || isRemoteSessionSticky(sessionId))) return;
       const sdkSessionId = typeof event.data === 'string' ? event.data : undefined;
       if (!sdkSessionId || sdkSessionId.length > 4096 || /[\r\n\0]/.test(sdkSessionId)) return;
       const current = getOrCreateState(sessionId);
       if (current.sdkSessionId === sdkSessionId) return;
       setState(sessionId, (s) => ({ ...s, sdkSessionId }));
-      if (isSidebarWindow()) return;
+      if (persisted || isSidebarWindow()) return;
       if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
       sessionService
         .update(sessionId, { sdkSessionId })
@@ -12601,6 +12604,7 @@ function ensureInitialMessages(sessionId: string): void {
   _historyFetchToken.set(sessionId, historyFetchToken);
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
+  const sdkSessionIdAtFetchStart = state.sdkSessionId;
   const planModeRevAtFetchStart = state.planModeRev;
   const contextReadingAtFetchStart = state.contextReadingRevision;
 
@@ -12636,7 +12640,7 @@ function ensureInitialMessages(sessionId: string): void {
         if (s.sessionProviderId !== nextSessionProviderId) {
           updates.sessionProviderId = nextSessionProviderId;
         }
-        if (session.sdkSessionId && s.sdkSessionId !== session.sdkSessionId) {
+        if (session.sdkSessionId && s.sdkSessionId === sdkSessionIdAtFetchStart && s.sdkSessionId !== session.sdkSessionId) {
           updates.sdkSessionId = session.sdkSessionId;
         }
         if (session.fastMode !== undefined && s.fastMode !== session.fastMode) {

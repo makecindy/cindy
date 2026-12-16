@@ -698,6 +698,7 @@ import {
   createSessionBindingLifecycle,
   createSessionCloseTeardown,
   finalizeSessionClose,
+  persistedLocalAcpSessionId,
   runSessionCloseCleanup,
 } from './sessionBindingLifecycle.js';
 import {
@@ -7876,6 +7877,8 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     advanceSessionTurnBoundaryGeneration(session.id);
     bindContinuationOnlyAutoResumeLease(session);
     deferredProductTurnFailureGate.rebindSession(session.id, session);
+    const persisted = persistedLocalAcpSessionId(session);
+    if (persisted) sendToLocalMakerWindows(MAKER_PUSH.EVENT, persisted, getActiveDataOwnerPushStamp());
   },
   broadcastStatus: (session: WiredSession, status) => {
     broadcastToAllWindows(MAKER_PUSH.STATUS_CHANGED, { sessionId: session.id, status });
